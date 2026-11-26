@@ -148,9 +148,13 @@ class _FakeServer(http.server.BaseHTTPRequestHandler):
     }
 
     def do_GET(self):  # noqa: N802
-        if self.path == "/health":
-            body = b""
-        elif self.path == "/v1/models":
+        health_statuses = getattr(self.server, "health_statuses",
+                                  {"/health": 200})
+        if self.path in health_statuses:
+            self.send_response(health_statuses[self.path])
+            self.end_headers()
+            return
+        if self.path == "/v1/models":
             body = json.dumps(self.models).encode()
         elif (self.path == "/server_env.json"
               and self.environment is not None):
@@ -590,6 +594,16 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(seeds, ["42"] * 4)
         summary = json.loads((self.out / "summary.json").read_text())
         self.assertEqual(summary["settings"]["prefix_cache"], "reset per run")
+
+    def test_healthcheck_only_proxy_serves_and_503_health_does_not_fall_back(
+            self):
+        # vllm-torchtpu's toy_proxy_server.py exposes /healthcheck, not /health.
+        self.server.health_statuses = {"/healthcheck": 200}
+        rc = self._main("--isl-osl", "512:128")
+        self.assertEqual(rc, serving_benchmark.EXIT_OK)
+        # An existing /health answering 503 stays unhealthy even if /healthcheck is 200.
+        self.server.health_statuses = {"/health": 503, "/healthcheck": 200}
+        self.assertFalse(serving_benchmark.server_alive(self.base_url))
 
     def test_cell_over_max_model_len_is_skipped_not_run(self):
         rc = self._main("--isl-osl", "2048:256")

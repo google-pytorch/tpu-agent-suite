@@ -406,29 +406,36 @@ def fetch_server_environment(
     return data if isinstance(data, dict) else {}
 
 
+def _probe_health(base_url: str, timeout: float) -> bool:
+    for route in ("/health", "/healthcheck"):
+        try:
+            with urllib.request.urlopen(f"{base_url}{route}",
+                                        timeout=timeout) as r:
+                return r.status == 200
+        except urllib.error.HTTPError as e:
+            e.close()
+            if e.code not in (404, 405):
+                return False
+        except (urllib.error.URLError, OSError):
+            return False
+    return False
+
+
 def wait_ready(base_url: str, timeout_s: float) -> None:
-    """Waits for /health to answer 200, raising TimeoutError at the deadline."""
+    """Waits for /health (or /healthcheck) to answer 200 within `timeout_s`."""
     deadline = time.monotonic() + timeout_s
     while True:
-        try:
-            with urllib.request.urlopen(f"{base_url}/health", timeout=5) as r:
-                if r.status == 200:
-                    return
-        except (urllib.error.URLError, OSError):
-            pass
+        if _probe_health(base_url, timeout=5.0):
+            return
         if time.monotonic() >= deadline:
-            raise TimeoutError(
-                f"{base_url}/health did not answer within {timeout_s:.0f}s")
+            raise TimeoutError(f"{base_url}/health (or /healthcheck) "
+                               f"did not answer within {timeout_s:.0f}s")
         time.sleep(5)
 
 
 def server_alive(base_url: str) -> bool:
-    """Whether /health answers 200 right now."""
-    try:
-        with urllib.request.urlopen(f"{base_url}/health", timeout=10) as r:
-            return r.status == 200
-    except (urllib.error.URLError, OSError):
-        return False
+    """Whether /health answers 200, falling back to /healthcheck on 404/405."""
+    return _probe_health(base_url, timeout=10.0)
 
 
 def discover_model(base_url: str) -> dict[str, Any]:
