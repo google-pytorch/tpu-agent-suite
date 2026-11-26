@@ -480,6 +480,9 @@ class TestComputeSetupApplyAndConfig(unittest.TestCase):
         def plan(*flags, before=()):
             out = io.StringIO()
             with patch.object(compute.probes, "_run", side_effect=run), \
+                    patch.object(compute.probes.shutil,
+                                 "which",
+                                 side_effect=lambda t: f"/usr/bin/{t}"), \
                     patch.object(compute.probes.probe, "list_devices",
                                  return_value=([], [])), \
                     contextlib.redirect_stdout(out), \
@@ -599,6 +602,138 @@ class TestComputeSetupApplyAndConfig(unittest.TestCase):
                              ("", "`sleep 5` did not answer within 0.2s"))
         # A command that runs and fails just has nothing to suggest.
         self.assertEqual(compute.probes._run(["false"]), ("", None))
+
+    def test_plan_reports_missing_gke_prerequisites(self):
+
+        def run_plan(probe_run, profile, backend, *, has_auth_plugin=True):
+
+            def which(t):
+                if t == "gke-gcloud-auth-plugin" and not has_auth_plugin:
+                    return None
+                return f"/usr/bin/{t}"
+
+            with patch.object(compute.probes, "_run", side_effect=probe_run), \
+                    patch.object(compute.probes.shutil, "which",
+                                 side_effect=which), \
+                    patch.object(compute.probes.probe, "list_devices",
+                                 return_value=([], [])):
+                return SETUP.plan_setup(profile=profile,
+                                        backend=backend,
+                                        package=self.PKG,
+                                        workspace=self.workspace)
+
+        # Missing kubectl on gke_job reports a kubectl prerequisite with both
+        # gcloud components and snap/apt routes, using --location.
+        res = run_plan(lambda cmd: ("", "kubectl is not installed"), "gke",
+                       "gke_job")
+        self.assertEqual([p["name"] for p in res["prerequisites_missing"]],
+                         ["kubectl"])
+        fix = res["prerequisites_missing"][0]["fix"]
+        self.assertIn("snap install kubectl", fix)
+        self.assertIn("--location", fix)
+        self.assertIn("Do not ask the user to fill in cluster fields",
+                      res["note"])
+
+        # Missing gke-gcloud-auth-plugin reports a prerequisite even when
+        # kubectl config current-context succeeds, and does not emit the
+        # misleading "node pool may still be starting" warning.
+        res = run_plan(
+            lambda cmd: ("gke_p_r_c", None)
+            if "current-context" in cmd else ("", None),
+            "gke",
+            "gke_job",
+            has_auth_plugin=False,
+        )
+        self.assertEqual([p["name"] for p in res["prerequisites_missing"]],
+                         ["gke-gcloud-auth-plugin"])
+        self.assertIn(
+            "apt-get install google-cloud-cli-gke-gcloud-auth-plugin",
+            res["prerequisites_missing"][0]["fix"])
+        self.assertNotIn("node pool may still be starting",
+                         " ".join(res.get("probe_warnings", [])))
+
+        # kubectl + auth plugin installed but no active kube_context reports
+        # kube_context without the misleading "node pool may still be starting"
+        # warning.
+        res = run_plan(lambda cmd: ("", None), "gke", "gke_job")
+        self.assertEqual([p["name"] for p in res["prerequisites_missing"]],
+                         ["kube_context"])
+        self.assertIn("get-credentials",
+                      res["prerequisites_missing"][0]["fix"])
+        self.assertIn("--location", res["prerequisites_missing"][0]["fix"])
+        self.assertNotIn("node pool may still be starting",
+                         " ".join(res.get("probe_warnings", [])))
+
+        # gke_pod also gets prerequisite reporting.
+        res_pod = run_plan(lambda cmd: ("", None), "pod", "gke_pod")
+        self.assertEqual([p["name"] for p in res_pod["prerequisites_missing"]],
+                         ["kube_context"])
+
+        # Once a kube_context is already stored on the profile, no prerequisite
+        # blocker is emitted even if current-context is empty.
+        self.apply("gke", {**self.GKE, "kube_context": "gke_p_r_c"})
+        res = run_plan(lambda cmd: ("", None), "gke", "gke_job")
+        self.assertNotIn("prerequisites_missing", res)
+
+    def test_plan_staging_bucket_expands_auth_and_probes_workload_identity(
+            self):
+        self.apply("gke", self.GKE)
+
+        def sa_json(*accounts):
+            items = [{
+                "metadata": {
+                    "name":
+                    name,
+                    **({
+                        "annotations": {
+                            "iam.gke.io/gcp-service-account": gsa
+                        }
+                    } if gsa else {}),
+                }
+            } for name, gsa in accounts]
+            return json.dumps({"items": items})
+
+        sa_single = sa_json(
+            ("default", None),
+            ("tpu-staging-pod", "stager@p.iam.gserviceaccount.com"))
+        sa_multi = sa_json(("wi-a", "a@p"), ("wi-b", "b@p"))
+
+        def plan_staging(payload):
+
+            def _run(cmd):
+                if cmd[:3] == ["kubectl", "get", "serviceaccounts"]:
+                    return payload, None
+                return "", None
+
+            with patch.object(compute.probes, "_run", side_effect=_run):
+                res = SETUP.plan_setup(profile="gke",
+                                       fields=["staging_bucket"],
+                                       package=self.PKG,
+                                       workspace=self.workspace)
+            return {q["name"]: q for q in res["questions"]}
+
+        qs = plan_staging(sa_single)
+        self.assertEqual(
+            list(qs),
+            [
+                "staging_bucket", "pod_service_account",
+                "staging_service_account"
+            ],
+        )
+        self.assertEqual(qs["pod_service_account"]["suggested"],
+                         "tpu-staging-pod")
+
+        # Multiple WI service accounts are offered as choices, none suggested.
+        qs = plan_staging(sa_multi)
+        self.assertEqual(qs["pod_service_account"]["choices"],
+                         ["wi-a", "wi-b"])
+        self.assertNotIn("suggested", qs["pod_service_account"])
+
+        # If an upload auth field is already configured, don't ask again.
+        self.apply("gke", {
+            **self.GKE, "pod_service_account": "tpu-staging-pod"
+        })
+        self.assertEqual(list(plan_staging(sa_single)), ["staging_bucket"])
 
 
 # The module `compute setup` and `config` run in.

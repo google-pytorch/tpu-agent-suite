@@ -35,6 +35,14 @@ values.
    question has no suggestion but lists them as `choices`. A choice can be
    an object naming several fields (a TPU VM's `tpu_name` and its `zone`):
    picking it answers each of them, so offer it as one option.
+   - If it lists `prerequisites_missing`, **stop before step 2**: do not ask
+     the user to fill in cluster fields manually while a required tool
+     (`kubectl` or `gke-gcloud-auth-plugin`) or kube context is missing. Show
+     each item's `detail` and `fix` (if the user already pasted a
+     `gcloud container clusters get-credentials ...` command in their prompt,
+     you may run that exact command directly rather than handing it back),
+     then re-run `compute setup plan` with the same `--profile` and
+     `--backend <backend>` so probes auto-fill the cluster settings.
    - If it lists `probe_warnings`, show them to the user: a probe whose tool
      is missing or that timed out left its question without a suggestion,
      and a cluster with no TPU nodes yet is reported, not investigated.
@@ -45,7 +53,12 @@ values.
    - With no backend chosen yet, the only question is `backend`, and
      `profiles` lists the profiles that already exist. Ask the user which
      backend to use, as in step 2, even though it has a suggestion; never
-     choose it yourself.
+     choose it yourself. If the user already named a GKE cluster or pasted a
+     `gcloud container clusters get-credentials ...` command in their prompt,
+     confirm the backend (`gke_job`, or `gke_pod` if they named a pod) — and
+     run their supplied `get-credentials` command directly once confirmed (or
+     ask them to run it if they only named the cluster) before planning
+     `--backend <backend>`, so cluster settings auto-populate in the next step.
      If an existing profile fits, the user can pick it instead of creating
      another: `{{runtime}} config --package {{package_tag}} use <name>`. Once
      the user picks a backend, plan again with the same `--profile` and

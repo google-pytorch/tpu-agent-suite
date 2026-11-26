@@ -151,6 +151,20 @@ class GkeJobDriver(base.ComputeDriver):
         return cls(config_from_params(params))
 
     @classmethod
+    def expand_setup_fields(cls, fields: list[str],
+                            params: dict[str, Any]) -> list[str]:
+        """Include upload-auth fields with `staging_bucket` so verify passes in one round."""
+        names = list(fields)
+        if "staging_bucket" in names and not any(
+                str(params.get(f) or "").strip()
+                for f in gcs_staging.POD_UPLOAD_FIELDS):
+            for extra in (gcs_staging.POD_SERVICE_ACCOUNT_PARAM,
+                          gcs_staging.SERVICE_ACCOUNT_PARAM):
+                if extra not in names:
+                    names.append(extra)
+        return names
+
+    @classmethod
     def register_cli_args(cls, parser: Any) -> None:
         """Add the `GkeJobConfig` flags; see `add_cli_flags`."""
         add_cli_flags(parser, cls.add_cli_arg)

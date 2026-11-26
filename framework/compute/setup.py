@@ -418,7 +418,7 @@ def plan_setup(*,
                 f"Unknown field(s) {', '.join(unknown)} for backend "
                 f"{backend!r}.",
                 error_code="INVALID_FIELD")
-        names = list(fields)
+        names = driver_cls.expand_setup_fields(fields, params)
     else:
         names = [*sf.required, *sf.optional, *sf.conditional]
     current = {
@@ -435,13 +435,28 @@ def plan_setup(*,
         }.items() if not _blank(v) and k not in (fields or ())
     }
     found, warnings = probes.suggest(names, known, list_drivers())
+    missing_prereqs = ([] if fields or not backend
+                       else probes.missing_prerequisites(
+                           backend, known, found, warnings))
+    if missing_prereqs:
+        warnings = [w for w in warnings if w != probes.NO_TPU_NODES_WARNING]
     if warnings:
         result["probe_warnings"] = warnings
-    result["note"] = ("Ask the user every question, optional ones too (they "
-                      "can be left blank). Never fill in an answer "
-                      "that has no suggestion, or run commands to find one. "
-                      "With neither a suggestion nor choices, ask in free "
-                      "text; never invent options.")
+    if missing_prereqs:
+        result["prerequisites_missing"] = missing_prereqs
+        result["note"] = (
+            "Required host prerequisites are missing, so cluster settings "
+            "could not be probed. Do not ask the user to fill in cluster "
+            "fields manually; show them prerequisites_missing with each fix "
+            "(or run a `get-credentials` command the user already supplied), "
+            "and then re-run `compute setup plan` with the same `--profile` "
+            "and `--backend`.")
+    else:
+        result["note"] = ("Ask the user every question, optional ones too "
+                          "(they can be left blank). Never fill in an answer "
+                          "that has no suggestion, or run commands to find "
+                          "one. With neither a suggestion nor choices, ask in "
+                          "free text; never invent options.")
     result["questions"] = []
     for n in names:
         q = _question(n, questions)

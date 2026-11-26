@@ -204,6 +204,13 @@ class ComputeDriver(abc.ABC):
         return dict(params)
 
     @classmethod
+    def expand_setup_fields(cls, fields: list[str],
+                            params: dict[str, Any]) -> list[str]:
+        """Return `fields` plus any companion fields to ask in the same round."""
+        del params
+        return list(fields)
+
+    @classmethod
     def collect_environment_answers(
             cls, env_lookup: dict[str, str]) -> dict[str, Any]:
         """Return profile answers inferred from `env_lookup` for this backend."""

@@ -49,6 +49,10 @@ def _source(cmd: list[str]) -> str:
     return " ".join(itertools.takewhile(lambda t: not t.startswith("-"), cmd))
 
 
+def _missing_tool_msg(tool: str) -> str:
+    return f"{tool} is not installed"
+
+
 def _run(cmd: list[str]) -> tuple[str, str | None]:
     """Run a probe; return its output, or why it couldn't run.
 
@@ -56,13 +60,18 @@ def _run(cmd: list[str]) -> tuple[str, str | None]:
     cluster without Kueue) isn't reported; it just suggests nothing.
     """
     if not shutil.which(cmd[0]):
-        return "", f"{cmd[0]} is not installed"
+        return "", _missing_tool_msg(cmd[0])
     proc = base.probe_run(cmd, PROBE_TIMEOUT_SEC)
     if proc.returncode == 0:
         return proc.stdout.strip(), None
     # probe_run returns -1 when the command timed out or couldn't start.
     return "", (f"`{_source(cmd)}` {proc.stderr}"
                 if proc.returncode == -1 else None)
+
+
+NO_TPU_NODES_WARNING = (
+    "`kubectl get nodes` found no TPU nodes in the kubectl "
+    "context; a node pool may still be starting.")
 
 
 def _escape(label: str) -> str:
@@ -139,6 +148,81 @@ def _tpu_pod(out: str) -> dict[str, str]:
     return {}
 
 
+_WI_ANNOTATION = "iam.gke.io/gcp-service-account"
+
+
+def _wi_service_accounts(out: str) -> dict[str, Any]:
+    """Kubernetes service accounts annotated for Workload Identity."""
+    try:
+        items = json.loads(out).get("items", []) if out else []
+    except ValueError:
+        return {}
+    accounts = [
+        name for item in items
+        if ((item.get("metadata") or {}).get("annotations") or {}
+            ).get(_WI_ANNOTATION) and (name := (
+                item.get("metadata") or {}).get("name"))
+    ]
+    if not accounts:
+        return {}
+    if len(accounts) == 1:
+        return {"pod_service_account": accounts[0]}
+    return {"pod_service_account": accounts[:MAX_CHOICES]}
+
+
+def missing_prerequisites(backend: str, known: dict[str, Any],
+                          found: dict[str, tuple[Any, str]],
+                          warnings: list[str]) -> list[dict[str, str]]:
+    """Host prerequisites whose absence prevents probing a backend's settings.
+
+    Reported by `compute setup plan` so the agent stops and tells the user to
+    install the tool or fetch cluster credentials before asking them to fill in
+    fields that probes would otherwise suggest.
+    """
+    if backend not in ("gke_job", "gke_pod"):
+        return []
+    creds_cmd = base.get_credentials_fix(known.get("kubeconfig"))
+    if _missing_tool_msg("kubectl") in warnings and not found:
+        return [{
+            "name":
+            "kubectl",
+            "detail": ("kubectl is not installed on this host, so cluster "
+                       "settings cannot be probed or used."),
+            "fix": ("Install kubectl and gke-gcloud-auth-plugin "
+                    "(`gcloud components install kubectl "
+                    "gke-gcloud-auth-plugin`, or on snap/apt-managed gcloud "
+                    "`sudo snap install kubectl --classic && sudo apt-get "
+                    "install google-cloud-cli-gke-gcloud-auth-plugin`), then "
+                    f"run `{creds_cmd}` and re-run `compute setup plan` with "
+                    "the same `--profile` and `--backend`."),
+        }]
+    if shutil.which("gke-gcloud-auth-plugin") is None:
+        return [{
+            "name":
+            "gke-gcloud-auth-plugin",
+            "detail": ("gke-gcloud-auth-plugin is not installed on this host, "
+                       "so kubectl cannot authenticate to GKE to probe "
+                       "cluster settings."),
+            "fix": ("Install gke-gcloud-auth-plugin (`gcloud components "
+                    "install gke-gcloud-auth-plugin`, or on apt-managed "
+                    "gcloud `sudo apt-get install "
+                    "google-cloud-cli-gke-gcloud-auth-plugin`), then re-run "
+                    "`compute setup plan` with the same `--profile` and "
+                    "`--backend`."),
+        }]
+    if "kube_context" not in known and "kube_context" not in found:
+        return [{
+            "name":
+            "kube_context",
+            "detail": ("No active kubectl context is configured, so cluster "
+                       "settings cannot be probed."),
+            "fix": (f"Run `{creds_cmd}` (or the cluster command the user "
+                    "provided), then re-run `compute setup plan` with the "
+                    "same `--profile` and `--backend`."),
+        }]
+    return []
+
+
 def _probes(
     known: dict[str, Any]
 ) -> dict[str, tuple[list[str], tuple[str, ...], Callable | None]]:
@@ -189,6 +273,9 @@ def _probes(
         "tpu_pods":
         (["kubectl", "get", "pods"] + namespace + ["-o", "json"] + kube,
          ("pod", "container"), _tpu_pod),
+        "wi_service_accounts":
+        (["kubectl", "get", "serviceaccounts"] + namespace + ["-o", "json"] +
+         kube, ("pod_service_account", ), _wi_service_accounts),
     }
     if known.get("backend") == "local":
         probes["torch_tpu"] = ([
@@ -258,8 +345,7 @@ def suggest(
     warnings = {why for _, why in runs.values() if why}
     # With a backend chosen, no TPU node means the cluster has none yet, not
     # that another backend fits.
-    if "tpu_nodes" in runs and not found["tpu_nodes"] and (
-            "backend" not in needed) and runs["tpu_nodes"][1] is None:
-        warnings.add("`kubectl get nodes` found no TPU nodes in the kubectl "
-                     "context; a node pool may still be starting.")
+    if ("tpu_nodes" in runs and not found["tpu_nodes"]
+            and ("backend" not in needed) and runs["tpu_nodes"][1] is None):
+        warnings.add(NO_TPU_NODES_WARNING)
     return result, sorted(warnings)

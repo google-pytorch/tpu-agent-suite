@@ -197,8 +197,13 @@ check as a smoke-test Job instead: the one check that the nodes can pull
 `compute setup plan [--profile NAME] [--backend X] [--fields a,b]` works out
 what a profile needs and suggests a value for each: with no backend, just the
 backend (and the existing profiles); otherwise the backend's `SETUP_FIELDS`, or
-just `--fields`. Each comes as a question with its current value and a
-suggestion found by
+just `--fields` (expanded with any companion fields returned by
+`ComputeDriver.expand_setup_fields`, e.g. adding upload-auth fields alongside
+`staging_bucket`). When a backend's host prerequisites are missing (such as
+`kubectl`, `gke-gcloud-auth-plugin`, or an active `kube_context` for GKE), plan
+returns `prerequisites_missing` so the agent stops and guides the user before
+asking them to hand-fill cluster settings. Each comes as a question with its
+current value and a suggestion found by
 read-only probes (`probes.py`: `gcloud`, `kubectl`, and the host's TPU devices), each limited to `PROBE_TIMEOUT_SEC` and run in parallel. A
 probe that finds nothing leaves its questions without a suggestion, and one
 that finds several values with none clearly meant (TPU VMs in a shared
