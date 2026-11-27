@@ -60,8 +60,9 @@ if _PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, _PACKAGE_ROOT)
 
 try:
-    from framework import (agent_contracts, compute, harnesses, items, journal,
-                           jsonio, paths, run_state, study, trajectory, utils)
+    from framework import (agent_contracts, compute, guardrails, harnesses,
+                           items, journal, jsonio, paths, run_state, study,
+                           trajectory, utils)
     from framework.hc import cli as hc_cli
     from framework.hooks import actions, dispatch, events
 except Exception as _import_error:  # noqa: BLE001 - becomes the hook's failure
@@ -266,6 +267,9 @@ def build_runtime_parser() -> argparse.ArgumentParser:
         help=
         "Hillclimber campaign, round, hypothesis, candidate, and review CLI",
     )
+
+    # guardrails
+    guardrails.register_guardrails_parser(sub)
 
     # validate
     p_validate = sub.add_parser(
@@ -527,6 +531,9 @@ def main(argv: list[str] | None = None) -> int:
 
         elif cmd == "items":
             items.dispatch_items_command(args)
+
+        elif cmd == "guardrails":
+            return guardrails.dispatch_guardrails_command(args)
 
         elif cmd == "trajectory":
             return handle_trajectory_cli(args)

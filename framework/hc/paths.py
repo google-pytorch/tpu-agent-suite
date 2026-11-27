@@ -27,7 +27,9 @@ inside them is the Hillclimber's own business and is laid out here:
     │   └── logs/events.jsonl       telemetry
     ├── sealed_jobs/<job_id>/       jobs hc.py submitted (see compute's jobs.py)
     │   └── sealed/                 their write-once outputs and log
-    └── runs/<run_id>/active_campaign_id
+    └── runs/<run_id>/
+        ├── active_campaign_id
+        └── guardrails.json         sealed per-run guardrails (framework.guardrails)
 """
 
 from __future__ import annotations

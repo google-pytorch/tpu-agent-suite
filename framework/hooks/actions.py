@@ -21,6 +21,7 @@ that is not a valid reply gets the decision its `on_failure` policy names.
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import datetime
 import json
 import os
@@ -32,8 +33,8 @@ import sys
 import threading
 from typing import Any, Callable
 
-from framework import (agent_contracts, bg_ledger, compute, harnesses, jsonio,
-                       paths, run_state, study, utils)
+from framework import (agent_contracts, bg_ledger, compute, guardrails,
+                       harnesses, jsonio, paths, run_state, study, utils)
 from framework.hooks import events
 
 Path = pathlib.Path
@@ -364,31 +365,33 @@ def _builtin_start_run(
     **_kwargs: Any,
 ) -> dict[str, Any]:
     """Builtin hook handler to allocate a new run namespace and emit its run_id."""
-    session_id = ""
-    if event_payload:
-        session_id = events.event_session_id(event_payload)
-
-    # 1. Idempotency check: reuse existing run_id if this session already
-    #    initialized one
-    if session_id:
-        existing_run_id = run_state.resolve_session_run_id(session_id)
+    session_id = events.event_session_id(
+        event_payload) if event_payload else ""
+    session_lock = (utils.path_lock(
+        run_state.get_session_file(session_id).with_suffix(".lock"))
+                    if session_id else contextlib.nullcontext())
+    with session_lock:
+        existing_run_id = (run_state.resolve_session_run_id(session_id)
+                           if session_id else None)
         if existing_run_id:
-            _lease_run(package, workspace, existing_run_id)
-            return _allow_run(
-                package, workspace, existing_run_id,
-                f"Reusing TPU agent suite run namespace: {existing_run_id}",
-                timeout)
+            run_id = existing_run_id
+            cfg = guardrails.resolve_guardrails_config(package=package,
+                                                       workspace=workspace)
+            guardrails.seal_run_guardrails(run_id, cfg)
+            message = f"Reusing TPU agent suite run namespace: {run_id}"
+        else:
+            run_id = run_state.start_run(package=package,
+                                         workspace=workspace)["run_id"]
+            message = f"Initialized TPU agent suite run namespace: {run_id}"
+        if session_id:
+            run_state.record_session_run(session_id, run_id, package)
 
-    # 2. First-time initialization for this session
-    run_doc = run_state.start_run(package=package, workspace=workspace)
-    run_id = run_doc["run_id"]
-    if session_id:
-        run_state.record_session_run(session_id, run_id, package)
+    with contextlib.suppress(TpuAgentSuiteError):
+        if guard_line := guardrails.format_guardrails_context(
+                guardrails.load_run_guardrails(run_id)):
+            message = f"{message} ({guard_line})"
     _lease_run(package, workspace, run_id)
-
-    return _allow_run(package, workspace, run_id,
-                      f"Initialized TPU agent suite run namespace: {run_id}",
-                      timeout)
+    return _allow_run(package, workspace, run_id, message, timeout)
 
 
 def _allow_run(package: str, workspace: Path, run_id: str, message: str,
@@ -542,7 +545,7 @@ def _installed_skill_allowed_tools(
 
 
 def _is_setup_command(package: str, command: str) -> bool:
-    """Whether `command` is only this package's `compute setup` or `config`."""
+    """Whether `command` is only this package's `compute setup`, `config`, or `guardrails status`."""
     if any(c in command for c in "$`\n\r"):
         return False
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
@@ -555,9 +558,15 @@ def _is_setup_command(package: str, command: str) -> bool:
         return False
     # The rendered guide names the runtime as `~/...`; errors use the full path.
     tokens = [os.path.expanduser(t) for t in tokens]
-    prefixes = (compute.config.runtime_command(package, "compute", "setup"),
-                compute.config.runtime_command(package, "config", ""))
-    return any(tokens[:len(p)] == p for p in map(shlex.split, prefixes))
+    rt_guard = shlex.split(
+        compute.config.runtime_command(package, "guardrails", ""))
+    prefixes = (
+        *(shlex.split(compute.config.runtime_command(package, cmd, sub))
+          for cmd, sub in (("compute", "setup"), ("config", ""),
+                           ("guardrails", "status"))),
+        [*rt_guard[:3], "status", *rt_guard[3:]],
+    )
+    return any(tokens[:len(p)] == p for p in prefixes)
 
 
 def _builtin_skill_tools(

@@ -28,7 +28,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from framework import jsonio, paths, utils
+from framework import guardrails, jsonio, paths, utils
 
 from . import config, lease, setup
 from .drivers import (ComputeConfigError, ComputeDriver, NotConfigured,
@@ -684,15 +684,49 @@ def _action_run(driver: ComputeDriver, args: argparse.Namespace) -> int:
     run_id = _resolve_run_id(args)
     if run_id:
         _require_valid_run_id(run_id)
-    res = driver.run(
-        code_path=args.code,
+    drv_cfg = getattr(driver, "config", None)
+    run_colocated = isinstance(getattr(drv_cfg, "colocate_with", None),
+                               str) and bool(drv_cfg.colocate_with.strip())
+    run_cpu_requests = isinstance(getattr(drv_cfg, "cpu_requests", None),
+                                  dict) and bool(drv_cfg.cpu_requests)
+    effective_timeout, res_id = guardrails.enforce_compute_launch(
+        run_id,
+        kind="run",
+        target=args.code,
         timeout=args.timeout,
-        args=_strip_leading_delimiter(args.run_args),
-        python_interpreter=getattr(args, "interpreter", None),
-        inputs=inputs,
-        outputs=outputs,
-        job_name=getattr(args, "name", None),
+        cpu_only=run_colocated,
+        package=getattr(args, "package", None) or "",
+        workspace=getattr(args, "workspace", None),
     )
+    try:
+        res = driver.run(
+            code_path=args.code,
+            timeout=effective_timeout,
+            args=_strip_leading_delimiter(args.run_args),
+            python_interpreter=getattr(args, "interpreter", None),
+            inputs=inputs,
+            outputs=outputs,
+            job_name=getattr(args, "name", None),
+        )
+    except BaseException:
+        guardrails.finish_compute_launch(run_id, res_id, failed=True)
+        raise
+    details_dict = res.details if isinstance(res.details, dict) else {}
+    job_id = details_dict.get("job_id")
+    stayed_cpu_only = run_cpu_requests and not details_dict.get("cpu_fallback")
+    guardrails.finish_compute_launch(run_id,
+                                     res_id,
+                                     job_id=job_id,
+                                     cpu_only=stayed_cpu_only)
+    if run_id and res.exit_code != 0:
+        halt = guardrails.expire_wall_clock_after_wait(
+            run_id,
+            package=getattr(args, "package", None) or "",
+            workspace=getattr(args, "workspace", None),
+        )
+        if halt is not None:
+            raise base.ComputeConfigError(
+                halt["reason"], error_code=guardrails.BUDGET_EXCEEDED)
     fields = res.details.get("setup_fields")
     if fields:
         # An output too large for the pod's log, which only a pod that can
@@ -796,16 +830,35 @@ def _action_submit(driver: ComputeDriver, args: argparse.Namespace) -> int:
             error_code="MISSING_FIELD",
         )
     serve = getattr(args, "serve", False)
-    job_id = driver.submit(
-        recipe_path=args.recipe,
-        job_name=args.name,
-        args=_strip_leading_delimiter(args.submit_args),
-        python_interpreter=getattr(args, "interpreter", None),
-        run_id=run_id,
-        inputs=inputs,
-        outputs=outputs,
-        serve=serve,
+    drv_cfg = getattr(driver, "config", None)
+    submit_cpu_only = (
+        (isinstance(getattr(drv_cfg, "colocate_with", None), str)
+         and bool(drv_cfg.colocate_with.strip()))
+        or (isinstance(getattr(drv_cfg, "cpu_requests", None), dict)
+            and bool(drv_cfg.cpu_requests)))
+    _, res_id = guardrails.enforce_compute_launch(
+        run_id,
+        kind="submit",
+        target=args.recipe,
+        cpu_only=submit_cpu_only,
+        package=getattr(args, "package", None) or "",
+        workspace=getattr(args, "workspace", None),
     )
+    try:
+        job_id = driver.submit(
+            recipe_path=args.recipe,
+            job_name=args.name,
+            args=_strip_leading_delimiter(args.submit_args),
+            python_interpreter=getattr(args, "interpreter", None),
+            run_id=run_id,
+            inputs=inputs,
+            outputs=outputs,
+            serve=serve,
+        )
+    except BaseException:
+        guardrails.finish_compute_launch(run_id, res_id, failed=True)
+        raise
+    guardrails.finish_compute_launch(run_id, res_id, job_id=job_id)
     payload: dict[str, Any] = {"job_id": job_id, "status": "PENDING"}
     if serve:
         payload["serve"] = True
@@ -1098,10 +1151,22 @@ def _action_job_wait(driver: ComputeDriver, args: argparse.Namespace) -> int:
         for p in (*defaults, *(getattr(args, "fail_on_log", None) or ()))
     ]
     timeout = getattr(args, "timeout", None)
+    record = jobs.JobRecord.load(args.job_id)
+    wait_run_id = (getattr(args, "run_id", None)
+                   or (record.run_id if record else "")
+                   or _resolve_run_id(args))
+    effective_wait, clamped_to_wall = guardrails.check_wait_wall_clock(
+        wait_run_id,
+        requested_timeout=timeout,
+        default_timeout=WAIT_TIMEOUT_SEC,
+        package=getattr(args, "package", None) or "",
+        workspace=getattr(args, "workspace", None),
+    )
     started = time.monotonic()
-    deadline = started + (WAIT_TIMEOUT_SEC if timeout is None else timeout)
+    deadline = started + effective_wait
     status, last, failures, slowest = "UNKNOWN", None, 0, 0.0
     details: dict[str, Any] = {}
+    final_poll = False
 
     while True:
         poll_started = time.monotonic()
@@ -1138,10 +1203,20 @@ def _action_job_wait(driver: ComputeDriver, args: argparse.Namespace) -> int:
         if settled:
             outcome, code, line = settled
             break
+        if final_poll:
+            outcome, code, line = "timed_out", WAIT_TIMED_OUT, None
+            break
         # Stop while the next poll, as slow as the slowest yet, would still
         # finish in time; one slow poll must not carry it past the shell.
         slowest = max(slowest, time.monotonic() - poll_started)
-        if time.monotonic() + WAIT_POLL_SEC + slowest > deadline:
+        now = time.monotonic()
+        if now + WAIT_POLL_SEC + slowest > deadline:
+            if clamped_to_wall and now < deadline:
+                # Sleep to the wall-clock deadline and run one final poll so a
+                # job finishing in the last seconds isn't discarded as expired.
+                time.sleep(deadline - now)
+                final_poll = True
+                continue
             outcome, code, line = "timed_out", WAIT_TIMED_OUT, None
             break
         time.sleep(WAIT_POLL_SEC)
@@ -1156,6 +1231,15 @@ def _action_job_wait(driver: ComputeDriver, args: argparse.Namespace) -> int:
         result["line"] = line
     if error:
         result["error"] = error
+    if outcome == "timed_out" and clamped_to_wall:
+        halt = guardrails.expire_wall_clock_after_wait(
+            wait_run_id,
+            package=getattr(args, "package", None) or "",
+            workspace=getattr(args, "workspace", None),
+        )
+        if halt is not None:
+            raise base.ComputeConfigError(
+                halt["reason"], error_code=guardrails.BUDGET_EXCEEDED)
     if outcome == "timed_out":
         since_submit = (_since_submit_sec(args.job_id, result["waited_sec"])
                         if status == "PENDING" else None)

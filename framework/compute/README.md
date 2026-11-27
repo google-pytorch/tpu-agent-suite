@@ -257,9 +257,10 @@ again. `config show` reports each profile's `setup_state`: `NOT_CONFIGURED`
   turn the agent learns setup is pending only from a compute command's
   `COMPUTE_NOT_CONFIGURED`.
   - On Claude Code, a package skill's tool limit still lets the main thread
-    run this package's `runtime.py compute --package <pkg> setup ...` and
-    `runtime.py config --package <pkg> ...` commands (nothing chained or
-    redirected; the runtime may be named by its full path or `~/...`, as the
+    run this package's `runtime.py compute --package <pkg> setup ...`,
+    `runtime.py config --package <pkg> ...`, and
+    `runtime.py guardrails --package <pkg> status ...` commands (nothing chained
+    or redirected; the runtime may be named by its full path or `~/...`, as the
     guide does), so setup works after a skill is active (`_is_setup_command`
     in `hooks/actions.py`).
 - **`environment.json` changes**: each check saves a hash of the profile it

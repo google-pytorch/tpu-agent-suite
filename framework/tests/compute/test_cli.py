@@ -40,7 +40,7 @@ _repo_root = pathlib.Path(__file__).resolve().parents[3]
 if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
 
-from framework import compute, paths, runtime
+from framework import compute, guardrails, paths, runtime
 from framework.builder import prompt_contracts
 from framework.compute import (AsynchronousExecutionResult, ComputeConfigError,
                                LocalDriver, StagedFile)
@@ -115,9 +115,11 @@ class TestRuntimeCliCompute(ScriptMixin, unittest.TestCase):
         `--job-id`, so anything but the bare id on stdout breaks polling.
         """
         path = self._script("print('submitted')\n")
+        run_id = "20260101T000000Z-123456789abc"
+        guardrails.seal_run_guardrails(run_id, guardrails.GuardrailsConfig())
         argv = [
             "compute", "--backend", "mock_test", "submit", "--recipe", path,
-            "--run-id", "20260101T000000Z-123456789abc"
+            "--run-id", run_id
         ]
         rc, out = self._run_cli(argv)
         self.assertEqual(rc, 0)
@@ -141,6 +143,7 @@ class TestRuntimeCliCompute(ScriptMixin, unittest.TestCase):
         job = ["--job-id", "mock-job-999"]
         # A real driver's submit leaves a record, which cancel checks.
         with temp_home():
+            guardrails.seal_run_guardrails(_RUN, guardrails.GuardrailsConfig())
             jobs.JobRecord.create(job_id="mock-job-999", backend="mock_test")
             for argv, key, expected in (
                 (["submit", "--recipe", path, "--run-id",
@@ -290,6 +293,8 @@ class TestComputeCliContracts(ScriptMixin, unittest.TestCase):
         with temp_home() as tmp, \
                 patch.object(compute.cli.lease, "spawn_watcher"), \
                 io.StringIO() as err, contextlib.redirect_stderr(err):
+            guardrails.seal_run_guardrails(run_id,
+                                           guardrails.GuardrailsConfig())
             recipe = tmp / "recipe.py"
             recipe.write_text("print('hi')\n")
             rc, out = self._invoke(
@@ -327,6 +332,8 @@ class TestComputeCliContracts(ScriptMixin, unittest.TestCase):
             with self.subTest(named), temp_home() as tmp, \
                     patch.object(compute.cli.lease, "spawn_watcher"), \
                     io.StringIO() as out, contextlib.redirect_stdout(out):
+                guardrails.seal_run_guardrails(_RUN,
+                                               guardrails.GuardrailsConfig())
                 recipe = tmp / "eval_recipe.sh"
                 recipe.write_text("echo hi\n")
                 args = self._submit_args(str(recipe),
@@ -514,6 +521,7 @@ class TestComputeCliContracts(ScriptMixin, unittest.TestCase):
         driver.get_status.return_value = AsynchronousExecutionResult(
             job_id="job-1", status="RUNNING")
         run_id = "20260101T000000Z-123456789abc"
+        guardrails.seal_run_guardrails(run_id, guardrails.GuardrailsConfig())
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
         paths.record_active_run(run_id, workspace=tmp)

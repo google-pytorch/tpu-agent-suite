@@ -35,10 +35,12 @@ PACKAGES_DIRNAME = "packages"
 RUNS_DIRNAME = "runs"
 SESSIONS_DIRNAME = "sessions"
 STUDIES_DIRNAME = "studies"
-# The Hillclimber's protected store and, inside it, where the jobs it submits
-# live. Its other contents are `framework.hc.paths`'s concern.
+# Protected campaign store: the Hillclimber's sealed jobs (`sealed_jobs/`),
+# per-run sealed guardrails (`runs/<run_id>/guardrails.json`), and
+# `framework.hc.paths` data.
 CAMPAIGNS_DIRNAME = "campaigns"
 SEALED_JOBS_DIRNAME = "sealed_jobs"
+GUARDRAILS_FILENAME = "guardrails.json"
 CENTRAL_PACKAGES_PREFIX = f"{TPU_AGENT_SUITE_DIRNAME}/{PACKAGES_DIRNAME}"
 # Per-install config files in .tpu-agent-suite/ (at most one package per
 # workspace or user scope).
@@ -218,6 +220,17 @@ def get_campaigns_root() -> Path:
 def get_sealed_jobs_root() -> Path:
     """Return where jobs hc.py submits live (~/.tpu-agent-suite/campaigns/sealed_jobs/)."""
     return get_campaigns_root() / SEALED_JOBS_DIRNAME
+
+
+def get_sealed_guardrails_root() -> Path:
+    """Return the protected per-run store (`~/.tpu-agent-suite/campaigns/runs/`)."""
+    return get_campaigns_root() / RUNS_DIRNAME
+
+
+def get_run_guardrails_file(run_id: str) -> Path:
+    """Return the protected guardrails state file for `run_id`."""
+    utils.validate_run_id(run_id)
+    return get_sealed_guardrails_root() / run_id / GUARDRAILS_FILENAME
 
 
 def central_prefix_for(package: str, version: str = "") -> str:

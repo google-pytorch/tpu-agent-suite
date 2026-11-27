@@ -383,6 +383,20 @@
           "harbor"
         ]
       }
+    },
+    {
+      "name": "guardrails_max_tpu_jobs",
+      "path": "guardrails.params.max_tpu_jobs",
+      "prompt": "Optional maximum TPU compute launches (`compute run` + `compute submit`) per run (0 disallows TPU launches; leave blank for uncapped)",
+      "type": "integer",
+      "minimum": 0
+    },
+    {
+      "name": "guardrails_max_wall_clock_seconds",
+      "path": "guardrails.params.max_wall_clock_seconds",
+      "prompt": "Optional maximum wall-clock duration in seconds per run before active TPU jobs are reaped (leave blank for uncapped)",
+      "type": "integer",
+      "minimum": 1
     }
   ]
 }

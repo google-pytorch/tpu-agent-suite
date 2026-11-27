@@ -522,6 +522,8 @@ class GkeJobDriver(base.ComputeDriver):
                 stdin=json.dumps(manifest)).stdout.strip()
             job_applied = True
             extra: dict[str, Any] = {}
+            if self.config.cpu_requests or self.config.colocate_with:
+                extra["cpu_only"] = True
             if token_expires is not None:
                 # Lets cancel and renewal skip Secrets for tokenless Jobs.
                 extra["token_secret"] = True

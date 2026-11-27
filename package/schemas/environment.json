@@ -214,6 +214,29 @@
         }
       },
       "additionalProperties": false
+    },
+    "guardrails": {
+      "type": "object",
+      "description": "Framework-enforced TPU compute and wall-clock guardrails sealed at session start.",
+      "properties": {
+        "params": {
+          "type": "object",
+          "properties": {
+            "max_tpu_jobs": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Maximum TPU compute executions (`compute run` + `compute submit`) permitted in a single run (0 disallows TPU launches)."
+            },
+            "max_wall_clock_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum elapsed wall-clock seconds for a run before active TPU jobs are reaped and new compute launches are blocked (enforced on host CLI/hook calls)."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     }
   },
   "examples": [

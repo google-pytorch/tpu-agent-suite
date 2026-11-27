@@ -27,7 +27,7 @@ import sys
 import uuid
 from typing import Any, Iterator
 
-from framework import compute, harnesses, jsonio, paths, utils
+from framework import compute, guardrails, harnesses, jsonio, paths, utils
 
 Path = pathlib.Path
 TpuAgentSuiteError = utils.TpuAgentSuiteError
@@ -72,6 +72,10 @@ def start_run(
             raise compute.unknown_profile_error(profile_name, "--profile",
                                                 profiles)
 
+    guardrails_cfg = guardrails.resolve_guardrails_config(package=package
+                                                          or "",
+                                                          workspace=workspace)
+
     # Always allocate run in central storage (~/.tpu-agent-suite/runs/)
     runs_root = paths.get_runs_root()
     runs_root.mkdir(parents=True, exist_ok=True)
@@ -85,11 +89,16 @@ def start_run(
             continue
 
         paths.get_run_artifacts_dir(run_id).mkdir()
+        created_at = utils.utc_now_iso()
+        sealed = guardrails.seal_run_guardrails(run_id,
+                                                guardrails_cfg,
+                                                started_at=created_at)
         document: dict[str, Any] = {
-            "created_at": utils.utc_now_iso(),
+            "created_at": created_at,
             # 0 means no environment was recorded (packageless run); real
             # environment revisions start at 1.
             "environment_revision": environment.get("revision", 0),
+            "guardrails": sealed,
             "version": utils.TPU_AGENT_SUITE_VERSION,
             "package": package_str,
             "run_id": run_id,
@@ -111,11 +120,17 @@ def format_run_context(run_id: str) -> str:
         artifacts_dir: Any = paths.get_run_artifacts_dir(run_id)
     except TpuAgentSuiteError:
         artifacts_dir = f"{paths.RUNS_HOME_SPELLING}/{run_id}/artifacts"
-    return (
+    base = (
         f"TPU agent suite run namespace: {run_id}\n"
         f"Artifacts: {artifacts_dir}/\n"
-        f"Use this exact run_id for all subagent delegations and artifact creation."
+        "Use this exact run_id for all subagent delegations and artifact creation."
     )
+    try:
+        guard_line = guardrails.format_guardrails_context(
+            guardrails.load_run_guardrails(run_id))
+    except TpuAgentSuiteError:
+        guard_line = ""
+    return f"{base}\n{guard_line}" if guard_line else base
 
 
 def get_session_file(session_id: str) -> Path:
@@ -182,10 +197,10 @@ def get_active_skill_file(session_id: str) -> Path:
 
 
 def purge_data(force: bool = False) -> None:
-    """Purge central run history and session records (~/.tpu-agent-suite/{runs,sessions}/)."""
+    """Purge central run history, session records, and sealed run guardrails."""
     targets = [
-        p for p in (paths.get_runs_root(), paths.get_sessions_root())
-        if p.is_dir()
+        p for p in (paths.get_runs_root(), paths.get_sessions_root(),
+                    paths.get_sealed_guardrails_root()) if p.is_dir()
     ]
     if not targets:
         return

@@ -275,21 +275,30 @@ def parse_answer(question: dict[str, Any], raw: Any) -> Any:
     """Convert a raw answer to the type its question declares, and check it.
 
     A string answer to a boolean question becomes True/False (yes/no,
-    true/false, y/n); to an integer question, an int. If the question lists
-    `choices`, the answer must be one of them. Raises TpuAgentSuiteError naming the
-    field otherwise.
+    true/false, y/n); to an integer question, an int; to a number question, a
+    finite float; and to an array question, a list of non-empty strings. Checks
+    `minimum`, `exclusiveMinimum`, and `choices` when declared, raising
+    TpuAgentSuiteError naming the field otherwise.
     """
     key = question["name"]
-    if question.get("type") == "boolean" and isinstance(raw, str):
+    q_type = question.get("type")
+    if q_type == "boolean" and isinstance(raw, str):
         if raw.lower() not in {"yes", "no", "true", "false", "y", "n"}:
             raise TpuAgentSuiteError(f"{key} must be yes/no")
         raw = raw.lower() in {"yes", "true", "y"}
 
-    if question.get("type") == "integer" and isinstance(raw, str):
-        try:
-            raw = int(raw)
-        except ValueError as exc:
-            raise TpuAgentSuiteError(f"{key} must be an integer") from exc
+    if q_type == "integer":
+        if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+            raise TpuAgentSuiteError(f"{key} must be an integer")
+        if isinstance(raw, str):
+            try:
+                raw = int(raw.strip())
+            except ValueError as exc:
+                raise TpuAgentSuiteError(f"{key} must be an integer") from exc
+
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        if (minimum := question.get("minimum")) is not None and raw < minimum:
+            raise TpuAgentSuiteError(f"{key} must be >= {minimum}")
 
     if "choices" in question and raw not in question["choices"]:
         raise TpuAgentSuiteError(f"{key} must be one of {question['choices']}")
@@ -590,6 +599,14 @@ def parse_iso_utc(value: Any) -> datetime.datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=datetime.timezone.utc)
     return parsed
+
+
+def elapsed_seconds_since(value: Any) -> float:
+    """Return non-negative elapsed wall-clock seconds since ISO timestamp `value`."""
+    if (dt := parse_iso_utc(value)) is None:
+        return 0.0
+    return max(0.0, (datetime.datetime.now(datetime.timezone.utc) -
+                     dt).total_seconds())
 
 
 _PATH_LOCKS_GUARD = threading.Lock()

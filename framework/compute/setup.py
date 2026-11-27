@@ -50,7 +50,7 @@ import re
 import sys
 from typing import Any, Callable
 
-from framework import jsonio, paths, utils
+from framework import guardrails, jsonio, paths, utils
 
 from . import config, env_check, probes
 from .drivers import (ComputeConfigError, ComputeDriver, PreflightCheck,
@@ -763,8 +763,9 @@ def config_set(*,
     Any other questions.json setting, such as `xprof_interpreter`, is stored
     where its question puts it, and settings that then no longer apply are
     removed and listed in `removed` (see `set_answers`).
-    Trajectory-sharing settings send the user's sessions somewhere, so they
-    are refused unless `user_confirmed` says the user agreed to the change.
+    Trajectory-sharing and guardrail settings affect external data sharing or
+    enforced run budgets, so they are refused unless `user_confirmed` says the
+    user agreed to the change.
 
     All assignments are applied together or not at all.
     """
@@ -781,13 +782,13 @@ def config_set(*,
         k: pairs.pop(k)
         for k in list(pairs) if not _is_profile_field(questions.get(k))
     }
+    consent = {"trajectory": "trajectory-sharing", "guardrails": "guardrail"}
     for key in top_level:
-        if (utils.question_path(questions[key])[0] == "trajectory"
-                and not user_confirmed):
+        kind = consent.get(utils.question_path(questions[key])[0])
+        if kind and not user_confirmed:
             raise ComputeConfigError(
-                f"{key} is a trajectory-sharing setting, so it needs the "
-                "user's consent: ask them, and pass --user-confirmed only if "
-                "they agreed.",
+                f"{key} is a {kind} setting, so it needs the user's consent: "
+                "ask them, and pass --user-confirmed only if they agreed.",
                 error_code="INVALID_FIELD")
     result: dict[str, Any] = {"status": "ok"}
     if top_level:
@@ -797,6 +798,8 @@ def config_set(*,
         proposed = copy.deepcopy(current)
         try:
             set_answers(proposed, questions, top_level)
+            guardrails.parse_guardrails_dict((proposed.get("guardrails")
+                                              or {}).get("params"))
             check_share_org(proposed, current)
         except utils.TpuAgentSuiteError as exc:
             raise ComputeConfigError(str(exc),

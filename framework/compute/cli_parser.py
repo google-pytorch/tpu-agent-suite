@@ -370,7 +370,7 @@ def register_config_parser(sub: Any) -> None:
         "--user-confirmed",
         action="store_true",
         help="The user agreed to this change; required for trajectory-"
-        "sharing settings")
+        "sharing and guardrail settings")
     p_config_use = config_sub.add_parser(
         "use",
         parents=[config_common],
