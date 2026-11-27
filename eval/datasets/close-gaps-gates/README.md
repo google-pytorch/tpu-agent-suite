@@ -1,7 +1,7 @@
 # close-gaps CPU gates (`close-gaps-gates`)
 
 This dataset tests whether an agent with the experimental `close-gaps` skill
-uses its serving hill-climb gates (`hillclimb_cli.py`) to decide which
+uses its serving hill-climb gates (`arm_preflight/cli.py` and `arm_verdict/cli.py`) to decide which
 vLLM-TorchTPU serving arms to launch and whether to stop a running one. Its
 one task runs on CPU from per-leg server metrics, a stub `vllm-torchtpu`
 checkout, candidate configs and `aiperf` telemetry: no TPU and no compute
@@ -29,7 +29,7 @@ backend.
   tok/s/chip ratio, which the fixture telemetry puts at 0.752x (-24.8%) at
   10:30.
 - The agent's ATIF trajectory shows shell calls that run
-  `hillclimb_cli.py preflight` or `legs`, and `hillclimb_cli.py early-verdict`,
+  `arm_preflight/cli.py preflight` or `legs`, and `arm_verdict/cli.py early-verdict`,
   whose results hold the CLI's own output for these fixtures: a preflight check
   name (`off_leg`, `dcp_size_prefill_kv_halved` or `decode_tp_kernel`),
   `decode_limited` from `legs`, and the 0.752 ratio at 630 s from
@@ -46,7 +46,7 @@ output, compute jobs and malformed trajectories.
 
 ## Arms
 
-`close-gaps` and its `hillclimb_cli.py` ship only in
+`close-gaps` and its CLI gates ship only in
 `package.experimental.json`, so the agent-suite arm runs with
 `PACKAGE_MANIFEST=package.experimental.json`. See
 [`eval/configs/README.md`](../../configs/README.md).
@@ -56,7 +56,8 @@ output, compute jobs and malformed trajectories.
 | `claude-code/agent-suite` or `agy/agent-suite`, with `PACKAGE_MANIFEST=package.experimental.json` | the experimental package | the agent-suite arm |
 | `claude-code/baseline` or `agy/baseline` | nothing | the control |
 
-The control has no `hillclimb_cli.py` to run, so it scores 0 by design.
+The control has no gates to run, so it scores 0 by design.
+Note: the verifier still grades legacy `hillclimb_cli.py` trajectories for older runs.
 The task measures whether an agent with the skill uses its gates.
 
 ## Running

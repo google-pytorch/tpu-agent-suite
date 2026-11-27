@@ -16,11 +16,11 @@
       "candidates",
       "target"
     ],
-    "failed": [
-      "failure_reason"
+    "invalid_input": [
+      "missing"
     ],
-    "needs_input": [
-      "failure_reason"
+    "planned": [
+      "plan"
     ]
   },
   "properties": {
@@ -28,12 +28,13 @@
       "type": "string",
       "enum": [
         "proposed",
+        "planned",
         "nothing_to_propose",
         "needs_profile",
-        "needs_input",
+        "invalid_input",
         "failed"
       ],
-      "description": "'proposed': at least one candidate to measure; 'nothing_to_propose': keep the baseline (summary says why); 'needs_profile': no traces were given and none could be captured, so send the profiling-result traces; 'needs_input' or 'failed' with failure_reason."
+      "description": "'proposed': at least one candidate to measure; 'nothing_to_propose': keep the baseline (summary says why); 'needs_profile': no traces were given and none could be captured, so send the profiling-result traces; 'invalid_input' names every missing input in `missing`; 'failed' says why in failure_reason."
     },
     "summary": {
       "type": "string",
@@ -41,7 +42,7 @@
     },
     "run_id": {
       "type": "string",
-      "minLength": 1
+      "pattern": "^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$"
     },
     "findings_path": {
       "type": "string",
@@ -96,7 +97,7 @@
       "description": "Candidates to measure, best first, at most max_candidates.",
       "items": {
         "type": "object",
-        "additionalProperties": true,
+        "additionalProperties": false,
         "required": [
           "cand_id",
           "kind",
@@ -141,6 +142,61 @@
           },
           "rationale": {
             "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "argv_set": {
+            "type": "object"
+          },
+          "argv_add_flags": {
+            "type": "array"
+          },
+          "argv_remove_flags": {
+            "type": "array"
+          },
+          "env_set": {
+            "type": "object"
+          },
+          "check_env_knobs": {
+            "type": "array"
+          },
+          "check_cli_flags": {
+            "type": "array"
+          },
+          "evidence": {
+            "type": "array"
+          },
+          "expected_mechanism": {
+            "type": "string"
+          },
+          "target_points": {
+            "type": "array"
+          },
+          "risks": {
+            "type": "string"
+          },
+          "remeasure": {
+            "type": "array"
+          },
+          "profiles": {
+            "type": "array"
+          },
+          "target_regime": {},
+          "additional_config_set": {
+            "type": "object"
+          },
+          "workload_dependent": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "target_phase_match": {
+            "type": "boolean"
+          },
+          "needs_patches": {
+            "type": "array"
           }
         }
       }
@@ -172,6 +228,217 @@
     "profiling_result": {
       "type": "object",
       "description": "When the agent asked tpu-diagnostics for the capture itself: that profiling-result's status, summary and traces, so the caller can reuse them."
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Plan mode's answer: a prediction, never a measurement.",
+      "required": [
+        "priced",
+        "meshes_path",
+        "legal"
+      ],
+      "properties": {
+        "priced": {
+          "type": "boolean",
+          "description": "True when the meshes were priced through the roofline."
+        },
+        "meshes_path": {
+          "type": "string",
+          "description": "plan_meshes.py's meshes.json."
+        },
+        "report_path": {
+          "type": "string",
+          "description": "The priced REPORT.md, when priced."
+        },
+        "legal": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "vllm_args"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "vllm_args": {
+                "type": "object"
+              },
+              "unverified_on_torch_tpu": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "feasible": {
+                "type": "boolean"
+              },
+              "hbm": {},
+              "warnings": {
+                "type": "array"
+              },
+              "risks": {
+                "type": "array"
+              },
+              "rejected_by": {
+                "type": "array"
+              }
+            }
+          }
+        },
+        "rejected": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "rejected_by"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "rejected_by": {
+                "type": "array"
+              },
+              "feasible": {
+                "type": "boolean"
+              },
+              "hbm": {},
+              "warnings": {
+                "type": "array"
+              },
+              "risks": {
+                "type": "array"
+              },
+              "unverified_on_torch_tpu": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "vllm_args": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "With invalid_input: every request field that was missing or unusable."
     }
-  }
+  },
+  "examples": [
+    {
+      "status": "proposed",
+      "run_id": "20261118T120000Z-abcdef012345",
+      "summary": "Rules only, nothing measured. D7 argues for more replicas at 8192:1024:128.",
+      "findings_path": "/runs/20261118T120000Z-abcdef012345/artifacts/optimization-heuristics/findings.json",
+      "report_md": "/runs/20261118T120000Z-abcdef012345/artifacts/optimization-heuristics/report.md",
+      "candidates_path": "/runs/20261118T120000Z-abcdef012345/artifacts/optimization-heuristics/candidates.json",
+      "target": {
+        "points": [
+          "8192/1024 c128"
+        ],
+        "phase": "prefill",
+        "phase_source": "dominant at each target point"
+      },
+      "candidates": [
+        {
+          "cand_id": "m-tp2xdp4",
+          "rank": 1,
+          "kind": "mesh",
+          "status": "workload_dependent",
+          "serving_change": {
+            "env": {},
+            "vllm_args": [
+              "--tensor-parallel-size",
+              "2",
+              "--data-parallel-size",
+              "4"
+            ],
+            "tp": 2,
+            "dp": 4,
+            "patches": []
+          },
+          "deployments_json": "/runs/20261118T120000Z-abcdef012345/artifacts/optimization-heuristics/changes/m-tp2xdp4/deployments.json",
+          "provenance": {
+            "findings": [
+              "D7_ar_plus_slice"
+            ],
+            "tool": "propose.py"
+          },
+          "rationale": "Prefill all-reduce share falls with TP2; four replicas add prefill capacity."
+        }
+      ]
+    },
+    {
+      "status": "planned",
+      "run_id": "20261118T120000Z-abcdef012345",
+      "summary": "Unpriced plan: 3 legal meshes on 8 devices, 5 refused.",
+      "plan": {
+        "priced": false,
+        "meshes_path": "/runs/20261118T120000Z-abcdef012345/artifacts/optimization-heuristics/plan/meshes.json",
+        "legal": [
+          {
+            "label": "TP4xDP2",
+            "vllm_args": {
+              "tensor_parallel_size": 4,
+              "data_parallel_size": 2
+            },
+            "unverified_on_torch_tpu": [],
+            "feasible": true
+          }
+        ],
+        "rejected": [
+          {
+            "label": "TP1xDP8",
+            "rejected_by": [
+              "torchtpu_tp1_no_layout"
+            ],
+            "feasible": false
+          }
+        ]
+      }
+    },
+    {
+      "status": "nothing_to_propose",
+      "run_id": "20261118T120000Z-abcdef012345",
+      "summary": "No finding argues for a change at the target points."
+    },
+    {
+      "status": "needs_profile",
+      "run_id": "20261118T120000Z-abcdef012345",
+      "summary": "No traces were given and none could be captured."
+    },
+    {
+      "status": "invalid_input",
+      "run_id": "20261118T120000Z-abcdef012345",
+      "summary": "The request names no serving_config.",
+      "missing": [
+        "serving_config"
+      ]
+    },
+    {
+      "status": "failed",
+      "run_id": "20261118T120000Z-abcdef012345",
+      "summary": "analyze.py exited 1.",
+      "failure_reason": "analyze.py: no events parquet in the traces"
+    }
+  ]
 }

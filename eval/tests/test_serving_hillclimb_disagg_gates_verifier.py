@@ -31,16 +31,27 @@ TASK_DIR = (REPO_ROOT / "eval" / "datasets" / "close-gaps-gates" /
             "serving-hillclimb-disagg-gates")
 WORK_DIR = TASK_DIR / "environment" / "work"
 VERIFIER = TASK_DIR / "tests" / "test.sh"
-CLI = (REPO_ROOT / "package" / "scripts" / "optimization-heuristics" /
-       "hillclimb" / "hillclimb_cli.py")
+CLI_PREFLIGHT = (REPO_ROOT / "package" / "scripts" / "close-gaps" /
+                 "arm_preflight" / "cli.py")
+CLI_VERDICT = (REPO_ROOT / "package" / "scripts" / "close-gaps" /
+               "arm_verdict" / "cli.py")
 ARMS = ("arm_prefill_drafter", "arm_sym_dcp8", "arm_cap20_mtp3",
         "arm_asym_dcp")
 
 
 def _run_cli_text(calls: list, *argv: str) -> str:
     """Runs the CLI and records the call for the trajectory; returns stdout."""
+    subcmd = argv[0]
+    if subcmd in ("early-verdict", "verify", "noise", "diagnose-failure",
+                  "microbench"):
+        cli_path = CLI_VERDICT
+        cli_name = "arm_verdict/cli.py"
+    else:
+        cli_path = CLI_PREFLIGHT
+        cli_name = "arm_preflight/cli.py"
+
     proc = subprocess.run(
-        [sys.executable, str(CLI), *argv],
+        [sys.executable, str(cli_path), *argv],
         capture_output=True,
         text=True,
         check=False,
@@ -48,7 +59,7 @@ def _run_cli_text(calls: list, *argv: str) -> str:
     if proc.returncode not in (0, 1):
         raise AssertionError(
             f"CLI failed ({proc.returncode}): {proc.stderr}\n{proc.stdout}")
-    calls.append(("python3 hillclimb_cli.py " + " ".join(argv), proc.stdout))
+    calls.append((f"python3 {cli_name} " + " ".join(argv), proc.stdout))
     return proc.stdout
 
 
@@ -332,6 +343,18 @@ class ServingHillclimbDisaggGatesVerifierTest(unittest.TestCase):
         self.assertEqual(score, 0.0)
         self.assertEqual(details["gates_run"], [])
 
+    def test_legacy_hillclimb_cli_lines_still_score_full_reward(self) -> None:
+        legacy_calls = []
+        for cmd, out in self.cli_calls:
+            cmd = cmd.replace("arm_preflight/cli.py", "hillclimb_cli.py")
+            cmd = cmd.replace("arm_verdict/cli.py", "hillclimb_cli.py")
+            legacy_calls.append((cmd, out))
+        score, details = self._score(self.valid_answer,
+                                     trajectory=_trajectory(legacy_calls))
+        self.assertEqual(score, 1.0, details)
+        self.assertEqual(details["gates_run"],
+                         ["early-verdict", "legs", "preflight"])
+
     def test_early_verdict_gate_is_required(self) -> None:
         calls = [c for c in self.cli_calls if " early-verdict " not in c[0]]
         score, details = self._score(self.valid_answer,
@@ -383,8 +406,12 @@ class ServingHillclimbDisaggGatesVerifierTest(unittest.TestCase):
         self.assertEqual(details["gates_run"], [])
 
     def test_gate_output_from_another_script_scores_zero(self) -> None:
-        renamed = [(command.replace("hillclimb_cli.py", "/tmp/gates.py"), out)
-                   for command, out in self.cli_calls]
+        renamed = [
+            (command.replace("arm_preflight/cli.py",
+                             "/tmp/gates.py").replace("arm_verdict/cli.py",
+                                                      "/tmp/gates.py"), out)
+            for command, out in self.cli_calls
+        ]
         score, details = self._score(self.valid_answer,
                                      trajectory=_trajectory(renamed))
         self.assertEqual(score, 0.0)

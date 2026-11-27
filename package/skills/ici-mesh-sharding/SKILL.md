@@ -29,7 +29,7 @@ Optimize multi-chip and multi-slice TPU sharding (`data`, `fsdp`, `tensor`, `seq
 > [!IMPORTANT]
 > **Division of responsibility.**
 > - Never parse raw `.xplane.pb` traces directly or invoke profiler binaries here. When starting from a live server or raw capture directory without exported JSON tables, delegate trace extraction to {{agent:tpu-diagnostics}} first, and consult {{agent:tpu-knowledge-base}} (`ici-mesh-collective-attribution`, `openxla-shardy`, `hw-tpu-v5p`, `hw-tpu-v6e`, `hw-tpu-7x`) for hardware and compiler invariants.
-> - For pre-benchmark serving sweeps priced through the analytical op-level roofline (`points.csv` TTFT vs throughput curves), use `sharding-strategy` + `roofline-analysis`. Use **this skill (`ici-mesh-sharding`)** when attributing measured XProf collective time to mesh axes, checking 2D/3D physical torus split-axis penalties, onboarding a mesh across TPU generations (`v4`, `v5e`, `v5p`, `v6e`, `tpu7x`), ranking a profile-driven 7-slot mesh portfolio, or verifying that a sharding config actually landed in XLA HLO dumps.
+> - For pre-benchmark serving sweeps priced through the analytical op-level roofline (`points.csv` TTFT vs throughput curves), use `tpu-optimization-heuristics` (plan mode, which prices meshes through `roofline-analysis`); for vLLM serving layouts from measured traces, its propose mode. Use **this skill (`ici-mesh-sharding`)** when attributing measured XProf collective time to mesh axes, checking 2D/3D physical torus split-axis penalties, onboarding a mesh across TPU generations (`v4`, `v5e`, `v5p`, `v6e`, `tpu7x`), ranking a profile-driven 7-slot mesh portfolio, or verifying that a sharding config actually landed in XLA HLO dumps.
 
 ---
 

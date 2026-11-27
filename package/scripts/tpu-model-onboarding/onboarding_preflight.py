@@ -140,6 +140,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--points")
     # What the target traffic needs; the check picks the layout by it.
     parser.add_argument("--objective", choices=("throughput", "latency"))
+    parser.add_argument("--image",
+                        help="Serving image digest, for recorded failures"
+                        " seen only on some images")
+    parser.add_argument("--accelerator",
+                        help="TPU type (e.g. tpu7x), for chip-specific"
+                        " recorded failures")
     args = parser.parse_args(argv)
     if args.devices is not None and args.hbm_gb_per_device is None:
         parser.error("--devices needs --hbm-gb-per-device")
@@ -219,6 +225,11 @@ def main(argv: list[str] | None = None) -> int:
             check_args += ["--points", args.points]
         if args.objective:
             check_args += ["--objective", args.objective]
+        if args.engine != "sglang":
+            if args.image:
+                check_args += ["--image", args.image]
+            if args.accelerator:
+                check_args += ["--accelerator", args.accelerator]
         engine_label = "SGLang" if args.engine == "sglang" else "vLLM"
         check = run_step(f"{engine_label} engine compatibility check", [
             py, "engine_compatibility_check.py", "--plan-json", "tp_plan.json"

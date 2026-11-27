@@ -609,10 +609,16 @@ def _is_small_decode_moe_tp(f: features_lib.Features,
     sequence, and `ctx.concurrency` is split across `ctx.dp` engines."""
     if phase != segmenter.DECODE:
         return False
-    if ctx.concurrency:
+    # A known concurrency that fits settles it, on vllm-torchtpu (the only
+    # framework with `moe_tp_decode`). Otherwise (unknown, or nominally too
+    # high) the trace decides: `moe_tp_decode` running with small buckets is
+    # stronger evidence than the benchmark's nominal concurrency (a batch-capped
+    # P/D decode engine), and generic GMM traces with small buckets do not
+    # suppress the EP suggestion.
+    if ctx.concurrency and du.is_torchtpu(ctx, f):
         seqs_per_dp = math.ceil(ctx.concurrency / max(ctx.dp or 1, 1))
-        rows = seqs_per_dp * ctx.decode_tokens_per_req
-        return rows <= D52_MOE_TP_DECODE_MAX_ROWS
+        if seqs_per_dp * ctx.decode_tokens_per_req <= D52_MOE_TP_DECODE_MAX_ROWS:
+            return True
     ops = du.phase_ops(f, phase)
     has_moe_tp_decode = (
         not ops.empty and
@@ -1669,6 +1675,9 @@ def d52_moe_tp_decode_row_limit(f: features_lib.Features,
         return []
     peak_rows = float(rows.max())
     gmm_ops = ops[ops['op_class'] == oc.MOE_GMM]
+    # Each running sequence adds 1 + (speculative tokens) rows to a step.
+    spec_tokens = ctx.decode_tokens_per_req - 1
+    min_batch = D52_MOE_TP_DECODE_MAX_ROWS // ctx.decode_tokens_per_req + 1
     return [
         Finding(
             detector_id='D52_moe_tp_decode_row_limit',
@@ -1679,8 +1688,9 @@ def d52_moe_tp_decode_row_limit(f: features_lib.Features,
                 f' decode step under TP={tp} without expert parallelism, and'
                 f' {_pct(over_share):.0f}% of decode time is in steps above'
                 f" `moe_tp_decode`'s {D52_MOE_TP_DECODE_MAX_ROWS}-row limit"
-                f' (token buckets up to {peak_rows:.0f} rows; e.g. batch >= 17'
-                ' with 3 speculative tokens). Those steps fall back to'
+                f' (token buckets up to {peak_rows:.0f} rows: a batch of'
+                f' {min_batch} or more with 1 + {spec_tokens} speculative'
+                ' tokens per sequence). Those steps fall back to'
                 ' TP-sliced GMM, which reads expert weights at a lower HBM'
                 ' bandwidth than EP.'),
             evidence=[

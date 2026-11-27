@@ -14,13 +14,19 @@
 """Shared vLLM-TorchTPU kernel row limits and MLA/DCP guard thresholds.
 
 Consumed by both `serving_analysis` detectors (`D18`, `D20`, `D31`, `D52`) and
-the `hillclimb` preflight fallback when a live target checkout is not passed.
+the `arm_preflight` preflight fallback when a live target checkout is not passed.
 """
 
 # vLLM-TorchTPU `moe_tp_decode` kernel ROW_BUCKETS on upstream main (16, 32, 64) and
 # its hard upper bound. Bump both when the kernel admits more rows upstream.
 MOE_TP_DECODE_ROW_BUCKETS: tuple[int, ...] = (16, 32, 64)
 MOE_TP_DECODE_MAX_ROWS: int = MOE_TP_DECODE_ROW_BUCKETS[-1]
+
+# The largest `moe_tp_decode` step measured on TPU7x (64 MiB VMEM per core):
+# with ROW_BUCKETS admitting 112 and 128 rows (vllm-torchtpu 5c9de107), TP16
+# GLM-5.2 FP8 decode ran B=32 (128 rows). Larger buckets are unmeasured; the
+# kernel refuses a VMEM plan above 75% of capacity.
+MOE_TP_DECODE_VMEM_MAX_ROWS: int = 128
 
 # Asymmetric P/D decode-context-parallel guardrails (`D18`, `preflight.py`).
 MIN_ASYMMETRIC_PREFILL_DCP: int = 16
@@ -36,3 +42,6 @@ DEFAULT_MLA_KV_LORA_RANK: int = 512
 DEFAULT_MLA_ROPE_DIM: int = 64
 DEFAULT_MLA_LATENT_DIM: int = DEFAULT_MLA_KV_LORA_RANK + DEFAULT_MLA_ROPE_DIM
 DEFAULT_KV_BUDGET_BYTES: int = 36_000_000_000
+
+# Per-TensorCore VMEM capacity on TPU7x (64 MiB).
+TPU7X_VMEM_BYTES: int = 64 * 1024 * 1024

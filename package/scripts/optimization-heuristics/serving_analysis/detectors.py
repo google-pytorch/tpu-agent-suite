@@ -1673,7 +1673,10 @@ def _dcp_fits_kv_budget(ctx: context_lib.ServingContext,
                                'kv_cache_dtype') or '').lower()
     bytes_per_elem = 1 if ('fp8' in kv_dtype or 'f8' in kv_dtype) else 2
     dp_replicas = max(1, ctx.dp or 1)
-    seqs_per_dp = max(1, math.ceil((ctx.concurrency or 1) / dp_replicas))
+    seqs_per_dp = math.ceil((ctx.concurrency or 1) / dp_replicas)
+    # `--max-num-seqs` caps the sequences an engine holds at once; further
+    # clients wait (e.g. at the proxy of a batch-capped P/D decode engine).
+    seqs_per_dp = max(1, min(seqs_per_dp, ctx.max_num_seqs or seqs_per_dp))
     kv_per_rank = (model.num_layers * per_token_elems * seq_len * seqs_per_dp *
                    bytes_per_elem) / max(1, target_dcp * kv_head_shards)
     budget = ctx.kv_cache_memory_bytes or _D20_DEFAULT_KV_BUDGET_BYTES
@@ -1699,10 +1702,13 @@ def d18_indexer(f: features_lib.Features, ctx: context_lib.ServingContext,
                  & g['tf_op_type'].isin(['top_k', 'approx_top_k', 'sort'])]
         sort_share = _share(f, phase, sort)
         mean_bucket = _stat(f, phase, 'mean_bucket')
+        # The sequences one engine holds: `--max-num-seqs` caps it.
+        engine_seqs = min(ctx.concurrency or 0, ctx.max_num_seqs
+                          or ctx.concurrency or 0)
         small_decode = phase == segmenter.DECODE and (
-            bool(ctx.concurrency and ctx.concurrency <= _D18_SMALL_DECODE_SEQS)
-            or (not math.isnan(mean_bucket)
-                and mean_bucket <= _D18_SMALL_DECODE_BUCKET))
+            bool(engine_seqs and engine_seqs <= _D18_SMALL_DECODE_SEQS) or
+            (not math.isnan(mean_bucket)
+             and mean_bucket <= _D18_SMALL_DECODE_BUCKET))
         changes = []
         dcp_note = ''
         validation = ''

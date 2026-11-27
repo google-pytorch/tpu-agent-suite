@@ -34,6 +34,7 @@ import collections
 import dataclasses
 import math
 import re
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -145,9 +146,22 @@ def _torchtpu_step_families(families: pd.DataFrame) -> list[str]:
                   'family'].tolist()
 
 
+def _step_frameworks() -> tuple[Any, ...]:
+    """Serving engines a build-time extension teaches the segmenter.
+
+    Each entry (`extensions` STEP_FRAMEWORKS) has `name`, `detect(families,
+    op_meta) -> bool`, `step_families(families) -> list[str]` and
+    `phase(family, bucket) -> str | None` (None: the default rule decides).
+    """
+    from serving_analysis import \
+        extensions  # pylint: disable=g-import-not-at-top
+    return extensions.collect('STEP_FRAMEWORKS')
+
+
 def pick_step_families(
     families: pd.DataFrame,
     framework: str = 'auto',
+    op_meta: pd.DataFrame | None = None,
 ) -> tuple[str, list[str]]:
     """Returns (framework, step families) using known names, else top family."""
     names = set(families['family'])
@@ -158,6 +172,15 @@ def pick_step_families(
         tt = _torchtpu_step_families(families)
         if tt:
             return 'vllm_torchtpu', tt
+    for ext in _step_frameworks():
+        if framework == ext.name or (framework == 'auto'
+                                     and ext.detect(families, op_meta)):
+            fams = ext.step_families(families)
+            if fams:
+                return ext.name, fams
+            if framework == ext.name:
+                return ext.name, ([families['family'].iloc[0]]
+                                  if not families.empty else [])
     mt = [
         f for f in families['family']
         if _MAXTEXT_PREFILL.search(f) or _MAXTEXT_DECODE.search(f)
@@ -226,6 +249,11 @@ def _phase_for_variant(
     bucket: int | None,
     decode_bucket_max: int,
 ) -> str:
+    for ext in _step_frameworks():
+        if framework == ext.name:
+            phase = ext.phase(family, bucket)
+            if phase is not None:
+                return phase
     if framework in ('maxtext', 'jax'):
         if _MAXTEXT_PREFILL.search(family):
             return PREFILL
@@ -291,7 +319,8 @@ def segment(
     ctx = (ctx or context_lib.ServingContext()).finalize()
     notes: list[str] = []
     families = family_table(table.modules)
-    framework, step_fams = pick_step_families(families, ctx.framework)
+    framework, step_fams = pick_step_families(families, ctx.framework,
+                                              table.op_meta)
     if framework == 'generic' and step_fams:
         notes.append('No known serving program found; using top module family '
                      f'{step_fams[0]!r} as the step.')

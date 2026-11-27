@@ -3,24 +3,26 @@ name: close-gaps
 description: A simple optimization loop for one served job — microbenchmark the job, rank its gaps with decompose-optimization, then work the list top to bottom, digging into each gap until it is closed (XLA / libtpu flag tuning, env knobs, a code change, a kernel via write-tpu-kernels, and the ops around it), verifying every gain with a workload-microbenchmark A/B, then stacking every win, projecting the combined gain and confirming it with one end-to-end rerun of the original job. Use when asked to "close the gaps on job j-…", "optimize this job end to end", "work the decompose list", "go deep on each problem". Runs as an autonomous loop from start to E2E with no human gates — one ledger file, stops only when done or blocked. Runs in the main thread.
 scripts:
 - scripts/common/serve_vllm.sh
-- scripts/optimization-heuristics/hillclimb/__init__.py
-- scripts/optimization-heuristics/hillclimb/code_gap.py
-- scripts/optimization-heuristics/hillclimb/code_limits.py
-- scripts/optimization-heuristics/hillclimb/early_verdict.py
-- scripts/optimization-heuristics/hillclimb/hillclimb_cli.py
-- scripts/optimization-heuristics/hillclimb/kv_replay.py
-- scripts/optimization-heuristics/hillclimb/ledger.py
-- scripts/optimization-heuristics/hillclimb/legs.py
-- scripts/optimization-heuristics/hillclimb/lessons.py
-- scripts/optimization-heuristics/hillclimb/metrics.py
-- scripts/optimization-heuristics/hillclimb/microbench.py
-- scripts/optimization-heuristics/hillclimb/model_plugins.py
-- scripts/optimization-heuristics/hillclimb/ports.py
-- scripts/optimization-heuristics/hillclimb/predictor.py
-- scripts/optimization-heuristics/hillclimb/preflight.py
-- scripts/optimization-heuristics/hillclimb/run_history.py
-- scripts/optimization-heuristics/hillclimb/trace_roofline.py
-- scripts/optimization-heuristics/hillclimb/verify.py
+- scripts/close-gaps/arm_preflight/__init__.py
+- scripts/close-gaps/arm_preflight/cli.py
+- scripts/close-gaps/arm_preflight/code_gap.py
+- scripts/close-gaps/arm_preflight/code_limits.py
+- scripts/close-gaps/arm_preflight/kv_replay.py
+- scripts/close-gaps/arm_preflight/legs.py
+- scripts/close-gaps/arm_preflight/model_plugins.py
+- scripts/close-gaps/arm_preflight/ports.py
+- scripts/close-gaps/arm_preflight/predictor.py
+- scripts/close-gaps/arm_preflight/preflight.py
+- scripts/close-gaps/arm_preflight/trace_roofline.py
+- scripts/close-gaps/arm_verdict/__init__.py
+- scripts/close-gaps/arm_verdict/cli.py
+- scripts/close-gaps/arm_verdict/early_verdict.py
+- scripts/close-gaps/arm_verdict/ledger.py
+- scripts/close-gaps/arm_verdict/lessons.py
+- scripts/close-gaps/arm_verdict/metrics.py
+- scripts/close-gaps/arm_verdict/microbench.py
+- scripts/close-gaps/arm_verdict/run_history.py
+- scripts/close-gaps/arm_verdict/verify.py
 - scripts/optimization-heuristics/serving_analysis/limits.py
 references:
 - references/close-gaps/LEDGER-TEMPLATE.md
@@ -66,15 +68,16 @@ main-thread skill too — invoke it from here, not from a subagent.
 * Microbenchmark usage: use microbenchmark to replace the full end-to-end (e2e) run except the final
   one.
 
-### Serving hill-climb CPU gates (`hillclimb_cli.py`)
+### Serving hill-climb CPU gates (`arm_preflight` / `arm_verdict`)
 
-For vLLM-TorchTPU serving jobs, `python3 {{script:optimization-heuristics/hillclimb/hillclimb_cli.py}}`
-runs deterministic stdlib checks on CPU (step mapping, flags and decision rules in
+For vLLM-TorchTPU serving jobs, `python3 {{script:close-gaps/arm_preflight/cli.py}}`
+(before an arm launches) and `python3 {{script:close-gaps/arm_verdict/cli.py}}` (on a
+running or finished arm) run deterministic stdlib checks on CPU (step mapping, flags and decision rules in
 {{reference:close-gaps/serving-hillclimb-gates.md}}). They keep no state: they read past outcomes
 from the ledger and gap files. They decide no wins: that stays `cost_model.json` in 2.4 and
 {{skill:critical-review}} in step 4.
 
-* **Digging & pre-launch (`arm_preflight`)** — `roofline` (tabular op floor join when raw `.xplane.pb` is not on hand; `decompose-optimization` and `roofline-analysis` stay primary on full profiles), `code-limits`, `code-gap`, `ports`, and for P/D jobs `legs` and `kv-replay` in 2.2; `preflight` before any 2.3 / `needs-e2e` serving arm (an ERROR blocks launch); `microbench` (`--repo`) to test a single kernel bucket extension with `float64` numerics before building an image for `workload-microbenchmark`; and `predict` for schedule-changing `needs-e2e` levers (`DECODE_BATCH_CAP`, speculative tokens, P/D leg balance) that fixed-step `T_mix` cannot score.
+* **Digging & pre-launch (`arm_preflight`)** — `roofline` (tabular op floor join when raw `.xplane.pb` is not on hand; `decompose-optimization` and `roofline-analysis` stay primary on full profiles), `code-limits`, `code-gap`, `ports`, and for P/D jobs `legs` and `kv-replay` in 2.2; `preflight` before any 2.3 / `needs-e2e` serving arm (an ERROR blocks launch); `arm_verdict`'s `microbench` (`--repo`) to test a single kernel bucket extension with `float64` numerics before building an image for `workload-microbenchmark`; and `predict` for schedule-changing `needs-e2e` levers (`DECODE_BATCH_CAP`, speculative tokens, P/D leg balance) that fixed-step `T_mix` cannot score.
 * **In-flight & post-run readings (`arm_verdict`)** — `microbench --bench-log` on 1-host kernel logs; `early-verdict`, `verify` (resolves `serving_analysis` detector IDs and slugs) and `noise` as advisory readings on step-4 arms, which still run to completion; `diagnose-failure` before a relaunch.
 
 ## Invocation
@@ -139,7 +142,7 @@ while ledger.step != done:
 
 ## The ledger: one file, the only state
 
-`./.work/<MODEL_DIR>/close-gaps/<job-id>/ledger.md`, from {{reference:close-gaps/LEDGER-TEMPLATE.md}}.
+`<workspace>/.work/<MODEL_DIR>/close-gaps/<job-id>/ledger.md`, from {{reference:close-gaps/LEDGER-TEMPLATE.md}}.
 Everything else (reports, profiles, candidate notes) lives beside it under the same directory.
 
 - **Read it at the top of every loop iteration.** It holds the baseline, the list, each gap's
@@ -183,7 +186,7 @@ served ms, floor ms, gap ms, e2e ceiling %, binding resource, and the route deco
 the "Examined, not selected" ops as a parked tail — neighbour work in step 2 often promotes them.
 
 Then read the `FINAL.md` and ledger files of earlier close-gaps runs for the model, under
-`./.work/<MODEL_DIR>/close-gaps/`: mark any row already tried (accepted, rejected, unverified) with
+`<workspace>/.work/<MODEL_DIR>/close-gaps/`: mark any row already tried (accepted, rejected, unverified) with
 the file that records it, so a gap is not re-dug blind.
 
 Take the list as ranked and go straight into step 2 (with `--pause`, show it and stop here once).

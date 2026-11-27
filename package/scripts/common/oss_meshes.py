@@ -53,7 +53,9 @@ mesh arithmetic the sharding skill used to leave to the LLM:
 
 import dataclasses
 import math
+import os
 import re
+import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -68,6 +70,8 @@ DEFAULT_GPU_MEMORY_UTILIZATION = 0.92
 # Ratio input_len / output_len at or above which traffic is prefill-heavy.
 PREFILL_HEAVY_RATIO = 4.0
 MAX_CANDIDATES = 3
+# Meshes on an axis never served on torch_tpu (UNVERIFIED_AXES) among them.
+MAX_UNVERIFIED_CANDIDATES = 1
 # Sequences in flight per DP replica per pipeline stage below which PP's
 # pipeline bubbles dominate (vLLM PP keeps up to PP batches in flight).
 PP_MIN_SEQS_PER_STAGE = 8
@@ -286,9 +290,11 @@ def _torchtpu_pp_with_tp(m: ModelShape, mesh: Mesh) -> str | None:
 
 
 def _torchtpu_tp1(m: ModelShape, mesh: Mesh) -> str | None:
+    # torch_tpu looks up a topology for each engine's device count
+    # (tp * pp * pcp); DP replicas are separate engines. TP1 x PP16 serves.
     del m
-    if mesh.tp == 1:
-        return 'torch_tpu has no device layout for TP1'
+    if mesh.tp * mesh.pp * mesh.pcp == 1:
+        return 'torch_tpu has no device layout for a 1-device engine'
     return None
 
 
@@ -307,19 +313,21 @@ def _dp_hang(m: ModelShape, mesh: Mesh) -> str | None:
     return None
 
 
-def _vllm_pcp_limits(m: ModelShape, mesh: Mesh) -> str | None:
-    """vLLM PCP runtime limits (Model Runner V2 pcp_manager / ParallelConfig)."""
+def _torchtpu_pcp_limits(m: ModelShape, mesh: Mesh) -> str | None:
+    """vllm-torchtpu's own PCP limits (platforms/pcp_validation.py, pp_validation.py).
+
+    Upstream vLLM's GPU Model Runner V2 limits (MLA only, no multimodal, no DP)
+    do not apply: vllm-torchtpu runs PCP through its own path.
+    """
     if mesh.pcp <= 1:
         return None
     why = []
-    if not m.use_mla:
-        why.append('PCP supports MLA models only')
-    if m.is_multimodal:
-        why.append('PCP does not support multimodal inputs')
+    if mesh.dcp > 1:
+        why.append('PCP runner path does not support DCP')
+    if m.is_moe and mesh.ep <= 1:
+        why.append('PCP on an MoE model requires --enable-expert-parallel')
     if mesh.pp > 1:
-        why.append('PCP does not support PP')
-    if mesh.dp > 1:
-        why.append('PCP does not support DP')
+        why.append('PP stages of several devices do not support PCP')
     return '; '.join(why) or None
 
 
@@ -392,10 +400,11 @@ KERNEL_CONSTRAINTS: tuple[KernelConstraint, ...] = (
         id='torchtpu_tp1_no_layout',
         framework='vllm_torchtpu',
         description=(
-            'On tpu7x, torch_tpu has no single-device (TP1) layout: its v7'
-            ' topology table starts at 2 devices (one chip), so every model'
-            ' fails worker init at TP1 (Qwen3.8-27B, Gemma-4-31B). v5e, v5p'
-            ' and v6e have a 1-device topology.'),
+            'On tpu7x, torch_tpu has no 1-device layout: its v7 topology'
+            ' table starts at 2 devices (one chip), so an engine of one device'
+            ' (TP1 x DP8) fails worker init (Qwen3.8-27B, Gemma-4-31B). TP1'
+            ' with PP or PCP gives each engine more devices. v5e, v5p and v6e'
+            ' have a 1-device topology.'),
         check=_torchtpu_tp1,
         failure_signature='No TPU topology found for count: 1',
         observed_on=('sha256:107753fc', ),
@@ -436,21 +445,41 @@ KERNEL_CONSTRAINTS: tuple[KernelConstraint, ...] = (
                 ' gpt-oss-20b (sha256:ec855bc5) serves, 2026-10-14'),
     ),
     KernelConstraint(
-        id='vllm_pcp_limits',
-        framework='vllm',
-        description=(
-            'Prefill context parallelism runs only on Model Runner V2 for'
-            ' MLA models, without PP, DP or multimodal inputs.'),
-        check=_vllm_pcp_limits,
-        failure_signature='NotImplementedError: MRV2 PCP currently supports'
-        ' MLA models only.',
+        id='torchtpu_pcp_limits',
+        framework='vllm_torchtpu',
+        description=('vllm-torchtpu PCP: no DCP alongside it, MoE needs expert'
+                     ' parallelism, and no PP stages with it.'),
+        check=_torchtpu_pcp_limits,
+        failure_signature='NotImplementedError: PCP runner path does not'
+        ' support DCP yet.',
         observed_on=(),
-        source=('vLLM v0.26.1rc0:'
-                ' v1/worker/gpu/pcp_manager.py, config/parallel.py,'
-                ' config/vllm.py _get_v2_model_runner_unsupported_features;'
+        source=('vllm-torchtpu 7986514 (vLLM v0.33.0):'
+                ' src/vllm_torchtpu/platforms/pcp_validation.py'
+                ' validate_platform_config, platforms/pp_validation.py'
+                ' (PP with PCP until torch_tpu builds stage meshes);'
                 ' re-check on newer images'),
     ),
 )
+
+
+def _with_extensions(
+        base: tuple[KernelConstraint, ...]) -> tuple[KernelConstraint, ...]:
+    # A private build drops modules into oss_meshes_extensions/ (see there).
+    here = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isdir(os.path.join(here, 'oss_meshes_extensions')):
+        return base  # An install without the directory has no extensions.
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import oss_meshes_extensions  # pylint: disable=g-import-not-at-top
+    extra = oss_meshes_extensions.collect('KERNEL_CONSTRAINTS')
+    clash = {c.id for c in base} & {c.id for c in extra}
+    if clash:
+        raise ValueError(
+            f'extension constraints redefine built-in ids: {sorted(clash)}')
+    return base + extra
+
+
+KERNEL_CONSTRAINTS = _with_extensions(KERNEL_CONSTRAINTS)
 
 
 def _constraint_applies(c: KernelConstraint, framework: str) -> bool:
@@ -932,7 +961,8 @@ def _score(
       cache) asks for a change and no TP x DP alternative is feasible.
     * DCP: +0.75 when the KV cache is the limit (baseline KV warning or
       sequences >= LONG_CONTEXT_TOKENS) on decode-heavy / balanced traffic.
-    * PCP: +0.75 for prefill-heavy traffic with inputs >= LONG_CONTEXT_TOKENS.
+    * PCP: +0.75 for prefill-heavy traffic with inputs >= LONG_CONTEXT_TOKENS,
+      -1 otherwise (it must not ride on a TP change the PCP-free mesh offers).
 
   Args:
     mesh: Candidate mesh.
@@ -1037,6 +1067,14 @@ def _score(
                 and ctx.input_len >= LONG_CONTEXT_TOKENS):
             score += 0.75
             whys.append(f'PCP{mesh.pcp} splits long prefills across ranks')
+        else:
+            # PCP has never been served on torch_tpu: it must earn a slot by
+            # its own reason (long prefills), not ride on a TP change the same
+            # mesh without PCP already offers.
+            score -= 1.0
+            whys.append(
+                f'PCP{mesh.pcp} adds nothing below {LONG_CONTEXT_TOKENS}-token'
+                ' prefill-heavy inputs')
     risks += _unverified_risks(mesh)
     for w in warnings:
         if w['id'] == 'kv_capacity' and ctx.trust_kv:
@@ -1331,9 +1369,28 @@ def enumerate_oss_meshes(
             })
     # Ties go to the mesh with fewer unverified (PP / DCP / PCP) axes.
     scored.sort(key=lambda x: (-x[0], len(x[1].unverified_axes)))
+    # A mesh on an axis never served on torch_tpu takes at most
+    # MAX_UNVERIFIED_CANDIDATES slots, so it cannot crowd out verified changes;
+    # the rest are reported as not argued for.
+    kept, n_unverified = [], 0
+    for item in scored:
+        if item[1].unverified_axes:
+            if n_unverified >= MAX_UNVERIFIED_CANDIDATES:
+                not_argued.append({
+                    'label':
+                    item[1].label,
+                    'score':
+                    round(item[0], 3),
+                    'rationale': (item[2] + '; ' if item[2] else '') +
+                    'unverified on torch_tpu, and a better-scoring unverified'
+                    ' mesh already holds the exploratory slot',
+                })
+                continue
+            n_unverified += 1
+        kept.append(item)
     candidates = []
     for rank, (score, mesh, why, risks,
-               per_point) in enumerate(scored[:MAX_CANDIDATES], 1):
+               per_point) in enumerate(kept[:MAX_CANDIDATES], 1):
         det = determinism_risk(mesh, base)
         cand = {
             'rank': rank,

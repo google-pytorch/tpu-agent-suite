@@ -849,6 +849,41 @@ def _shape(rules, name):
         return rules.ModelShape.from_hf_config(json.load(f))
 
 
+class TestRecordedRejections(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rules = check.load_mesh_rules()
+
+    def test_qwen38_tp2_refused_tp8_warned_on_a_new_image(self):
+        shape = _shape(self.rules, "Qwen3.8-27B.json")
+        refused, warned = check.recorded_rejections(self.rules,
+                                                    shape,
+                                                    8,
+                                                    _HBM,
+                                                    image="sha256:0123abcd",
+                                                    accelerator="tpu7x")
+        self.assertIn("gdn_v3_triangular_block", refused[2])
+        self.assertTrue(refused[2].startswith("recorded failure: "))
+        # Seen only on other images: a warning, not a refusal.
+        self.assertNotIn(8, refused)
+        self.assertIn("qwen38_tp8_engine_init", warned[8])
+        # TP1's layout is checked live (topology_rejections), not from the
+        # record; TP4 serves.
+        self.assertNotIn(1, refused)
+        self.assertNotIn(4, refused)
+
+    def test_on_the_failing_image_tp8_is_refused(self):
+        shape = _shape(self.rules, "Qwen3.8-27B.json")
+        refused, _ = check.recorded_rejections(self.rules,
+                                               shape,
+                                               8,
+                                               _HBM,
+                                               image="sha256:107753fc",
+                                               accelerator="tpu7x")
+        self.assertIn("qwen38_tp8_engine_init", refused[8])
+
+
 class TestKvCheck(unittest.TestCase):
 
     @classmethod

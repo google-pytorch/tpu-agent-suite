@@ -469,8 +469,10 @@ class Sharding:
         if self.tp * self.pcp * self.pp * self.dp != hw.world:
             return (f"TP*PCP*PP*DP = {self.tp*self.pcp*self.pp*self.dp}"
                     f" != world {hw.world}")
-        if self.pcp > 1 and self.dp > 1:
-            return "PCP does not support data parallelism"
+        # No PCP-with-DP refusal: vLLM's config dropped "PCP does not support data
+        # parallelism yet" (present in 0.29.0's config/parallel.py, gone at v0.33.0,
+        # the release vllm-torchtpu pins), and vllm-torchtpu's pcp_validation.py
+        # never had one. An older image still refuses it at config time.
         if self.pcp == 1 and self.tp % self.dcp:
             return f"DCP reuses TP ranks: tp {self.tp} % dcp {self.dcp} != 0"
         if self.sp and self.pp > 1:
@@ -3709,6 +3711,8 @@ def selftest() -> int:
                         indexer_layers=0,
                         indexer_topk=0)
             self.assertIsNone(Sharding(tp=8, pcp=2).check(hw, g))
+            # vLLM v0.33.0 no longer refuses PCP with DP at config time.
+            self.assertIsNone(Sharding(tp=4, pcp=2, dp=2).check(hw, g))
             self.assertIn(
                 "head_dim 64",
                 Sharding(tp=8, pcp=2).check(hw, replace(g, head_dim=64)) or "")

@@ -1,0 +1,53 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Build-time extensions to the serving rules: detectors and knobs.
+
+Every `*.py` module beside this file is imported, in name order. A module may
+define either or both of:
+
+- `DETECTORS`: detector callables, the same signature as the entries of
+  `detectors.ALL_DETECTORS` (`(features, ctx, session_id) -> list[Finding]`);
+- `KNOBS`: `knobs.Knob` entries, each with its own `framework` so it only
+  applies to the serving stack it names;
+- `STEP_FRAMEWORKS`: serving engines the segmenter should recognize, each
+  with `name`, `detect(families, op_meta)`, `step_families(families)` and
+  `phase(family, bucket)` (see `segmenter.pick_step_families`).
+
+The public package ships none: this directory holds only this file. A private
+build adds modules here through an overlay, so rules for a stack that is not
+public never enter the public tree. A module that fails to import is an error,
+never skipped silently.
+"""
+
+from __future__ import annotations
+
+import importlib
+import pkgutil
+from typing import Any
+
+
+def _modules() -> list[Any]:
+    return [
+        importlib.import_module(f'{__name__}.{m.name}')
+        for m in sorted(pkgutil.iter_modules(__path__), key=lambda m: m.name)
+        if not m.name.startswith('_') and not m.name.endswith('_test')
+    ]
+
+
+def collect(attr: str) -> tuple[Any, ...]:
+    """Every extension module's `attr` entries, concatenated."""
+    out: list[Any] = []
+    for mod in _modules():
+        out.extend(getattr(mod, attr, ()) or ())
+    return tuple(out)

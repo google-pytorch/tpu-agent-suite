@@ -634,6 +634,21 @@ _KNOBS: tuple[Knob, ...] = (
     _mt('quantization', '', 'Weight/activation quantization recipe.'),
 )
 
+
+def _with_extensions(base: tuple[Knob, ...]) -> tuple[Knob, ...]:
+    # Imported here, after Knob and the helpers above exist, so an extension
+    # module can `from serving_analysis import knobs` and build Knob entries.
+    from serving_analysis import \
+        extensions  # pylint: disable=g-import-not-at-top
+    extra = extensions.collect('KNOBS')
+    clash = {k.key for k in base} & {k.key for k in extra}
+    if clash:
+        raise ValueError(
+            f'extension knobs redefine built-in keys: {sorted(clash)}')
+    return base + extra
+
+
+_KNOBS = _with_extensions(_KNOBS)
 REGISTRY: Mapping[str, Knob] = {k.key: k for k in _KNOBS}
 
 

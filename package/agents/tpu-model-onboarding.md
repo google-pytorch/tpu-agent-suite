@@ -48,6 +48,7 @@ scripts:
 - scripts/tpu-model-onboarding/image_probe.py
 - scripts/common/engine_compatibility_check.py
 - scripts/common/oss_meshes.py
+- scripts/common/oss_meshes_extensions/__init__.py
 # Measuring a serving candidate: the per-point report against the baseline.
 # report.py imports evaluate_arm.py for each metric's verdict, so it ships too.
 - scripts/optimization-heuristics/report.py

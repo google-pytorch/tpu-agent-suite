@@ -26,7 +26,7 @@ from typing import Any
 import pandas as pd
 from serving_analysis import catalog_detectors, code_locations
 from serving_analysis import context as context_lib
-from serving_analysis import detectors
+from serving_analysis import detectors, extensions
 from serving_analysis import features as features_lib
 from serving_analysis import findings as findings_lib
 from serving_analysis import (guardrails, headroom_detectors, op_classes,
@@ -220,7 +220,8 @@ def analyze(
         ctx,
         sid,
         detectors=(detectors.ALL_DETECTORS + catalog_detectors.ALL_DETECTORS +
-                   headroom_detectors.ALL_DETECTORS),
+                   headroom_detectors.ALL_DETECTORS +
+                   extensions.collect('DETECTORS')),
     )
     found, guard_notes = guardrails.apply(found, ctx)
     fw = ctx.framework if ctx.framework != 'auto' else seg.framework

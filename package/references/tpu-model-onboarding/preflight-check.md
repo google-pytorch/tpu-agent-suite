@@ -206,7 +206,10 @@ users, so with a long-prompt pair (input at least 4x output) the check halves TP
 for the whole sweep, low-concurrency points included, where the halved layout is
 slower; the plan's `traffic_rule` says so. Add `--objective latency` when the
 request says time to first token or latency matters more than throughput; leave
-it out otherwise.
+it out otherwise. For vLLM, add `--accelerator <the request's accelerator_type>`
+and, when the compute profile pins one, `--image <digest>`: the check refuses
+layouts the recorded failures in `oss_meshes.py` rule out for that chip and
+image, and only warns about failures seen on other images.
 
 The job runs every step even when one fails, and writes every file it is
 given an `--output` for. `preflight.json` holds each step's `exit_code`

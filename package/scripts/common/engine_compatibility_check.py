@@ -576,6 +576,51 @@ def find_topology_lookup(engine="vllm"):
     return getattr(TpuPlatform, "_get_tpu_topology", None)
 
 
+# Rules this script checks live against the installed stack
+# (`topology_rejections`), so their recorded form is not consulted.
+_LIVE_CHECKED_RULES = ("torchtpu_tp1_no_layout", )
+# Rejections the plan makes itself (weight fit, head counts).
+_PLAN_OWN_RULES = ("hbm", "head_divisibility")
+
+
+def recorded_rejections(rules,
+                        shape,
+                        devices,
+                        hbm_gib_per_device,
+                        image=None,
+                        accelerator=None):
+    """TPs a recorded failure in `oss_meshes` rules out, and those it warns on.
+
+    The same constraint table tpu-optimization-heuristics applies, so the
+    onboarding plan never starts a layout the record says fails (a Gated
+    DeltaNet block that does not divide, an engine-init crash on this image).
+    A constraint seen only on other images is a warning, not a refusal. Each
+    TP is checked as TP x (devices / TP) replicas. Returns
+    ({tp: why}, {tp: why}).
+    """
+    refused, warned = {}, {}
+    for tp in range(1, devices + 1):
+        if devices % tp:
+            continue
+        rec = rules.evaluate_mesh(shape,
+                                  rules.Mesh(tp, devices // tp),
+                                  hbm_gib=hbm_gib_per_device,
+                                  framework="vllm_torchtpu",
+                                  image=image,
+                                  accelerator=accelerator,
+                                  ignore=_LIVE_CHECKED_RULES)
+        hard = [
+            r for r in rec["rejected_by"] if r["id"] not in _PLAN_OWN_RULES
+        ]
+        soft = [r for r in rec["warnings"] if r["id"] != "kv_capacity"]
+        if hard:
+            refused[tp] = "recorded failure: " + "; ".join(
+                f"{r['id']}: {r['reason']}" for r in hard)
+        if soft:
+            warned[tp] = "; ".join(f"{r['id']}: {r['reason']}" for r in soft)
+    return refused, warned
+
+
 def load_mesh_rules():
     """`oss_meshes`, shipped beside this script, or None when it is absent.
 
@@ -868,6 +913,12 @@ def main():
                         help="Benchmark points the deployment must hold, as"
                         " isl:osl:concurrency,... for the KV-cache check and"
                         " the traffic-aware layout")
+    parser.add_argument("--image",
+                        help="The serving image's digest: scopes recorded"
+                        " failures seen only on some images")
+    parser.add_argument("--accelerator",
+                        help="TPU type (e.g. tpu7x): scopes chip-specific"
+                        " recorded failures")
     parser.add_argument("--objective",
                         choices=OBJECTIVES,
                         default="throughput",
@@ -1120,9 +1171,18 @@ def main():
         except TopologyLookupError as e:
             print(f"  ⚠️ WARNING: the topology lookup failed ({e}), so no TP "
                   "is ruled out for lack of a device layout.")
-    # The KV check needs the weight size: without it the fit is not checked
-    # either, and the plan says so.
-    rules = load_mesh_rules() if weights_gib is not None and points else None
+    # Recorded failures apply to every vLLM plan; the KV check needs the
+    # weight size and target points as well.
+    mesh_rules = load_mesh_rules() if args.engine == "vllm" else None
+    if mesh_rules is not None and hf_config_dict:
+        refused, warned = recorded_rejections(
+            mesh_rules, mesh_rules.ModelShape.from_hf_config(hf_config_dict),
+            args.devices, args.hbm_gb_per_device, args.image, args.accelerator)
+        for tp, why in refused.items():
+            rejected.setdefault(tp, why)
+        for tp, why in sorted(warned.items()):
+            print(f"  ⚠️ WARNING: TP {tp}: {why}")
+    rules = mesh_rules if weights_gib is not None and points else None
     shape = None
     if weights_gib is not None and points and rules is None:
         print("  ⚠️ WARNING: oss_meshes.py was not shipped beside this "

@@ -2,14 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "heuristics-request.json",
   "title": "tpu-optimization-heuristics Request",
-  "description": "Input to the tpu-optimization-heuristics agent: the baseline's measured facts (the traces a tpu-diagnostics profiling-result returned, copied verbatim) and how it was served. The agent runs fixed rules over them and returns the serving changes they argue for; it captures nothing itself unless no traces are given, and it never measures or keeps a candidate. The caller measures and decides.",
+  "description": "Input to the tpu-optimization-heuristics agent: the baseline's measured facts (the traces a tpu-diagnostics profiling-result returned, copied verbatim) and how it was served. The agent runs fixed rules over them and returns the serving changes they argue for; it captures nothing itself unless no traces are given, and it never measures or keeps a candidate. The caller measures and decides. In plan mode there is no server yet: the request names the model, the slice and one operating point, and the agent returns the legal meshes (priced through the roofline when a roofline config is given).",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "prompt",
-    "run_id",
-    "serving_config",
-    "points"
+    "run_id"
   ],
   "properties": {
     "prompt": {
@@ -20,6 +18,15 @@
     "run_id": {
       "type": "string",
       "minLength": 1
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "propose",
+        "plan"
+      ],
+      "default": "propose",
+      "description": "`propose` (default): serving changes from a served baseline's measured traces. `plan`: which mesh to start from, before anything is served. Propose mode needs `serving_config` and `points`; plan mode needs `plan`, `hf_config`, `devices` and `hbm_gib_per_device`. A request missing them gets `invalid_input` with `missing` naming each."
     },
     "traces": {
       "type": "array",
@@ -148,6 +155,10 @@
     "hbm_gib_per_device": {
       "type": "number"
     },
+    "accelerator": {
+      "type": "string",
+      "description": "The TPU type the deployment runs on (e.g. tpu7x, v6e), as compute inspect reports it. Scopes chip-specific mesh constraints; without it they apply on every chip."
+    },
     "devices": {
       "type": "integer"
     },
@@ -163,6 +174,56 @@
       "type": "integer",
       "minimum": 1,
       "default": 3
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Plan mode's cell: the slice and one operating point. Every field comes from the caller; nothing is defaulted from a model name or preset.",
+      "properties": {
+        "topology": {
+          "type": "string",
+          "description": "The slice in chips, e.g. 2x2x1 or 2x2x2."
+        },
+        "isl": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "osl": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Fleet-wide concurrent requests every mesh is priced at."
+        },
+        "max_num_batched_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Per DP engine, as vLLM takes it."
+        },
+        "max_num_seqs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Per DP engine, as vLLM takes it."
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "unified"
+          ],
+          "description": "Only unified serving is in scope."
+        },
+        "roofline_config": {
+          "type": "string",
+          "description": "Path to the model's roofline config. With it the meshes are priced; without it the plan is unpriced."
+        },
+        "dispatch_bound": {
+          "type": "boolean",
+          "default": false,
+          "description": "Apply the MoE dispatch cap (off unless the caller enables it)."
+        }
+      }
     }
   },
   "examples": [

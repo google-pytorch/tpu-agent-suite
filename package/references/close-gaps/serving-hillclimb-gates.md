@@ -1,34 +1,37 @@
 ---
 scripts:
-  - scripts/optimization-heuristics/hillclimb/__init__.py
-  - scripts/optimization-heuristics/hillclimb/code_gap.py
-  - scripts/optimization-heuristics/hillclimb/code_limits.py
-  - scripts/optimization-heuristics/hillclimb/early_verdict.py
-  - scripts/optimization-heuristics/hillclimb/hillclimb_cli.py
-  - scripts/optimization-heuristics/hillclimb/kv_replay.py
-  - scripts/optimization-heuristics/hillclimb/ledger.py
-  - scripts/optimization-heuristics/hillclimb/legs.py
-  - scripts/optimization-heuristics/hillclimb/lessons.py
-  - scripts/optimization-heuristics/hillclimb/metrics.py
-  - scripts/optimization-heuristics/hillclimb/microbench.py
-  - scripts/optimization-heuristics/hillclimb/model_plugins.py
-  - scripts/optimization-heuristics/hillclimb/ports.py
-  - scripts/optimization-heuristics/hillclimb/predictor.py
-  - scripts/optimization-heuristics/hillclimb/preflight.py
-  - scripts/optimization-heuristics/hillclimb/run_history.py
-  - scripts/optimization-heuristics/hillclimb/trace_roofline.py
-  - scripts/optimization-heuristics/hillclimb/verify.py
+  - scripts/close-gaps/arm_preflight/__init__.py
+  - scripts/close-gaps/arm_preflight/cli.py
+  - scripts/close-gaps/arm_preflight/code_gap.py
+  - scripts/close-gaps/arm_preflight/code_limits.py
+  - scripts/close-gaps/arm_preflight/kv_replay.py
+  - scripts/close-gaps/arm_preflight/legs.py
+  - scripts/close-gaps/arm_preflight/model_plugins.py
+  - scripts/close-gaps/arm_preflight/ports.py
+  - scripts/close-gaps/arm_preflight/predictor.py
+  - scripts/close-gaps/arm_preflight/preflight.py
+  - scripts/close-gaps/arm_preflight/trace_roofline.py
+  - scripts/close-gaps/arm_verdict/__init__.py
+  - scripts/close-gaps/arm_verdict/cli.py
+  - scripts/close-gaps/arm_verdict/early_verdict.py
+  - scripts/close-gaps/arm_verdict/ledger.py
+  - scripts/close-gaps/arm_verdict/lessons.py
+  - scripts/close-gaps/arm_verdict/metrics.py
+  - scripts/close-gaps/arm_verdict/microbench.py
+  - scripts/close-gaps/arm_verdict/run_history.py
+  - scripts/close-gaps/arm_verdict/verify.py
 delegates:
   - tpu-diagnostics
 ---
-# Serving Hill-Climb Gates (`hillclimb_cli.py`)
+# Serving Hill-Climb Gates (`arm_preflight` / `arm_verdict`)
 
-Use `{{script:optimization-heuristics/hillclimb/hillclimb_cli.py}}` during `/close-gaps` on vLLM-TorchTPU serving workloads (especially multi-host 1P1D disaggregated P/D and large MoE / MLA models on `tpu7x`) to catch arms on CPU that cannot start or cannot help before they spend multi-slice TPU hours.
+Use `{{script:close-gaps/arm_preflight/cli.py}}` (pre-launch) and `{{script:close-gaps/arm_verdict/cli.py}}` (in-flight and post-run) during `/close-gaps` on vLLM-TorchTPU serving workloads (especially multi-host 1P1D disaggregated P/D and large MoE / MLA models on `tpu7x`) to catch arms on CPU that cannot start or cannot help before they spend multi-slice TPU hours.
 
 All subcommands run with the Python standard library only. All accept `--json` for structured output, except `microbench` when it generates a benchmark: it prints the pytest file.
 
 ```bash
-CLI="python3 {{script:optimization-heuristics/hillclimb/hillclimb_cli.py}}"
+PRE="python3 {{script:close-gaps/arm_preflight/cli.py}}"
+VER="python3 {{script:close-gaps/arm_verdict/cli.py}}"
 ```
 
 Three rules keep the gates inside the close-gaps loop:
@@ -77,7 +80,7 @@ The outcome is `win`, `not a win` or `crash`. close-gaps asks for this line in 2
 Run `preflight` on every candidate config JSON (or `--knob KEY=VALUE` overrides) before submitting a server job:
 
 ```bash
-$CLI preflight \
+$PRE preflight \
   --config candidate_arm.json \
   --defaults baseline_knobs.json \
   --plugin glm5_mla_moe \
@@ -109,7 +112,7 @@ Key checks:
 Before proposing any leg-scoped change on a disaggregated 1P1D deployment, check which leg owns queueing and throughput:
 
 ```bash
-$CLI legs \
+$PRE legs \
   --server-metrics server_metrics_export.csv \
   --config candidate_arm.json \
   --defaults baseline_knobs.json \
@@ -125,7 +128,7 @@ $CLI legs \
 When prefill queueing dominates TTFT, replay request sequences (`requests.jsonl`) across HBM + CPU KV tiers and check Little's Law lane saturation before launching a slice:
 
 ```bash
-$CLI kv-replay \
+$PRE kv-replay \
   --requests requests.jsonl \
   --dcp-size 16 \
   --concurrency 48 \
@@ -145,7 +148,7 @@ $CLI kv-replay \
 Join tabular op timing exports (CSV or JSON records emitted by `{{agent:tpu-diagnostics}}`) against `tpu7x` analytical rooflines (`glm5_mla_moe`, `qwen3_5_hybrid_moe`, `deepseek_mla_moe`):
 
 ```bash
-$CLI roofline \
+$PRE roofline \
   --trace step_ops_tabular.csv \
   --plugin glm5_mla_moe \
   --batch-reqs 16 \
@@ -163,14 +166,14 @@ Scan the served `vllm-torchtpu` checkout at the stack SHA before editing flags o
 
 ```bash
 # Find hard-coded bucket tuples and shape caps crossed by the candidate step shape
-$CLI code-limits \
+$PRE code-limits \
   --repo <vllm-torchtpu>/src/vllm_torchtpu/kernels \
   --steps 80 \
   --base-steps 64 \
   --json
 
 # Audit envs.py defaults, prerequisite gate chains, HBM risks, and inactive step ranges
-$CLI code-gap \
+$PRE code-gap \
   --repo <vllm-torchtpu> \
   --knob "EXTRA_ENV_DECODE=MOE_HUDSON_DECODE_MIN_TOKENS=16" \
   --steps 80 \
@@ -185,7 +188,7 @@ $CLI code-gap \
 Rank local git refs / PR branches by active switches, touched kernel limits, and merge cleanliness before writing a patch from scratch:
 
 ```bash
-$CLI ports \
+$PRE ports \
   --repo <vllm-torchtpu> \
   --served-ref origin/main \
   --refs refs/pull/101/head refs/pull/102/head \
@@ -203,7 +206,7 @@ When `code-limits` identifies a crossed kernel cap (such as `ROW_BUCKETS = (16, 
 
 ```bash
 # Emit a standalone pytest harness comparing current fallback vs extended cap
-$CLI microbench \
+$VER microbench \
   --repo <vllm-torchtpu>/src/vllm_torchtpu/kernels \
   --limit-name ROW_BUCKETS \
   --steps 80 \
@@ -211,7 +214,7 @@ $CLI microbench \
   --out /tmp/bench_moe_80.py
 
 # Score RESULT lines from the run log (checks target speedup and non-target regressions)
-$CLI microbench --bench-log bench_moe_80.log --steps 80 --json
+$VER microbench --bench-log bench_moe_80.log --steps 80 --json
 ```
 
 ### 4.2 `predict` — closed queueing-network serving throughput & p90 interactivity
@@ -219,7 +222,7 @@ $CLI microbench --bench-log bench_moe_80.log --steps 80 --json
 Projects 1P1D or single-host throughput (`tok/s/chip`), TTFT, and `p90` interactivity (`tok/s/user`), plus `Mtok/$` when you pass your own chip-hour rate with `--chip-hour-usd` (no price is built in; relative changes need no rate). For P/D it solves a closed queueing network (a client think-time delay station plus prefill and decode stations with load-dependent rates) exactly by convolution; for single-host it iterates a chunked-prefill fixed point. The default parameters were fit to `GLM-5.2-FP8` P/D and `Qwen3.5-397B-A17B-FP8` single-host runs; their `1.35%` and `1.95%` `tok/s/chip` MAE are in-sample (fit and scored on the same runs). No fit error is reported for the `deepseek_mla_moe` defaults. `--history` recalibrates the workload tables from your own runs.
 
 ```bash
-$CLI predict \
+$PRE predict \
   --plugin glm5_mla_moe \
   --history baseline_runs.jsonl \
   --concurrency 48 \
@@ -238,7 +241,7 @@ $CLI predict \
 While a step-4 arm runs, compare its `aiperf` realtime telemetry with the baseline arm's at the same elapsed time:
 
 ```bash
-$CLI early-verdict \
+$VER early-verdict \
   --baseline-log baseline_bench.log \
   --arm-log stack_bench.log \
   --json
@@ -255,13 +258,13 @@ In close-gaps this is a reading, not a decision: write it in the ledger beside t
 
 ```bash
 # Strict same-(perf_knobs, concurrency) repeat spread, for verify --noise-rel
-$CLI noise --history runs.jsonl --json
+$VER noise --history runs.jsonl --json
 
 # Mechanism check + noise-aware KEEP / DISCARD / INCONCLUSIVE reading (advisory)
 # --target-detector accepts canonical IDs (D8_kv_head_padding), unambiguous D<N>
 # prefixes (D8), or semantic slugs (batched_rpa_decode_untunable) resolved
 # dynamically against serving_analysis so renumberings stay compatible.
-$CLI verify \
+$VER verify \
   --baseline baseline_metrics.json \
   --candidate candidate_metrics.json \
   --noise-rel 0.02 \
@@ -271,7 +274,7 @@ $CLI verify \
   --json
 
 # Classify crash / OOM / timeout logs (vmem_oom vs hbm_oom, bucket asserts, timeouts)
-$CLI diagnose-failure --log failed_server.log --run-id arm-candidate --json
+$VER diagnose-failure --log failed_server.log --run-id arm-candidate --json
 ```
 
 `verify` reads `serving_analysis` `findings.json` payloads natively (`detector_id`, `est_step_fraction_saved`, and list-valued `evidence`) as well as category summaries, and answers whether the targeted detector finding shrank and whether the metric moved outside the noise band. A throughput win that worsens a latency metric past its limit (5% by default) reads `INCONCLUSIVE`, not `KEEP`: it is a different operating point until both arms are compared at matched interactivity. Mismatched benchmark settings, concurrency included, also read `INCONCLUSIVE`. Give that to critical-review as evidence; its `KEEP` does not accept a change and its `DISCARD` does not reject one.
@@ -290,25 +293,25 @@ How the three modeling/benchmark helpers relate to existing skills:
 - **`microbench` (`microbench.py`) vs `workload-microbenchmark`**: `workload-microbenchmark` runs the served model's forward cells in a vLLM engine on a container image; `microbench` runs *before* an image exists, on one TPU host, to check a single Pallas/JAX kernel bucket extension (`jax.lax.scan` latency + `float64` `rel_l2`/`cos` numerics).
 - **`predict` (`predictor.py`) vs `workload-microbenchmark` `T_mix`**: `T_mix` holds the job's step counts fixed, so by its own documentation it does not decide changes that alter the schedule (chunk size or `mnbt`, speculative tokens, a re-sharding that changes admission, scheduler policy) and sends them to its measured L2/L3 levels; `predict` is a no-run analytical screen for those `needs-e2e` levers (also `DECODE_BATCH_CAP` and 1P1D leg balance), solving the closed queueing network (`solve_network`) or the single-host chunked-prefill fixed point. It ranks arms before a run is spent; the measured run still decides.
 
-All sibling modules alongside `{{script:optimization-heuristics/hillclimb/hillclimb_cli.py}}` are pure Python standard library:
+All modules in `arm_preflight/` and `arm_verdict/` are pure Python standard library:
 
 | Module | Phase | Responsibility |
 | --- | --- | --- |
-| `__init__.py` | shared | Package marker for `hillclimb` optimization gates. |
-| `hillclimb_cli.py` | entry | Unified `argparse` CLI entry point for all 13 subcommands. |
-| `metrics.py` | shared | `ServingMetrics`, `Mtok/$` at a caller-supplied chip-hour rate, and relative deltas that need no rate. |
-| `run_history.py` | shared | `RunRecord` JSONL store and strict `(perf_knobs, concurrency)` `noise_estimate`. |
-| `ledger.py` | shared | Reads `outcome:` lines from the close-gaps `ledger.md` and `gaps/*.md`; keeps no state. |
-| `lessons.py` | shared | Failure log regex classifier (`vmem_oom` before `hbm_oom`, bucket asserts, timeouts) and prior-outcome matching. |
-| `preflight.py` | `arm_preflight` | Pre-launch config validator (live `--repo` `ROW_BUCKETS` with `serving_analysis.limits` static fallback, asymmetric P/D DCP, VMEM OOM, off-leg arms, prior outcomes). |
-| `legs.py` | `arm_preflight` | 1P1D prefill vs decode bottleneck analyzer from Prometheus `/metrics` or CSV exports. |
-| `kv_replay.py` | `arm_preflight` | Deterministic prefix-cache HBM + CPU tier replay and Little's Law lane saturation check. |
-| `code_limits.py` | `arm_preflight` | AST scanner for integer/tuple compile and kernel bucket limits (`ROW_BUCKETS`) in Python source. |
-| `code_gap.py` | `arm_preflight` | `envs.py` registry parser, prerequisite gate-chain checker, HBM risk, and active step-range analyzer. |
-| `ports.py` | `arm_preflight` | `git ls-remote` PR head parser and keyword/path relevance ranker for unmerged fixes. |
-| `model_plugins.py` | `arm_preflight` | `TPU_7X` hardware spec and composable architecture packs (`GLM5_MLA_MOE`, `QWEN3_5_HYBRID_MOE`, `DEEPSEEK_MLA_MOE`). |
-| `trace_roofline.py` | `arm_preflight` | Tabular op timing parser (CSV/JSON), pack floor comparator, and ranked optimization target generator. |
-| `predictor.py` | `arm_preflight` | Closed queueing-network predictor: exact convolution for P/D, fixed point for single-host. |
-| `microbench.py` | both | Standalone kernel microbenchmark generator (`--repo`) and `RESULT` log evaluator (`--bench-log`). |
-| `early_verdict.py` | `arm_verdict` | Equal-time `aiperf` telemetry parser and `stop` / `promising` / `wait` / `too_early` classifier. |
-| `verify.py` | `arm_verdict` | Provenance checks, `serving_analysis`-aware mechanism verification, and the advisory `KEEP` / `DISCARD` / `INCONCLUSIVE` reading. |
+| `arm_preflight/cli.py` | `arm_preflight` | CLI for the 8 pre-launch subcommands. |
+| `arm_verdict/cli.py` | `arm_verdict` | CLI for the 5 in-flight and post-run subcommands. |
+| `arm_verdict/metrics.py` | shared (`arm_verdict`) | `ServingMetrics`, `Mtok/$` at a caller-supplied chip-hour rate, and relative deltas that need no rate. |
+| `arm_verdict/run_history.py` | shared (`arm_verdict`) | `RunRecord` JSONL store and strict `(perf_knobs, concurrency)` `noise_estimate`. |
+| `arm_verdict/ledger.py` | shared (`arm_verdict`) | Reads `outcome:` lines from the close-gaps `ledger.md` and `gaps/*.md`; keeps no state. |
+| `arm_verdict/lessons.py` | shared (`arm_verdict`) | Failure log regex classifier (`vmem_oom` before `hbm_oom`, bucket asserts, timeouts) and prior-outcome matching. |
+| `arm_preflight/preflight.py` | `arm_preflight` | Pre-launch config validator (live `--repo` `ROW_BUCKETS` with `serving_analysis.limits` static fallback, asymmetric P/D DCP, VMEM OOM, off-leg arms, prior outcomes). |
+| `arm_preflight/legs.py` | `arm_preflight` | 1P1D prefill vs decode bottleneck analyzer from Prometheus `/metrics` or CSV exports. |
+| `arm_preflight/kv_replay.py` | `arm_preflight` | Deterministic prefix-cache HBM + CPU tier replay and Little's Law lane saturation check. |
+| `arm_preflight/code_limits.py` | `arm_preflight` | AST scanner for integer/tuple compile and kernel bucket limits (`ROW_BUCKETS`) in Python source. |
+| `arm_preflight/code_gap.py` | `arm_preflight` | `envs.py` registry parser, prerequisite gate-chain checker, HBM risk, and active step-range analyzer. |
+| `arm_preflight/ports.py` | `arm_preflight` | `git ls-remote` PR head parser and keyword/path relevance ranker for unmerged fixes. |
+| `arm_preflight/model_plugins.py` | `arm_preflight` | `TPU_7X` hardware spec and composable architecture packs (`GLM5_MLA_MOE`, `QWEN3_5_HYBRID_MOE`, `DEEPSEEK_MLA_MOE`). |
+| `arm_preflight/trace_roofline.py` | `arm_preflight` | Tabular op timing parser (CSV/JSON), pack floor comparator, and ranked optimization target generator. |
+| `arm_preflight/predictor.py` | `arm_preflight` | Closed queueing-network predictor: exact convolution for P/D, fixed point for single-host. |
+| `arm_verdict/microbench.py` | `arm_verdict` | Standalone kernel microbenchmark generator (`--repo`) and `RESULT` log evaluator (`--bench-log`). |
+| `arm_verdict/early_verdict.py` | `arm_verdict` | Equal-time `aiperf` telemetry parser and `stop` / `promising` / `wait` / `too_early` classifier. |
+| `arm_verdict/verify.py` | `arm_verdict` | Provenance checks, `serving_analysis`-aware mechanism verification, and the advisory `KEEP` / `DISCARD` / `INCONCLUSIVE` reading. |

@@ -226,11 +226,11 @@ propose; you decide.
    0; `target_phase` only when the user named a phase (without it,
    candidates are ranked for the phase that dominates the target points'
    time, which the result reports in `target`); `hf_config`,
-   `hbm_gib_per_device`, `devices` and `image` when you have them; and
+   `hbm_gib_per_device`, `devices`, `accelerator` (the TPU type) and `image` when you have them; and
    `ttft_sensitive` false when the user's metric is throughput and they
    stated no TTFT limit (a TTFT cost is then reported at measurement, not
    used to drop a candidate before it is tried). On `nothing_to_propose`,
-   `needs_input`, `needs_profile` or `failed`, keep the baseline and say why.
+   `invalid_input`, `needs_profile` or `failed`, keep the baseline and say why.
    Never measure a change it did not return.
 2. **Measure.** For each candidate, delegate to tpu-model-onboarding with
    `mode: "candidate"`: serve and benchmark the candidate's `deployments_json` against the baseline,

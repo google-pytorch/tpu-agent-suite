@@ -18,8 +18,7 @@ import unittest
 from pathlib import Path
 
 _HILLCLIMB_TEST = (Path(__file__).resolve().parents[1] / "scripts" /
-                   "optimization-heuristics" / "hillclimb" /
-                   "hillclimb_test.py")
+                   "close-gaps" / "arm_gates_test.py")
 
 
 def _load_script_module(name: str, path: Path):

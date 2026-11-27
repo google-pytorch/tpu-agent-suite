@@ -282,7 +282,8 @@ def propose(findings: dict[str, Any],
             knobs_present: dict[str, Any] | None = None,
             max_candidates: int = 3,
             target_points: list[tuple[int, int, int]] | None = None,
-            target_phase: str | None = None) -> dict[str, Any]:
+            target_phase: str | None = None,
+            accelerator: str | None = None) -> dict[str, Any]:
     """The candidates.json payload.
 
     `target_points` default to the points the profiles were captured at (each
@@ -304,7 +305,8 @@ def propose(findings: dict[str, Any],
                                                  "dp": dp
                                              },
                                              serving=findings,
-                                             points=points or None)
+                                             points=points or None,
+                                             accelerator=accelerator)
     labels = [oss_meshes.Point.from_dict(p).label for p in points]
     plan = composer.compose_plan(findings,
                                  target_points=labels,
@@ -430,6 +432,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image", help="The serving image's digest")
     parser.add_argument("--hf-config", required=True)
     parser.add_argument("--hbm-gib-per-device", type=float, required=True)
+    parser.add_argument(
+        "--accelerator",
+        help="TPU type the deployment runs on (e.g. tpu7x); scopes the"
+        " chip-specific mesh constraints. Without it they apply everywhere.")
     parser.add_argument("--devices",
                         type=int,
                         help="Devices one deployment gets (default TP x DP)")
@@ -479,7 +485,8 @@ def main(argv: list[str] | None = None) -> int:
             tuple(int(x) for x in p.split(":"))
             for p in (args.target_points or "").split(",") if p.strip()
         ] or None,
-        target_phase=args.target_phase)
+        target_phase=args.target_phase,
+        accelerator=args.accelerator)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=1, default=str)
     if args.changes_dir:

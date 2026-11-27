@@ -48,7 +48,7 @@ What the tree still owes, per scheme:
 | EP | a `file:line` for the AG+RS choice. Priced 2026-09-19 it beats a2a from `topk=2` up, and by 4.5x at GLM-5.2's `topk=8` |
 | DCP | a measurement of the balanced-ownership assumption behind the sparse core's `K_idx / DCP`, and of overlap. The combine is read and priced — `dcp/` §6, §7 |
 | PCP | a GDN term — Qwen3.5-class PCP is priced on its full-attention layers only; a step-level row for the once-per-step hidden gather; a measurement of how much of the KV ring the kernel hides |
-| PP | time-budget chunk sizing (`TPU_PP_DYNAMIC_CHUNKS`) and stage placement are not modelled; the partition is now a knob (`Sharding.pp_layers`) with a search (`best_pp_partition`), not yet driven by `sharding-strategy` |
+| PP | time-budget chunk sizing (`TPU_PP_DYNAMIC_CHUNKS`) and stage placement are not modelled; the partition is now a knob (`Sharding.pp_layers`) with a search (`best_pp_partition`), not yet driven by plan mode's priced search |
 | DP | the straggler and dummy-forward terms are named and not priced — both need an arrival model this roofline does not have |
 | SP | nothing beyond the sha |
 
@@ -153,7 +153,7 @@ Four factors. Everything else reuses ranks that product already allocated:
 | PCP and PP together | refused on TPU (`platforms/pcp_validation.py:114`) |
 | PP needs TP = 1 | `pp > 1 and tp > 1`: TP inside a stage refused on TPU (`platforms/pp_validation.py:48-53`) |
 | PP needs sync scheduling | `--no-async-scheduling`; no speculative decoding; KV connector only `TPURaidenConnector`, and then every stage needs a full-attention layer (`pp_validation.py:54-83`) |
-| PP with DP | **no code refuses it; unmeasured.** `sharding-strategy` carries it as a hard `INFRA` refusal |
+| PP with DP | **no code refuses it; unmeasured.** plan mode's priced search (`optimization-heuristics/sharding_plan/space.py`) carries it as a hard `INFRA` refusal |
 | `pp_layers` | when set: `pp` entries, each `>= 1`, summing to `L` (`vllm/distributed/utils.py:151-154`) |
 | PCP on an MoE model needs EP | `pcp > 1`, MoE, no `--enable-expert-parallel`: refused on TPU (`pcp_validation.py:115-122`) |
 | PCP on a decode / KV-consumer worker | refused on TPU (`pcp_validation.py:108-111`) |

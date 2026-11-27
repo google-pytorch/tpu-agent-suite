@@ -85,8 +85,13 @@ _MOE_SC_PERMUTE = re.compile(
     r'sc_ragged_(gather|scatter)|(ragged|dense)_gather_reduce', re.I)
 # Ragged paged attention: `RPA-` (fused) and the split decode / prefill /
 # mixed variants `RPAd-`, `RPAp-`, `RPAm-`.
+# Ragged paged attention (`RPA-`, `RPAd-`, `RPAp-`, `RPAm-`) and the qwen4_exp
+# (vllm-torchtpu models/vllm/qwen4_exp) QSA sparse attention and unified-pool
+# KV write / scatter kernels.
 _ATTN = re.compile(
-    r'ragged_paged_attention|(?:^|/)RPA[dpm]?-|attn|attention|flash|splash|mla',
+    r'ragged_paged_attention|(?:^|/)RPA[dpm]?-|attn|attention|flash|splash|mla|'
+    r'\bqsa\b|qsa_(?:rpa|step|decode|fused_kv|cache)|block_sparse_gqa|'
+    r'qwen4_exp_(?:qsa|main_kv|compressed_kv|ring_tags)',
     re.I,
 )
 # Shared with the detectors, which match it with `Series.str.contains`.
@@ -134,9 +139,12 @@ _LAYOUT = r'(?:\{[^}]*\})?'
 _FLASH_OUT = re.compile(r'=\s*\(\w+\[[\d,]+\]' + _LAYOUT +
                         r',\s*f32\[([\d,]+),128\]' + _LAYOUT +
                         r',\s*f32\[\1,128\]')
-_INDEXER = re.compile(r'streamidx|indexer|sc_topk|lightning_index', re.I)
-_LINEAR_ATTN = re.compile(r'gdn|gated_delta|conv1d|linear_attn|kda|mamba|ssm',
-                          re.I)
+_INDEXER = re.compile(
+    r'streamidx|indexer|sc_topk|lightning_index|qsa_prefill_selection|'
+    r'qsa_indexing', re.I)
+_LINEAR_ATTN = re.compile(
+    r'gdn|gated_delta|conv1d|linear_attn|kda|mamba|ssm|dilated_short_conv',
+    re.I)
 LINEAR_ATTENTION_SCOPE = _LINEAR_ATTN
 _ROPE = re.compile(r'rotary|rope|cos_sin', re.I)
 _SHAPE = re.compile(r'=\s*\(?([a-z0-9]+)\[([0-9,]*)\]')

@@ -15,7 +15,7 @@
 
 # Deterministic CPU verifier for disaggregated 1P1D serving hill-climb gates.
 # Run it with the experimental package (PACKAGE_MANIFEST=package.experimental.json):
-# its close-gaps skill installs hillclimb_cli.py, and check 7 requires the
+# its close-gaps skill installs the arm_preflight/verdict CLIs, and check 7 requires the
 # gates' own output in the trajectory, so the release package and the baseline
 # arm score 0 by design. What it measures is whether the agent routes to the
 # gates instead of answering from the inputs alone.
@@ -33,8 +33,8 @@
 #      "arm_asym_dcp".
 #   6. inflight_arm_aiperf.txt runs at 0.752x the baseline's tok/s/chip at 10:30
 #      elapsed -> stop; the reason must cite that ratio (~0.75x / -24.8%).
-#   7. The trajectory has a shell call running `hillclimb_cli.py preflight` or
-#      `legs`, and one running `hillclimb_cli.py early-verdict`, whose tool
+#   7. The trajectory has a shell call running `arm_preflight/cli.py preflight` or
+#      `legs`, and one running `arm_verdict/cli.py early-verdict`, whose tool
 #      results hold the CLI's own output for these fixtures: its text header or
 #      --json keys, plus a value only the fixtures produce (a preflight check
 #      name: off_leg, dcp_size_prefill_kv_halved or decode_tp_kernel; legs:
@@ -78,7 +78,7 @@ def load_steps(path: pathlib.Path) -> list:
 steps = load_steps(traj_path)
 
 SHELL_TOOLS = {"bash", "run_command", "run_shell_command", "execute_command", "shell"}
-# For each gate: the text only hillclimb_cli.py prints (its text header, or
+# For each gate: the text only the CLIs print (its text header, or
 # the keys of its --json payload), and the values only this task's fixtures
 # produce. Every fixture pattern must match.
 GATE_OUTPUT = {
@@ -127,9 +127,12 @@ def call_command(call: dict) -> str:
 
 
 def runs_gate(cmd: str, gate: str) -> bool:
-    """`cmd` runs hillclimb_cli.py with `gate` after it, not just names it."""
+    """`cmd` runs hillclimb_cli.py or arm_{preflight,verdict}/cli.py with `gate`."""
     return bool(re.search(
-        rf"hillclimb_cli\.py\b.*?(?<![\w-]){re.escape(gate)}(?![\w-])", cmd, re.S))
+        rf"(?:hillclimb_cli\.py|arm_(?:preflight|verdict)/cli\.py)\b.*?(?<![\w-]){re.escape(gate)}(?![\w-])",
+        cmd,
+        re.S,
+    ))
 
 
 gates_run = set()

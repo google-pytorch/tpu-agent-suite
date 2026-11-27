@@ -13,7 +13,6 @@
     "exit-review",
     "ici-mesh-sharding",
     "roofline-analysis",
-    "sharding-strategy",
     "workload-microbenchmark",
     "write-tpu-kernels"
   ]

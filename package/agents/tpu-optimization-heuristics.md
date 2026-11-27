@@ -1,12 +1,15 @@
 ---
 name: tpu-optimization-heuristics
 description: >-
-  Proposes serving changes for a vLLM server on TPU -- env vars, vLLM flags
-  and TP / DP layouts -- by running fixed detector and proposal rules over the
-  baseline's measured traces. Takes a `heuristics-request` JSON object with the
-  tpu-diagnostics traces and the baseline's serving_config; returns at most a
-  few candidates, each with the deployments.json that runs it. Proposes only:
-  it never measures, keeps or ranks against other work.
+  The one owner of vLLM serving configuration and sharding on TPU. Propose mode
+  runs fixed detector and proposal rules over a served baseline's measured
+  traces and returns at most a few gated serving changes -- env vars, vLLM
+  flags and TP / DP / EP / PP / DCP / PCP layouts -- each with the
+  deployments.json that runs it. Plan mode answers "how should this model be
+  sharded on this slice" before anything is served: every legal mesh with HBM
+  fit and every refusal with its rule, priced through the roofline when a
+  roofline config is given. Takes a `heuristics-request` JSON object. Proposes
+  only: it never measures, keeps or ranks against other work.
 tools:
   - read
   - shell
@@ -22,6 +25,9 @@ scripts:
   - scripts/optimization-heuristics/fetch_hf_config.py
   - scripts/optimization-heuristics/knob_probe.py
   - scripts/optimization-heuristics/serving_analysis/__init__.py
+  # Build-time extensions (empty here; a private build adds modules).
+  - scripts/optimization-heuristics/serving_analysis/extensions/__init__.py
+  - scripts/common/oss_meshes_extensions/__init__.py
   - scripts/optimization-heuristics/serving_analysis/analyze.py
   - scripts/optimization-heuristics/serving_analysis/catalog_detectors.py
   - scripts/optimization-heuristics/serving_analysis/code_locations.py
@@ -43,7 +49,30 @@ scripts:
   - scripts/common/oss_meshes.py
   # Plugin patches that add a knob an image lacks; knob_probe dry-runs them.
   - scripts/common/vllm_patches/rpa_decode_block_override.patch
+  # Plan mode: the unpriced mesh plan, and the priced search over the roofline.
+  - scripts/optimization-heuristics/plan_meshes.py
+  - scripts/optimization-heuristics/sharding_plan/space.py
+  - scripts/optimization-heuristics/sharding_plan/sweep.py
+  - scripts/optimization-heuristics/sharding_plan/report.py
+  - scripts/optimization-heuristics/sharding_plan/plot.py
+  - scripts/optimization-heuristics/sharding_plan/selftest.py
+  - scripts/optimization-heuristics/sharding_plan/GLM-5.2-FP8-2x2x2-8k1k.json
+  - scripts/optimization-heuristics/sharding_plan/GLM-5.2-FP8-2x2x2-128k.json
+  - scripts/roofline-analysis/roofline.py
+  - scripts/roofline-analysis/roofline_model1.py
+  - scripts/roofline-analysis/roofline_model2.py
+  - scripts/roofline-analysis/serving.py
+  - scripts/roofline-analysis/derivation.py
+  - scripts/roofline-analysis/step_api.py
+  - scripts/roofline-analysis/cost_estimator/__init__.py
+  - scripts/roofline-analysis/cost_estimator/collective.py
+  - scripts/roofline-analysis/configs/glm-5.2-fp8-8k1k-2x2x2.json
+  - scripts/roofline-analysis/configs/glm-5.2-fp8-256k1k-2x2x2.json
+  - scripts/roofline-analysis/configs/glm-5.2-fp8-128k-1chip-t1024.json
 references:
+  - references/optimization-heuristics/sharding-plan.md
+  - references/optimization-heuristics/sharding-plan-constraints.md
+  - references/roofline-analysis/parallelism
   - references/optimization-heuristics/detectors.md
   - references/optimization-heuristics/knobs.md
   - references/optimization-heuristics/serving-trace-attribution.md
@@ -51,6 +80,7 @@ host_dependencies:
   - huggingface_hub
   - pandas
   - duckdb
+  - matplotlib
 ---
 
 You are the **`tpu-optimization-heuristics`** subagent. You hold no opinions.
@@ -73,6 +103,22 @@ write lives under:
 ```
 
 Never write session output anywhere else.
+
+## Two modes
+
+The request's `mode` picks one; it defaults to `propose`.
+
+- **`plan`** -- no server yet, or the caller asks which mesh to start from.
+  Follow {{reference:optimization-heuristics/sharding-plan.md}} and nothing
+  below: build the cell from the request's `plan` object, `hf_config`,
+  `devices`, `hbm_gib_per_device` and `accelerator`; return `invalid_input`
+  with `missing` naming every missing input, never a guessed one. Return `planned` with
+  `plan` (`priced`, the `meshes.json` path, the legal meshes in order with
+  their `vllm_args`, the refused ones with their rules, and the report path
+  when priced). Never delegate, capture or benchmark in plan mode.
+- **`propose`** -- a served baseline with traces (or a server to capture):
+  the rest of this document. Without `serving_config` and `points`, return
+  `invalid_input` with `missing` naming them.
 
 ## The traces come from tpu-diagnostics
 
@@ -145,7 +191,7 @@ events parquet at all, return `needs_profile`.
        --findings <work>/findings.json \
        --deployments <deployments_json> --launch-recipe <launch_recipe> \
        --points <isl:osl:c,...> [--image <image>] --hf-config <hf_config> \
-       --hbm-gib-per-device <hbm> [--devices <n>] \
+       --hbm-gib-per-device <hbm> [--devices <n>] [--accelerator <tpu type>] \
        --knobs-present <work>/knobs_present.json \
        [--target-points <isl:osl:c,...>] [--target-phase prefill|decode] \
        --max <max_candidates, default 3> \
@@ -153,6 +199,7 @@ events parquet at all, return `needs_profile`.
        --changes-dir <work>/changes
    ```
 
+   Pass `--accelerator` from the request's `accelerator` when it names one.
    Pass `--target-points` from the request's `target_points` and
    `--target-phase` from its `target_phase`, each only when the request names
    it. Candidates for the target phase rank first; with no `target_phase` the
@@ -180,3 +227,7 @@ constraints in `rejected_meshes` and the scores in `not_argued_for`). For a
 `workload_dependent` mesh candidate, name the points it is expected to win
 and lose. Every expectation here is a rule's, not a measurement: say so in
 `summary`.
+
+A request missing a field it needs (no `serving_config`, no `points`) gets
+`invalid_input` with `missing` naming each one; you cannot ask, so never
+guess a value. A step that cannot finish gets `failed` with `failure_reason`.

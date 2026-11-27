@@ -145,23 +145,35 @@ class OssMeshesTest(unittest.TestCase):
                          'qwen38_tp8_engine_init')
         self.assertFalse(meshes['TP1xDP8']['feasible'])
         self.assertTrue(meshes['TP4xDP2']['feasible'])
-        # DCP for GQA needs TP > 4 KV heads; PCP is MLA-only in vLLM.
+        # DCP for GQA needs TP > 4 KV heads. vllm-torchtpu runs PCP on its own
+        # path (not upstream's MLA-only GPU runner), so TP4xPCP2 is legal but
+        # carries the never-run-on-torch_tpu risk.
         self.assertEqual(meshes['TP4xDP2+DCP2']['rejected_by'][0]['id'],
                          'head_divisibility')
-        self.assertIn(
-            'vllm_pcp_limits',
-            [x['id'] for x in meshes['TP4xPCP2xDP1']['rejected_by']],
-        )
+        pcp = meshes['TP4xPCP2xDP1']
+        self.assertTrue(pcp['feasible'])
+        self.assertIn('PCP=2 unverified on torch_tpu', ' '.join(pcp['risks']))
+        # TP1 is refused only for a 1-device engine (tp * pp * pcp == 1):
+        # torch_tpu has a 2-device topology, so TP1 with PP or PCP is legal.
+        self.assertFalse(meshes['TP1xDP8']['feasible'])
         feasible = sorted(label for label, m in meshes.items()
                           if m["feasible"])
-        self.assertEqual(feasible, ['TP4xDP2'])
+        self.assertEqual(feasible, [
+            'TP1xPCP2xDP4', 'TP1xPCP4xDP2', 'TP1xPCP8xDP1', 'TP1xPP2xDP4',
+            'TP1xPP4xDP2', 'TP1xPP8xDP1', 'TP4xDP2', 'TP4xPCP2xDP1'
+        ])
         # Every alternative is infeasible once torchtpu_pp_with_tp_unsupported is
         # enforced; when ignored (or on non-torchtpu), TP4xPP2xDP1 is proposed.
         self.assertIn(
             'torchtpu_pp_with_tp_unsupported',
             [x['id'] for x in meshes['TP4xPP2xDP1']['rejected_by']],
         )
-        self.assertFalse(r['candidates'])
+        # D7 argues for a smaller TP group. TP1xPP4 keeps 4 devices per engine
+        # (the same per-device weights as TP4) and is the one exploratory,
+        # unverified candidate.
+        self.assertEqual([c['label'] for c in r['candidates']],
+                         ['TP1xPP4xDP2'])
+        self.assertEqual(r['candidates'][0]['unverified_on_torch_tpu'], ['pp'])
         r_ignore = oss_meshes.enumerate_oss_meshes(
             _config('Qwen3.8-27B.json'),
             devices=8,
@@ -177,20 +189,22 @@ class OssMeshesTest(unittest.TestCase):
             image='sha256:107753fc',
             ignore_constraints=('torchtpu_pp_with_tp_unsupported', ),
         )
-        self.assertEqual(len(r_ignore['candidates']), 1)
+        # With PP-with-TP allowed, the one unverified slot still goes to the
+        # best-scoring PP mesh, and the rest are reported as not argued for.
+        self.assertEqual([c['label'] for c in r_ignore['candidates']],
+                         ['TP1xPP4xDP2'])
         c = r_ignore['candidates'][0]
-        self.assertEqual(c['label'], 'TP4xPP2xDP1')
         self.assertEqual(
             c['argv_set'],
             {
-                '--tensor-parallel-size': '4',
-                '--data-parallel-size': '1',
-                '--pipeline-parallel-size': '2',
+                '--tensor-parallel-size': '1',
+                '--data-parallel-size': '2',
+                '--pipeline-parallel-size': '4',
             },
         )
-        self.assertEqual(c['unverified_on_torch_tpu'], ['pp'])
         self.assertIn('unverified on torch_tpu', ' '.join(c['risks']))
-        self.assertIn('exploratory', c['rationale'])
+        self.assertIn('TP4xPP2xDP1',
+                      [x['label'] for x in r_ignore['not_argued_for']])
 
     def test_qwen38_pp_not_proposed_without_diagnosis(self):
         r = oss_meshes.enumerate_oss_meshes(
@@ -224,8 +238,9 @@ class OssMeshesTest(unittest.TestCase):
         self.assertEqual(r['regime'], 'prefill_heavy')
         labels = [c['label'] for c in r['candidates']]
         # On vllm_torchtpu, PP>1 with TP>1 is rejected by
-        # torchtpu_pp_with_tp_unsupported, leaving TP2xDP4 as the sole candidate.
-        self.assertEqual(labels, ['TP2xDP4'])
+        # torchtpu_pp_with_tp_unsupported. TP2xDP4 (verified) ranks first; the
+        # one unverified slot goes to TP1xPP4, which keeps 4 devices per engine.
+        self.assertEqual(labels, ['TP2xDP4', 'TP1xPP4xDP2'])
         only = r['candidates'][0]
         self.assertEqual(
             only['vllm_args'],
@@ -363,6 +378,54 @@ class OssMeshesTest(unittest.TestCase):
             base['hbm']['kv_bytes_per_token_per_device'],
         )
 
+    def test_torchtpu_pcp_limits(self):
+        # vllm-torchtpu's own PCP limits, not upstream's MLA-only GPU runner.
+        m = oss_meshes.ModelShape.from_hf_config(_config('gpt-oss-20b.json'))
+
+        def pcp_reasons(mesh):
+            rec = oss_meshes.evaluate_mesh(m,
+                                           mesh,
+                                           hbm_gib=_HBM,
+                                           framework='vllm_torchtpu',
+                                           image=None)
+            return [
+                x['reason'] for x in rec['rejected_by']
+                if x['id'] == 'torchtpu_pcp_limits'
+            ]
+
+        self.assertIn('requires --enable-expert-parallel',
+                      ' '.join(pcp_reasons(oss_meshes.Mesh(4, 1, pcp=2))))
+        self.assertEqual(pcp_reasons(oss_meshes.Mesh(4, 1, 8, pcp=2)), [])
+        self.assertIn(
+            'does not support DCP',
+            ' '.join(pcp_reasons(oss_meshes.Mesh(4, 1, 8, pcp=2, dcp=2))))
+        self.assertIn(
+            'PP stages',
+            ' '.join(pcp_reasons(oss_meshes.Mesh(2, 1, 8, pp=2, pcp=2))))
+
+    def test_qwen38_pcp_proposed_only_for_long_prefills(self):
+        # Dense multimodal GDN model: PCP is legal on vllm-torchtpu, and is
+        # argued for only when long prefills dominate.
+        def labels(input_len):
+            r = oss_meshes.enumerate_oss_meshes(
+                _config('Qwen3.8-27B.json'),
+                devices=8,
+                hbm_gib=_HBM,
+                baseline={
+                    'tp': 4,
+                    'dp': 2
+                },
+                serving=_D7_PREFILL,
+                image='sha256:11899987',
+                input_len=input_len,
+                output_len=1024,
+                concurrency=16,
+            )
+            return [c['label'] for c in r['candidates']]
+
+        self.assertEqual(labels(65536), ['TP1xPCP2xDP4'])
+        self.assertEqual(labels(8192), [])
+
     def test_pcp_allowed_for_mla_text_model(self):
         m = oss_meshes.ModelShape.from_hf_config({
             'model_type': 'deepseek_v3',
@@ -378,7 +441,7 @@ class OssMeshesTest(unittest.TestCase):
             framework='vllm_torchtpu',
             image=None,
         )
-        self.assertNotIn('vllm_pcp_limits',
+        self.assertNotIn('torchtpu_pcp_limits',
                          [x['id'] for x in rec['rejected_by']])
         self.assertIn('PCP=2 unverified on torch_tpu', rec['risks'][0])
 
