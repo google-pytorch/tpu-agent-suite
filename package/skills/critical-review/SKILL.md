@@ -166,5 +166,8 @@ to do.
   carry — the corrected delta, not the claimed one.
 - **`PLAUSIBLE-UNCONFIRMED` maps to `provisional`, never `accepted`.** Name the minimum sufficient
   experiment: the specific design, with an n, that would settle it.
+- **`UNVERIFIABLE` fails the gate (`GATE FAILED — UNVERIFIABLE`), never passes it.** The caller
+  must not proceed, merge, or report the claim on an `UNVERIFIABLE` outcome; it must fetch or
+  materialize the missing logs, `recipe.yaml` read-back, or raw artifacts and re-run this review.
 - **A clean review is not a correctness check.** It cannot tell you a kernel emits the right
   tokens. With no named correctness job, the run stays `⚠️ unverified` however good the review was.

@@ -83,13 +83,16 @@ from the ledger and gap files. They decide no wins: that stays `cost_model.json`
 ## Invocation
 
 ```
-/close-gaps start <job-id> --model <MODEL_DIR> [--top K] [--mode scaled|mirror] [--max-jobs N] [--pause]
+/close-gaps start <job-id> [--model <MODEL_DIR>] [--top K] [--mode scaled|mirror] [--max-jobs N] [--pause]
 /close-gaps resume        # pick the loop back up from the ledger (after a blocker, a crash, a new session)
 /close-gaps status        # print the ledger summary; does nothing
 ```
 
 - `<job-id>`: the finished served job to optimize (the "original job"). Its recipe is what step 4
   reruns.
+- `--model <MODEL_DIR>`: model directory under `workload-microbenchmark/` (auto-derived from
+  `{{runtime}} compute job status --job-id <job-id>` / `recipe.yaml` when omitted — never prompt the
+  user for `<MODEL_DIR>` at startup).
 - `--top K` (default 5): cells in the microbenchmark plan.
 - `--mode` as in /{{skill:workload-microbenchmark}}
   (scaled 2x2x1 for kernel work, mirror for sharding/collective gaps).
@@ -112,10 +115,14 @@ while ledger.step != done:
     if blocked: write the blocker, stop
 ```
 
-- **Never stop to ask.** Every decision a human would make has a rule here: the list is taken as
-  ranked, the E2E is launched when step 3 is done, a stop is gated by {{skill:exit-review}} (a clean-context
-  agent), a win by {{skill:critical-review}}. Put the decision and its reason in the ledger and keep going.
-  The user can read the ledger at any time with `/close-gaps status` from another session.
+- **Never stop to ask.** Every decision a human would make has a rule here: `<MODEL_DIR>` and the
+  recipe are read straight from `<job-id>`, the list is taken as ranked, the E2E is launched when
+  step 3 is done, a stop is gated by {{skill:exit-review}} (a clean-context agent), and a win by
+  {{skill:critical-review}}. **`UNVERIFIABLE` is a failed gate, never a pass:** if
+  {{skill:exit-review}} or {{skill:critical-review}} returns `UNVERIFIABLE`, fetch/materialize the
+  missing raw artifact or log read-back and re-run the review before advancing. Put the decision and
+  its reason in the ledger and keep going. The user can read the ledger at any time with
+  `/close-gaps status` from another session.
 - **Waiting on jobs.** Run `{{runtime}} compute job wait --job-id <id> --until done` for the
   in-flight job ids as a background shell command, so you are re-invoked when it exits; exit code 3
   means run it again. A queued job is waiting for admission, not failed. While it runs, do work that
@@ -158,12 +165,14 @@ Everything else (reports, profiles, candidate notes) lives beside it under the s
 Follow /{{skill:workload-microbenchmark}} "Change → build → microbenchmark" steps 0, 3 and 4–6, for the
 baseline arm only:
 
-1. `derive <MODEL_DIR> --job <job-id>` → twin; `points <twin> --top K [--mode …]` → one plan in its
-   own dir.
+1. Read `{{runtime}} compute job status --job-id <job-id>` (and
+   `{{runtime}} compute job artifacts --job-id <job-id>` if needed) to auto-derive `<MODEL_DIR>` and
+   the source job's recipe when not explicitly passed. Then run `derive <MODEL_DIR> --job <job-id>`
+   → twin; `points <twin> --top K [--mode …]` → one plan in its own dir.
 2. **Baseline image = vllm-torchtpu `origin/main` HEAD**, built the same way every later arm will be
-   built (your team's vllm-torchtpu image build; this package ships no
-   AgentX image build, so for AgentX the caller supplies the images, and a missing image is a
-   blocker). Not the source job's
+   built. If no image or build command was supplied, discover how `vllm-torchtpu` images are built
+   in the workspace/repo (build scripts, CI/build configs, or image skills) rather than prompting
+   the user — stop as `blocked` only if no build path exists or can run. Not the source job's
    image: the stack is built on HEAD, so the baseline must be too. Record `repo:tag@sha256:…` and
    the main sha.
 3. Run the plan with `--profile-iters 5`. Run it **twice** (two jobs, launched together) — the
@@ -292,7 +301,7 @@ on the gap's ledger row:
 
 | class | means | artifact |
 | --- | --- | --- |
-| `floor` | `after` within ~10% of floor, or the remaining gap is inside the A/B noise | the last A/B's `cost_model.json` |
+| `floor` | `after` within ~10% of the whole op's floor (not just one sub-op slice; recompute the whole-op floor if Step 1 had an error), or the remaining gap is inside the A/B noise | the last A/B's `cost_model.json` |
 | `ceiling` | what is left of the gap is worth < 0.5% served `T_mix`, below what the next gap offers | the gap's e2e ceiling row |
 | `refuted` | the diagnosis was wrong (the floor does not apply, or the time belongs to another op — then that op becomes a row) | the evidence that refuted it |
 | `budget` | the gap's budget is spent | the ledger spend column |
@@ -300,10 +309,10 @@ on the gap's ledger row:
 
 - **Budget per gap:** 6 A/B rounds or one {{skill:write-tpu-kernels}} run, whichever comes first. Raise it
   explicitly in the ledger if the gap is still closing fast.
-- **Anything but `floor` with a closed % under 50% → {{skill:exit-review}} before moving on.** A stop is a
-  claim; it gets a clean-context review that recomputes the floor and noise and either returns
-  priced continuations or `EXIT JUSTIFIED`. Do the continuations as **one** budget extension
-  (3 more A/B rounds); a second stop on the same gap is final, so the loop cannot circle forever.
+- **Every stop without a merged A/B win — and any `floor` claim with `closed % < 80%` — goes through {{skill:exit-review}} before moving on.** A stop is a
+  claim and {{skill:exit-review}} costs zero TPU jobs; it gets a clean-context review that recomputes the whole-op floor and noise and either returns
+  priced continuations (`EXIT PREMATURE`) or `EXIT JUSTIFIED` (recorded in `gaps/<rank>-<slug>.md`). If {{skill:exit-review}} returns `UNVERIFIABLE`, fix the missing artifact/trace access and re-run it — `UNVERIFIABLE` never authorizes moving on. On `EXIT PREMATURE`, run the continuations as **one** budget extension
+  (3 more A/B rounds), then record the final `EXIT JUSTIFIED` disposition so the loop cannot circle forever.
 - Then go straight to the next row. New neighbour rows are worked when their rank comes up —
   re-sort the open tail by e2e ceiling after each gap.
 

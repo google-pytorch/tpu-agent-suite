@@ -188,5 +188,8 @@ You log nothing and edit nothing. Close with a **disposition**.
 - **`EXIT JUSTIFIED`** — still record it in the run's artifacts directory,
   `{{runs}}/<run_id>/artifacts/`. Nulls, regressions and rejections are the highest-value entries. Name the number that justified it — the floor and the
   ratio, not the prose.
+- **`UNVERIFIABLE`** — **fails the gate (`GATE FAILED — UNVERIFIABLE`), never passes it.** The
+  caller must not treat `UNVERIFIABLE` as `EXIT JUSTIFIED` or advance past the stop; it must fetch
+  or materialize the missing raw artifact, trace report, or job read-back and re-run this review.
 - **Every verdict** — the unexamined list travels into the log regardless of outcome. It is the
   only record of where the search did not go.
