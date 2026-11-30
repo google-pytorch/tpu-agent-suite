@@ -80,7 +80,7 @@
       "properties": {
         "reason": {
           "type": "string",
-          "description": "Harness termination reason, verbatim. Only the Google harnesses report one, drawn from Antigravity's TERMINATION_REASON_* enum, e.g. 'NO_TOOL_CALL', 'USER_CANCELED', 'ERROR'."
+          "description": "Harness termination reason, verbatim. Only Antigravity reports one, drawn from its TERMINATION_REASON_* enum, e.g. 'NO_TOOL_CALL', 'USER_CANCELED', 'ERROR'."
         },
         "error": {
           "type": "string",

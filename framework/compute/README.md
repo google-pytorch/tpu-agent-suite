@@ -252,8 +252,8 @@ again. `config show` reports each profile's `setup_state`: `NOT_CONFIGURED`
     says so and points to `compute inspect --json`; the next compute command
     runs the check.
 
-  The other states need no network, so session start stays fast. On the
-  Google harnesses, later turns don't replay the message, so after the first
+  The other states need no network, so session start stays fast. On
+  Antigravity, later turns don't replay the message, so after the first
   turn the agent learns setup is pending only from a compute command's
   `COMPUTE_NOT_CONFIGURED`.
   - On Claude Code, a package skill's tool limit still lets the main thread

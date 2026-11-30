@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Shared behaviour of the Google harness family (`GoogleHarness`)."""
+"""Antigravity's runtime hook behaviour (`AntigravityHooks`)."""
 
 from __future__ import annotations
 
@@ -31,11 +31,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from framework import compute, harnesses, paths, run_state  # noqa: E402
-from framework.harnesses import google  # noqa: E402
+from framework.harnesses.antigravity import hooks  # noqa: E402
 from framework.hooks import dispatch, events  # noqa: E402
 
 
-class GoogleHarnessTest(unittest.TestCase):
+class AntigravityHooksTest(unittest.TestCase):
     PKG = "test-pkg@1.0.0"
     RUN_ID = "20260101T000000Z-777777777777"
 
@@ -298,7 +298,7 @@ class GoogleHarnessTest(unittest.TestCase):
         self.assertEqual(context_files,
                          ["session-run-init.json", "telemetry-hook.json"])
 
-    def test_posttooluse_context_reaches_a_google_harness_model(self):
+    def test_posttooluse_context_reaches_the_antigravity_model(self):
         session = "conv-e2e-posttooluse"
         post_out, _ = dispatch.dispatch_hook(
             harness="antigravity",
@@ -339,22 +339,22 @@ class GoogleHarnessTest(unittest.TestCase):
 
     def test_pending_context_is_capped_and_evicts_oldest(self):
         """Every live entry rides along on every model call, so the spool is bounded."""
-        overflow = google.MAX_PENDING_CONTEXT_ENTRIES + 3
+        overflow = hooks.MAX_PENDING_CONTEXT_ENTRIES + 3
         for i in range(overflow):
-            google.record_pending_hook_context(
+            hooks.record_pending_hook_context(
                 session_id="conv-cap",
                 hook_name="test-hook",
                 context_text=f"CONTEXT-{i:02d}",
                 package=self.PKG,
             )
-        self.assertEqual(google.replay_pending_hook_context("conv-stranger"),
+        self.assertEqual(hooks.replay_pending_hook_context("conv-stranger"),
                          "")
-        replayed = google.replay_pending_hook_context("conv-cap")
+        replayed = hooks.replay_pending_hook_context("conv-cap")
         kept = [
             line for line in replayed.splitlines()
             if line.startswith("CONTEXT-")
         ]
-        self.assertEqual(len(kept), google.MAX_PENDING_CONTEXT_ENTRIES)
+        self.assertEqual(len(kept), hooks.MAX_PENDING_CONTEXT_ENTRIES)
         self.assertNotIn("CONTEXT-00", kept)
         self.assertIn(f"CONTEXT-{overflow - 1:02d}", kept)
 

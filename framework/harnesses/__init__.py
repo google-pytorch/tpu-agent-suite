@@ -11,12 +11,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The harness adaptors, one module per harness, and their registry.
+"""The harness adaptors, one package per harness, and their registry.
 
-A harness is registered by one line in `HARNESSES`; today it also needs
-its blocks in the two mapping tables and its entries in the core modules.
-The registry is a literal, not a directory walk: hook dispatch reads it on
-every tool call. Ships with the runtime; imports no build tooling.
+Everything particular to a harness lives in its package (`base.py` is the
+interface), so supporting one is its package, one line in `HARNESSES`, and its
+blocks in the two mapping tables. The registry is a literal, not a directory
+walk: hook dispatch reads it on every tool call. Ships with the runtime;
+imports no build tooling.
 """
 
 from __future__ import annotations
@@ -24,11 +25,9 @@ from __future__ import annotations
 from typing import Any
 
 from framework import utils
-from framework.harnesses import (antigravity, base, claude_code, codex, cursor,
-                                 google)
+from framework.harnesses import antigravity, base, claude_code, codex, cursor
 
 Harness = base.Harness
-GoogleHarness = google.GoogleHarness
 HookReply = base.HookReply
 DispatchContext = base.DispatchContext
 
@@ -63,40 +62,16 @@ def require(harness: str) -> Harness:
     return adaptor
 
 
-# Facades derived from the registry, kept while callers migrate to it.
-
-GOOGLE_HARNESSES: frozenset[str] = frozenset(
-    name for name, adaptor in HARNESSES.items()
-    if isinstance(adaptor, GoogleHarness))
-
-# Where each Google harness keeps conversation brains, relative to ~/.gemini.
-GOOGLE_HARNESS_BRAIN_DIRS: dict[str, str] = {
-    name: adaptor.brain_dir
-    for name, adaptor in HARNESSES.items()
-    if isinstance(adaptor, GoogleHarness)
-}
-
-HARNESS_DISPLAY_NAMES: dict[str, str] = {
-    name: adaptor.display_name
-    for name, adaptor in HARNESSES.items()
-}
-
+# Each harness's config directory, which the runtime recognizes when it walks
+# up from a hook's working directory.
 HARNESS_CONFIG_DIRS: dict[str, str] = {
     name: adaptor.config_dir
     for name, adaptor in HARNESSES.items()
 }
 
 
-def is_google_harness(harness: str) -> bool:
-    """Report whether `harness` belongs to the Google harness family."""
-    return isinstance(get(harness), GoogleHarness)
-
-
 def harness_mapping(harnesses: dict[str, Any], harness: str) -> dict[str, Any]:
-    """The mapping block for `harness`, falling back within its family.
-
-    An unregistered name reads its own block only.
-    """
+    """The mapping block for `harness` (empty if none)."""
     adaptor = get(harness)
     if adaptor is None:
         return harnesses.get(harness) or {}

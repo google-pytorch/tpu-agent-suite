@@ -26,6 +26,7 @@ from typing import Any
 
 from framework import harnesses, paths, utils
 from framework.builder import package_checks, package_loader
+from framework.harnesses import base
 
 # Margin the harness allows a hook over the hook's own timeout. hook-dispatch
 # enforces the declared timeout on the action it runs, but finishes a little
@@ -80,28 +81,22 @@ def fail_safe_hook_command(dispatch_cmd: str, hook_name: str, on_failure: str,
             f">&2; exit {exit_code}; }}")
 
 
-# How each harness handles tool restrictions declared in a skill's frontmatter.
-# Claude Code enforces them with the skill-tools hook, which limits the main
-# thread only. Other harnesses can't enforce them, so the build warns instead
-# of silently dropping the restriction. A skill that delegates also ships as
-# an agent of the same name, and its `tools` there are the agent's: a harness
-# started with `--agent <skill>` (Antigravity's runner starts tpu-agent
-# that way) enforces them as it does any agent's.
-#
-# Not Claude Code's own `disallowed-tools` skill field: that removes the tools
-# from the session's pool for the rest of the turn, and subagents started in
-# that turn draw from the same pool. A headless trial is one turn, so every
-# specialist tpu-agent delegated to ran without Bash.
-SKILL_TOOLS_HOOK = "hook"
+# A harness's `HarnessBuild.skill_tools` says how it handles the tool limit a
+# skill declares in its frontmatter: the skill-tools hook enforces it, or the
+# harness can't and the build warns instead of silently dropping it. A skill
+# that delegates also ships as an agent of the same name, and its `tools`
+# there are the agent's: a harness started with `--agent <skill>`
+# (Antigravity's runner starts tpu-agent that way) enforces them as it does
+# any agent's.
+SKILL_TOOLS_HOOK = base.SKILL_TOOLS_HOOK
 
-SKILL_TOOLS_UNENFORCED = "unenforced"
+SKILL_TOOLS_UNENFORCED = base.SKILL_TOOLS_UNENFORCED
 
-SKILL_TOOL_RESTRICTION: dict[str, str] = {
-    "claude-code": SKILL_TOOLS_HOOK,
-    "codex": SKILL_TOOLS_UNENFORCED,
-    "antigravity": SKILL_TOOLS_UNENFORCED,
-    "cursor": SKILL_TOOLS_UNENFORCED,
-}
+
+def skill_tools_mode(harness: str) -> str | None:
+    """`harness`'s SKILL_TOOLS_* mode, or None if it is not registered."""
+    adaptor = harnesses.get(harness)
+    return adaptor.build.skill_tools if adaptor is not None else None
 
 
 def skill_tools_enforced(skill: dict[str, Any], harness: str) -> bool:
@@ -109,11 +104,12 @@ def skill_tools_enforced(skill: dict[str, Any], harness: str) -> bool:
     granted = skill.get("tools") or []
     if not granted:
         return False
-    mode = SKILL_TOOL_RESTRICTION.get(harness)
+    mode = skill_tools_mode(harness)
     if mode is None:
         raise utils.TpuAgentSuiteError(
-            f"Skill '{skill['name']}' declares tools {sorted(granted)}, but harness "
-            f"'{harness}' is missing from SKILL_TOOL_RESTRICTION.")
+            f"Skill '{skill['name']}' declares tools {sorted(granted)}, but"
+            f" harness '{harness}' is not registered, so it has no skill tool"
+            " restriction mode.")
     if mode == SKILL_TOOLS_UNENFORCED:
         print(
             f"WARNING: Skill '{skill['name']}' declares tools {sorted(granted)}, but harness "
@@ -124,29 +120,12 @@ def skill_tools_enforced(skill: dict[str, Any], harness: str) -> bool:
     return True
 
 
-# Tools the skill-tools hook always allows, as the hook sees them (portable
-# names for mapped tools, native names otherwise). None run commands or edit
-# files.
-SKILL_ALWAYS_ALLOWED_TOOLS: dict[str, list[str]] = {
-    "claude-code": [
-        "delegate",
-        "Skill",
-        "ToolSearch",
-        "TodoWrite",
-        "TaskCreate",
-        "TaskGet",
-        "TaskList",
-        "TaskUpdate",
-        "TaskOutput",
-    ],
-}
-
-
 def hook_allowed_skill_tools(manifest: dict[str, Any],
                              harness: str) -> dict[str, list[str] | None]:
     """Map each skill to the tool names the skill-tools hook allows (None = no limit)."""
-    enforced = SKILL_TOOL_RESTRICTION.get(harness) == SKILL_TOOLS_HOOK
-    always = SKILL_ALWAYS_ALLOWED_TOOLS.get(harness, [])
+    enforced = skill_tools_mode(harness) == SKILL_TOOLS_HOOK
+    always = (harnesses.require(harness).build.skill_always_allowed_tools
+              if enforced else ())
     return {
         skill["name"]: (sorted({*skill["tools"], *always})
                         if enforced and skill.get("tools") else None)
@@ -161,13 +140,15 @@ def build_harness_hooks_config(
     include_internal: bool = False,
 ) -> dict[str, Any]:
     """Generate harness-specific hook definitions for lifecycle events and tool interception."""
+    adaptor = harnesses.require(harness)
+    harness_build = adaptor.build
     hooks_dict: dict[str, Any] = {}
     for hook in manifest.get("hooks", []):
         if package_loader.excluded_internal(hook, include_internal):
             continue
         # Skip the skill-tools hook on harnesses that can't enforce skill tools.
         if (hook.get("action") == "builtin:skill-tools"
-                and SKILL_TOOL_RESTRICTION.get(harness) != SKILL_TOOLS_HOOK):
+                and harness_build.skill_tools != SKILL_TOOLS_HOOK):
             continue
 
         hook_name = hook["name"]
@@ -208,9 +189,7 @@ def build_harness_hooks_config(
         # keep --timeout below that cap so dispatch settles on_failure itself.
         on_failure = hook.get("on_failure", utils.DEFAULT_HOOK_ON_FAILURE)
         on_failure_args = f" --on-failure {on_failure}"
-        adaptor = harnesses.get(harness)
-        max_timeout = (adaptor.max_event_timeout(event)
-                       if adaptor is not None else None)
+        max_timeout = adaptor.max_event_timeout(event)
         harness_timeout = timeout + HOOK_DISPATCH_HEADROOM_S
         if max_timeout is not None:
             harness_timeout = min(harness_timeout, max_timeout)
@@ -246,8 +225,8 @@ def build_harness_hooks_config(
                                  f" --matcher {shlex.quote(matcher_str)}")
 
         # Emulate matcher filtering when host engine does not support matchers
-        # natively (e.g. Stop on the Google harnesses)
-        if harnesses.is_google_harness(harness) and harness_event == "Stop":
+        # natively (e.g. Stop on Antigravity)
+        if harness_build.emulates_matcher(harness_event):
             dispatch_cmd = f"{base_cmd}{emulated_matcher_args}{action_args}"
         else:
             dispatch_cmd = f"{base_cmd}{action_args}"
@@ -266,21 +245,10 @@ def build_harness_hooks_config(
         if harness_event not in hooks_dict[hook_name]:
             hooks_dict[hook_name][harness_event] = []
 
-        # On the Google harnesses, 'PreInvocation' and 'Stop' events use a flat
-        # array of handler objects in hooks.json because they do not target
-        # specific tools. Tool events ('PreToolUse', 'PostToolUse'), as well as
-        # other harnesses, require grouping handlers under a 'matcher' object
-        # (e.g. {"matcher": "...", "hooks": [...]}).
-        # Wrapping a loop-level handler in a matcher group makes it silently
-        # never fire, which is why this is a shape difference and not a detail.
-        if harnesses.is_google_harness(harness) and harness_event in (
-                "Stop", "PreInvocation"):
-            hooks_dict[hook_name][harness_event].append(hook_entry)
-        else:
-            hooks_dict[hook_name][harness_event].append({
-                "matcher": matcher_str,
-                "hooks": [hook_entry],
-            })
+        # Usually a matcher group ({"matcher": "...", "hooks": [...]}); the
+        # harness says where it takes a bare handler instead.
+        hooks_dict[hook_name][harness_event].append(
+            harness_build.hook_group(harness_event, matcher_str, hook_entry))
 
         # A subagent's result can reach its caller by more than one road. On
         # Claude Code a foreground subagent ends its turn and the result is

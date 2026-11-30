@@ -34,6 +34,7 @@ from framework import compiler, jsonio, utils
 from framework.builder import (harness_rules, hook_config, package_checks,
                                package_discovery, package_loader,
                                prompt_contracts, translators, verify)
+from framework.harnesses.codex import build as codex_build
 from framework.tests.builder import helpers
 
 Path = pathlib.Path
@@ -150,7 +151,7 @@ class TestSkillToolRestriction(helpers.CompilerTestCase):
     def test_unclassified_harness_cannot_build_a_restricted_skill(self):
         skill = {"name": "entry", "tools": ["read"]}
         with self.assertRaisesRegex(utils.TpuAgentSuiteError,
-                                    "SKILL_TOOL_RESTRICTION"):
+                                    "no skill tool restriction mode"):
             hook_config.skill_tools_enforced(skill, "no-such-harness")
 
 
@@ -525,12 +526,10 @@ class TestStandaloneArchives(unittest.TestCase):
         def tool(approval):
             return [{"action_level": {"approval": approval}}]
 
-        self.assertEqual(harness_rules.codex_approval_policy(tool("never")),
-                         "never")
-        self.assertEqual(
-            harness_rules.codex_approval_policy(tool("on-demand")),
-            "on-request")
-        self.assertEqual(harness_rules.codex_approval_policy(tool("always")),
+        self.assertEqual(codex_build.approval_policy(tool("never")), "never")
+        self.assertEqual(codex_build.approval_policy(tool("on-demand")),
+                         "on-request")
+        self.assertEqual(codex_build.approval_policy(tool("always")),
                          "untrusted")
 
 

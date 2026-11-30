@@ -33,7 +33,7 @@ from test_translation_base import TranslationParityBase  # noqa: E402
 from test_translation_base import parse_yaml_frontmatter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-from framework import jsonio, utils  # noqa: E402
+from framework import harnesses, jsonio, utils  # noqa: E402
 from framework.builder import harness_rules  # noqa: E402
 
 Path = pathlib.Path
@@ -42,8 +42,8 @@ Path = pathlib.Path
 # owns it. `test_tool_vocabulary_is_pinned` below asserts the literal values,
 # so a change to the mapping still has to be made deliberately and shows up as
 # one failing assertion rather than passing silently through both sides.
-CLAUDE_TOOL_MAP = harness_rules.CLAUDE_TOOL_MAP
-DELEGATION_TOOL = harness_rules.CLAUDE_DELEGATION_TOOL
+CLAUDE_TOOL_MAP = harnesses.require("claude-code").build.tool_map()
+DELEGATION_TOOL = harnesses.require("claude-code").build.delegation_tool
 
 
 class TestClaudeTranslationParity(TranslationParityBase, unittest.TestCase):
@@ -269,7 +269,7 @@ class TestClaudeTranslationParity(TranslationParityBase, unittest.TestCase):
         """The Claude tool names are what Claude Code actually accepts.
 
         The one place the vocabulary is written out literally. Everything else
-        imports `harness_rules.CLAUDE_TOOL_MAP`, so without this a rename would
+        reads `ClaudeCodeBuild.tool_map()`, so without this a rename would
         propagate to both the generator and its tests and no assertion would
         notice. Changing a name here is fine -- it just has to be deliberate,
         and reviewed against Claude Code's own tool list.

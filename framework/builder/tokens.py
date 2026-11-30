@@ -25,7 +25,7 @@ import difflib
 import re
 from typing import Any
 
-from framework import paths, utils
+from framework import harnesses, paths, utils
 
 AGENT_REFERENCE_PATTERN = r"\{\{agent:([a-z0-9]+(?:-[a-z0-9]+)*)}}"
 
@@ -50,16 +50,10 @@ RESOURCE_ROOTS = {
 # in place; `render_harness_tokens` expands them once the harness is known.
 HARNESS_SCOPED_TOKENS = ("{{harness}}", "{{built-in:ask_user_question}}")
 
-# What `{{built-in:ask_user_question}}` becomes, per harness. Two of the four
-# have a tool for it under different names; the other two have none, so the
-# token renders as the plain instruction and the sentence reads the same
-# either way. Compiling is never refused over it: an author should be able to
-# say "ask the user" once and ship to all four.
-ASK_USER_QUESTION_TOOLS: dict[str, str] = {
-    "claude-code": "AskUserQuestion",
-    "antigravity": "ask_question",
-}
-
+# What `{{built-in:ask_user_question}}` becomes on a harness with no tool for
+# it (`HarnessBuild.ask_user_question_tool`): the plain instruction, so the
+# sentence reads the same either way. Compiling is never refused over it: an
+# author should be able to say "ask the user" once and ship to every harness.
 ASK_USER_QUESTION_PROSE = "ask the user"
 
 
@@ -71,18 +65,20 @@ def render_harness_tokens(text: str, harness: str) -> str:
     translate time.
 
     `{{built-in:ask_user_question}}` is the same shape: the tool that puts a
-    question to the user is named differently on the two harnesses that have
-    one, and on the two that do not the token becomes the plain instruction,
-    so one authored sentence ships to all four.
+    question to the user is named differently on the harnesses that have one,
+    and on those that do not the token becomes the plain instruction, so one
+    authored sentence ships to every harness.
 
     Only harness-dependent tokens live here; `{{runtime}}`, `{{package}}`
     and `{{package_tag}}` are manifest-dependent and resolve in
     `render_agent_references`, which has no harness in scope.
     """
     text = text.replace("{{harness}}", harness)
-    return text.replace(
-        "{{built-in:ask_user_question}}",
-        ASK_USER_QUESTION_TOOLS.get(harness, ASK_USER_QUESTION_PROSE))
+    adaptor = harnesses.get(harness)
+    ask_tool = (adaptor.build.ask_user_question_tool
+                if adaptor is not None else None)
+    return text.replace("{{built-in:ask_user_question}}", ask_tool
+                        or ASK_USER_QUESTION_PROSE)
 
 
 # Every kind of `{{kind:name}}` token there is. A kind outside this set is a

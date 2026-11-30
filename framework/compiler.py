@@ -36,10 +36,10 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from framework import (  # noqa: E402  # isort: skip
-    jsonio, lint, paths, utils)
+    harnesses as harness_registry, jsonio, lint, paths, utils)
 from framework.builder import (  # noqa: E402  # isort: skip
-    DEFAULT_MANIFEST, HARNESS_TRANSLATORS, dist_assets, load_package,
-    package_checks, stage_package_with_overlays, translate, verify_package)
+    DEFAULT_MANIFEST, dist_assets, load_package, package_checks,
+    stage_package_with_overlays, translate, verify_package)
 
 Path = pathlib.Path
 
@@ -54,7 +54,7 @@ def create_archives(
     created: list[Path] = []
 
     target_harnesses = set(harnesses) if harnesses else set(
-        HARNESS_TRANSLATORS)
+        harness_registry.names())
 
     if not dist_dir.is_dir():
         raise utils.TpuAgentSuiteError(
@@ -243,7 +243,7 @@ def build_compiler_parser() -> argparse.ArgumentParser:
                              help="Path to package directory")
     p_translate.add_argument(
         "--harness",
-        choices=sorted(HARNESS_TRANSLATORS),
+        choices=harness_registry.names(),
         required=True,
         help="Target harness",
     )
@@ -307,7 +307,7 @@ def build_compiler_parser() -> argparse.ArgumentParser:
     )
     p_archive.add_argument(
         "--harness",
-        choices=sorted(HARNESS_TRANSLATORS),
+        choices=harness_registry.names(),
         action="append",
         default=None,
         help="Harnesses to archive (repeatable; default: all)",

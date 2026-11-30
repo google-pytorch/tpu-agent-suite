@@ -13,20 +13,26 @@
 # limitations under the License.
 """The interface every harness adaptor implements.
 
-An adaptor holds what is particular to one harness: today its identity,
-which block of `tool-mappings.json` and `event-mappings.json` it reads, and
-the inbound, dispatch, and outbound sides of a hook call; the per-harness
-compile, install and trajectory logic still in the core modules moves here
-over time. Ships with the runtime; imports no build tooling.
+An adaptor holds what is particular to one harness: its identity, which
+block of `tool-mappings.json` and `event-mappings.json` it reads, the
+inbound, dispatch, and outbound sides of a hook call, how a package is built
+for it (`Harness.build`, a `HarnessBuild`), where an install puts it
+(`Harness.install`, a `HarnessInstall`), and how a session's transcripts are
+exported (`Harness.transcripts`, a `HarnessTranscripts`). Ships with the
+runtime; imports no build tooling.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import pathlib
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any, Sequence
 
 from framework import utils
+
+if TYPE_CHECKING:
+    from framework.trajectory import resolvers
 
 
 @dataclasses.dataclass(frozen=True)
@@ -102,24 +108,42 @@ class Harness:
     name: str
     display_name: str
     config_dir: str  # e.g. `.claude`, under the workspace and under `~`
-    # The table block read when there is none under the harness's own name.
-    # A family base names the member that owns the shared block; otherwise
-    # None, and the harness reads its own block only.
-    mapping_key: str | None = None
+    # Executable names of the harness's own process, which a run's compute
+    # lease can be held by. Empty when runs on the harness go unleased.
+    process_names: frozenset[str] = frozenset()
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"{type(self).__name__}({self.name!r})"
 
-    def mapping_block(self, harnesses: dict[str, Any]) -> dict[str, Any]:
-        """This harness's block of one entry's `harnesses` object, or `{}`.
+    @property
+    def build(self) -> HarnessBuild:
+        """How a package is built for this harness (its `build.py`).
 
-        The block under the harness's own name wins; otherwise the one under
-        `mapping_key`, which is how a family member inherits.
+        Adaptors import the module on first use: hook dispatch loads the
+        registry on every tool call, and distributions do not ship it.
         """
-        block = harnesses.get(self.name)
-        if block is None and self.mapping_key:
-            block = harnesses.get(self.mapping_key)
-        return block or {}
+        raise NotImplementedError(f"{self.name}: build")
+
+    @property
+    def install(self) -> HarnessInstall:
+        """Where an install puts this harness's files (its `install.py`).
+
+        Imported on first use, so hook dispatch never loads it.
+        """
+        raise NotImplementedError(f"{self.name}: install")
+
+    @property
+    def transcripts(self) -> HarnessTranscripts | None:
+        """How a session's transcripts are exported (its `transcripts.py`).
+
+        None where exporting a trajectory is not supported. Imported on first
+        use, so hook dispatch never loads it.
+        """
+        return None
+
+    def mapping_block(self, harnesses: dict[str, Any]) -> dict[str, Any]:
+        """This harness's block of one entry's `harnesses` object, or `{}`."""
+        return harnesses.get(self.name) or {}
 
     def event_mapping(self, canonical_event: str) -> dict[str, Any]:
         """This harness's block of `canonical_event` in `event-mappings.json`."""
@@ -289,3 +313,256 @@ class Harness:
         change left for its own PR.
         """
         raise NotImplementedError(f"{self.name}: {reply.event}")
+
+
+# How a harness handles the `tools` limit a skill declares
+# (`HarnessBuild.skill_tools`). `hook`: the skill-tools hook enforces it.
+# `unenforced`: the harness cannot, so the build warns instead of silently
+# dropping the limit.
+SKILL_TOOLS_HOOK = "hook"
+
+SKILL_TOOLS_UNENFORCED = "unenforced"
+
+# A delegation mechanism other than a tool name
+# (`HarnessBuild.delegation_tool`): the harness runs every agent in one
+# context, by construction, so there is no subagent to call and saying
+# otherwise would be a lie.
+DELEGATION_NONE = "@none"
+
+# Closes the delegation lines of every harness that has a subagent to call.
+DELEGATION_WHOLE_PIECES_LINE = (
+    "\n- Delegate in whole pieces: pass a self-contained task so"
+    " intermediate output stays in the subagent's context.")
+
+
+class HarnessBuild:
+    """How a package is built for one harness; each `build.py` subclasses it.
+
+    The compiler's harness-agnostic steps (loading and checking the package,
+    the contracts, hook commands, assets) ask this for everything that
+    differs by harness. Subclasses import the build tooling, so they are
+    reached only through `Harness.build` and never shipped.
+    """
+
+    # How the harness handles a skill's `tools` limit: SKILL_TOOLS_HOOK or
+    # SKILL_TOOLS_UNENFORCED.
+    skill_tools: str = SKILL_TOOLS_UNENFORCED
+
+    # Tools the skill-tools hook always allows under SKILL_TOOLS_HOOK, as the
+    # hook sees them (portable names for mapped tools, native names
+    # otherwise).
+    skill_always_allowed_tools: tuple[str, ...] = ()
+
+    # What `{{built-in:ask_user_question}}` renders to; None for a harness
+    # with no tool for it, where the token becomes the plain instruction.
+    ask_user_question_tool: str | None = None
+
+    def __init__(self, harness: Harness) -> None:
+        self.harness = harness
+
+    def tool_map(self) -> dict[str, list[str]]:
+        """Each portable tool's native names, from `tool-mappings.json`.
+
+        That table is the single source of truth for tool vocabulary across
+        both runtime hook interception and the agent files a build writes.
+        `delegate` is left out: `delegation_tool` answers for it.
+        """
+        tool_map: dict[str, list[str]] = {}
+        for canonical_name, spec in utils.get_tool_mappings().items():
+            if canonical_name == "delegate" or not isinstance(spec, dict):
+                continue
+            tools = self.harness.mapping_block(spec.get("harnesses")
+                                               or {}).get("tools")
+            if tools:
+                tool_map[canonical_name] = list(tools)
+        return tool_map
+
+    @property
+    def delegation_tool(self) -> str:
+        """The tool call that performs a delegation, or DELEGATION_NONE.
+
+        Read from the `delegate` entry of `tool-mappings.json`, which the
+        runtime matches hook events against: deriving the compiler's answer
+        from it keeps one registry. Empty when the harness has no entry,
+        which fails any build that delegates.
+        """
+        blocks = ((utils.get_tool_mappings() or {}).get("delegate")
+                  or {}).get("harnesses") or {}
+        names = self.harness.mapping_block(blocks).get("tools") or []
+        return names[0] if names else ""
+
+    def delegation_lines(self, tool: str, *, root: bool, shell: bool) -> str:
+        """Contract lines on what calling `tool` returns and how to wait.
+
+        They follow the shared line telling the agent to delegate by calling
+        `tool`. `root` marks the agent whose idleness ends a headless run;
+        `shell` says whether the agent has a shell. The default suits a
+        harness nobody has watched delegate: the call returns a handle and
+        the result comes later.
+        """
+        del root, shell
+        return (f"\n- `{tool}` returns a handle, not a result, while the work"
+                " runs; the result reaches you later." +
+                DELEGATION_WHOLE_PIECES_LINE)
+
+    def emulates_matcher(self, harness_event: str) -> bool:
+        """Whether the runtime filters `harness_event` by matcher itself.
+
+        True where the harness offers no native matcher, so the hook command
+        carries one for dispatch to apply.
+        """
+        del harness_event
+        return False
+
+    def hook_group(self, harness_event: str, matcher: str,
+                   entry: dict[str, Any]) -> dict[str, Any]:
+        """The hook-config item registering command `entry` on `harness_event`.
+
+        By default a matcher group: `{"matcher": ..., "hooks": [entry]}`.
+        """
+        del harness_event
+        return {"matcher": matcher, "hooks": [entry]}
+
+    def translate(
+        self,
+        package_dir: pathlib.Path,
+        output: pathlib.Path,
+        manifest: dict[str, Any],
+        target: dict[str, Any],
+        include_internal: bool = False,
+    ) -> None:
+        """Write the package's agents, skills, MCP and hook config to `output`.
+
+        The harness-agnostic rest of a build (install plan, runtime, assets,
+        build metadata) is written around this by `translators.translate`.
+        """
+        raise NotImplementedError(f"{self.harness.name}: translate")
+
+
+@dataclasses.dataclass(frozen=True)
+class HarnessLimits:
+    """Limits the compiler enforces, which a harness's own settings must allow.
+
+    Handed to `HarnessInstall.spec` by the build, so an install module needs
+    no build tooling to state them.
+    """
+
+    max_delegation_depth: int
+    max_concurrent_delegates: int
+    shell_timeout_ms: int
+
+
+def skill_copies(skill_names: Sequence[str], source_root: str,
+                 destination_root: str) -> list[dict[str, str]]:
+    """One install copy rule per shipped skill."""
+    return [{
+        "source": f"{source_root}/{name}",
+        "destination": f"{destination_root}/{name}",
+    } for name in skill_names]
+
+
+class HarnessInstall:
+    """Where an install puts one harness's files; `install.py` subclasses it.
+
+    The build asks it for the harness's part of the install plan (`spec`,
+    `add_hook_settings`); the installer, which runs the plan, asks it what to
+    adjust on the target machine. Ships with the runtime, so subclasses
+    import no build tooling.
+    """
+
+    # Whether a JSON merge declared into `settings.local.json` is written to
+    # `settings.json` beside it, for project and user scope alike.
+    merges_into_settings_json: bool = False
+
+    # Whether the user must grant the harness access to the central store
+    # (~/.tpu-agent-suite) by hand, permanently, when first asked. False when
+    # the installed config pre-authorizes it.
+    needs_store_grant: bool = False
+
+    # Where the harness reads user-global memory, relative to $HOME, keyed by
+    # the project-scope memory file it replaces. A user-scope install's
+    # destination is $HOME, but harnesses walk project memory from the
+    # repository root down to the cwd, so a block left in $HOME (~/CLAUDE.md,
+    # ~/AGENTS.md) reaches only a session started in $HOME itself.
+    user_memory_paths: dict[str, str] = {}
+
+    def __init__(self, harness: Harness) -> None:
+        self.harness = harness
+
+    def spec(
+        self,
+        skill_names: Sequence[str],
+        package_name: str,
+        limits: HarnessLimits,
+    ) -> dict[str, Any]:
+        """The harness's part of the install plan.
+
+        `version_command`, optional `memory_file`, `copies` (one rule per
+        skill in `skill_names` among them), `hook_copies`, `json_merges` and
+        `toml_sets`. Workspace-relative; the build adds the payload.
+        """
+        raise NotImplementedError(f"{self.harness.name}: spec")
+
+    def add_hook_settings(self, json_merges: list[dict[str, Any]],
+                          toml_sets: list[dict[str, Any]],
+                          hooks_config: dict[str, Any]) -> None:
+        """Add the config a package with hooks needs to the plan's merges.
+
+        `hooks_config` is the package's hook config for this harness. Adds
+        nothing by default: the harness reads the copied hook files as is.
+        """
+        del json_merges, toml_sets, hooks_config
+
+    def config_merge_path(self, declared_path: str) -> str:
+        """The file a JSON merge declared for `declared_path` is written to."""
+        path = pathlib.Path(declared_path)
+        if self.merges_into_settings_json and path.name in (
+                "settings.local.json", "settings.json"):
+            return str(path.with_name("settings.json"))
+        return declared_path
+
+    def user_scope_roots(self, home: pathlib.Path) -> dict[str, str]:
+        """Where a user-scope install moves each workspace config root.
+
+        Keyed by the first component of a workspace path (`.agents`), valued
+        by the path relative to `home` the harness reads at user scope. Raises
+        when the harness reads its user config from somewhere an install
+        cannot write, so the install stops before it changes anything.
+        """
+        del home
+        return {}
+
+
+class HarnessTranscripts:
+    """How a harness's transcripts are exported; `transcripts.py` subclasses it.
+
+    Finds the transcripts of one session (`resolve`) and converts a staged
+    copy to ATIF for the Harbor hub (`convert_to_atif`). The bundle, its
+    manifest and both uploads are the same for every harness and live in
+    `framework/trajectory/`. Ships with the runtime.
+    """
+
+    def __init__(self, harness: Harness) -> None:
+        self.harness = harness
+
+    def resolve(self, session_id: str,
+                entrypoint: str) -> resolvers.SessionBundle:
+        """The root and subagent transcripts of `session_id`.
+
+        Cut at the most recent activation of the `entrypoint` skill.
+        Read-only; reports what it could not find in the bundle's `missing`
+        rather than raising, except when the session itself is not found.
+        """
+        raise NotImplementedError(f"{self.harness.name}: resolve")
+
+    def convert_to_atif(self, session_dir: pathlib.Path,
+                        logs_dir: pathlib.Path) -> Any:
+        """Convert a staged session directory with harbor's own converter.
+
+        `session_dir` holds this session's root transcript and a
+        `subagents/` directory (`bundle.stage_session_dir`). Returns harbor's
+        trajectory, or None when nothing could be read. Implementations import
+        harbor here, never at module import, so an environment without it
+        still reaches the bucket export.
+        """
+        raise NotImplementedError(f"{self.harness.name}: convert_to_atif")

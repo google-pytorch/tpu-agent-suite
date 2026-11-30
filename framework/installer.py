@@ -675,17 +675,13 @@ def resolve_config_merge_path(
 ) -> str:
     """Resolve JSON configuration merge destination path based on harness.
 
-    Both 'project' and 'user' scopes route settings to standard settings (*.json).
+    The harness decides (`HarnessInstall.config_merge_path`), for 'project'
+    and 'user' scopes alike. An unregistered harness writes where declared.
     """
-    path_obj = Path(declared_path)
-    filename = path_obj.name
-
-    if harness in ("claude-code",
-                   "cursor") or harnesses.is_google_harness(harness):
-        if filename in ("settings.local.json", "settings.json"):
-            return str(path_obj.with_name("settings.json"))
-
-    return declared_path
+    adaptor = harnesses.get(harness)
+    if adaptor is None:
+        return declared_path
+    return adaptor.install.config_merge_path(declared_path)
 
 
 def prevalidate_configuration_mutations(
@@ -818,29 +814,31 @@ def resolve_install_destination(
         f"unknown scope '{effective_scope}'. Must be 'project' or 'user'.")
 
 
-def resolve_user_codex_home(home: Path) -> str:
-    """Return the Codex home a user-scope install writes, relative to `home`.
+def relocate_for_user_scope(
+    plan: dict[str, Any],
+    roots: dict[str, str],
+    memory_paths: dict[str, str],
+) -> None:
+    """Point `plan`'s workspace paths at where the harness reads user config.
 
-    Codex reads its config, agents, hooks and user memory from $CODEX_HOME,
-    ~/.codex when unset, so writing ~/.codex under a relocated home leaves all
-    of them unread. Only a home inside $HOME is honoured: the ownership ledger
-    records destination-relative paths, and `rooted` refuses any that escape.
-    One outside it is refused rather than worked around: an install into
-    ~/.codex instead would report success and be invisible to Codex. $HOME
-    itself is refused too, or the install would scatter Codex's files across
-    the top of the home directory.
+    `roots` (`HarnessInstall.user_scope_roots`) moves workspace copies and
+    TOML settings whose first path component it names; `memory_paths`
+    (`HarnessInstall.user_memory_paths`) moves each memory block to the
+    harness's user memory file, which `roots` may move in turn.
     """
-    configured = os.environ.get("CODEX_HOME")
-    if not configured:
-        return ".codex"
-    target = Path(configured).expanduser().resolve()
-    if home not in target.parents:
-        raise TpuAgentSuiteError(
-            f"CODEX_HOME={configured} is not a directory under {home}, where"
-            " a user-scope install writes, and Codex reads nothing installed"
-            " anywhere else. Unset CODEX_HOME, or point it at a directory"
-            f" under {home}, and install again.")
-    return target.relative_to(home).as_posix()
+
+    def relocate(path: str) -> str:
+        root, sep, rest = path.partition("/")
+        return roots[root] + sep + rest if root in roots else path
+
+    for entry in plan.get("copies", []):
+        if entry.get("store") == "workspace":
+            entry["destination"] = relocate(entry.get("destination", ""))
+    for setting in plan.get("toml_sets", []):
+        setting["path"] = relocate(setting["path"])
+    for merge in plan.get("markdown_merges", []):
+        if merge.get("path") in memory_paths:
+            merge["path"] = relocate(memory_paths[merge["path"]])
 
 
 def resolve_uninstall_destination(
@@ -900,7 +898,8 @@ def summarize_installation(
 ) -> None:
     """Report what was installed, how compute gets set up, and how to load it."""
     harness = build["harness"]
-    display = harnesses.HARNESS_DISPLAY_NAMES.get(harness, harness)
+    adaptor = harnesses.get(harness)
+    display = adaptor.display_name if adaptor is not None else harness
 
     print(f"Installed {build['source']} {build['version']} for"
           f" {display} ({scope} scope) into {destination}.")
@@ -914,11 +913,9 @@ def summarize_installation(
         else:
             print(f"  Added {count} managed blocks to {target}.")
 
-    # Claude Code and Codex installs pre-authorize ~/.tpu-agent-suite through
-    # their harness config (with Claude Code adding deny rules on campaigns/
-    # and package writes); harnesses without a config writer need a one-time
-    # grant. Cursor's install spec writes no config either.
-    if harness == "cursor" or harnesses.is_google_harness(harness):
+    # Harnesses whose installed config does not pre-authorize
+    # ~/.tpu-agent-suite need a one-time grant.
+    if adaptor is not None and adaptor.install.needs_store_grant:
         print(
             f"\nNote: package assets and runs live in"
             f" {paths.get_tpu_agent_suite_home()}. When {display} first asks for"
@@ -942,29 +939,6 @@ def summarize_installation(
     print(f"\nRestart {display}{where} to load the installed skills,"
           " agents, and instructions.\nA session that is already running keeps"
           " the configuration it started with.")
-
-
-# Where each harness reads user-global memory, relative to $HOME, keyed by
-# the project-scope file it replaces. A user-scope install's destination is
-# $HOME, but no harness reads ~/CLAUDE.md or ~/AGENTS.md as user memory: they
-# walk project memory from the repository root down to the cwd, so a block
-# left in $HOME reaches only a session started in $HOME itself. Antigravity
-# takes ~/.gemini/AGENTS.md rather than GEMINI.md so the block never lands in
-# the file users edit by hand.
-USER_SCOPE_MEMORY_PATHS: dict[str, dict[str, str]] = {
-    "claude-code": {
-        "CLAUDE.md": ".claude/CLAUDE.md"
-    },
-    "codex": {
-        "AGENTS.md": ".codex/AGENTS.md"
-    },
-    **{
-        harness: {
-            "AGENTS.md": ".gemini/AGENTS.md"
-        }
-        for harness in harnesses.GOOGLE_HARNESSES
-    },
-}
 
 
 def check_store_not_relocated() -> None:
@@ -1020,11 +994,12 @@ def install(
 
     dest_path, resolved_scope = resolve_install_destination(
         distribution, scope, destination)
-    # Resolved before anything is removed, so a CODEX_HOME the install
-    # cannot serve leaves the previous install as it was.
-    codex_home = (resolve_user_codex_home(dest_path) if
-                  (resolved_scope == "user"
-                   and build["harness"] == "codex") else ".codex")
+    harness_install = harnesses.require(build["harness"]).install
+    # Resolved before anything is removed, so a user config location the
+    # install cannot serve (Codex's CODEX_HOME, say) leaves the previous
+    # install as it was.
+    user_scope_roots = (harness_install.user_scope_roots(dest_path)
+                        if resolved_scope == "user" else {})
     pkg_name = build["source"]
     pkg_version = build.get("version", "")
     pkg_tag = utils.format_package_tag(pkg_name, pkg_version)
@@ -1109,26 +1084,8 @@ def install(
         })
 
     if resolved_scope == "user":
-        harness = str(build.get("harness"))
-
-        def relocate_codex(path: str) -> str:
-            if harness == "codex" and path.split("/", 1)[0] == ".codex":
-                return codex_home + path[len(".codex"):]
-            return path
-
-        for entry in plan.get("copies", []):
-            if entry.get("store") == "workspace":
-                dest = entry.get("destination", "")
-                if harnesses.is_google_harness(harness) and dest.startswith(
-                        ".agents"):
-                    dest = dest.replace(".agents", ".gemini/config", 1)
-                entry["destination"] = relocate_codex(dest)
-        for setting in plan.get("toml_sets", []):
-            setting["path"] = relocate_codex(setting["path"])
-        memory_paths = USER_SCOPE_MEMORY_PATHS.get(harness, {})
-        for merge in plan.get("markdown_merges", []):
-            if merge.get("path") in memory_paths:
-                merge["path"] = relocate_codex(memory_paths[merge["path"]])
+        relocate_for_user_scope(plan, user_scope_roots,
+                                harness_install.user_memory_paths)
 
     copies = expand_copies(distribution, dest_path, plan, central_pkg_dir)
     workspace_copies = [(s_, t) for s_, t, store in copies

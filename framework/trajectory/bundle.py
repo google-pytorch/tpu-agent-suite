@@ -40,7 +40,7 @@ from typing import Any, Callable
 from framework import harnesses, items, journal, jsonio, utils
 
 from .resolvers import (Cut, SessionBundle, TranscriptRef, file_size,
-                        read_transcript, resolve_session)
+                        read_transcript, resolve_session, unsupported_message)
 
 Path = pathlib.Path
 TpuAgentSuiteError = utils.TpuAgentSuiteError
@@ -473,37 +473,15 @@ def stage_session_dir(bundle: SessionBundle, staging: Path) -> Path:
 
 
 def _build_trajectory(harness: str, session_dir: Path, logs_dir: Path):
-    """Convert a harness transcript to ATIF using harbor's own converter."""
-    # Each CLI converts differently, and not all of them from a directory:
-    # Google harnesses read a step transcript into records first, because
-    # harbor exposes no directory-shaped entry point for them. They share one
-    # transcript format, so all of them go through harbor's Antigravity
-    # converter.
-    if harnesses.is_google_harness(harness):
-        from harbor.agents.installed.antigravity_cli import AntigravityCli
-        agent = AntigravityCli(logs_dir=logs_dir)
-        # Top-level only: the staged directory holds this session's root
-        # transcript and nothing else, so there is no neighbour to match.
-        # Subagents are read too: their transcripts are part of the session,
-        # and reading only the root would drop every delegated step from the
-        # hub copy while the bundle beside it still carries them.
-        records = []
-        for candidate in (sorted(session_dir.glob("*.jsonl")) +
-                          sorted(session_dir.rglob("subagents/*.jsonl"))):
-            records.extend(
-                agent._load_step_transcript(candidate)  # noqa: SLF001
-                or [])
-        trajectory = (
-            agent._convert_step_transcript_to_atif(records)  # noqa: SLF001
-            if records else None)
-    else:
-        if harness == "codex":
-            from harbor.agents.installed.codex import Codex as cls
-        else:
-            from harbor.agents.installed.claude_code import ClaudeCode as cls
-        agent = cls(logs_dir=logs_dir)
-        trajectory = agent._convert_events_to_trajectory(
-            session_dir)  # noqa: SLF001
+    """Convert a harness transcript to ATIF using harbor's own converter.
+
+    Each harness converts differently (`HarnessTranscripts.convert_to_atif`).
+    """
+    adaptor = harnesses.get(harness)
+    harness_transcripts = adaptor.transcripts if adaptor is not None else None
+    if harness_transcripts is None:
+        raise TpuAgentSuiteError(unsupported_message(harness))
+    trajectory = harness_transcripts.convert_to_atif(session_dir, logs_dir)
     if trajectory is None:
         raise ValueError(
             f"No trajectory could be read from {session_dir}. A session that"

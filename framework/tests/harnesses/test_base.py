@@ -24,7 +24,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from framework import harnesses, utils  # noqa: E402
-from framework.harnesses import base, google  # noqa: E402
+from framework.harnesses import base  # noqa: E402
 from framework.hooks import dispatch  # noqa: E402
 
 
@@ -54,35 +54,16 @@ class RegistryTest(unittest.TestCase):
 
 
 class MappingBlockTest(unittest.TestCase):
-    """`mapping_block` reads the harness's own block, else its family's."""
+    """`mapping_block` reads the harness's own block only."""
 
-    def test_family_member_reads_its_own_block_before_the_familys(self):
-
-        class Member(google.GoogleHarness):
-            name = "member"
-            display_name = "Member"
-            brain_dir = "member-cli"
-
-        # The family key is inherited, not replaced by the member's name.
-        self.assertEqual(Member.mapping_key, google.GOOGLE_HARNESS_MAPPING_KEY)
-        own = {"tools": ["own"]}
-        family = {"tools": ["fam"]}
-        self.assertEqual(
-            Member().mapping_block({
-                "member": own,
-                "antigravity": family
-            }), own)
-        self.assertEqual(Member().mapping_block({"antigravity": family}),
-                         family)
-        self.assertEqual(Member().mapping_block({}), {})
-
-    def test_a_harness_outside_a_family_reads_only_its_own_block(self):
+    def test_a_harness_reads_only_its_own_block(self):
 
         class Lone(base.Harness):
             name = "lone"
             display_name = "Lone"
             config_dir = ".lone"
 
+        self.assertEqual(Lone().mapping_block({"lone": {"x": 1}}), {"x": 1})
         self.assertEqual(Lone().mapping_block({"antigravity": {"x": 1}}), {})
         # An unregistered name behaves the same through the module function.
         blocks = {"other": {"tools": ["o"]}, "antigravity": {"tools": ["a"]}}

@@ -37,7 +37,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from framework import agent_contracts, paths, run_state, runtime, utils
-from framework.harnesses import google as google_harness
+from framework.harnesses.antigravity import hooks as antigravity_hooks
 from framework.hooks import dispatch, events
 from framework.tests.hooks import helpers
 
@@ -288,7 +288,7 @@ class TestPurgeData(helpers.RuntimeTestCase):
             run_id=run_doc["run_id"],
             package="test-pkg@1.0.0",
         )
-        google_harness.record_session_hook_context(
+        antigravity_hooks.record_session_hook_context(
             session_id="conv-purge",
             hook_name="session-run-init",
             context_text="cached context",
@@ -302,7 +302,7 @@ class TestPurgeData(helpers.RuntimeTestCase):
         self.assertFalse(paths.get_runs_root().is_dir())
         self.assertIsNone(run_state.resolve_session_run_id("conv-purge"))
         self.assertIsNone(
-            google_harness.resolve_session_hook_context(
+            antigravity_hooks.resolve_session_hook_context(
                 "conv-purge", "session-run-init"))
 
     def test_purge_data_declined_keeps_everything(self):

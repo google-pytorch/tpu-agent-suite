@@ -26,7 +26,8 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from framework import harnesses, utils  # noqa: E402
+from framework import harnesses, trajectory, utils  # noqa: E402
+from framework.harnesses import base  # noqa: E402
 from framework.hooks import dispatch  # noqa: E402
 
 
@@ -55,6 +56,42 @@ class HarnessConformance(unittest.TestCase):
                                    message="banner",
                                    context="ctx",
                                    updated_args={"a": 1})
+
+    def test_has_a_build(self):
+        """The adaptor's build implements the interface and writes files."""
+        harness_build = self.harness.build
+        self.assertIsInstance(harness_build, base.HarnessBuild)
+        self.assertIs(harness_build.harness, self.harness)
+        self.assertIs(self.harness.build, harness_build, "build is cached")
+        self.assertIsNot(
+            type(harness_build).translate, base.HarnessBuild.translate,
+            "a harness build must write its own files")
+
+    def test_has_an_install_spec(self):
+        """The adaptor's install spec names a version command and copies."""
+        harness_install = self.harness.install
+        self.assertIsInstance(harness_install, base.HarnessInstall)
+        self.assertIs(harness_install.harness, self.harness)
+        self.assertIs(self.harness.install, harness_install,
+                      "install is cached")
+        limits = base.HarnessLimits(max_delegation_depth=1,
+                                    max_concurrent_delegates=2,
+                                    shell_timeout_ms=3)
+        spec = harness_install.spec(["entry"], "pkg", limits)
+        self.assertTrue(spec["version_command"])
+        for key in ("copies", "hook_copies", "json_merges", "toml_sets"):
+            self.assertIsInstance(spec[key], list, key)
+
+    def test_transcripts_decide_export_support(self):
+        """Export is supported exactly where the adaptor has transcripts."""
+        harness_transcripts = self.harness.transcripts
+        if harness_transcripts is not None:
+            self.assertIsInstance(harness_transcripts, base.HarnessTranscripts)
+            self.assertIs(harness_transcripts.harness, self.harness)
+            self.assertIs(self.harness.transcripts, harness_transcripts,
+                          "transcripts is cached")
+        self.assertEqual(trajectory.supported(self.harness.name),
+                         harness_transcripts is not None)
 
     def test_renders_a_reply_for_every_canonical_event(self):
         """Every canonical event renders to a dict for every verdict.

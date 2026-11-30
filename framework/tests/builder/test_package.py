@@ -24,9 +24,9 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from framework import compiler, utils
-from framework.builder import (dist_assets, package_checks, package_loader,
-                               translators, verify)
+from framework import compiler, harnesses, utils
+from framework.builder import (dist_assets, harness_rules, package_checks,
+                               package_loader, translators, verify)
 from framework.tests.builder import helpers
 
 Path = pathlib.Path
@@ -486,8 +486,9 @@ class TestDelegationGraph(helpers.CompilerTestCase):
         self.assertIn("levels below skill entry", str(ctx.exception))
         # The harness's nesting limit must match, or a package that builds
         # here fails at the point of delegation there.
-        specs = dist_assets.harness_install_specs(["entry"], "pkg")
-        env = specs["claude-code"]["json_merges"][0]["value"]["env"]
+        spec = harnesses.require("claude-code").install.spec(
+            ["entry"], "pkg", harness_rules.LIMITS)
+        env = spec["json_merges"][0]["value"]["env"]
         self.assertEqual(env["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"],
                          str(package_checks.MAX_DELEGATION_DEPTH))
 

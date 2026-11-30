@@ -366,8 +366,8 @@ def _dispatch_hook_body(
 
     # 4. Execute hook action (with multi-subagent batch handling)
 
-    # If the harness invokes multiple subagents in a single call (e.g. the
-    # Google harnesses' Subagents array), run the hook for each subagent. If
+    # If the harness invokes multiple subagents in a single call (e.g.
+    # Antigravity's `Subagents` array), run the hook for each subagent. If
     # some are denied, filter them out via PreToolUse 'overwrite'.
     subs_list = []
     subagents_key = None

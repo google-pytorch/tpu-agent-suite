@@ -158,7 +158,7 @@ are kept there rather than repeated here.
 
 - Tool names and hook event names for each harness live in two tables,
   `tool-mappings.json` and `event-mappings.json`. Each harness has one
-  adaptor module under `framework/harnesses/`; a test keeps the adaptors
+  adaptor package under `framework/harnesses/`; a test keeps the adaptors
   and the tables naming the same harnesses.
 
 ## Guarantees

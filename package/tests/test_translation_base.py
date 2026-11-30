@@ -304,6 +304,17 @@ class TranslationParityBase:
             self.assertFalse(
                 (self.dist_dir / "framework" / build_only).exists(),
                 build_only)
+        # Each harness's build module imports the build tooling, so it stays
+        # behind too, while the rest of its package ships with the runtime.
+        build_modules = sorted(
+            (REPO_ROOT / "framework" / "harnesses").glob("*/build.py"))
+        self.assertTrue(build_modules, "no harness build modules found")
+        for build_module in build_modules:
+            shipped = (self.dist_dir / "framework" /
+                       build_module.relative_to(REPO_ROOT / "framework"))
+            self.assertFalse(shipped.exists(), shipped)
+            self.assertTrue((shipped.parent / "hooks.py").is_file(),
+                            shipped.parent / "hooks.py")
         proc = subprocess.run(
             [sys.executable, str(runtime_py), "--help"],
             capture_output=True,

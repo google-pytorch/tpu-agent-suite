@@ -28,10 +28,11 @@ the repo and CI and is not shipped.
 - `prompt_contracts`: writes the standard instructions added to every agent
   and skill (running TPU jobs, the run journal, calling other agents, the
   result format).
-- `harness_rules`: what differs per harness: tool names, how one agent calls
-  another, agent file headers, Codex sandbox settings.
+- `harness_rules`: build rules every harness shares: shell timeouts, subagent
+  limits, tool resolution and the delegation contract's shared wording.
 - `hook_config`: writes each harness's hook settings.
-- `translators`: writes the agent and skill files for one harness.
+- `translators`: runs one harness's build (its `build.py` writes the agent and
+  skill files) and adds what every build has.
 - `dist_assets`: copies everything else into the output: runtime code,
   scripts, docs, requirements files and the install plan.
 - `verify`: the checks behind `compiler.py verify`.
@@ -46,12 +47,11 @@ from __future__ import annotations
 from .overlays import stage_package_with_overlays
 from .package_loader import (DEFAULT_MANIFEST, load_package,
                              resolve_manifest_composition)
-from .translators import HARNESS_TRANSLATORS, translate
+from .translators import translate
 from .verify import verify_package
 
 __all__ = [
     "DEFAULT_MANIFEST",
-    "HARNESS_TRANSLATORS",
     "load_package",
     "resolve_manifest_composition",
     "stage_package_with_overlays",

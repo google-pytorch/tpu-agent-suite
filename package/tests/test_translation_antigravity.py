@@ -37,8 +37,9 @@ from test_translation_base import TranslationParityBase  # noqa: E402
 from test_translation_base import parse_yaml_frontmatter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-from framework import jsonio, utils  # noqa: E402
-from framework.builder import harness_rules, translators  # noqa: E402
+from framework import harnesses, jsonio, utils  # noqa: E402
+from framework.builder import harness_rules  # noqa: E402
+from framework.harnesses.antigravity import build  # noqa: E402
 
 Path = pathlib.Path
 
@@ -46,8 +47,8 @@ Path = pathlib.Path
 # owns it. `test_tool_vocabulary_is_pinned` below asserts the literal values,
 # so a change to the mapping still has to be made deliberately and shows up as
 # one failing assertion rather than passing silently through both sides.
-ANTIGRAVITY_TOOL_MAP = translators.GOOGLE_HARNESS_TOOL_MAPS["antigravity"]
-DELEGATION_TOOLS = harness_rules.GOOGLE_DELEGATION_TOOLS
+ANTIGRAVITY_TOOL_MAP = harnesses.require("antigravity").build.tool_map()
+DELEGATION_TOOLS = build.DELEGATION_TOOLS
 
 
 class TestAntigravityTranslationParity(TranslationParityBase,
@@ -108,7 +109,7 @@ class TestAntigravityTranslationParity(TranslationParityBase,
         """The Antigravity tool names are what Antigravity actually accepts.
 
         The one place the vocabulary is written out literally. Everything else
-        imports `translators.GOOGLE_HARNESS_TOOL_MAPS`, so without this a
+        reads `AntigravityBuild.tool_map()`, so without this a
         rename would propagate to both the generator and its tests and no
         assertion would notice. Changing a name here is fine -- it just has to
         be deliberate, and reviewed against Antigravity's own tool list.
@@ -151,7 +152,7 @@ class TestAntigravityTranslationParity(TranslationParityBase,
                 # for the heartbeat that keeps a headless run alive.
                 extra = list(DELEGATION_TOOLS)
                 if harness_rules.is_root_agent(self.manifest, agent):
-                    extra += harness_rules.GOOGLE_ROOT_TOOLS
+                    extra += build.ROOT_TOOLS
                 # A root with `shell` already has `manage_task` from its map.
                 expected.extend(t for t in extra if t not in expected)
 

@@ -191,7 +191,7 @@ class TestHooksCLIEndToEnd(unittest.TestCase):
     """End-to-end tests imitating user CLI compilation, installation, and harness execution.
 
     Every install lands in the test's temp dir and the harness reads it from
-    the workspace. Google harnesses merge ~/.gemini/config into the session
+    the workspace. Antigravity merges ~/.gemini/config into the session
     as well: run these with no global hooks or agents there, or the session
     is not the one under test.
     """

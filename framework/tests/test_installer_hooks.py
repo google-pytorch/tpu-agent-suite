@@ -35,7 +35,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from framework import installer, jsonio, utils
+from framework import harnesses, installer, jsonio, utils
 from framework.builder import translators
 from framework.tests.test_installer import (_InstallerTestCase,
                                             _TranslatedInstallerTestCase)
@@ -435,8 +435,9 @@ class TestWorkspaceMemory(_InstallerTestCase):
                 home = self._workspace(f"home_upgrade_{harness}")
                 stray = home / "AGENTS.md"
                 stray.write_text("# My notes\n", encoding="utf-8")
-                with mock.patch.dict(installer.USER_SCOPE_MEMORY_PATHS,
-                                     clear=True):
+                with mock.patch.object(
+                        harnesses.require(harness).install,
+                        "user_memory_paths", {}):
                     self._install_user(harness, home)
                 self._assert_one_block(stray)
 

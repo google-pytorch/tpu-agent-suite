@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Codex."""
+"""Codex: how its hook events are handled at run time."""
 
 from __future__ import annotations
 
@@ -25,12 +25,8 @@ from framework.harnesses import base
 _ENCRYPTED_DELEGATION_PROMPT_RE = re.compile(r"gAAAAA[A-Za-z0-9_-]{80,}={0,2}")
 
 
-class Codex(base.Harness):
-    """Codex."""
-
-    name = "codex"
-    display_name = "Codex"
-    config_dir = ".codex"
+class CodexHooks(base.Harness):
+    """Codex's inbound and outbound hook behaviour."""
 
     # Runtime: inbound.
     #

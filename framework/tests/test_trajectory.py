@@ -90,7 +90,7 @@ def _claude_project(home: Path,
 
 
 def _skill_file_read(step: int) -> dict:
-    """A Google harness step that reads the tpu-agent skill document."""
+    """An Antigravity step that reads the tpu-agent skill document."""
     return {
         "step_index":
         step,
@@ -127,8 +127,8 @@ class HomeIsolatedTestCase(unittest.TestCase):
         os.environ.pop("CODEX_HOME", None)
 
 
-class GoogleHarnessTestCase(HomeIsolatedTestCase):
-    """Base that lays out Google harness brain directories under HOME."""
+class AntigravityTestCase(HomeIsolatedTestCase):
+    """Base that lays out Antigravity brain directories under HOME."""
 
     def _brain(self,
                conversation_id: str,
@@ -204,18 +204,21 @@ class ClaudeCodeResolverTest(HomeIsolatedTestCase):
             }
         }
         self._build([as_text], {})
-        bundle = trajectory.resolve_claude_code(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("claude-code", self.SESSION,
+                                            "tpu-agent")
         self.assertEqual((bundle.cut.basis, bundle.cut.key),
                          ("slash-command", 0))
         self._build([
             _skill_activation(), as_text,
             _slash_command("tpu-agent-export-trajectory", "--all")
         ], {})
-        bundle = trajectory.resolve_claude_code(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("claude-code", self.SESSION,
+                                            "tpu-agent")
         self.assertEqual((bundle.cut.basis, bundle.cut.key),
                          ("slash-command", 1))
         self._build([as_tool_result], {})
-        bundle = trajectory.resolve_claude_code(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("claude-code", self.SESSION,
+                                            "tpu-agent")
         self.assertFalse(bundle.cut.detected)
 
     def test_excludes_pre_cut_and_includes_nested_subagents(self) -> None:
@@ -253,7 +256,8 @@ class ClaudeCodeResolverTest(HomeIsolatedTestCase):
             },
         }
         self._build(records, agents)
-        bundle = trajectory.resolve_claude_code(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("claude-code", self.SESSION,
+                                            "tpu-agent")
         by_label = {ref.label: ref for ref in bundle.transcripts}
         self.assertEqual(
             sorted(by_label),
@@ -271,12 +275,13 @@ class ClaudeCodeResolverTest(HomeIsolatedTestCase):
         ~/.claude.
         """
         with self.assertRaises(TpuAgentSuiteError):
-            trajectory.resolve_claude_code("absent", "tpu-agent")
+            trajectory.resolve_session("claude-code", "absent", "tpu-agent")
         elsewhere = self.home / "logs" / "agent" / "sessions"
         _write_jsonl(elsewhere / "projects" / "-w" / "absent.jsonl",
                      [_skill_activation()])
         os.environ["CLAUDE_CONFIG_DIR"] = str(elsewhere)
-        bundle = trajectory.resolve_claude_code("absent", "tpu-agent")
+        bundle = trajectory.resolve_session("claude-code", "absent",
+                                            "tpu-agent")
         self.assertTrue(bundle.cut.detected)
 
     def test_harness_version_and_models_come_from_the_transcript(self) -> None:
@@ -294,13 +299,14 @@ class ClaudeCodeResolverTest(HomeIsolatedTestCase):
             _skill_activation(),
         ]
         self._build(records, {})
-        bundle = trajectory.resolve_claude_code(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("claude-code", self.SESSION,
+                                            "tpu-agent")
         self.assertEqual(bundle.harness_version, "2.1.267")
         self.assertEqual(bundle.models["observed"], ["claude-opus-5"])
 
 
-class GoogleHarnessResolverTest(GoogleHarnessTestCase):
-    """The Google harness resolver: step-indexed cut and recursive descendants."""
+class AntigravityResolverTest(AntigravityTestCase):
+    """The Antigravity resolver: step-indexed cut and recursive descendants."""
 
     ROOT = "conv-root"
 
@@ -317,8 +323,8 @@ class GoogleHarnessResolverTest(GoogleHarnessTestCase):
         self._descriptor("kept", "nested", 1, "tpu-diagnostics")
         self._transcript("nested", [{"step_index": 1}])
 
-        bundle = trajectory.resolve_google_harness("antigravity", self.ROOT,
-                                                   "tpu-agent")
+        bundle = trajectory.resolve_session("antigravity", self.ROOT,
+                                            "tpu-agent")
         by_label = {ref.label: ref for ref in bundle.transcripts}
         self.assertEqual(sorted(by_label),
                          ["root", "tpu-diagnostics", "tpu-sharding"])
@@ -335,15 +341,14 @@ class GoogleHarnessResolverTest(GoogleHarnessTestCase):
         }],
                          root="other-google-harness")
         with self.assertRaises(TpuAgentSuiteError):
-            trajectory.resolve_google_harness("antigravity", self.ROOT,
-                                              "tpu-agent")
+            trajectory.resolve_session("antigravity", self.ROOT, "tpu-agent")
 
 
 class SlicingAndCapTest(unittest.TestCase):
     """Generic slicing and the per-artifact size cap."""
 
     def test_field_mode_compares_a_record_field(self) -> None:
-        """Google harness cuts compare step_index."""
+        """Antigravity cuts compare step_index."""
         records = [{"step_index": 1}, {"step_index": 4}]
         cut = trajectory.Cut(detected=True,
                              basis="skill-file-read",
@@ -557,7 +562,8 @@ class CodexResolverTest(HomeIsolatedTestCase):
         ]
         self._rollout(self.SESSION, records)
         self.assertFalse(
-            trajectory.resolve_codex(self.SESSION, "tpu-agent").cut.detected)
+            trajectory.resolve_session("codex", self.SESSION,
+                                       "tpu-agent").cut.detected)
 
         records.extend([
             {
@@ -570,7 +576,7 @@ class CodexResolverTest(HomeIsolatedTestCase):
         ])
         path = self._rollout(self.SESSION, records)
         disk = jsonio.read_jsonl(path)
-        bundle = trajectory.resolve_codex(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("codex", self.SESSION, "tpu-agent")
         self.assertEqual((bundle.cut.basis, bundle.cut.key),
                          ("slash-command", 5))
         self.assertEqual(bundle.cut.header_indices, (0, 4))
@@ -586,7 +592,7 @@ class CodexResolverTest(HomeIsolatedTestCase):
                 'tools.exec_command({cmd:"cat .agents/skills/tpu-agent/SKILL.md"})',
                 custom=True))
         self._rollout(self.SESSION, records)
-        bundle = trajectory.resolve_codex(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("codex", self.SESSION, "tpu-agent")
         self.assertEqual((bundle.cut.basis, bundle.cut.key),
                          ("skill-file-read", 6))
         self.assertEqual(bundle.cut.header_indices, (0, 4))
@@ -645,7 +651,7 @@ class CodexResolverTest(HomeIsolatedTestCase):
                       parent_thread_id="sub-kid",
                       agent_role="tpu-kernel-development")
 
-        bundle = trajectory.resolve_codex(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("codex", self.SESSION, "tpu-agent")
         self.assertEqual(bundle.harness_version, "0.167.0")
         self.assertEqual(bundle.models["observed"], ["gpt-5.4"])
         self.assertIn("gpt-5.4", bundle.models["usage"])
@@ -681,7 +687,7 @@ class CodexResolverTest(HomeIsolatedTestCase):
                       date=("2026", "11", "12"),
                       parent_thread_id=self.SESSION,
                       agent_role="next-day")
-        bundle = trajectory.resolve_codex(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("codex", self.SESSION, "tpu-agent")
         self.assertEqual([ref.label for ref in bundle.transcripts],
                          ["root", "next-day"])
 
@@ -706,7 +712,7 @@ class CodexResolverTest(HomeIsolatedTestCase):
                           agent_path=f"/root/worker_{num}",
                           agent_role=role)
 
-        bundle = trajectory.resolve_codex(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("codex", self.SESSION, "tpu-agent")
         self.assertEqual([ref.label for ref in bundle.transcripts],
                          ["root", "worker-11", "worker-1"])
 
@@ -756,7 +762,7 @@ class CodexResolverTest(HomeIsolatedTestCase):
                       parent_thread_id=self.SESSION,
                       agent_role="js-worker")
 
-        bundle = trajectory.resolve_codex(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("codex", self.SESSION, "tpu-agent")
         self.assertEqual([ref.label for ref in bundle.transcripts],
                          ["root", "post-diag", "js-worker"])
 
@@ -765,7 +771,7 @@ class UnsupportedHarnessTest(unittest.TestCase):
     """Cursor ships the skill but refuses the export."""
 
     def test_refusal_names_the_harness(self) -> None:
-        """A missing resolver entry is what produces the refusal."""
+        """A harness without a transcripts module gets the refusal."""
         self.assertFalse(trajectory.supported("cursor"))
         with self.assertRaises(TpuAgentSuiteError) as caught:
             trajectory.resolve_session("cursor", "s", "tpu-agent")
@@ -837,7 +843,7 @@ class RuntimeCliTest(HomeIsolatedTestCase):
         self.assertIn(unknown, str(raised.exception))
 
 
-class GoogleHarnessTranscriptFallbackTest(GoogleHarnessTestCase):
+class AntigravityTranscriptFallbackTest(AntigravityTestCase):
     """The full transcript is preferred, the compact one is a usable stand-in.
 
     agy's `--print` mode writes no `transcript_full.jsonl` at all, so a
@@ -864,13 +870,13 @@ class GoogleHarnessTranscriptFallbackTest(GoogleHarnessTestCase):
         logs = self._logs()
         _write_jsonl(logs / "transcript_full.jsonl", [{"step_index": 1}])
         _write_jsonl(logs / "transcript.jsonl", [{"step_index": 1}])
-        bundle = trajectory.resolve_google_harness("antigravity", self.ROOT,
-                                                   "tpu-agent")
+        bundle = trajectory.resolve_session("antigravity", self.ROOT,
+                                            "tpu-agent")
         self.assertEqual(bundle.transcripts[0].source, "transcript_full")
 
         (logs / "transcript_full.jsonl").unlink()
-        bundle = trajectory.resolve_google_harness("antigravity", self.ROOT,
-                                                   "tpu-agent")
+        bundle = trajectory.resolve_session("antigravity", self.ROOT,
+                                            "tpu-agent")
         root = bundle.transcripts[0]
         self.assertEqual(root.source, "transcript")
         self.assertGreater(root.bytes, 0)
@@ -878,7 +884,7 @@ class GoogleHarnessTranscriptFallbackTest(GoogleHarnessTestCase):
                         bundle.missing)
 
 
-class GoogleHarnessCycleGuardTest(GoogleHarnessTestCase):
+class AntigravityCycleGuardTest(AntigravityTestCase):
     """The descendant walk terminates on malformed descriptor graphs."""
 
     def _conversation(self, cid: str) -> None:
@@ -902,8 +908,7 @@ class GoogleHarnessCycleGuardTest(GoogleHarnessTestCase):
         self._spawn("left", "shared")
         self._spawn("right", "shared")
         self._spawn("shared", "top")
-        bundle = trajectory.resolve_google_harness("antigravity", "top",
-                                                   "tpu-agent")
+        bundle = trajectory.resolve_session("antigravity", "top", "tpu-agent")
         ids = [r.agent_id for r in bundle.transcripts if r.kind == "subagent"]
         self.assertEqual(sorted(ids), ["left", "right", "shared"])
         self.assertEqual(len(ids), len(set(ids)))
@@ -940,7 +945,8 @@ class StageSessionDirTest(HomeIsolatedTestCase):
             })
         _write_jsonl(project / "sess-neighbour.jsonl",
                      [_assistant([_tool_use("n0", "Bash", {})])])
-        bundle = trajectory.resolve_claude_code(self.SESSION, "tpu-agent")
+        bundle = trajectory.resolve_session("claude-code", self.SESSION,
+                                            "tpu-agent")
         with tempfile.TemporaryDirectory() as tmp:
             staged = trajectory.stage_session_dir(bundle, Path(tmp))
             roots = sorted(p.name for p in staged.glob("*.jsonl"))

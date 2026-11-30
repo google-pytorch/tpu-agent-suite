@@ -11,11 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The family of harnesses built on Google's agent surface.
-
-Members share one mapping block and one layout; each states only its name
-and its brain directory.
-"""
+"""Antigravity: how its hook events are handled at run time."""
 
 from __future__ import annotations
 
@@ -27,9 +23,6 @@ from typing import Any
 
 from framework import jsonio, paths, utils
 from framework.harnesses import base
-
-# The member whose mapping block the family inherits.
-GOOGLE_HARNESS_MAPPING_KEY = "antigravity"
 
 # Ceiling on spooled context entries per session, oldest evicted first.
 # Every live entry is replayed into emulated context on each invocation until
@@ -124,7 +117,7 @@ def resolve_session_hook_context(
 def get_pending_context_dir(session_id: str) -> pathlib.Path:
     """Return the spool directory for hook context awaiting delivery.
 
-    PostToolUse responses cannot carry context on Google harnesses; hooks spool
+    PostToolUse responses cannot carry context on Antigravity; hooks spool
     context here and PreInvocation delivers it on subsequent turns.
     """
     return (paths.get_sessions_root() /
@@ -180,11 +173,9 @@ def replay_pending_hook_context(session_id: str | None) -> str:
     return "\n\n".join(texts)
 
 
-class GoogleHarness(base.Harness):
-    """Shared behaviour of the Google harness family."""
+class AntigravityHooks(base.Harness):
+    """Antigravity's inbound, dispatch and outbound hook behaviour."""
 
-    config_dir = ".agents"
-    mapping_key = GOOGLE_HARNESS_MAPPING_KEY
     brain_dir: str  # conversation brains live at `~/.gemini/<brain_dir>/brain`
 
     # Runtime: inbound.
@@ -371,7 +362,7 @@ class GoogleHarness(base.Harness):
     #
     # Replies are `decision` verdicts, except SessionStart, which injects
     # `ephemeralMessage` steps. `message` goes to stderr, since no reply
-    # field carries it. Stop and SessionEnd share a shape because the family
+    # field carries it. Stop and SessionEnd share a shape because Antigravity
     # emulates SessionEnd on its per-turn Stop.
 
     message_on_stderr = True
@@ -401,7 +392,7 @@ class GoogleHarness(base.Harness):
         return {"decision": "stop"}
 
     def reply_session_end(self, reply: base.HookReply) -> dict[str, Any]:
-        """The Stop reply, since the family emulates SessionEnd on Stop."""
+        """The Stop reply, since Antigravity emulates SessionEnd on Stop."""
         return self.reply_stop(reply)
 
     def reply_session_start(self, reply: base.HookReply) -> dict[str, Any]:

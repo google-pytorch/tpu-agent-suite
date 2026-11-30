@@ -58,7 +58,7 @@ def capability_sets(
     """Partition declared tools by the capability their `action_level` grants.
 
     Derived from the package's declared metadata rather than hardcoded, and
-    deliberately *not* from `harness_rules.codex_sandbox_mode`. Importing that
+    deliberately *not* from Codex's `build.sandbox_mode`. Importing that
     function would make every assertion below tautological -- it would agree
     with itself no matter how badly the tier logic were broken -- and there is
     no shared constant to import, because the producer decides from

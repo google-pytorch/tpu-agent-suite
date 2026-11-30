@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Claude Code."""
+"""Claude Code: how its hook events are handled at run time."""
 
 from __future__ import annotations
 
@@ -135,12 +135,8 @@ HANDBACK_SKIP = ("subagent delivers through the hand-back tool; this native "
                  "stop is a turn boundary")
 
 
-class ClaudeCode(base.Harness):
-    """Claude Code."""
-
-    name = "claude-code"
-    display_name = "Claude Code"
-    config_dir = ".claude"
+class ClaudeCodeHooks(base.Harness):
+    """Claude Code's inbound, dispatch and outbound hook behaviour."""
 
     # Runtime: inbound.
 

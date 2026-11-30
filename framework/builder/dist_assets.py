@@ -24,11 +24,11 @@ import os
 import pathlib
 import re
 import shutil
-from typing import Any, Callable, Sequence
+from typing import Any, Callable
 
 from framework import compute, frontmatter, harnesses, paths, utils
-from framework.builder import (harness_rules, hook_config, package_checks,
-                               package_discovery, package_loader, tokens)
+from framework.builder import (harness_rules, hook_config, package_discovery,
+                               package_loader, tokens)
 
 Path = pathlib.Path
 
@@ -80,18 +80,33 @@ BUILD_ONLY = ("compiler.py", "builder", "lint.py", "frontmatter.py",
               "package-manifest.schema.json", "*-frontmatter.schema.json",
               "*.md", "__pycache__", "*.pyc")
 
+# Each harness package's build module (`harnesses/<harness>/build.py`), which
+# imports the build tooling. Matched by path, not name, so no other file
+# called build.py is dropped.
+HARNESS_BUILD_MODULE = "build.py"
+
+
+def _framework_ignore(directory: str, names: list[str]) -> set[str]:
+    """`shutil.copytree` ignore for framework/: BUILD_ONLY and build modules."""
+    skipped = set(shutil.ignore_patterns(*BUILD_ONLY)(directory, names))
+    if (Path(directory).parent.name == "harnesses"
+            and HARNESS_BUILD_MODULE in names):
+        skipped.add(HARNESS_BUILD_MODULE)
+    return skipped
+
 
 def bundle_framework(destination: Path) -> None:
-    """Ship framework/ as is, minus BUILD_ONLY: the runtime and the installer.
+    """Ship framework/ as is, minus build-only files: the runtime and installer.
 
-    A file keeps its path: framework/compute/cli.py in the repository is
+    Build-only files are BUILD_ONLY and each harness's build module. A file
+    keeps its path: framework/compute/cli.py in the repository is
     framework/compute/cli.py in a build and in the central store. Markdown
     stays behind too; compute's setup guide ships rendered under
     references/ (copy_runtime_assets).
     """
     shutil.copytree(utils.get_framework_dir(),
                     destination,
-                    ignore=shutil.ignore_patterns(*BUILD_ONLY))
+                    ignore=_framework_ignore)
     repo_drivers = compute.drivers.external.repo_google_drivers_dir()
     if repo_drivers is not None and compute.drivers.registry.EXTERNAL_DRIVERS:
         resolved_repo_drivers = repo_drivers.resolve()
@@ -305,166 +320,6 @@ def emit_distribution_requirements(
         (output / filename).write_text(content, encoding="utf-8")
 
 
-def _skill_copies(skill_names: Sequence[str], source_root: str,
-                  destination_root: str) -> list[dict[str, str]]:
-    """One copy rule per shipped skill."""
-    return [{
-        "source": f"{source_root}/{name}",
-        "destination": f"{destination_root}/{name}",
-    } for name in skill_names]
-
-
-def _google_install_spec(dest_root: str,
-                         skill_names: Sequence[str]) -> dict[str, Any]:
-    """Build install spec for Google agent harnesses (Antigravity)."""
-    return {
-        "version_command": ["agy", "--version"],
-        "memory_file":
-        "AGENTS.md",
-        "copies": [
-            {
-                "source": "plugin.json",
-                "destination": f"{dest_root}/plugin.json",
-            },
-            *_skill_copies(skill_names, "skills", f"{dest_root}/skills"),
-            {
-                "source": "agents",
-                "destination": f"{dest_root}/agents",
-            },
-        ],
-        "hook_copies": [
-            {
-                "source": "hooks.json",
-                "destination": f"{dest_root}/hooks.json",
-            },
-        ],
-        "json_merges": [],
-        "toml_sets": [],
-    }
-
-
-def harness_install_specs(
-    skill_names: Sequence[str] = (),
-    package_name: str = "",
-) -> dict[str, dict[str, Any]]:
-    """Return harness-specific copy rules, version command, and configuration settings.
-
-    `skill_names` lists every skill the distribution ships; each gets one
-    copy rule per harness.
-    """
-    specs: dict[str, dict[str, Any]] = {
-        "claude-code": {
-            "version_command": ["claude", "--version"],
-            "memory_file":
-            "CLAUDE.md",
-            "copies": [
-                *_skill_copies(skill_names, "project/skills",
-                               ".claude/skills"),
-                {
-                    "source": "project/agents",
-                    "destination": ".claude/agents",
-                },
-            ],
-            "hook_copies": [{
-                "source": "project/hooks.json",
-                "destination": ".claude/hooks.json",
-            }],
-            "json_merges": [{
-                "path": ".claude/settings.local.json",
-                "value": {
-                    "env": dict(harness_rules.CLAUDE_CODE_SETTINGS_ENV),
-                    "approved_directories":
-                    [paths.TPU_AGENT_SUITE_HOME_SPELLING],
-                    "permissions": {
-                        "deny": [
-                            f"Read({paths.CAMPAIGNS_HOME_SPELLING}/**)",
-                            f"Write({paths.CAMPAIGNS_HOME_SPELLING}/**)",
-                            f"Edit({paths.CAMPAIGNS_HOME_SPELLING}/**)",
-                            f"Write({paths.PACKAGES_HOME_SPELLING}/**)",
-                            f"Edit({paths.PACKAGES_HOME_SPELLING}/**)",
-                        ],
-                    },
-                },
-            }],
-            "toml_sets": [],
-        },
-        "codex": {
-            "version_command": ["codex", "--version"],
-            "memory_file":
-            "AGENTS.md",
-            "copies": [
-                *_skill_copies(skill_names, "skills", ".agents/skills"),
-                {
-                    "source": "agents",
-                    "destination": ".codex/agents",
-                },
-            ],
-            "hook_copies": [{
-                "source": ".codex/hooks.json",
-                "destination": ".codex/hooks.json",
-            }],
-            "json_merges": [],
-            "toml_sets": [
-                {
-                    "path": ".codex/config.toml",
-                    "section": "agents",
-                    "key": "enabled",
-                    "value": True,
-                },
-                {
-                    "path": ".codex/config.toml",
-                    "section": "agents",
-                    "key": "max_concurrent_threads_per_session",
-                    "value": harness_rules.MAX_CONCURRENT_DELEGATES,
-                },
-                {
-                    "path": ".codex/config.toml",
-                    "section": "agents",
-                    "key": "max_depth",
-                    "value": package_checks.MAX_DELEGATION_DEPTH,
-                },
-                {
-                    "path": ".codex/config.toml",
-                    "section": "sandbox_workspace_write",
-                    "key": "writable_roots",
-                    "value": [paths.TPU_AGENT_SUITE_HOME_SPELLING],
-                },
-            ],
-        },
-        "cursor": {
-            "version_command": ["cursor", "--version"],
-            "copies": [
-                *_skill_copies(skill_names, "skills", ".cursor/skills"),
-                {
-                    "source": f".cursor/rules/{package_name}.mdc",
-                    "destination": f".cursor/rules/{package_name}.mdc",
-                },
-            ],
-            "hook_copies": [{
-                "source": ".cursor/hooks.json",
-                "destination": ".cursor/hooks.json",
-            }],
-            "json_merges": [],
-            "toml_sets": [],
-        },
-    }
-
-    # `.agents`, not `.agent`. The Google harnesses accept either as a general
-    # customization root, but they discover *subagents* only at
-    # `.agents/agents/<name>.md` and `~/.gemini/config/agents/`. Installing
-    # to `.agent/agents/` leaves every agent on disk and invisible, and the
-    # orchestrator's `invoke_subagent` call fails with "not found or not
-    # allowed to be invoked" -- after which running the agent's
-    # instructions inline is the only path left.
-    #
-    # One spec for the family: those discovery paths are the family's, so a
-    # per-member entry would be a copy of this one under another name.
-    for google_harness in sorted(harnesses.GOOGLE_HARNESSES):
-        specs[google_harness] = _google_install_spec(".agents", skill_names)
-
-    return specs
-
-
 # Opens every workspace memory block. A memory file loads in every session,
 # so without it a block reads as a rule for all work, not only the package's.
 # It scopes by skill names and the task because those are what a harness
@@ -596,7 +451,8 @@ def build_install_plan(
             asset_roots.add(Path(hc_rel).parts[0])
 
     skill_names = [skill["name"] for skill in manifest["skills"]]
-    spec = harness_install_specs(skill_names, name)[harness]
+    harness_install = harnesses.require(harness).install
+    spec = harness_install.spec(skill_names, name, harness_rules.LIMITS)
     # Placement is declared per entry, never inferred from the path: harness
     # files (skills, agents, hooks) are workspace-store; the payload -- the
     # embedded runtime, contract schemas, build identity, and every shipped
@@ -639,43 +495,9 @@ def build_install_plan(
         copies.extend({
             **mapping, "store": "workspace"
         } for mapping in spec.get("hook_copies", []))
-
-        if harness == "claude-code":
-            hooks_config = hook_config.build_harness_hooks_config(
-                name, manifest, "claude-code")
-            if hooks_config:
-                claude_settings_hooks: dict[str, list[Any]] = {}
-                for h_events in hooks_config.values():
-                    for evt, evt_list in h_events.items():
-                        if evt not in claude_settings_hooks:
-                            claude_settings_hooks[evt] = []
-                        claude_settings_hooks[evt].extend(evt_list)
-
-                # Merge hooks into .claude/settings.local.json alongside env
-                # settings
-                merged_into_existing = False
-                for m in json_merges:
-                    if m.get("path"
-                             ) == ".claude/settings.local.json" and isinstance(
-                                 m.get("value"), dict):
-                        m["value"]["hooks"] = claude_settings_hooks
-                        merged_into_existing = True
-                        break
-                if not merged_into_existing:
-                    json_merges.append({
-                        "path": ".claude/settings.local.json",
-                        "value": {
-                            "hooks": claude_settings_hooks
-                        },
-                    })
-
-        elif harness == "codex":
-            toml_sets.append({
-                "path": ".codex/config.toml",
-                "section": "features",
-                "key": "hooks",
-                "value": True,
-            })
+        harness_install.add_hook_settings(
+            json_merges, toml_sets,
+            hook_config.build_harness_hooks_config(name, manifest, harness))
 
     return {
         "harness":
@@ -711,8 +533,9 @@ def bundle_standalone_distribution(
     # The installer ships in framework/ (bundle_framework).
 
     # Generate README.md
-    display_name = harnesses.HARNESS_DISPLAY_NAMES.get(harness, harness)
-    harness_dir = harnesses.HARNESS_CONFIG_DIRS.get(harness, f".{harness}")
+    adaptor = harnesses.require(harness)
+    display_name = adaptor.display_name
+    harness_dir = adaptor.config_dir
     pkg_name = manifest.get("name", "tpu-agent-suite")
     version = manifest.get("version", utils.TPU_AGENT_SUITE_VERSION)
     desc = manifest.get("description", "").strip()

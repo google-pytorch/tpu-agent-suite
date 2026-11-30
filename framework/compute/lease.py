@@ -33,7 +33,7 @@ import sys
 import time
 from typing import Any, Callable
 
-from framework import jsonio, paths, utils
+from framework import harnesses, jsonio, paths, utils
 
 from .config import RUNTIME
 from .drivers import jobs
@@ -55,10 +55,11 @@ REAP_RETRY_SECONDS = 30 * 60
 # explicit `compute job reap`, so a deleted cluster does not slow every start.
 SWEEP_ATTEMPTS = 3
 
-# The harness processes a run can be leased to. Any other process chain
-# leaves the run unleased: a wrapper taken for the owner exits as soon as the
-# hook does, and would get a live session's jobs reaped.
-_OWNERS = frozenset({"claude", "codex"})
+# The harness processes a run can be leased to (`Harness.process_names`). Any
+# other process chain leaves the run unleased: a wrapper taken for the owner
+# exits as soon as the hook does, and would get a live session's jobs reaped.
+_OWNERS = frozenset(name for adaptor in harnesses.HARNESSES.values()
+                    for name in adaptor.process_names)
 
 # Leases sit under the home directory, which may be shared between machines.
 _HOST = socket.gethostname()

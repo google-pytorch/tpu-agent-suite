@@ -764,7 +764,7 @@ class TestSubagentDispatch(helpers.RuntimeTestCase):
             }, None, "decision", None),
             # `status` is what Cursor's mapping points `stop_reason` at; read
             # as a termination reason it would look like a halt and excuse
-            # the subagent, so only the Google harnesses are asked.
+            # the subagent, so only Antigravity is asked.
             ("cursor", "subagentStop", {
                 "subagent_type": "torch_coder",
                 "status": "completed",

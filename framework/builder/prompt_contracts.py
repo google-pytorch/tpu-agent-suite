@@ -222,8 +222,7 @@ def skill_package_contract(
     # skill can run at all, so it also goes where the harness can't remove
     # the shell.
     declares_shell = not skill.get("tools") or "shell" in skill["tools"]
-    shell_available = (declares_shell
-                       or hook_config.SKILL_TOOL_RESTRICTION.get(harness)
+    shell_available = (declares_shell or hook_config.skill_tools_mode(harness)
                        == hook_config.SKILL_TOOLS_UNENFORCED)
     targets = ", ".join(delegates) or "none"
     pkg_tag, pkg_path, runtime = tokens.package_runtime_paths(manifest)
