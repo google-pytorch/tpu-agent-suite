@@ -515,4 +515,4 @@ compiles and stages the package for you; see
 
 - **Control arm**: use a config whose name contains `baseline`; it installs
   nothing, so the baseline does not quietly ship the agents you are measuring.
-  `eval/configs/README.md` shows the pattern.
+  [`eval/README.md`](../eval/README.md#evaluation-configs-evalconfigs) shows the pattern.

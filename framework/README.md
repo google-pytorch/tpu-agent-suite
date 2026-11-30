@@ -291,11 +291,10 @@ Every hook receives this unified JSON payload defined by `schemas/hook-input.sch
 - **`output`**: Execution output or deliverable (`null` for `PreToolUse`, populated for `PostToolUse` and `SubagentStop`).
 - **`context`**: Dictionary containing `"workspace"` and `"package"`.
 
-> **Note on `SubagentStop`**: In native harnesses (such as Claude Code), subagent stop events fire on *every* turn pause, model wait, or user interruption. In this framework, canonical `SubagentStop` triggers **only when a subagent actually finishes** and owes a deliverable. Turn pauses and user-halted subagents are automatically filtered by the runtime dispatcher so hook scripts only validate completed deliverables.
-
-> **Note on hand-back tools**: Claude Code delivers a subagent's result by one of two roads. Outside auto mode, the subagent's last message is the result (native `SubagentStop`). In auto mode, Claude Code gives every locally run subagent, foreground or background, the `SubagentHandback` tool, and only that call reaches the caller. A harness declares such a tool as a `handback` entry on its `SubagentStop` mapping in `schemas/event-mappings.json`, and the compiler registers every `SubagentStop` hook on it too (for Claude Code, a `PreToolUse` hook on `SubagentHandback`). Hook bodies see the same canonical event on both roads (`args.handback` is `true` on the tool road), and a refusal comes back to the subagent as a tool denial. The hand-back command also carries `--handback-event PreToolUse`, so a dispatch that fails before reading the payload still answers in the tool event's shape. To check each result once, the native stops of a run that hands back are let through unchecked. A native stop is let through if the stopping run was given the tool in auto mode (`requires_mode`), where Claude Code does not deliver plain text and re-prompts the subagent to call the tool, or if the stopping run's hand-back call was accepted. Auto mode alone is not enough: Claude Code 2.1.241 gives the tool to no subagent and delivers its plain final message, so an auto-mode run whose transcript shows no offer of the tool (`transcript_offer`) is checked; when the transcript cannot be read, the mode decides, and the hook reports the skip on stderr, since a run without the tool goes unchecked then. Only that run's transcript records count (`transcript_prompt_id`), so a resumed subagent is judged on its current run. Outside auto mode, a stop whose run cannot be located, like one whose transcript cannot be read, is checked. A run started outside auto mode and switched into it mid-run never gets the tool, so its plain result goes unchecked.
-
-> **Note on background work**: A subagent that stops while a background child or command it launched is still running is not finished. Antigravity says so on the stop (`fullyIdle`) and resumes the agent when the work completes, so the stop is skipped. Claude Code reports no flag, so the runtime derives one: the `track-background` builtin records each launch a `PostToolUse` reports (`tool_response.status == "async_launched"` for `Agent`, `tool_response.backgroundTaskId` for `Bash`) under the launching `agent_id`, and the stop intersects that ledger with the payload's `background_tasks` -- the list alone has no owner, the ledger alone goes stale. Hook bodies see `args.fully_idle`, `args.fully_idle_source` (`harness` or `ledger`) and, when not idle, `args.outstanding_work`. Whether a not-idle stop is a pause depends on the run (measured on Claude Code 2.1.312–2.1.314): an interactive session resumes the agent on each completion, so the stop is skipped; a headless run (`claude -p`) does not -- the pause text becomes the caller's result and the work is orphaned -- so the stop is **refused**, naming the live tasks. The refusal tells the agent to run `sleep 20` and try again, because headless a child's result reaches the agent only with a tool result; Claude Code blocks a bare `sleep` of 25 s or more. An agent with no shell has no such call to make, so its compiled contract says to launch in the foreground and the `track-background` builtin refuses a background delegation from it at `PreToolUse` (the build file's `agent_tools` says which agents have a shell). The gate runs before the hand-back skip. The regime comes from the hook's environment (`pause_resumes` in the mapping's `idle` block): `CLAUDE_CODE_ENTRYPOINT` is `cli` interactive and `sdk-cli` headless; anything else refuses, since a wrong refusal costs a wait and a wrong skip loses the result. A payload without the live list is checked as before, with a line on stderr. The ledger is one file per launch under the sessions directory, cleared at `SessionEnd`.
+> **Notes on `SubagentStop`, hand-back tools, and background work:**
+> - **Turn-pause filtering:** Native harnesses fire subagent stop events on turn pauses and user interruptions; `runtime.py` filters these out so canonical `SubagentStop` hooks run **only** when a subagent finishes and owes a deliverable.
+> - **Claude Code `SubagentHandback` (auto mode):** In auto mode, Claude Code subagents return results via a `SubagentHandback` tool call rather than plain text. When `schemas/event-mappings.json` declares a `handback` entry on `SubagentStop`, the compiler also binds `SubagentStop` hooks as `PreToolUse` hooks on `SubagentHandback` (`args.handback = true`, `--handback-event PreToolUse`), and skips the redundant native stop when `SubagentHandback` was offered or accepted for that prompt (`transcript_offer` / `transcript_prompt_id`).
+> - **Live background tasks (`bg_ledger.py`):** A subagent stopping while a background child or `Bash` task is still running is not finished. Antigravity sets `fullyIdle` natively; on Claude Code, `track-background` intersects `PostToolUse` launches (`async_launched` / `backgroundTaskId`) with live `background_tasks` (`args.fully_idle`, `args.outstanding_work`). Interactive sessions (`CLAUDE_CODE_ENTRYPOINT=cli`) skip the pause and resume on completion; headless runs (`sdk-cli` / `claude -p`) **refuse** the stop (instructing `sleep 20`) so background work is never orphaned. Agents without `shell` cannot wait, so their contract requires foreground delegation.
 
 #### Universal Outbound Schema (`sys.stdout`)
 Every hook emitting output uses this unified JSON payload defined by `schemas/hook-output.schema.json`:
@@ -349,93 +348,22 @@ and after install: [Package](../docs/design/package.md).
 
 ---
 
-### 4. Installation
-Installs a compiled distribution into a destination workspace. Sets up no
-compute: an existing `environment.json` is kept as it is, a missing one is
-written with no profiles, and the first session (or `runtime.py compute setup
-apply`, for headless installs) sets compute up. Pre-validates file
-collisions, checks this machine's packages, executes non-destructive
-JSON/TOML configuration merges, and records an atomic ownership ledger
-(`ownership.json`):
+### 4. Installation & Uninstallation (`installer.py`)
+
+For full end-user install, upgrade, headless CI, workspace memory (`CLAUDE.md` / `AGENTS.md`), and uninstall instructions, see **[`docs/install.md`](../docs/install.md)** and **[`docs/design/framework.md#installer`](../docs/design/framework.md#installer)**.
+
+CLI reference summary:
 
 ```bash
-# Project scope (installs to explicit workspace destination; requires --destination)
-python3 framework/installer.py install dist/codex/<package-name> --destination /path/to/project
+# Install into project scope (requires --destination) or user scope (~/.<harness>/)
+python3 framework/installer.py install dist/<harness>/<pkg> --destination /path/to/project
+python3 framework/installer.py install dist/<harness>/<pkg> --scope user
 
-# User scope (installs globally to ~/.<harness>/, e.g. ~/.agents for Antigravity)
-python3 framework/installer.py install dist/codex/<package-name> --scope user
+# Optional flags: --non-interactive, --no-upgrade, --clean, --skip-host-check, --skip-harness-check, --no-workspace-memory, --relocated-store, --force
+# (Upgrading an existing install is enabled by default; ownership is tracked in ownership.json.)
 
-# Non-interactive install (CI, containers)
-python3 framework/installer.py install dist/claude-code/<package-name> \
-    --destination /path/to/project \
-    --non-interactive
-
-# Upgrade an existing installation
-python3 framework/installer.py install dist/claude-code/<package-name> \
-    --destination /path/to/project \
-    --upgrade
-
-# Install without checking this machine's packages
-python3 framework/installer.py install dist/claude-code/<package-name> \
-    --scope project \
-    --skip-host-check
-
-# Install without touching the workspace memory file (CLAUDE.md / AGENTS.md)
-python3 framework/installer.py install dist/claude-code/<package-name> \
-    --destination /path/to/project \
-    --no-workspace-memory
-```
-
-#### Workspace Memory Blocks
-
-A package may declare `workspace_memory` entries in its manifest, each naming a
-markdown file whose contents are installed as a marker-delimited block in the
-harness's memory file. This is how package-wide instructions reach every
-session rather than only the sessions that invoke a skill. Because of that
-reach, the compiler opens every block with one shared preamble saying it
-applies only inside the package's skills (each one named) and their agents, so
-a block does not state its own scope. The preamble names skills, not the
-package: a harness lists skills to the model, but has no notion of a package.
-
-| Harness | `--scope project` | `--scope user` |
-| :--- | :--- | :--- |
-| `claude-code` | `<destination>/CLAUDE.md` | `~/.claude/CLAUDE.md` |
-| `codex` | `<destination>/AGENTS.md` | `$CODEX_HOME/AGENTS.md`, default `~/.codex/AGENTS.md` |
-| `antigravity` | `<destination>/AGENTS.md` | `~/.gemini/AGENTS.md` |
-
-A user-scope install's destination is `$HOME`, but no harness reads
-`~/CLAUDE.md` or `~/AGENTS.md` as user memory: those are project memory, read
-only by a session started in `$HOME` itself. The user-scope paths live in
-`installer.USER_SCOPE_MEMORY_PATHS`. For Codex, a `CODEX_HOME` under `$HOME`
-relocates the memory block, `agents/`, `hooks.json` and `config.toml` together.
-One outside `$HOME`, or `$HOME` itself, fails the install before anything is removed or
-written: the ownership ledger records destination-relative paths, and
-`~/.codex` in its place would be an install Codex never reads. The ledger
-records each block where it was written, so an upgrade strips a block that an
-older install left in `~/AGENTS.md` before writing the new one.
-
-The file is created if absent and otherwise appended to. Blocks render
-through the compile-time resource registry (the same tokens as instructions)
-and apply verbatim at install time -- no install-time path resolution. Because
-memory files load in every session from arbitrary working directories, a
-block may reference central resources only; the compiler rejects references
-to the workspace environment file. Re-installing replaces the block in place, uninstalling
-strips it (deleting the file only when the install created it and nothing else
-remains), and a block edited locally is reported as modified managed content
-rather than being silently overwritten. Pass `--no-workspace-memory` to skip
-this step entirely, or `--force` to overwrite a locally edited block.
-
-### 5. Uninstallation
-Cleanly removes all managed files, rolls back modified JSON/TOML
-configuration entries, and strips installed workspace memory blocks, while
-preserving user-created artifacts and unmodified settings. The ledger names
-the installed package, so `--package` is only a check:
-
-```bash
-# Uninstall from project scope (requires --destination)
+# Uninstall from project or user scope
 python3 framework/installer.py uninstall --destination /path/to/project
-
-# Uninstall from user scope
 python3 framework/installer.py uninstall --scope user
 ```
 
@@ -492,7 +420,7 @@ Packages define Python dependencies centrally to eliminate scattered requirement
    - `requirements-client.txt`: Declares all host-side dependencies with explicit version constraints (e.g. `pydantic>=2.0.0`).
    - `requirements-tpu.txt`: Declares remote TPU workload dependencies with explicit version constraints (e.g. `torch>=2.11.0,<2.14`, `libtpu>=0.0.44`).
    - Package entries in central catalogs must specify version constraints; unpinned entries fail `compiler.py verify`.
-   - Pip options (such as `-f` or `--extra-index-url`) and comments are preserved when emitting distributions.
+   - Pip options (such as `-f` or `--extra-index-url`) are preserved when emitting distributions, while `#` maintainer comments stay in the source catalogs.
    - `compute/env_check.py` checks the installed versions against them, and fails a requirement when a distribution listed for it in `CONFLICTS` is installed too: `requirements-client.txt` on the installing machine at install, `requirements-tpu.txt` on the compute target in `compute setup verify` (see `compute/README.md`).
 
 2. **Frontmatter Declarations**:

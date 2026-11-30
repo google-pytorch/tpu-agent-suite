@@ -79,7 +79,7 @@ close-gaps and the skills it calls ship only in `package.experimental.json`.
 For this reason, the agent-suite arm runs with
 `PACKAGE_MANIFEST=package.experimental.json`, which tells the agent-suite
 configs to install that package. See
-[`eval/configs/README.md`](../../configs/README.md).
+[`eval/README.md`](../../README.md#evaluation-configs-evalconfigs).
 
 Both arms run on tpu7x `2x2x1`, the slice the nightly uses.
 

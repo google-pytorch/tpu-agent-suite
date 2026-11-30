@@ -49,7 +49,7 @@ output, compute jobs and malformed trajectories.
 `close-gaps` and its CLI gates ship only in
 `package.experimental.json`, so the agent-suite arm runs with
 `PACKAGE_MANIFEST=package.experimental.json`. See
-[`eval/configs/README.md`](../../configs/README.md).
+[`eval/README.md`](../../README.md#evaluation-configs-evalconfigs).
 
 | Config | Installs | Role |
 | :--- | :--- | :--- |
