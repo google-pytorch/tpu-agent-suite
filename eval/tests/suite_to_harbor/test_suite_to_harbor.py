@@ -1534,6 +1534,22 @@ evaluation:
                 template_generators.generate_reward_toml(aggregation=raw))
             self.assertEqual(parsed["reward"][0]["aggregation"], expected)
 
+    def test_generate_judge_toml_optional_timeout(self) -> None:
+        without_timeout = tomllib.loads(
+            template_generators.generate_judge_toml(
+                expectations=["check something"],
+                judge_model="vertex_ai/gemini-3.8-flash",
+            ) or "")
+        self.assertNotIn("timeout", without_timeout["judge"])
+
+        with_timeout = tomllib.loads(
+            template_generators.generate_judge_toml(
+                expectations=["check something"],
+                judge_model="vertex_ai/gemini-3.8-flash",
+                timeout_sec=600,
+            ) or "")
+        self.assertEqual(with_timeout["judge"]["timeout"], 600)
+
         df = template_generators.generate_dockerfile(
             schema.EnvironmentConfig(
                 base_image="python:3.12-slim",

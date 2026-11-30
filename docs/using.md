@@ -51,7 +51,7 @@ While we recommend more descriptive prompts, using a simpler style of prompt can
 > How much HBM does one 4-chip TPU7x VM have in total, in GiB? Save the JSON reply, exactly as printed, to ~/answer.json.
 
 **Request a specific type of optimization**
-> The attention layer in my model at `<path/to/model>` is the hot spot in my model and it is slower than I think it should be. Make it faster on the TPU, and show me the measurements that justify what you changed.
+> The attention layer in my model at `<path/to/model>` is the hot spot during inference and it is slower than I think it should be. Make serving it faster on the TPU, and show me the measurements that justify what you changed.
 
 You can find more example prompts in the [`eval/datasets/`](https://github.com/google-pytorch/tpu-agent-suite/tree/main/eval/datasets) directory.
 
@@ -61,13 +61,23 @@ You can find more example prompts in the [`eval/datasets/`](https://github.com/g
 
 ## What each request routes to
 
+`tpu-agent` triages workload intent first. Today, the suite runs **inference**
+workloads (plus forward-only Pallas kernels, analysis of any provided XProf
+trace including training profiles, and cited TPU documentation questions).
+Requests to run **training** workloads or investigate **workload reliability
+and goodput** (crash loops, preemptions, hangs) stop in the first turn with a
+coming-soon notice rather than being planned as inference; optimization prompts
+that omit the workload (or whose prompt and input files disagree) ask you to
+clarify which workload you meant before planning.
+
 | You want to... | Routed to | Example |
 | :--- | :--- | :--- |
-| Run a HuggingFace PyTorch model on TPU, benchmark it, or serve it | `tpu-model-onboarding` | *"Onboard Qwen/Qwen3.8-27B to run as a vLLM inference server on Cloud TPU using the torch_tpu backend. Send it a test completion request, then benchmark it and report TTFT, ITL and throughput in a table."* |
+| Run a HuggingFace PyTorch model for inference on TPU, benchmark it, or serve it | `tpu-model-onboarding` | *"Onboard Qwen/Qwen3.8-27B to run as a vLLM inference server on Cloud TPU using the torch_tpu backend. Send it a test completion request, then benchmark it and report TTFT, ITL and throughput in a table."* |
 | Serve, sweep-benchmark, accuracy-gate, or stop multi-arm vLLM servers on `gke_job` | `tpu-serving-bench` | *"Benchmark this patched vLLM image against the baseline image on Qwen/Qwen3-32B across concurrency levels and check the MMLU-Pro accuracy gate."* |
-| Optimize a custom Pallas TPU kernel | `tpu-kernel-development` | *"Optimize this custom Pallas flash-attention kernel for TPU v5e and run a self-refinement benchmark loop."* |
-| Analyze an XProf profile, or capture one | `tpu-diagnostics` | *"Analyze the XProf profile at /path/to/profile and identify memory bottlenecks and TPU compute utilization."* |
-| Get a cited fact about TPU hardware or runtimes | `tpu-knowledge-base` | *"How much HBM does a TPU v6e chip have? Cite the source."* |
+| Optimize a forward-only custom Pallas TPU kernel | `tpu-kernel-development` | *"Optimize this custom Pallas flash-attention kernel for TPU v5e and run a self-refinement benchmark loop."* |
+| Analyze an existing XProf profile (inference or training), or capture one on a served model | `tpu-diagnostics` | *"Analyze the XProf profile at /path/to/profile and identify memory bottlenecks and TPU compute utilization."* |
+| Get a cited fact about TPU hardware, runtimes, or frameworks | `tpu-knowledge-base` | *"How much HBM does a TPU v6e chip have? Cite the source."* |
+| Train/fine-tune a model, or diagnose workload reliability and goodput | Handled by `tpu-agent` (coming soon) | Reports that training or workload-reliability support is coming soon and offers nearby inference, profile-reading, or documentation help without starting a run. |
 
 ---
 

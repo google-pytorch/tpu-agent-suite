@@ -12,10 +12,13 @@ questions with a citation.
 
 - The package releases skills, and a user can start any of them. For TPU work
   the one to start is `tpu-agent`: it can read and write files and ask the
-  user questions, and it routes every request to a specialist rather than
-  doing the work itself, because a router that runs workloads tends to do
-  the work instead of delegating. Its prompt limits its shell access to
-  checking the TPU and environment before routing (query understanding). A
+  user questions, triages workload intent before query understanding (answering
+  unsupported training or workload-reliability asks with a coming-soon notice,
+  or asking when the workload is unclear), and routes supported requests to a
+  specialist rather than doing the work itself, because a router that runs
+  workloads tends to do the work instead of delegating. Its prompt limits its
+  shell access to checking the TPU and environment before routing (query
+  understanding). A
   second skill, `tpu-agent-export-trajectory`, saves a session for later
   diagnosis. Behind tpu-agent sit specialist agents. [The specialists](#the-specialists)
   lists them and what each one does.

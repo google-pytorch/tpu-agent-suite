@@ -348,8 +348,11 @@ def generate_reward_toml(
     return dumps_toml({"reward": [entry]})
 
 
-def generate_judge_toml(expectations: Sequence[Any],
-                        judge_model: str) -> str | None:
+def generate_judge_toml(
+    expectations: Sequence[Any],
+    judge_model: str,
+    timeout_sec: int | None = None,
+) -> str | None:
     """Generates tests/expectations/judge.toml for LLM rubric evaluation."""
     norm = [
         schema.ExpectationCriterion.coerce(e) for e in expectations
@@ -361,11 +364,16 @@ def generate_judge_toml(expectations: Sequence[Any],
         raise ValueError("Negative weights are not supported in judge.toml "
                          "(uses weighted_mean scoring).")
 
+    judge_section: dict[str, Any] = {
+        "judge": judge_model,
+        "atif-trajectory": "/logs/agent/trajectory.json",
+    }
+    if timeout_sec is not None:
+        judge_section["timeout"] = int(timeout_sec)
+
     doc: dict[str, Any] = {
-        "judge": {
-            "judge": judge_model,
-            "atif-trajectory": "/logs/agent/trajectory.json",
-        },
+        "judge":
+        judge_section,
         "criterion": [{
             "description": exp.criterion,
             "type": exp.type,

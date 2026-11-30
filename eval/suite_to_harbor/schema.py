@@ -722,6 +722,13 @@ class EvaluationConfig(StrictModel):
         default="gemini/gemini-3.6-flash",
         description="Default LLM judge model identifier.",
     )
+    judge_timeout_sec: int | None = pydantic.Field(
+        default=None,
+        gt=0,
+        description=(
+            "Optional per-call LLM judge timeout in seconds written to "
+            "tests/expectations/judge.toml."),
+    )
     timeout_sec: float = pydantic.Field(
         default=300.0,
         gt=0.0,

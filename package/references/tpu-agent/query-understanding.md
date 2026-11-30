@@ -2,6 +2,8 @@
 delegates:
   - tpu-knowledge-base
   - tpu-model-onboarding
+references:
+  - references/tpu-agent/workload-triage.md
 ---
 
 # Query understanding
@@ -11,6 +13,11 @@ a preflight or compatibility check included, and only then. Later delegations fo
 (measuring serving candidates, relaunching a kept configuration, a follow-up benchmark) reuse the
 confirmed plan and its `accelerator_type`, `job_chips` and `job_hosts` without planning again. It produces one thing: a **plan**
 the user confirms, which the onboarding request is built from.
+
+{{reference:tpu-agent/workload-triage.md}} runs before this one and is
+reached first for every ask. This reference is the inference branch of its
+decision, so everything below assumes the workload is inference and plans on
+that basis.
 
 It exists because the expensive mistakes happen before any TPU work does. A
 router that delegates in its first turn passes on its own reading of the ask,
@@ -52,6 +59,20 @@ a codebase is not supported yet, and ask whether the model is also published
 on the Hub. A local checkpoint directory (containing `config.json` and weights) or a
 `gs://` checkpoint folder is a model checkpoint, not a codebase, and routes to
 `tpu-model-onboarding`. Do not route a codebase to onboarding as if it were a Hub model.
+
+If reading the request or following a pointer surfaces a training or
+reliability signal (such as a missed fine-tune verb, a training config in a
+referenced directory, or a job that keeps crash-looping or restarting), stop
+planning. Do not record training or failure diagnosis as a deliverable, and do
+not re-run triage. Apply the matching outcome from
+{{reference:tpu-agent/workload-triage.md}} directly and end the turn with no
+plan shown and nothing delegated:
+
+- **Uncontested training or reliability signal**: write section 3's coming-soon
+  report for that intent.
+- **Training signal that conflicts with a serving request** (for example,
+  "serve and benchmark this" pointing to a training config): put section 4's
+  clarification question to the user so they can resolve the mismatch.
 
 ## 2. Pin the model id
 

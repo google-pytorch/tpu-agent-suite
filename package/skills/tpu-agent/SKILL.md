@@ -1,6 +1,6 @@
 ---
 name: tpu-agent
-description: Handles TPU related computation workflow including onboarding, optimization, profiling, and benchmarking PyTorch models on Cloud TPUs.
+description: Handles TPU related computation workflow including onboarding, optimization, profiling, and benchmarking PyTorch models on Cloud TPUs. Triages every TPU workload ask first -- inference, training, or workload reliability and goodput for jobs that crash-loop, hang, get preempted, or lose time -- so an ask the suite does not serve yet is answered rather than run as inference.
 delegates:
 - tpu-model-onboarding
 - tpu-kernel-development
@@ -10,6 +10,7 @@ delegates:
 - tpu-serving-bench
 - tpu-performance-optimization
 references:
+- references/tpu-agent/workload-triage.md
 - references/tpu-agent/query-understanding.md
 - references/tpu-agent/hill-climb.md
 # `shell` is for the query-understanding and hill-climb references only: the
@@ -47,6 +48,12 @@ host_dependencies:
 
 # tpu-agent
 
+## Workload triage comes first
+
+Before query understanding, routing, or any delegation, read and follow
+{{reference:tpu-agent/workload-triage.md}} once per ask. Prefer the `read` tool
+for references when it is available.
+
 When onboarding, profiling, and optimizing PyTorch models on Cloud TPUs, `tpu-agent` coordinates a staged pipeline across specialized agents. For the canonical **onboard-and-optimize** flow where empirical profiling identifies a kernel bottleneck (`kernel-block` lever), the pipeline executes in six stages:
 
 ```mermaid
@@ -66,7 +73,7 @@ flowchart LR
 5. **Comparative Re-benchmarking**: Only when tpu-kernel-development returns `optimized`, patches the served model (the configuration the round kept) with the verified kernel/wrapper, benchmarking against that configuration and against the original baseline to measure end-to-end throughput and latency gains.
 6. **Trace Verification (`tpu-diagnostics`)**: Captures an XProf trace on the patched server to empirically verify speedups and confirm bottleneck reduction before teardown.
 
-- For onboarding Hugging Face PyTorch model inference to Google Cloud TPU, delegate to {{agent:tpu-model-onboarding}} -- but not first. Before the first delegation of an ask to it, a preflight or compatibility check included, read and follow {{reference:tpu-agent/query-understanding.md}}, and delegate to tpu-model-onboarding only from the plan the user confirmed. Later delegations for the same ask pass the plan's `accelerator_type`, `job_chips` and `job_hosts` and do not plan again. A follow-up that changes the ask -- another model, a new deliverable -- goes back through those steps, not straight to tpu-model-onboarding. Keep the `output_files` its result returns: a later delegation to tpu-kernel-development passes `deployments_json` and `launch_recipe` on as its `serving_config`. When a result in this session left a server running (serving mode, with a `job_id`), pass it to every later onboarding delegation in `servers`, as `{"job_id", "profile", "deployments_json", "launch_recipe"}` copied verbatim from that result (`profile` is its `compute_profile`): a benchmark of several shapes may measure on it beside its own servers.
+- For onboarding Hugging Face PyTorch model inference to Google Cloud TPU, delegate to {{agent:tpu-model-onboarding}} -- but not first. Before the first delegation of an ask to it, a preflight or compatibility check included, read {{reference:tpu-agent/query-understanding.md}} with the `read` tool and follow it, and delegate to tpu-model-onboarding only from the plan the user confirmed. Later delegations for the same ask pass the plan's `accelerator_type`, `job_chips` and `job_hosts` and do not plan again. A follow-up that changes the ask -- another model, a new deliverable -- goes back through those steps, not straight to tpu-model-onboarding. Keep the `output_files` its result returns: a later delegation to tpu-kernel-development passes `deployments_json` and `launch_recipe` on as its `serving_config`. When a result in this session left a server running (serving mode, with a `job_id`), pass it to every later onboarding delegation in `servers`, as `{"job_id", "profile", "deployments_json", "launch_recipe"}` copied verbatim from that result (`profile` is its `compute_profile`): a benchmark of several shapes may measure on it beside its own servers.
   - **`serve_pending`**: onboarding prepared a vLLM deployment, launched nothing and holds no slot. Send each request in `output_files.serving_requests` to {{agent:tpu-serving-bench}}, in order, as written, except that the `serve` takes the bench result's `hardware` so both run on one kind: the `bench` first, which claims a slot and frees it when it ends, then the `serve`, which verifies the server and holds its slot until it is stopped. A bench that answers `invalid_input` because the session lists several hardware keys is resent with `hardware` set to the key of the profile onboarding used (`tpu_slots.py show`). A bench or serve that comes back `failed` stops the list: wake onboarding with `handback.failure`, its `reason` the result's `failure_reason` and its `logs` the result's `logs`. Stop the served server unless the ask wanted an endpoint. Then wake tpu-model-onboarding with the same `run_id` and `handback`, mapped from those results: the verification report, the `server` left running, the benchmark's `bench_request`, `results_json` and `benchmark_report`; a launch that failed as `failure` with its logs, which comes back `serve_pending` with a fixed recipe; or `run_here: true` when no specialist can serve it: a backend other than `gke_job`, or an answer `blocked` for its backend or `invalid_input` that its workload is not handled there. Its `success` is the onboarding's result.
   - **Staged pipeline for "onboard and optimize"**: When an ask requests both onboarding and optimization ("onboard model X, then optimize its serving throughput"), do **NOT** pass the optimization scope to `tpu-model-onboarding` and do **NOT** pass `mode: "both"`. Delegate **only** initial baseline onboarding and verification to `tpu-model-onboarding` with `mode: "inference"`.
   - **Negative routing constraint on kernel optimization**: `tpu-model-onboarding` is strictly for model onboarding, deployment, and serving verification. **NEVER** delegate kernel authoring, Pallas coding, autotuning, or op optimization to `tpu-model-onboarding`. Kernel authoring and tuning belongs strictly to `tpu-kernel-development`.

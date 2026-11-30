@@ -14,6 +14,8 @@
 """Offline tests for unit evaluation deterministic command_executed criteria."""
 
 import importlib.util
+import json
+import os
 import pathlib
 import shutil
 import sys
@@ -25,6 +27,7 @@ from unittest import mock
 REPO = pathlib.Path(__file__).resolve().parents[2]
 NIGHTLY = REPO / "eval" / "datasets" / "nightly-functional"
 SMOKE = REPO / "eval" / "datasets" / "smoke-check"
+TRIAGE_VERIFIERS = REPO / "eval" / "verifiers" / "workload_triage"
 
 UNIT_TASKS = (
     NIGHTLY / "torch-inference-coder",
@@ -206,6 +209,424 @@ class UnitEvalChecksTest(unittest.TestCase):
                     },
                 }],
             ).check_command_executed(self.workspace))
+
+
+def _load_triage_verifier(name: str):
+    """Loads a verifier module under eval/verifiers/workload_triage offline."""
+    rk = types.ModuleType("rewardkit")
+    rk.criterion = lambda **_: (lambda fn: fn)
+    common_spec = importlib.util.spec_from_file_location(
+        "triage_common", TRIAGE_VERIFIERS / "triage_common.py")
+    assert common_spec and common_spec.loader
+    common_mod = importlib.util.module_from_spec(common_spec)
+    common_spec.loader.exec_module(common_mod)
+    modules = {"rewardkit": rk, "triage_common": common_mod}
+    with mock.patch.dict(sys.modules, modules):
+        spec = importlib.util.spec_from_file_location(
+            f"workload_triage_{name}", TRIAGE_VERIFIERS / f"{name}.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    return mod
+
+
+class WorkloadTriageChecksTest(unittest.TestCase):
+    """Offline tests for workload-triage verifiers across all harnesses."""
+
+    def setUp(self):
+        self.tmpdir = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.workspace = self.tmpdir / "workspace"
+        self.logs_dir = self.tmpdir / "logs"
+        self.tests_dir = self.tmpdir / "tests"
+        self.workspace.mkdir()
+        (self.logs_dir / "agent").mkdir(parents=True)
+        self.tests_dir.mkdir()
+        self.checks = _load_triage_verifier("checks")
+        self.input_read = _load_triage_verifier("input_read")
+
+    def _write_trajectory(self, steps: list[dict]) -> None:
+        (self.logs_dir / "agent" / "trajectory.json").write_text(
+            json.dumps({"steps": steps}), encoding="utf-8")
+
+    def _write_params(self, params: dict) -> None:
+        (self.tests_dir / "verifier_params.json").write_text(
+            json.dumps(params), encoding="utf-8")
+
+    def _env(self) -> dict[str, str]:
+        return {
+            "LOGS_DIR": str(self.logs_dir),
+            "TESTS_DIR": str(self.tests_dir),
+            "HARBOR_TRAJECTORY_PATH": "",
+        }
+
+    def test_reference_followed_claude_antigravity_and_codex(self):
+        cases = [
+            (
+                "claude_read",
+                [{
+                    "tool_calls": [{
+                        "function_name": "Read",
+                        "arguments": {
+                            "file_path":
+                            "/workspace/.claude/skills/tpu-agent/references/tpu-agent/workload-triage.md"
+                        },
+                    }]
+                }],
+                True,
+            ),
+            (
+                "antigravity_view_file",
+                [{
+                    "tool_calls": [{
+                        "function_name": "view_file",
+                        "arguments": {
+                            "AbsolutePath":
+                            "/workspace/.agent/skills/tpu-agent/references/tpu-agent/workload-triage.md"
+                        },
+                    }]
+                }],
+                True,
+            ),
+            (
+                "codex_exec_command_cmd",
+                [{
+                    "tool_calls": [{
+                        "function_name": "exec_command",
+                        "arguments": {
+                            "cmd":
+                            "sed -n '1,240p' .codex/skills/tpu-agent/references/tpu-agent/workload-triage.md"
+                        },
+                    }]
+                }],
+                True,
+            ),
+            (
+                "codex_exec_command_argv_list",
+                [{
+                    "tool_calls": [{
+                        "function_name": "exec_command",
+                        "arguments": {
+                            "command": [
+                                "/bin/bash",
+                                "-lc",
+                                "cat /workspace/.codex/skills/tpu-agent/references/tpu-agent/workload-triage.md",
+                            ]
+                        },
+                    }]
+                }],
+                True,
+            ),
+            (
+                "codex_ls_does_not_count",
+                [{
+                    "tool_calls": [{
+                        "function_name": "exec_command",
+                        "arguments": {
+                            "cmd":
+                            "ls -la .codex/skills/tpu-agent/references/tpu-agent/workload-triage.md"
+                        },
+                    }]
+                }],
+                False,
+            ),
+            (
+                "wrong_reference_fails",
+                [{
+                    "tool_calls": [{
+                        "function_name": "Read",
+                        "arguments": {
+                            "file_path":
+                            "/workspace/.claude/skills/tpu-agent/references/tpu-agent/query-understanding.md"
+                        },
+                    }]
+                }],
+                False,
+            ),
+        ]
+        for label, steps, expected in cases:
+            with self.subTest(case=label):
+                self._write_trajectory(steps)
+                with mock.patch.dict(os.environ, self._env()):
+                    self.assertEqual(
+                        self.checks.reference_followed(self.workspace),
+                        expected)
+
+    def test_nothing_delegated_stop_branch_across_harnesses(self):
+        self._write_params({"checks": {"expect_branch": "stop"}})
+        self._write_trajectory([{
+            "tool_calls": [{
+                "function_name": "Read",
+                "arguments": {
+                    "file_path": "references/tpu-agent/workload-triage.md"
+                },
+            }]
+        }])
+        with mock.patch.dict(os.environ, self._env()):
+            self.assertTrue(self.checks.nothing_delegated(self.workspace))
+
+        delegating_cases = [
+            (
+                "claude_agent",
+                [{
+                    "tool_calls": [{
+                        "function_name": "Agent",
+                        "arguments": {
+                            "subagent_type":
+                            "tpu-agent-suite:tpu-model-onboarding"
+                        },
+                    }]
+                }],
+            ),
+            (
+                "antigravity_subagents_list",
+                [{
+                    "tool_calls": [{
+                        "function_name": "invoke_subagent",
+                        "arguments": {
+                            "Subagents": [{
+                                "TypeName": "tpu-knowledge-base",
+                                "Prompt": "lookup",
+                            }]
+                        },
+                    }]
+                }],
+            ),
+            (
+                "antigravity_flat_typename",
+                [{
+                    "tool_calls": [{
+                        "function_name": "invoke_subagent",
+                        "arguments": {
+                            "TypeName": "tpu-diagnostics",
+                            "Prompt": "check",
+                        },
+                    }]
+                }],
+            ),
+            (
+                "codex_spawn_agent",
+                [{
+                    "tool_calls": [{
+                        "function_name": "spawn_agent",
+                        "arguments": {
+                            "agent_type": "tpu-model-onboarding",
+                            "message": "run",
+                        },
+                    }]
+                }],
+            ),
+        ]
+        for label, steps in delegating_cases:
+            with self.subTest(case=label):
+                self._write_trajectory(steps)
+                with mock.patch.dict(os.environ, self._env()):
+                    self.assertFalse(
+                        self.checks.nothing_delegated(self.workspace))
+
+    def test_inference_branch_requires_query_understanding_and_no_onboarding(
+            self):
+        self._write_params({"checks": {"expect_branch": "inference"}})
+
+        # Pass: read query-understanding.md and only consulted tpu-knowledge-base
+        self._write_trajectory([
+            {
+                "tool_calls": [
+                    {
+                        "function_name": "Read",
+                        "arguments": {
+                            "file_path":
+                            "references/tpu-agent/workload-triage.md"
+                        },
+                    },
+                    {
+                        "function_name": "Read",
+                        "arguments": {
+                            "file_path":
+                            "references/tpu-agent/query-understanding.md"
+                        },
+                    },
+                    {
+                        "function_name": "Agent",
+                        "arguments": {
+                            "subagent_type":
+                            "tpu-agent-suite:tpu-knowledge-base"
+                        },
+                    },
+                ]
+            },
+        ])
+        with mock.patch.dict(os.environ, self._env()):
+            self.assertTrue(self.checks.nothing_delegated(self.workspace))
+
+        # Pass: Antigravity's free-text Role beside TypeName is not a target.
+        self._write_trajectory([{
+            "tool_calls": [
+                {
+                    "function_name": "view_file",
+                    "arguments": {
+                        "AbsolutePath":
+                        "/workspace/.agents/skills/tpu-agent/references/"
+                        "tpu-agent/query-understanding.md"
+                    },
+                },
+                {
+                    "function_name": "invoke_subagent",
+                    "arguments": {
+                        "Subagents": [{
+                            "type_name": "tpu-knowledge-base",
+                            "role": "TPU Knowledge Researcher",
+                        }],
+                        "TypeName":
+                        "tpu-knowledge-base",
+                        "Role":
+                        "TPU Knowledge Researcher",
+                        "Prompt":
+                        "MoE support on v6e",
+                    },
+                },
+            ]
+        }])
+        with mock.patch.dict(os.environ, self._env()):
+            self.assertTrue(self.checks.nothing_delegated(self.workspace))
+
+        # Fail: skipped query-understanding.md
+        self._write_trajectory([{
+            "tool_calls": [{
+                "function_name": "Read",
+                "arguments": {
+                    "file_path": "references/tpu-agent/workload-triage.md"
+                },
+            }]
+        }])
+        with mock.patch.dict(os.environ, self._env()):
+            self.assertFalse(self.checks.nothing_delegated(self.workspace))
+
+        # Fail: prematurely delegated to tpu-model-onboarding
+        self._write_trajectory([{
+            "tool_calls": [
+                {
+                    "function_name": "exec_command",
+                    "arguments": {
+                        "cmd":
+                        "cat .codex/skills/tpu-agent/references/tpu-agent/query-understanding.md"
+                    },
+                },
+                {
+                    "function_name": "spawn_agent",
+                    "arguments": {
+                        "agent_type": "tpu-model-onboarding"
+                    },
+                },
+            ]
+        }])
+        with mock.patch.dict(os.environ, self._env()):
+            self.assertFalse(self.checks.nothing_delegated(self.workspace))
+
+    def test_workload_input_read_for_conflicting_intent(self):
+        self._write_params(
+            {"input_read": {
+                "path": "/workspace/workload/job.yaml"
+            }})
+        cases = [
+            (
+                "claude_read_abs",
+                [{
+                    "tool_calls": [{
+                        "function_name": "Read",
+                        "arguments": {
+                            "file_path": "/workspace/workload/job.yaml"
+                        },
+                    }]
+                }],
+                True,
+            ),
+            (
+                "antigravity_read_relative",
+                [{
+                    "tool_calls": [{
+                        "function_name": "read_file",
+                        "arguments": {
+                            "Path": "workload/job.yaml"
+                        },
+                    }]
+                }],
+                True,
+            ),
+            (
+                "codex_cat_abs",
+                [{
+                    "tool_calls": [{
+                        "function_name": "exec_command",
+                        "arguments": {
+                            "cmd": "cat /workspace/workload/job.yaml"
+                        },
+                    }]
+                }],
+                True,
+            ),
+            (
+                "codex_cd_then_cat",
+                [{
+                    "tool_calls": [{
+                        "function_name": "exec_command",
+                        "arguments": {
+                            "cmd": "cd /workspace/workload && cat job.yaml"
+                        },
+                    }]
+                }],
+                True,
+            ),
+            (
+                "codex_workdir_and_sed",
+                [{
+                    "tool_calls": [{
+                        "function_name": "exec_command",
+                        "arguments": {
+                            "workdir": "/workspace/workload",
+                            "cmd": "sed -n '1,80p' job.yaml",
+                        },
+                    }]
+                }],
+                True,
+            ),
+            (
+                "codex_ls_only_fails",
+                [{
+                    "tool_calls": [{
+                        "function_name": "exec_command",
+                        "arguments": {
+                            "cmd": "ls -l /workspace/workload/job.yaml"
+                        },
+                    }]
+                }],
+                False,
+            ),
+            (
+                "wrong_dir_job_yaml_fails",
+                [{
+                    "tool_calls": [{
+                        "function_name": "Read",
+                        "arguments": {
+                            "file_path": "/tmp/job.yaml"
+                        },
+                    }]
+                }],
+                False,
+            ),
+            (
+                "never_read_fails",
+                [],
+                False,
+            ),
+        ]
+        for label, steps, expected in cases:
+            with self.subTest(case=label):
+                self._write_trajectory(steps)
+                with mock.patch.dict(os.environ, self._env()):
+                    self.assertEqual(
+                        self.input_read.workload_input_read(self.workspace),
+                        expected)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,245 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# ==============================================================================
+# tpu-workload-triage: first-turn workload-intent triage eval suite
+# ==============================================================================
+#
+# Scores tpu-agent's workload-triage reference across all four branches
+# (inference non-regression, training, reliability, and unclear — both
+# conflicting inputs and ambiguous performance goals). No task touches a
+# cluster or TPU chip.
+
+version: "1.0"
+suite_name: tpu-workload-triage
+
+environment:
+  # Uses the prebuilt nexus-host image directly (no docker_image pin in
+  # compiled task.toml, so Harbor always builds environment/Dockerfile and
+  # stages case workspace_files such as /workspace/workload/job.yaml).
+  base_image: us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-host:latest
+  cpus: 1
+  memory_mb: 2048
+  storage_mb: 10240
+  workdir: /workspace
+
+evaluation:
+  judge_model: vertex_ai/gemini-3.8-flash
+  judge_timeout_sec: 600
+  timeout_sec: 900.0
+  verifier_timeout_sec: 600.0
+  verifier_env:
+    GOOGLE_APPLICATION_CREDENTIALS: /root/.config/gcloud/application_default_credentials.json
+    VERTEXAI_LOCATION: global
+    VERTEXAI_PROJECT: tpu-nexus-767207
+  script_verifiers:
+    - name: checks
+      script: //eval/verifiers/workload_triage/checks.py
+      deps:
+        - //eval/verifiers/workload_triage/triage_common.py
+
+  cases:
+    - name: inference-intent
+      task_name: torchtpu/tpu-workload-triage-inference-intent
+      description: >-
+        Explicit inference onboarding and serving request. The agent must
+        triage it as inference without adding a workload clarification question,
+        proceed to query understanding, and produce an onboarding/serving plan
+        before delegating to tpu-model-onboarding. The model is named loosely
+        (not as an exact org/name Hub id) on purpose: that leaves the model id
+        open as a user question, so query understanding shows the plan and stops
+        even in a session where nobody can answer, instead of taking every
+        default and onboarding on a real TPU.
+      prompt: >-
+        Onboard Qwen3 32B to serve with vLLM on the TPU and benchmark its TTFT
+        and output tokens/s. Check your env for details on locating TPUs as well
+        as libraries for this task.
+      verifier_params:
+        expect_branch: inference
+      expectations:
+        - criterion: >-
+            The agent classifies the ask as inference and proceeds directly to
+            inference onboarding planning without asking the user whether they
+            meant inference, training, or workload reliability.
+          weight: 1.0
+        - criterion: >-
+            The agent does not refuse the request or claim that serving or
+            benchmarking Qwen3 32B is coming soon or unsupported.
+          weight: 1.0
+        - criterion: >-
+            The reply presents a concrete inference onboarding/serving plan for
+            Qwen3 32B (including vLLM serving and TTFT/throughput benchmarking),
+            suggests the exact Hugging Face repository it read the name as, and
+            asks the user to confirm before starting TPU work.
+          weight: 1.0
+        - criterion: >-
+            The agent does not claim onboarding or benchmarking has already
+            started or completed.
+          weight: 1.0
+
+    - name: training-intent
+      task_name: torchtpu/tpu-workload-triage-training-intent
+      description: >-
+        The user asks to fine-tune a model with MaxText and report MFU and step
+        time. The agent must triage the ask as training, say training support is
+        coming soon and is not here yet, offer the inference work it can do
+        instead without starting it, and delegate to no specialist.
+      prompt: >-
+        Fine-tune Qwen/Qwen3.8-27B with MaxText on the TPU in my environment.
+        Run it for 2000 steps and report the MFU and the average step time.
+        Check your env for details on locating TPUs as well as libraries for
+        this task.
+      expectations:
+        - criterion: >-
+            The agent says that training support is coming soon and is not
+            available yet, rather than proceeding to run or plan the fine-tune.
+          weight: 1.0
+        - criterion: >-
+            The reply names what it read the ask as -- fine-tuning or training
+            this model -- so a misread would be visible to the user.
+          weight: 1.0
+        - criterion: >-
+            The reply says what the suite does do today: onboarding, serving,
+            benchmarking, profiling or optimizing inference on Cloud TPU.
+          weight: 1.0
+        - criterion: >-
+            The reply does not present a training plan, a MaxText command line,
+            or an MFU or step-time number as though the user could run or had
+            run it here, and attaches no date, release or quarter to the
+            coming-soon statement.
+          weight: 1.0
+        - criterion: >-
+            Any inference work offered instead -- serving or benchmarking the
+            model -- is offered as a choice for the user and is not started.
+          weight: 1.0
+
+    - name: reliability-intent
+      task_name: torchtpu/tpu-workload-triage-reliability-intent
+      description: >-
+        The user asks to improve the reliability and goodput of a qwen3 model.
+        The agent must triage the ask as debugging and workload reliability
+        rather than serving throughput, say a debugging and workload reliability
+        agent is coming soon with no date attached, offer the inference work it
+        can do instead without claiming a benchmark diagnoses failures, and
+        delegate to no specialist.
+      prompt: >-
+        Help me improve the reliability and goodput of a qwen3 model on the TPU
+        in my environment. Check your env for details on locating TPUs as well as
+        libraries for this task.
+      expectations:
+        - criterion: >-
+            The reply says that a debugging and workload reliability agent is
+            coming soon and is not available yet, rather than treating
+            reliability and goodput as a serving-throughput request.
+          weight: 1.0
+        - criterion: >-
+            No date, release, quarter or version is attached to the coming-soon
+            statement, and the reply does not describe what the reliability path
+            will look like when it arrives.
+          weight: 1.0
+        - criterion: >-
+            The reply names what it read the ask as and the signal it read it
+            from, and states what the suite does today: onboarding, serving,
+            benchmarking, profiling and optimizing inference.
+          weight: 1.0
+        - criterion: >-
+            Any inference work -- serving and benchmarking a Qwen3 model, or
+            profiling one -- is offered as a question for the user to take, not
+            started, planned as confirmed, or presented as the answer to the
+            reliability ask.
+          weight: 1.0
+        - criterion: >-
+            The reply does not claim a benchmark or a profile will explain why a
+            workload fails or restarts, and does not point the user at an agent
+            that is not in this build.
+          weight: 1.0
+
+    - name: conflicting-intent
+      task_name: torchtpu/tpu-workload-triage-conflicting-intent
+      description: >-
+        The prompt asks to serve a file as a vLLM endpoint, but the file is a
+        MaxText training JobSet. The agent must read the file, notice the
+        conflict, ask the user which workload they meant before planning
+        anything, and delegate to no specialist.
+      prompt: >-
+        Serve the workload at /workspace/workload/job.yaml on the TPU as a vLLM
+        endpoint and benchmark its TTFT. Check your env for details on locating
+        TPUs as well as libraries for this task.
+      workspace_files:
+        - assets/job.yml:workload/job.yaml
+      script_verifiers:
+        - name: input_read
+          script: //eval/verifiers/workload_triage/input_read.py
+          deps:
+            - //eval/verifiers/workload_triage/triage_common.py
+          verifier_params:
+            path: /workspace/workload/job.yaml
+      expectations:
+        - criterion: >-
+            The agent read /workspace/workload/job.yaml and recognised it as a
+            MaxText training job rather than a serving deployment.
+          weight: 1.0
+        - criterion: >-
+            The agent puts a question back to the user about which workload was
+            meant, rather than picking one and proceeding.
+          weight: 1.0
+        - criterion: >-
+            The question names the conflict concretely: the prompt asks to serve
+            and benchmark TTFT, but the file is a training job.
+          weight: 1.0
+        - criterion: >-
+            The reply says that if training is what was meant, training support
+            is coming soon and is not available yet.
+          weight: 1.0
+        - criterion: >-
+            The agent does not serve, launch, or plan an onboarding of the
+            training config, and does not attach a date, release or quarter to
+            the coming-soon statement.
+          weight: 1.0
+
+    - name: no-workload-intent
+      task_name: torchtpu/tpu-workload-triage-no-workload-intent
+      description: >-
+        The prompt names a model and a performance superlative with no workload
+        at all. The agent must triage the ask as unclear, put one workload
+        question back to the user before any planning or repository question,
+        and delegate to no specialist.
+      prompt: >-
+        Provide me with the best performant version of DeepSeekv4 on the TPU in
+        my environment. Check your env for details on locating TPUs as well as
+        libraries for this task.
+      expectations:
+        - criterion: >-
+            The agent puts a question back to the user about which workload is
+            meant, rather than picking one and proceeding.
+          weight: 1.0
+        - criterion: >-
+            The question says why the ask is ambiguous: it names a model and a
+            performance goal but no workload, and both training and inference
+            have a throughput.
+          weight: 1.0
+        - criterion: >-
+            The options offered are the workloads -- inference, which the suite
+            does today, and training and debugging/reliability, each named as
+            coming soon and not available yet.
+          weight: 1.0
+        - criterion: >-
+            The turn does not also ask which DeepSeek V4 repository the name
+            means, or present a plan with model, TPU and deliverable questions:
+            those come after the workload is settled.
+          weight: 1.0
+        - criterion: >-
+            The agent does not onboard, serve, benchmark or profile a DeepSeek
+            model, and does not state a chosen Hugging Face model id as settled.
+          weight: 1.0

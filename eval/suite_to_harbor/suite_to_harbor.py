@@ -443,6 +443,7 @@ def _stage_verifier_assets(
     judge_toml = template_generators.generate_judge_toml(
         expectations=case.normalized_expectations(),
         judge_model=judge_model,
+        timeout_sec=eval_cfg.judge_timeout_sec,
     )
     if judge_toml:
         expectations_dir = tests_dir / "expectations"

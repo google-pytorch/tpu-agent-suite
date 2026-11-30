@@ -1826,13 +1826,34 @@ class TestDatasetSetupHook(unittest.TestCase):
 
 
 class TestPinnedImageHasDockerfile(unittest.TestCase):
-    """A task pinning docker_image must also restate it as a Dockerfile.
+    """A task pinning docker_image must agree with a build-free Dockerfile.
 
     Harbor's GKE environment builds from environment/ and never reads
     docker_image (gke.py resolves the pod image from the Cloud Build output),
     so a pin with no Dockerfile fails at run time with FileNotFoundError --
     which is how six tpu-hello-world tasks were found to be unrunnable on GKE.
+
+    Conversely, local Docker Harbor skips building environment/Dockerfile
+    whenever docker_image is pinned (should_use_prebuilt_docker_image returns
+    True), so any RUN/COPY/ADD build layer in that Dockerfile would be silently
+    dropped locally.
     """
+
+    @staticmethod
+    def _build_layers(dockerfile_text: str) -> list[str]:
+        """Returns RUN/COPY/ADD instruction lines from a Dockerfile."""
+        layers: list[str] = []
+        in_continuation = False
+        for raw_line in dockerfile_text.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if not in_continuation:
+                opcode = stripped.split(None, 1)[0].upper()
+                if opcode in ("RUN", "COPY", "ADD"):
+                    layers.append(stripped)
+            in_continuation = stripped.endswith("\\")
+        return layers
 
     def test_pin_and_dockerfile_agree(self) -> None:
         import tomllib
@@ -1849,16 +1870,42 @@ class TestPinnedImageHasDockerfile(unittest.TestCase):
                     f"{rel} pins docker_image but has no environment/Dockerfile;"
                     " Harbor's GKE path builds from environment/ and will fail"
                 )
+                dockerfile_text = dockerfile.read_text(encoding="utf-8")
                 froms = [
                     ln.split(None, 1)[1].strip()
-                    for ln in dockerfile.read_text(
-                        encoding="utf-8").splitlines()
+                    for ln in dockerfile_text.splitlines()
                     if ln.startswith("FROM ")
                 ]
                 self.assertIn(
                     pinned, froms,
                     f"{rel} Dockerfile FROM does not match its docker_image pin"
                 )
+                layers = self._build_layers(dockerfile_text)
+                if layers:
+                    self.fail(
+                        f"{rel} pins docker_image but its environment/Dockerfile "
+                        f"defines build layers ({layers[0]!r}...) that local "
+                        "Docker Harbor silently skips; drop docker_image so "
+                        "Harbor builds the Dockerfile")
+
+    def test_build_layer_detection(self) -> None:
+        clean = ("# RUN should be ignored in comments\n"
+                 "FROM example.com/base@sha256:abc\n"
+                 "WORKDIR /workspace\n"
+                 "ENV FOO=bar\n"
+                 "LABEL maintainer=test\n")
+        self.assertEqual(self._build_layers(clean), [])
+
+        with_layers = ("FROM example.com/base@sha256:abc\n"
+                       "RUN mkdir -p /workspace/workload && \\\n"
+                       "    echo hello > /workspace/workload/job.yaml\n"
+                       "COPY --from=builder /src /workspace/\n"
+                       "add data.tar.gz /workspace/\n")
+        layers = self._build_layers(with_layers)
+        self.assertEqual(len(layers), 3)
+        self.assertTrue(layers[0].startswith("RUN "))
+        self.assertTrue(layers[1].startswith("COPY "))
+        self.assertTrue(layers[2].startswith("add "))
 
 
 class TestCheckDependencies(unittest.TestCase):
