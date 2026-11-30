@@ -77,7 +77,7 @@ frontmatter. The compiler adds them to every build.
 | Studies | `study start`, `status`, `notes`, `list` and others | agents |
 | Session journal | `journal add`, `show`, `render` | agents |
 | Work items | `items queue`, `claim`, `progress`, `answer`, `wait`, `dispatch` and others | agents |
-| Hillclimber | `hc campaign`, `round`, `hypothesis`, `candidate`, `review` | agents |
+| Hillclimber | `hc campaign`, `round`, `hypothesis`, `candidate`, `review`, `accuracy`, `microbenchmark`, `e2e-benchmark`, `job` | agents |
 | Trajectory export | `trajectory export` | the user, through a skill |
 
 `items` has no `--run-id`: it always addresses the workspace's active run,

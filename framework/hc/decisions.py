@@ -22,7 +22,7 @@ from typing import Any, Mapping, Sequence
 
 from framework.hc import constants, db, telemetry
 
-_FP_EPS: float = 1e-12
+FP_EPS: float = 1e-12
 
 
 @dataclasses.dataclass(frozen=True)
@@ -51,6 +51,28 @@ def load_measurement_primary_metrics(
     return {int(r["cell_id"]): (float(r["value"]), int(r["n"])) for r in rows}
 
 
+def _first_replication_issue(
+    protocol_row: Mapping[str, Any],
+    protocol_cells: Sequence[Mapping[str, Any]],
+    cells: Mapping[int, tuple[float, int]],
+    *,
+    role: str,
+) -> str | None:
+    """Return an `Invalid: ...` reason if any cell is missing or under `min_replicates`."""
+    primary_metric = str(protocol_row["primary_metric"])
+    min_replicates = int(protocol_row["min_replicates"])
+    for cell in protocol_cells:
+        cid, cidx = int(cell["id"]), int(cell["cell_index"])
+        if cid not in cells:
+            return (f"Invalid: {role} measurement missing {primary_metric} "
+                    f"on cell_index={cidx} (cell_id={cid}).")
+        n = cells[cid][1]
+        if n < min_replicates:
+            return (f"Invalid: {role} cell_index={cidx} under-replicated "
+                    f"(n={n} < min_replicates={min_replicates}).")
+    return None
+
+
 def measurement_meets_min_replicates(
     conn: sqlite3.Connection,
     measurement_id: int,
@@ -58,15 +80,12 @@ def measurement_meets_min_replicates(
     protocol_cells: Sequence[Mapping[str, Any]],
 ) -> bool:
     """Return True iff every protocol cell has `n >= protocol.min_replicates`."""
-    primary_metric = str(protocol_row["primary_metric"])
-    min_reps = int(protocol_row["min_replicates"])
-    by_cell = load_measurement_primary_metrics(conn, measurement_id,
-                                               primary_metric)
-    for cell in protocol_cells:
-        cid = int(cell["id"])
-        if cid not in by_cell or by_cell[cid][1] < min_reps:
-            return False
-    return True
+    by_cell = load_measurement_primary_metrics(
+        conn, measurement_id, str(protocol_row["primary_metric"]))
+    return _first_replication_issue(protocol_row,
+                                    protocol_cells,
+                                    by_cell,
+                                    role="subject") is None
 
 
 def evaluate_benchmark_comparison(
@@ -81,7 +100,6 @@ def evaluate_benchmark_comparison(
         raise constants.ValidationError("protocol has no measurement cells")
     direction = constants.MetricDirection(
         protocol_row["primary_metric_direction"])
-    min_replicates = int(protocol_row["min_replicates"])
     min_win_pct = float(protocol_row["min_win_percentage"])
     noise_floor_pct = float(protocol_row["noise_floor_percentage"])
     max_cell_reg = (float(protocol_row["max_cell_regression_percentage"])
@@ -96,24 +114,14 @@ def evaluate_benchmark_comparison(
     # 1. Completeness & replication gate across all protocol cells.
     for cell in protocol_cells:
         cid, cidx = int(cell["id"]), int(cell["cell_index"])
-        if cid not in subject_cells:
-            return _invalid(
-                f"Invalid: subject measurement missing {primary_metric} "
-                f"on cell_index={cidx} (cell_id={cid}).")
-        if cid not in reference_cells:
-            return _invalid(
-                f"Invalid: reference measurement missing {primary_metric} "
-                f"on cell_index={cidx} (cell_id={cid}).")
-        subj_val, subj_n = subject_cells[cid]
-        ref_val, ref_n = reference_cells[cid]
-        if subj_n < min_replicates:
-            return _invalid(
-                f"Invalid: subject cell_index={cidx} under-replicated "
-                f"(n={subj_n} < min_replicates={min_replicates}).")
-        if ref_n < min_replicates:
-            return _invalid(
-                f"Invalid: reference cell_index={cidx} under-replicated "
-                f"(n={ref_n} < min_replicates={min_replicates}).")
+        for role, cells_map in (("subject", subject_cells), ("reference",
+                                                             reference_cells)):
+            issue = _first_replication_issue(protocol_row, [cell],
+                                             cells_map,
+                                             role=role)
+            if issue is not None:
+                return _invalid(issue)
+        subj_val, ref_val = subject_cells[cid][0], reference_cells[cid][0]
         if subj_val <= 0.0 or ref_val <= 0.0:
             return _invalid(
                 f"Invalid: non-positive {primary_metric} on cell_index={cidx} "
@@ -138,7 +146,7 @@ def evaluate_benchmark_comparison(
         per_cell_deltas[cid] = delta_i
         weighted_logs.append(weight * math.log(r_i))
 
-        if (max_cell_reg is not None and delta_i < -(max_cell_reg + _FP_EPS)
+        if (max_cell_reg is not None and delta_i < -(max_cell_reg + FP_EPS)
                 and regressed_cell_msg is None):
             regressed_cell_msg = (
                 f"cell_index={cidx} regressed by {-delta_i:.3f}% "
@@ -162,8 +170,8 @@ def evaluate_benchmark_comparison(
         )
 
     # 3. Primary-metric threshold classification (inclusive noise floor checked first).
-    if -(noise_floor_pct + _FP_EPS) <= geomean_delta_pct <= (noise_floor_pct +
-                                                             _FP_EPS):
+    if -(noise_floor_pct + FP_EPS) <= geomean_delta_pct <= (noise_floor_pct +
+                                                            FP_EPS):
         return _verdict(
             constants.DecisionVerdict.NEUTRAL,
             f"Neutral: weighted geomean {primary_metric} delta "
@@ -171,7 +179,7 @@ def evaluate_benchmark_comparison(
             f"[-{noise_floor_pct:.3f}%, +{noise_floor_pct:.3f}%] "
             f"(worst cell {worst_delta_pct:+.3f}%).",
         )
-    if geomean_delta_pct < -(noise_floor_pct + _FP_EPS):
+    if geomean_delta_pct < -(noise_floor_pct + FP_EPS):
         return _verdict(
             constants.DecisionVerdict.LOSS,
             f"Loss: weighted geomean {primary_metric} delta "
@@ -179,7 +187,7 @@ def evaluate_benchmark_comparison(
             f"-noise_floor_percentage (-{noise_floor_pct:.3f}%; "
             f"worst cell {worst_delta_pct:+.3f}%).",
         )
-    if geomean_delta_pct >= (min_win_pct - _FP_EPS):
+    if geomean_delta_pct >= (min_win_pct - FP_EPS):
         return _verdict(
             constants.DecisionVerdict.WIN,
             f"Win: weighted geomean {primary_metric} improved by "
@@ -215,8 +223,8 @@ def evaluate_accuracy_gate(
     threshold = float(protocol_row["accuracy_gate_threshold"])
     comp = constants.Comparator(protocol_row["accuracy_gate_comparator"])
     if comp == constants.Comparator.GTE:
-        return effective >= (threshold - _FP_EPS)
-    return effective <= (threshold + _FP_EPS)
+        return effective >= (threshold - FP_EPS)
+    return effective <= (threshold + FP_EPS)
 
 
 def compute_improvement_pct(
@@ -241,7 +249,7 @@ def compute_improvement_pct(
     return ev.weighted_geomean_delta_pct
 
 
-def record_decision_if_needed(
+def _persist_decision_if_needed(
     conn: sqlite3.Connection,
     *,
     campaign_id: int,
@@ -250,25 +258,20 @@ def record_decision_if_needed(
     subject_measurement_id: int,
     reference_measurement_id: int,
     protocol_row: Mapping[str, Any],
-    protocol_cells: Sequence[Mapping[str, Any]],
+    eval_fn: Any,
     telem: telemetry.TelemetryBuffer,
 ) -> tuple[int, BenchmarkEvaluation]:
-    """Evaluate and persist a `Decisions` row unless already recorded for the pair."""
     is_e2e_int = 1 if is_e2e else 0
-    primary_metric = str(protocol_row["primary_metric"])
     with db.transaction(conn):
         if is_e2e:
-            camp_proto = db.exec_query(
-                conn,
-                "get_campaign_by_id",
-                id=campaign_id,
-            ).fetchone()
+            camp_proto = db.exec_query(conn,
+                                       "get_campaign_by_id",
+                                       id=campaign_id).fetchone()
             if camp_proto is None or int(protocol_row["id"]) != int(
                     camp_proto["protocol"]):
                 raise constants.InvalidStateError(
                     "is_e2e=True Decisions may only be recorded under the main E2E protocol"
                 )
-
         existing = db.exec_query(
             conn,
             "get_existing_decision",
@@ -276,22 +279,9 @@ def record_decision_if_needed(
             subject_measurement=subject_measurement_id,
             reference_measurement=reference_measurement_id,
         ).fetchone()
-
-        subj_cells = load_measurement_primary_metrics(conn,
-                                                      subject_measurement_id,
-                                                      primary_metric)
-        ref_cells = load_measurement_primary_metrics(conn,
-                                                     reference_measurement_id,
-                                                     primary_metric)
-        ev = evaluate_benchmark_comparison(
-            protocol_row=protocol_row,
-            protocol_cells=protocol_cells,
-            subject_cells=subj_cells,
-            reference_cells=ref_cells,
-        )
+        ev: BenchmarkEvaluation = eval_fn()
         if existing is not None:
             return int(existing["id"]), ev
-
         cur = db.exec_query(
             conn,
             "insert_decision",
@@ -318,3 +308,74 @@ def record_decision_if_needed(
         reason=ev.reason,
     )
     return decision_id, ev
+
+
+def record_decision_if_needed(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: int,
+    round_id: int | None,
+    is_e2e: bool,
+    subject_measurement_id: int,
+    reference_measurement_id: int,
+    protocol_row: Mapping[str, Any],
+    protocol_cells: Sequence[Mapping[str, Any]],
+    telem: telemetry.TelemetryBuffer,
+) -> tuple[int, BenchmarkEvaluation]:
+    """Evaluate and persist a `Decisions` row unless already recorded for the pair."""
+    primary_metric = str(protocol_row["primary_metric"])
+    return _persist_decision_if_needed(
+        conn,
+        campaign_id=campaign_id,
+        round_id=round_id,
+        is_e2e=is_e2e,
+        subject_measurement_id=subject_measurement_id,
+        reference_measurement_id=reference_measurement_id,
+        protocol_row=protocol_row,
+        eval_fn=lambda: evaluate_benchmark_comparison(
+            protocol_row=protocol_row,
+            protocol_cells=protocol_cells,
+            subject_cells=load_measurement_primary_metrics(
+                conn, subject_measurement_id, primary_metric),
+            reference_cells=load_measurement_primary_metrics(
+                conn, reference_measurement_id, primary_metric),
+        ),
+        telem=telem,
+    )
+
+
+def record_under_replicated_decision_if_needed(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: int,
+    round_id: int | None,
+    is_e2e: bool,
+    subject_measurement_id: int,
+    reference_measurement_id: int,
+    protocol_row: Mapping[str, Any],
+    protocol_cells: Sequence[Mapping[str, Any]],
+    telem: telemetry.TelemetryBuffer,
+) -> int | None:
+    """Emit an `Invalid` Decision iff `subject_measurement_id` is under-replicated."""
+    subj_cells = load_measurement_primary_metrics(
+        conn, subject_measurement_id, str(protocol_row["primary_metric"]))
+    reason = _first_replication_issue(protocol_row,
+                                      protocol_cells,
+                                      subj_cells,
+                                      role="subject")
+    if reason is None:
+        return None
+    inv_eval = BenchmarkEvaluation(constants.DecisionVerdict.INVALID, None,
+                                   None, {}, reason)
+    decision_id, _ = _persist_decision_if_needed(
+        conn,
+        campaign_id=campaign_id,
+        round_id=round_id,
+        is_e2e=is_e2e,
+        subject_measurement_id=subject_measurement_id,
+        reference_measurement_id=reference_measurement_id,
+        protocol_row=protocol_row,
+        eval_fn=lambda: inv_eval,
+        telem=telem,
+    )
+    return decision_id

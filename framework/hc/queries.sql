@@ -22,7 +22,7 @@ WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
 LIMIT 1;
 
 -- name: list_dispatched_jobs
-SELECT j.job_id, j.kind, j.round
+SELECT j.*
 FROM Jobs j
 JOIN Candidates c ON c.id = j.candidate
 WHERE c.campaign_id = :campaign_id AND j.status = :status
@@ -325,4 +325,171 @@ LIMIT 1;
 -- name: get_protocol_by_id
 SELECT *
 FROM Protocols
+WHERE id = :id;
+
+-- name: list_protocol_cells
+SELECT *
+FROM Protocol_Cells
+WHERE protocol_id = :protocol_id
+ORDER BY cell_index ASC;
+
+-- name: list_succeeded_group_jobs
+SELECT job_id
+FROM Jobs
+WHERE trial = :trial
+  AND candidate = :candidate_id
+  AND protocol = :protocol_id
+  AND kind = :kind
+  AND status = :status
+ORDER BY rowid ASC;
+
+-- name: get_latest_group_measurement
+SELECT *
+FROM Measurements
+WHERE trial = :trial
+  AND subject = :candidate_id
+  AND protocol = :protocol_id
+ORDER BY id DESC
+LIMIT 1;
+
+-- name: list_trial_candidates
+SELECT DISTINCT candidate
+FROM Jobs
+WHERE trial = :trial
+  AND protocol = :protocol_id
+  AND kind = :kind
+ORDER BY candidate ASC;
+
+-- name: list_group_jobs
+SELECT *
+FROM Jobs
+WHERE trial = :trial
+  AND candidate = :candidate_id
+  AND protocol = :protocol_id
+  AND kind = :kind
+ORDER BY rowid ASC;
+
+-- name: update_accuracy_job_settled
+UPDATE Jobs
+SET status = :status,
+    accuracy_value = :accuracy_value,
+    passed_accuracy = :passed_accuracy
+WHERE job_id = :job_id;
+
+-- name: insert_job
+INSERT INTO Jobs (
+    job_id, round, candidate, protocol, trial, kind,
+    measurement, baseline_candidate, baseline_measurement,
+    accuracy_value, passed_accuracy, status
+) VALUES (
+    :job_id, :round, :candidate, :protocol, :trial, :kind,
+    NULL, :baseline_candidate, :baseline_measurement,
+    NULL, NULL, :status
+);
+
+-- name: list_non_failed_candidate_round_trials
+SELECT DISTINCT trial
+FROM Jobs
+WHERE candidate = :candidate_id
+  AND round = :round_id
+  AND kind = :kind
+  AND status != :failed_status
+  AND trial IS NOT NULL
+ORDER BY rowid ASC;
+
+-- name: get_qualifying_round_e2e_win
+SELECT d.id
+FROM Decisions d
+JOIN Measurements sm ON sm.id = d.subject_measurement
+JOIN Measurements rm ON rm.id = d.reference_measurement
+WHERE d.round = :round_id
+  AND d.is_e2e = 1
+  AND sm.subject = :candidate_id
+  AND d.verdict = :win_verdict
+  AND (
+      d.reference_measurement = :current_baseline_id
+      OR (
+          rm.subject = :champion_id
+          AND rm.protocol = :protocol_id
+          AND rm.trial = sm.trial
+      )
+  )
+ORDER BY d.id DESC
+LIMIT 1;
+
+-- name: get_campaign_job
+SELECT j.*, p.compute_profile AS compute_profile
+FROM Jobs j
+JOIN Candidates c ON c.id = j.candidate
+JOIN Protocols p ON p.id = j.protocol
+WHERE j.job_id = :job_id AND c.campaign_id = :campaign_id;
+
+-- name: list_candidate_in_flight_e2e_or_accuracy_jobs
+SELECT job_id, kind
+FROM Jobs
+WHERE candidate = :candidate_id
+  AND kind IN (:e2e_kind, :accuracy_kind)
+  AND status = :status
+ORDER BY rowid ASC;
+
+-- name: get_latest_subject_protocol_measurement
+SELECT *
+FROM Measurements
+WHERE subject = :subject_id AND protocol = :protocol_id
+ORDER BY id DESC
+LIMIT 1;
+
+-- name: list_candidate_succeeded_accuracy_jobs
+SELECT job_id, accuracy_value, passed_accuracy
+FROM Jobs
+WHERE candidate = :candidate_id
+  AND protocol = :protocol_id
+  AND kind = :kind
+  AND status = :status
+ORDER BY rowid DESC;
+
+-- name: set_protocol_accuracy_relative_to
+UPDATE Protocols
+SET accuracy_gate_relative_to = :relative_to
+WHERE id = :id;
+
+-- name: set_job_passed_accuracy
+UPDATE Jobs
+SET passed_accuracy = :passed_accuracy
+WHERE job_id = :job_id;
+
+-- name: anchor_campaign_baseline
+UPDATE Campaigns
+SET champion = :champion,
+    entry_baseline = :entry_baseline,
+    current_baseline = :current_baseline,
+    state = :state
+WHERE id = :id;
+
+-- name: update_round_state
+UPDATE Rounds
+SET state = :state
+WHERE id = :id;
+
+-- name: update_campaign_after_round
+UPDATE Campaigns
+SET champion = :champion,
+    current_baseline = :current_baseline,
+    num_consecutive_barren_rounds = :barren_streak
+WHERE id = :id;
+
+-- name: list_promotable_hypotheses_on_path
+SELECT h.id AS hyp_id,
+       h.state AS hyp_state,
+       MIN(hc.candidate_id) AS impl_cid
+FROM Hypotheses h
+JOIN Hypothesis_Candidates hc ON hc.hypothesis_id = h.id
+WHERE hc.candidate_id IN (SELECT value FROM json_each(:candidate_ids_json))
+  AND h.state IN (:open_state, :refuted_state)
+GROUP BY h.id, h.state
+ORDER BY h.id ASC;
+
+-- name: promote_hypothesis
+UPDATE Hypotheses
+SET state = :state
 WHERE id = :id;

@@ -19,7 +19,7 @@ import os
 import pathlib
 import shutil
 import sqlite3
-from typing import Any, Callable
+from typing import Any
 
 from framework import items, jsonio
 from framework import paths as base_paths
@@ -32,18 +32,6 @@ _REPO_OR_PKG_ROOT = _HC_DIR.parents[1]
 TARGET_RUNNER_FILENAME = "target_runner.py"
 SEALED_MANIFEST_FILENAME = "manifest.json"
 
-# Optional hook registered by `jobs_ops` to cancel live runtime jobs
-# and detached sweep wrappers before transitioning remaining Dispatched rows.
-JobCanceller = Callable[
-    [sqlite3.Connection, int, Path, str, telemetry.TelemetryBuffer], None]
-_job_canceller: JobCanceller | None = None
-
-
-def register_job_canceller(canceller: JobCanceller) -> None:
-    """Register the live job/sweep cancellation callback used on campaign close."""
-    global _job_canceller
-    _job_canceller = canceller
-
 
 def cancel_dispatched_jobs(
     conn: sqlite3.Connection,
@@ -53,6 +41,8 @@ def cancel_dispatched_jobs(
     telem: telemetry.TelemetryBuffer,
 ) -> list[str]:
     """Cancel remaining `Dispatched` jobs for `campaign_id` on campaign close."""
+    from framework.hc import jobs_ops
+
     rows = db.exec_query(
         conn,
         "list_dispatched_jobs",
@@ -62,14 +52,13 @@ def cancel_dispatched_jobs(
     if not rows:
         return []
     handled_ids = [str(r["job_id"]) for r in rows]
-    if _job_canceller is not None:
-        _job_canceller(conn, campaign_id, workspace, run_id, telem)
-        rows = db.exec_query(
-            conn,
-            "list_dispatched_jobs",
-            campaign_id=campaign_id,
-            status=constants.JobStatus.DISPATCHED.value,
-        ).fetchall()
+    jobs_ops.cancel_live_jobs(conn, campaign_id, workspace, run_id, telem)
+    rows = db.exec_query(
+        conn,
+        "list_dispatched_jobs",
+        campaign_id=campaign_id,
+        status=constants.JobStatus.DISPATCHED.value,
+    ).fetchall()
     if rows:
         with db.transaction(conn):
             for row in rows:
@@ -247,6 +236,24 @@ def bind_telemetry(
         telem.round_id = int(open_rnd["id"]) if open_rnd is not None else None
 
 
+def load_protocol_and_cells(
+    conn: sqlite3.Connection,
+    protocol_id: int,
+) -> tuple[sqlite3.Row, list[sqlite3.Row]]:
+    """Return `(protocol_row, protocol_cells)` for `protocol_id`."""
+    protocol_row = db.exec_query(conn, "get_protocol_by_id",
+                                 id=protocol_id).fetchone()
+    if protocol_row is None:
+        raise constants.NotFoundError(f"protocol {protocol_id} not found")
+    protocol_cells = list(
+        db.exec_query(
+            conn,
+            "list_protocol_cells",
+            protocol_id=protocol_id,
+        ).fetchall())
+    return protocol_row, protocol_cells
+
+
 def resolve_package_tag(
     run_id: str,
     explicit_package: str | None = None,
@@ -269,7 +276,7 @@ def resolve_package_tag(
     return env_pkg or None
 
 
-def _verify_contained_file(root: Path, rel_str: str, label: str) -> Path:
+def verify_contained_file(root: Path, rel_str: str, label: str) -> Path:
     """Verify `root / rel_str` has no symlinks and resolves to a regular file inside `root`."""
     if root.is_symlink() or not root.is_dir():
         raise constants.ValidationError(
@@ -295,7 +302,7 @@ def _verify_contained_file(root: Path, rel_str: str, label: str) -> Path:
 
 def _verify_workspace_file(workspace: Path, rel_str: str, label: str) -> Path:
     """Verify `workspace / rel_str` is a regular file inside `workspace` and outside `src/`."""
-    resolved = _verify_contained_file(workspace, rel_str, label)
+    resolved = verify_contained_file(workspace, rel_str, label)
     src_resolved = (workspace.resolve() / paths.WORKTREE_SUBDIR).resolve()
     if resolved == src_resolved or resolved.is_relative_to(src_resolved):
         raise constants.ValidationError(
@@ -365,8 +372,8 @@ def _resolve_campaign_scripts(
     pkg_root, hc_dir, hc_cfg = resolve_package_hillclimber(run_id, package)
     to_copy: dict[str, Path] = {
         TARGET_RUNNER_FILENAME:
-        _verify_contained_file(hc_dir, TARGET_RUNNER_FILENAME,
-                               TARGET_RUNNER_FILENAME),
+        verify_contained_file(hc_dir, TARGET_RUNNER_FILENAME,
+                              TARGET_RUNNER_FILENAME),
     }
 
     serving_map = hc_cfg.get("serving_scripts") or {}
@@ -374,12 +381,12 @@ def _resolve_campaign_scripts(
         raise constants.ValidationError(
             f"engine {engine!r} is not supported by package hillclimber.serving_scripts"
         )
-    to_copy[f"serve_{engine}.sh"] = _verify_contained_file(
+    to_copy[f"serve_{engine}.sh"] = verify_contained_file(
         pkg_root, serving_map[engine],
         f"hillclimber.serving_scripts[{engine!r}]")
 
     if engine == "vllm":
-        to_copy["apply_vllm_patch.sh"] = _verify_contained_file(
+        to_copy["apply_vllm_patch.sh"] = verify_contained_file(
             pkg_root,
             str(hc_cfg.get("vllm_patch_applier") or ""),
             "hillclimber.vllm_patch_applier",
@@ -391,11 +398,11 @@ def _resolve_campaign_scripts(
             raise constants.ValidationError(
                 f"accuracy_gate is not supported for engine {engine!r}: "
                 "no entry in package hillclimber.accuracy_scripts")
-        to_copy["eval_recipe.sh"] = _verify_contained_file(
+        to_copy["eval_recipe.sh"] = verify_contained_file(
             pkg_root, acc_map[engine],
             f"hillclimber.accuracy_scripts[{engine!r}]")
 
-    sweep_src = _verify_contained_file(
+    sweep_src = verify_contained_file(
         pkg_root,
         str(hc_cfg.get("e2e_sweep_script") or ""),
         "hillclimber.e2e_sweep_script",
@@ -403,8 +410,8 @@ def _resolve_campaign_scripts(
     to_copy["serving_sweep.py"] = sweep_src
     companions: dict[str, Path] = {
         rel:
-        _verify_contained_file(pkg_root, rel,
-                               f"hillclimber.e2e_sweep_companions[{rel!r}]")
+        verify_contained_file(pkg_root, rel,
+                              f"hillclimber.e2e_sweep_companions[{rel!r}]")
         for rel in hc_cfg.get("e2e_sweep_companions", ())
     }
     return to_copy, sweep_src, companions
@@ -426,7 +433,7 @@ def _resolve_microbenchmark_scripts(
     runner_src: Path | None = None
     if target_rel.endswith(".json"):
         pkg_root, _, hc_cfg = resolve_package_hillclimber(run_id, package)
-        runner_src = _verify_contained_file(
+        runner_src = verify_contained_file(
             pkg_root,
             str(hc_cfg.get("microbenchmark_runner") or ""),
             "hillclimber.microbenchmark_runner",
@@ -818,6 +825,39 @@ def unblock_campaign(
     }
 
 
+def finalize_campaign_close(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: int,
+    workspace: Path,
+    run_id: str,
+    close_reason: str,
+    telem: telemetry.TelemetryBuffer,
+    round_id: int | None = None,
+) -> tuple[str, list[str]]:
+    """Cancel remaining `Dispatched` jobs, mark `Campaigns` Closed, and emit `campaign.closed`."""
+    cancelled_jobs = cancel_dispatched_jobs(conn, campaign_id, workspace,
+                                            run_id, telem)
+    closed_at = utils.utc_now_iso()
+    with db.transaction(conn):
+        db.exec_query(
+            conn,
+            "close_campaign",
+            state=constants.CampaignState.CLOSED.value,
+            close_reason=close_reason,
+            closed_at=closed_at,
+            id=campaign_id,
+        )
+    extra = {"round_id": round_id} if round_id is not None else {}
+    telem.record(
+        "campaign.closed",
+        campaign_id=campaign_id,
+        close_reason=close_reason,
+        **extra,
+    )
+    return closed_at, cancelled_jobs
+
+
 def close_campaign(
     conn: sqlite3.Connection,
     *,
@@ -833,23 +873,13 @@ def close_campaign(
 
     close_reason = (constants.CloseReason.ABORTED.value
                     if abort else constants.CloseReason.MANUAL.value)
-    cancelled_jobs = cancel_dispatched_jobs(conn, campaign_id, workspace,
-                                            run_id, telem)
-    closed_at = utils.utc_now_iso()
-    with db.transaction(conn):
-        db.exec_query(
-            conn,
-            "close_campaign",
-            state=constants.CampaignState.CLOSED.value,
-            close_reason=close_reason,
-            closed_at=closed_at,
-            id=campaign_id,
-        )
-
-    telem.record(
-        "campaign.closed",
+    closed_at, cancelled_jobs = finalize_campaign_close(
+        conn,
         campaign_id=campaign_id,
+        workspace=workspace,
+        run_id=run_id,
         close_reason=close_reason,
+        telem=telem,
     )
     return {
         "campaign_id": campaign_id,
@@ -857,4 +887,156 @@ def close_campaign(
         "close_reason": close_reason,
         "closed_at": closed_at,
         "cancelled_jobs": cancelled_jobs,
+    }
+
+
+def set_campaign_baseline(
+    conn: sqlite3.Connection,
+    *,
+    run_id: str,
+    workspace: Path,
+    package: str | None = None,
+    candidate_id: int,
+    telem: telemetry.TelemetryBuffer,
+) -> dict[str, Any]:
+    """Implement `runtime.py hc campaign set-baseline <candidate ID>`."""
+    from framework.hc import decisions, jobs_ops
+
+    campaign = get_campaign_for_run(conn, run_id)
+    campaign_id = int(campaign["id"])
+    bind_telemetry(conn, telem, campaign_id)
+    if campaign["state"] != constants.CampaignState.UNANCHORED.value:
+        raise constants.InvalidStateError(
+            f"campaign set-baseline is only allowed while Unanchored, got {campaign['state']}"
+        )
+
+    initial_id = int(campaign["initial_version"])
+    if int(candidate_id) != initial_id:
+        raise constants.ValidationError(
+            f"campaign set-baseline must target initial_version ({initial_id}), got {candidate_id}"
+        )
+
+    jobs_ops.settle_campaign_jobs(
+        conn,
+        campaign_id=campaign_id,
+        workspace=workspace,
+        run_id=run_id,
+        package=package,
+        telem=telem,
+    )
+
+    in_flight = db.exec_query(
+        conn,
+        "list_candidate_in_flight_e2e_or_accuracy_jobs",
+        candidate_id=initial_id,
+        e2e_kind=constants.JobKind.E2E_BENCHMARK.value,
+        accuracy_kind=constants.JobKind.ACCURACY.value,
+        status=constants.JobStatus.DISPATCHED.value,
+    ).fetchall()
+    if in_flight:
+        ids = ", ".join(str(r["job_id"]) for r in in_flight)
+        raise constants.InvalidStateError(
+            f"cannot set-baseline while jobs remain Dispatched: {ids}")
+
+    protocol_id = int(campaign["protocol"])
+    protocol_row, protocol_cells = load_protocol_and_cells(conn, protocol_id)
+    assert int(protocol_row["has_accuracy_gate"]) == 1
+
+    base_meas = db.exec_query(
+        conn,
+        "get_latest_subject_protocol_measurement",
+        subject_id=initial_id,
+        protocol_id=protocol_id,
+    ).fetchone()
+    if base_meas is None:
+        raise constants.InvalidStateError(
+            f"initial_version ({initial_id}) has no Succeeded E2E_Benchmark Measurement"
+        )
+    baseline_mid = int(base_meas["id"])
+    if not decisions.measurement_meets_min_replicates(
+            conn, baseline_mid, protocol_row, protocol_cells):
+        raise constants.InvalidStateError(
+            f"initial_version E2E Measurement {baseline_mid} does not meet "
+            f"min_replicates={protocol_row['min_replicates']} on every protocol cell"
+        )
+
+    acc_jobs = db.exec_query(
+        conn,
+        "list_candidate_succeeded_accuracy_jobs",
+        candidate_id=initial_id,
+        protocol_id=protocol_id,
+        kind=constants.JobKind.ACCURACY.value,
+        status=constants.JobStatus.SUCCEEDED.value,
+    ).fetchall()
+    if not acc_jobs or acc_jobs[0]["accuracy_value"] is None:
+        raise constants.InvalidStateError(
+            f"initial_version ({initial_id}) has no Succeeded Accuracy job")
+
+    latest_acc_val = float(acc_jobs[0]["accuracy_value"])
+    relative_to_val = protocol_row["accuracy_gate_relative_to"]
+    anchoring_relative = (bool(protocol_row["accuracy_gate_is_relative"])
+                          and relative_to_val is None)
+
+    effective_protocol = dict(protocol_row)
+    if anchoring_relative:
+        relative_to_val = latest_acc_val
+        effective_protocol["accuracy_gate_relative_to"] = relative_to_val
+
+    if decisions.evaluate_accuracy_gate(effective_protocol,
+                                        latest_acc_val) is not True:
+        raise constants.InvalidStateError(
+            f"initial_version accuracy ({latest_acc_val}) did not satisfy protocol.accuracy_gate"
+        )
+
+    with db.transaction(conn):
+        fresh = get_campaign_for_run(conn, run_id)
+        if fresh["state"] != constants.CampaignState.UNANCHORED.value:
+            raise constants.InvalidStateError(
+                f"campaign set-baseline is only allowed while Unanchored, got {fresh['state']}"
+            )
+        if anchoring_relative:
+            db.exec_query(
+                conn,
+                "set_protocol_accuracy_relative_to",
+                relative_to=relative_to_val,
+                id=protocol_id,
+            )
+            for aj in acc_jobs:
+                if aj["accuracy_value"] is not None:
+                    passed_j = decisions.evaluate_accuracy_gate(
+                        effective_protocol, float(aj["accuracy_value"]))
+                    db.exec_query(
+                        conn,
+                        "set_job_passed_accuracy",
+                        passed_accuracy=1 if passed_j else 0,
+                        job_id=str(aj["job_id"]),
+                    )
+
+        db.exec_query(
+            conn,
+            "anchor_campaign_baseline",
+            champion=initial_id,
+            entry_baseline=baseline_mid,
+            current_baseline=baseline_mid,
+            state=constants.CampaignState.ACTIVE.value,
+            id=campaign_id,
+        )
+
+    telem.campaign_id = campaign_id
+    telem.round_id = None
+    telem.record(
+        "campaign.baseline_set",
+        campaign_id=campaign_id,
+        champion=initial_id,
+        entry_baseline=baseline_mid,
+        current_baseline=baseline_mid,
+        accuracy_relative_to=relative_to_val,
+    )
+    return {
+        "campaign_id": campaign_id,
+        "state": constants.CampaignState.ACTIVE.value,
+        "champion": initial_id,
+        "entry_baseline": baseline_mid,
+        "current_baseline": baseline_mid,
+        "accuracy_relative_to": relative_to_val,
     }

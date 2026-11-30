@@ -16,11 +16,12 @@ Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`
 | `schemas.py` | Validators for Campaign, Protocol, and Hypothesis JSON configs (`framework/schemas/hc-*.json`) and canonical `__flags.json` serialization. |
 | `telemetry.py` | Post-commit JSONL event buffer (`events.jsonl` and `events_unscoped.jsonl`) with `cmd.rejected` and optional `cmd.called` logging. |
 | `git_ops.py` | Detached bare Git repository (`campaigns/<id>/git/`), `<workspace>/src/` working-tree population/3-way merges, `refs/candidates/<id>` pinning, and root-relative `patch_sha` computation. |
-| `campaign_ops.py` | Campaign lifecycle (`open`, `set-microbenchmark-protocol`, `block`, `unblock`, `close`), manifest-driven script sealing, and active-campaign/open-round guards. |
-| `round_ops.py` | Round lifecycle (`round open`, enforcing at most one `Open` round per active campaign). |
+| `campaign_ops.py` | Campaign lifecycle (`open`, `set-microbenchmark-protocol`, `set-baseline`, `block`, `unblock`, `close`), manifest-driven script sealing, and active-campaign/open-round guards. |
+| `round_ops.py` | Round lifecycle (`round open` and `round close` with Git-path hypothesis promotion and `TargetMet` / `Plateau` / `MaxRounds` stopping rules). |
 | `hypothesis_ops.py` | Hypothesis registration (`hypothesis add`) and immutable refutation (`hypothesis refute`). |
 | `candidate_ops.py` | Candidate working-tree preparation (`candidate prepare`), immutable commit proposal (`candidate propose`), supersession, and abandonment (`candidate abandon`). |
 | `review_ops.py` | Qualitative candidate and hypothesis reviews (`review add`) with harness-inferred reviewer identity. |
+| `jobs_ops.py`, `sweep_runner.py` | Protected job submission (`microbenchmark submit`, `e2e-benchmark submit`, `accuracy submit`), detached `serving_sweep.py` wrapper orchestration, lazy job settlement, and `job logs`. |
 | `metrics.py` | Sealed benchmark and accuracy `summary.json` parsing, environment consistency checks, and trial-scoped raw-replicate measurement pooling. |
 | `decisions.py` | Multi-cell weighted geometric mean benchmark verdicts (`Win`, `Viable`, `Neutral`, `Loss`, `Invalid`), per-cell regression guardrails, and accuracy gate evaluation. |
 | `candidate_state.py` | On-the-fly strict-precedence `CandidateState` (`Promoted` down to `Untested`) and `prior_decisions_count` computation relative to a reference baseline. |
@@ -98,14 +99,20 @@ Invoked as `{{runtime}} hc [--workspace PATH] [--run-id ID] <domain> <action> ..
 | :--- | :--- |
 | `campaign open <campaign.json> <protocol.json> --code-dir <dir> [--microbenchmark-protocol <micro.json>] [--package <pkg>]` | Open a new `Unanchored` campaign, seal scripts, and initialize `git/` + `<workspace>/src/`. |
 | `campaign set-microbenchmark-protocol <micro.json> [--package <pkg>]` | Set or replace the microbenchmark protocol before any `Microbenchmark` job runs. |
+| `campaign set-baseline <candidate_id> [--package <pkg>]` | Verify settled `initial_version` E2E + Accuracy runs, anchor `entry_baseline` / `current_baseline` (and relative `accuracy_gate.relative_to`), and activate the campaign. |
 | `campaign block <reason>` / `campaign unblock` | Pause a campaign pending human intervention, or resume a `Blocked` campaign. |
 | `campaign close [--abort]` | Cancel `Dispatched` jobs and close the active campaign (`Manual` or `Aborted`). |
 | `round open` | Open the next sequential round in an `Active` campaign. |
+| `round close [<candidate_id>] [--package <pkg>]` | Close the open round (`Progressed` on verified E2E `Win` + passed accuracy gate, promoting hypotheses on the Git path; `Barren` otherwise) and evaluate stopping rules (`TargetMet`, `Plateau`, `MaxRounds`). |
 | `hypothesis add <hypothesis.json>` / `hypothesis refute <id> <reason>` | Register an `Open` hypothesis in the current round, or mark it `Refuted`. |
 | `candidate prepare <p1> [<p2>] [--discard]` | Populate or 3-way merge `<workspace>/src/` from 1–2 parent candidates. |
 | `candidate propose [--hypotheses <id> ...] [--supersedes <id>] --innovation <text> --short-innovation <text>` | Commit `<workspace>/src/` as an immutable candidate and pin `refs/candidates/<id>`. |
 | `candidate abandon <id> <reason>` | Mark a non-`Promoted`, non-`Superseded` candidate as `Abandoned`. |
 | `review add (--candidate <id> \| --hypothesis <id>) --approval <Pass\|ConditionalPass\|Fail> --comments <text> [--short-comments <text>] [--conditions <text>]` | Record a qualitative review (`--conditions` required iff `ConditionalPass`). |
+| `microbenchmark submit --candidate <id> [--trial <str>] [--baseline-candidate <id> \| --baseline-measurement <id>] [--package <pkg>]` | Dispatch a single-job microbenchmark under `microbenchmark_protocol` into `campaigns/sealed_jobs/`. |
+| `e2e-benchmark submit --candidate <id> [--trial <str>] [--out-dir <dir>] [--package <pkg>]` | Spawn a detached `serving_sweep.py` E2E sweep under `protocol` with live mirror status in `<workspace>/`. |
+| `accuracy submit --candidate <id> [--package <pkg>]` | Dispatch a protected accuracy evaluation (`Unanchored` `initial_version`, or an `Active` round candidate with a settled E2E `Win`). |
+| `job logs <job_id> [--package <pkg>]` | Fetch logs for a tracked `Jobs` row, `sweep_*` wrapper, or sweep-spawned child serving job. |
 
 ---
 

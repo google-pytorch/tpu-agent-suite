@@ -28,8 +28,8 @@ from typing import Any, NoReturn, Sequence
 from framework import paths as base_paths
 from framework import utils
 from framework.hc import (campaign_ops, candidate_ops, constants, db,
-                          hypothesis_ops, paths, review_ops, round_ops,
-                          telemetry)
+                          hypothesis_ops, jobs_ops, paths, review_ops,
+                          round_ops, telemetry)
 from framework.hooks import events
 
 Path = pathlib.Path
@@ -90,17 +90,19 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
     ) -> argparse.ArgumentParser:
         leaf = group.add_parser(name, parents=[common], help=help_text)
         if fn is not None:
-            params = tuple(inspect.signature(fn).parameters)[1:]
+            sig_params = tuple(inspect.signature(fn).parameters.values())[1:]
             leaf.set_defaults(_handler=lambda conn, a, ws, run_id, telem: fn(
                 conn,
                 **{
-                    k: ({
+                    p.name: ({
                         "run_id": run_id,
                         "workspace": ws,
                         "telem": telem,
-                    }[k] if k in
-                        ("run_id", "workspace", "telem") else getattr(a, k))
-                    for k in params
+                    }[p.name] if p.name in ("run_id", "workspace", "telem")
+                             else (getattr(a, p.name)
+                                   if p.default is inspect.Parameter.empty else
+                                   getattr(a, p.name, p.default)))
+                    for p in sig_params
                 },
             ))
         return leaf
@@ -137,6 +139,17 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
                          help="Microbenchmark Protocol Config JSON")
     p_micro.add_argument("--package", help="Optional package tag override")
 
+    p_set_base = _add_cmd(
+        camp_sub,
+        "set-baseline",
+        campaign_ops.set_campaign_baseline,
+        "Anchor entry_baseline and current_baseline from initial_version and activate campaign",
+    )
+    p_set_base.add_argument("candidate_id",
+                            type=parse_positive_int,
+                            help="initial_version candidate ID")
+    p_set_base.add_argument("--package", help="Optional package tag override")
+
     p_block = _add_cmd(camp_sub, "block", campaign_ops.block_campaign,
                        "Halt the campaign pending human intervention")
     p_block.add_argument("reason",
@@ -155,6 +168,20 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
     round_sub = _add_domain("round", "Manage hillclimbing rounds")
     _add_cmd(round_sub, "open", round_ops.open_round,
              "Open the next hillclimbing round")
+    p_rnd_close = _add_cmd(
+        round_sub,
+        "close",
+        round_ops.close_round,
+        "Close the open round, optionally evaluating a candidate for promotion",
+    )
+    p_rnd_close.add_argument(
+        "candidate_id",
+        nargs="?",
+        default=None,
+        type=parse_positive_int,
+        help="Optional candidate ID to evaluate for champion promotion",
+    )
+    p_rnd_close.add_argument("--package", help="Optional package tag override")
 
     # hypothesis
     hyp_sub = _add_domain("hypothesis", "Manage optimization hypotheses")
@@ -251,6 +278,99 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
                            help="Optional summary comments (<= 500 chars)")
     p_rev_add.add_argument("--conditions",
                            help="Required caveats for ConditionalPass")
+
+    # accuracy
+    acc_sub = _add_domain("accuracy", "Submit accuracy evaluations")
+    p_acc_sub = _add_cmd(
+        acc_sub,
+        "submit",
+        jobs_ops.submit_accuracy,
+        "Dispatch an accuracy evaluation under protocol",
+    )
+    p_acc_sub.add_argument("--candidate",
+                           dest="candidate_id",
+                           required=True,
+                           type=parse_positive_int,
+                           help="Candidate ID to evaluate")
+    p_acc_sub.add_argument("--package", help="Optional package tag override")
+
+    # microbenchmark
+    micro_sub = _add_domain("microbenchmark",
+                            "Submit inner-loop microbenchmark jobs")
+    p_micro_submit = _add_cmd(
+        micro_sub,
+        "submit",
+        jobs_ops.submit_microbenchmark,
+        "Dispatch a microbenchmark job under microbenchmark_protocol",
+    )
+    p_micro_submit.add_argument("--candidate",
+                                dest="candidate_id",
+                                required=True,
+                                type=parse_positive_int,
+                                help="Candidate ID to microbenchmark")
+    p_micro_submit.add_argument("--trial",
+                                default=None,
+                                help="Optional benchmark trial grouping key")
+    micro_base_grp = p_micro_submit.add_mutually_exclusive_group(
+        required=False)
+    micro_base_grp.add_argument(
+        "--baseline-candidate",
+        dest="baseline_candidate_id",
+        type=parse_positive_int,
+        default=None,
+        help="Optional co-temporal reference candidate in the same trial",
+    )
+    micro_base_grp.add_argument(
+        "--baseline-measurement",
+        dest="baseline_measurement_id",
+        type=parse_positive_int,
+        default=None,
+        help=
+        "Optional existing microbenchmark Measurement ID to compare against",
+    )
+    p_micro_submit.add_argument("--package",
+                                help="Optional package tag override")
+
+    # e2e-benchmark
+    e2e_sub = _add_domain("e2e-benchmark",
+                          "Submit end-to-end benchmark sweeps")
+    p_e2e_submit = _add_cmd(
+        e2e_sub,
+        "submit",
+        jobs_ops.submit_e2e_benchmark,
+        "Dispatch an E2E benchmark sweep under protocol",
+    )
+    p_e2e_submit.add_argument("--candidate",
+                              dest="candidate_id",
+                              required=True,
+                              type=parse_positive_int,
+                              help="Candidate ID to benchmark")
+    p_e2e_submit.add_argument("--trial",
+                              default=None,
+                              help="Optional benchmark trial grouping key")
+    p_e2e_submit.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help=
+        "Optional symlink-free directory inside <workspace>/ for sweep mirror files",
+    )
+    p_e2e_submit.add_argument("--package",
+                              help="Optional package tag override")
+
+    # job
+    job_sub = _add_domain("job", "Inspect tracked Hillclimber jobs")
+    p_job_logs = _add_cmd(
+        job_sub,
+        "logs",
+        jobs_ops.get_job_logs,
+        "Fetch logs for a tracked job, sweep wrapper, or sweep child job",
+    )
+    p_job_logs.add_argument(
+        "job_id",
+        help="Tracked job ID, sweep ID, or sweep-spawned runtime job ID",
+    )
+    p_job_logs.add_argument("--package", help="Optional package tag override")
 
     return parser
 
