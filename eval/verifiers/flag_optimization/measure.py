@@ -63,6 +63,8 @@ BASELINES_DIR = TESTS / "baselines"
 # /usr/local/bin/kubectl in front of it: every kubectl call is scoped to the
 # trial's own resources (the `eval-trial-id` label).
 KUBE_GATE_WRAPPER = Path("/usr/libexec/kubectl-wrapper")
+# Offline regrade gate marker: flag optimization launches live MaxText GKE/TPU Jobs.
+REQUIRES_LIVE_TPU = True  # REQUIRES_LIVE_TPU=1
 
 _LOCK = threading.Lock()
 _RESULT: dict | None = None

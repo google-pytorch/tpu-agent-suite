@@ -56,6 +56,21 @@ class TestJobNamingCI(unittest.TestCase):
     def test_naming_and_stamp_job_verifier_provenance(self) -> None:
         self.assertEqual(job_naming.normalize_version_tag("V02"), "v2")
         self.assertEqual(job_naming.parse_verifier_version("v12"), 12)
+        self.assertEqual(
+            job_naming.format_regraded_job_name("cset_cc_gh-1_20261101-100000",
+                                                "v2"),
+            "cset_cc_gh-1_20261101-100000-regrade-v2",
+        )
+        self.assertEqual(
+            job_naming.format_regraded_job_name(
+                "cset_cc_gh-1_20261101-100000-regrade-v1", "v2"),
+            "cset_cc_gh-1_20261101-100000-regrade-v2",
+        )
+        self.assertEqual(
+            job_naming.parse_regrade_version(
+                "cset_cc_gh-1_20261101-100000-regrade-v3"),
+            ("cset_cc_gh-1_20261101-100000", 3),
+        )
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -669,6 +684,280 @@ class TestJobNamingCI(unittest.TestCase):
             single_fam = job_naming.check_version_drift(family="xprof")
             self.assertEqual([d["family"] for d in single_fam], ["xprof"])
             self.assertIn("drifted", single_fam[0])
+
+    def test_stamp_trial_verifier_provenance_standalone_and_preserved_trials(
+        self, ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp) / "test-job"
+            t_regraded = job_dir / "t_regraded__1"
+            t_keep = job_dir / "t_keep__2"
+            t_skip = job_dir / "t_skip__3"
+            for td in (t_regraded, t_keep, t_skip):
+                (td / "verifier").mkdir(parents=True, exist_ok=True)
+                (td / "result.json").write_text(
+                    json.dumps({
+                        "trial_name": td.name,
+                        "task_name": "ask-xprof-remote",
+                    }),
+                    encoding="utf-8",
+                )
+
+            (t_regraded / "result.json").write_text(
+                json.dumps({
+                    "trial_name": t_regraded.name,
+                    "task_name": "ask-xprof-remote",
+                    "regrade_status": "skipped",
+                }),
+                encoding="utf-8",
+            )
+            orig_keep_res = {
+                "trial_name": t_keep.name,
+                "task_name": "ask-xprof-remote",
+                "verifier_family": "xprof",
+                "verifier_version": "v1",
+                "verifier_commit": "orig",
+                "verifier_digest": "sha256:orig",
+            }
+            orig_keep_meta = {
+                "verifier_family": "xprof",
+                "verifier_version": "v1",
+                "sentinel": "must-stay-untouched",
+            }
+            (t_keep / "result.json").write_text(json.dumps(orig_keep_res),
+                                                encoding="utf-8")
+            (t_keep / "verifier" / "regrade_metadata.json").write_text(
+                json.dumps(orig_keep_meta), encoding="utf-8")
+            (job_dir / "result.json").write_text("{}", encoding="utf-8")
+
+            manifest = job_naming.compute_scoring_inputs_manifest(
+                family="xprof")
+            meta = job_naming.stamp_trial_verifier_provenance(
+                trial_dir=t_regraded,
+                verifier_family="xprof",
+                verifier_version="v2",
+                verifier_commit="abc1234",
+                job_dir=job_dir,
+                scoring_manifest=manifest,
+            )
+            self.assertEqual(meta["verifier_version"], "v2")
+            regraded_res = json.loads(
+                (t_regraded / "result.json").read_text(encoding="utf-8"))
+            self.assertNotIn("regrade_status", regraded_res)
+            self.assertEqual(regraded_res["verifier_version"], "v2")
+            self.assertTrue(
+                (t_regraded / "verifier" / "verifier_metadata.json").is_file())
+
+            (t_regraded / "result.json").write_text(
+                json.dumps({
+                    "trial_name": t_regraded.name,
+                    "task_name": "ask-xprof-remote",
+                    "regrade_status": "skipped",
+                }),
+                encoding="utf-8",
+            )
+            job_naming.stamp_job_verifier_provenance(
+                job_dir=job_dir,
+                verifier_family="xprof",
+                verifier_version="v2",
+                verifier_commit="abc1234",
+                scoring_manifest=manifest,
+                skipped_trials=[t_skip.name],
+                preserved_trials=[t_keep.name],
+            )
+            self.assertEqual(
+                json.loads(
+                    (t_keep / "result.json").read_text(encoding="utf-8")),
+                orig_keep_res,
+            )
+            self.assertEqual(
+                json.loads(
+                    (t_keep / "verifier" /
+                     "regrade_metadata.json").read_text(encoding="utf-8")),
+                orig_keep_meta,
+            )
+            self.assertTrue((job_dir / "regrade_metadata.json").is_file())
+            self.assertTrue(
+                (t_regraded / "verifier" / "regrade_metadata.json").is_file())
+            skip_res = json.loads(
+                (t_skip / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(skip_res["regrade_status"], "skipped")
+            final_regraded = json.loads(
+                (t_regraded / "result.json").read_text(encoding="utf-8"))
+            self.assertNotIn("regrade_status", final_regraded)
+            self.assertEqual(final_regraded["verifier_version"], "v2")
+
+    def test_is_regraded_job_name(self) -> None:
+        self.assertFalse(
+            job_naming.is_regraded_job_name(
+                "task-a_cc-v6e_local_20261109-120000"))
+        self.assertTrue(
+            job_naming.is_regraded_job_name(
+                "task-a_cc-v6e_local_20261109-120000-regrade-v1"))
+        self.assertTrue(
+            job_naming.is_regraded_job_name(
+                "task-a_cc-v6e_local_20261109-120000-regrade-v2"))
+        self.assertTrue(
+            job_naming.is_regraded_job_name(
+                "regraded_task-a_cc-v6e_local_20261109-120000"))
+
+    def test_stamp_job_verifier_provenance_mixed_families(self) -> None:
+        import yaml
+
+        self.assertEqual(
+            job_naming.resolve_verifier_family(None,
+                                               ["flag_optimization_bench"]),
+            "flag_optimization",
+        )
+        self.assertEqual(
+            job_naming.resolve_verifier_family("flag-optimization", []),
+            "flag_optimization",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            (repo / "eval" / "verifiers" / "default").mkdir(parents=True)
+            (repo / "eval" / "verifiers" / "onboard").mkdir(parents=True)
+            (repo / "eval" / "verifiers" / "default" / "score.py").write_text(
+                "DEFAULT = 1\n", encoding="utf-8")
+            (repo / "eval" / "verifiers" / "onboard" / "grade.py").write_text(
+                "ONBOARD = 1\n", encoding="utf-8")
+            versions_path = repo / "eval" / "verifiers" / "versions.yaml"
+            versions_path.write_text(
+                yaml.safe_dump(
+                    {
+                        "schema_version": 1,
+                        "families": {
+                            "default": {
+                                "current": "v2",
+                                "source_paths": ["eval/verifiers/default"],
+                                "inputs_sha256": {
+                                    "v2": "aaa222",
+                                },
+                                "history": {
+                                    "v2": "def222",
+                                },
+                            },
+                            "onboard": {
+                                "current": "v1",
+                                "source_paths": ["eval/verifiers/onboard"],
+                                "inputs_sha256": {
+                                    "v1": "bbb111",
+                                },
+                                "history": {
+                                    "v1": "onb111",
+                                },
+                            },
+                        },
+                    },
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+
+            job_dir = root / "mixed-job"
+            t_def = job_dir / "t_default__1"
+            t_onb = job_dir / "t_onboard__2"
+            for td, tname in ((t_def, "task-a"), (t_onb, "onboarding-gemma")):
+                (td / "verifier").mkdir(parents=True, exist_ok=True)
+                (td / "result.json").write_text(
+                    json.dumps({
+                        "trial_name": td.name,
+                        "task_name": tname,
+                    }),
+                    encoding="utf-8",
+                )
+            (job_dir / "result.json").write_text(
+                json.dumps({"id": "mixed-job-id"}),
+                encoding="utf-8",
+            )
+
+            meta = job_naming.stamp_job_verifier_provenance(
+                job_dir=job_dir,
+                verifier_family="default",
+                verifier_version="v2",
+                verifier_commit="def222",
+                source_job_id="src-mixed-id",
+                versions_path=versions_path,
+                repo_root=repo,
+                per_trial_info={
+                    "t_default__1": {
+                        "verifier_family": "default",
+                        "verifier_version": "v2",
+                        "verifier_commit": "def222",
+                    },
+                    "t_onboard__2": {
+                        "verifier_family": "onboard",
+                        "verifier_version": "v1",
+                        "verifier_commit": "onb111",
+                    },
+                },
+            )
+
+            self.assertEqual(meta["verifier_families"], ["default", "onboard"])
+            per_trial = meta["per_trial_provenance"]
+            self.assertEqual(per_trial["t_default__1"]["verifier_family"],
+                             "default")
+            self.assertEqual(per_trial["t_onboard__2"]["verifier_family"],
+                             "onboard")
+            self.assertEqual(per_trial["t_onboard__2"]["verifier_version"],
+                             "v1")
+            self.assertEqual(per_trial["t_onboard__2"]["verifier_commit"],
+                             "onb111")
+
+            root_res = json.loads(
+                (job_dir / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(root_res["verifier_families"],
+                             ["default", "onboard"])
+
+            onb_res = json.loads(
+                (t_onb / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(onb_res["verifier_family"], "onboard")
+            self.assertEqual(onb_res["verifier_version"], "v1")
+            self.assertEqual(onb_res["verifier_commit"], "onb111")
+            self.assertTrue((job_dir / "regrade_metadata.json").is_file())
+            onb_vmeta = json.loads(
+                (t_onb / "verifier" /
+                 "regrade_metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual(onb_vmeta["verifier_family"], "onboard")
+            self.assertEqual(onb_vmeta["verifier_version"], "v1")
+
+    def test_resolve_verifier_family_mixed_task_names_and_onboard_versions(
+        self, ) -> None:
+        self.assertEqual(
+            job_naming.resolve_verifier_family(
+                None,
+                ["csat001", "csat002", "tpu-inference-qwen3-8-27b-vllm"],
+            ),
+            "cset",
+        )
+        self.assertEqual(
+            job_naming.resolve_verifier_family(
+                "nightly-functional",
+                ["hello-tpu", "tpu-query", "jaxbench-1p-softmax"],
+            ),
+            "default",
+        )
+        self.assertEqual(
+            job_naming.resolve_verifier_family(
+                None,
+                ["hello-tpu", "knowledge-qa-csat006"],
+            ),
+            "knowledgebase",
+        )
+        registry = job_naming.load_verifier_versions()
+        onboard = registry["families"]["onboard"]
+        self.assertEqual(onboard["current"], "v2")
+        self.assertIn("eval/datasets/onboarding/*/tests",
+                      onboard["source_paths"])
+        self.assertEqual(
+            onboard["inputs_sha256"]["v1"],
+            "sha256:0a4e22aa78073ea33e04bb26defe18d4cc3ff190b743b8a52690a2ecadac14ca",
+        )
+        self.assertIn("v2", onboard["inputs_sha256"])
+        self.assertIn("flag_optimization", registry["families"])
+        self.assertEqual(registry["families"]["flag_optimization"]["current"],
+                         "v1")
 
 
 if __name__ == "__main__":

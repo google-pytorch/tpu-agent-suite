@@ -16,6 +16,7 @@
 # hashes. Checked in so evaluation runs deterministically track verifier
 # scripts, reward weights, and params.
 
+
 version: 1
 families:
   default:
@@ -142,3 +143,13 @@ families:
       v1: initial
     inputs_sha256:
       v1: sha256:6e13e8967e6fdcdce7e3ac9850024a57d246cb9b66a54dd6234ef7a28d17b155
+  flag_optimization:
+    current: v1
+    description: Flag optimization live-TPU MaxText throughput & accuracy verifiers
+    source_paths:
+    - eval/suites/flag_optimization
+    - eval/verifiers/flag_optimization
+    history:
+      v1: initial
+    inputs_sha256:
+      v1: sha256:ad748df7756d31da51d44c7bad77618a761ea91249e1fb31acde2501c7e60a83

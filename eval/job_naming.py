@@ -11,11 +11,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Verifier version registry and runtime/streaming provenance helpers.
+"""Shared job nomenclature, verifier version registry, and provenance helpers.
 
 Used consistently by:
 - ``eval/run.py`` (evaluation launch checks and fallback stamping)
 - ``eval/adapter/sitecustomize.py`` (in-process Trial/Job Hub provenance stamping)
+- Offline bulk regrading pipelines
 """
 
 from __future__ import annotations
@@ -41,6 +42,8 @@ from typing import Any
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+REGRADE_SUFFIX_RE = re.compile(r"-regrade-v(?P<ver>\d+)$")
+LEGACY_REGRADE_PREFIX = "regraded_"
 DEFAULT_VERSIONS_PATH = (Path(__file__).resolve().parent / "verifiers" /
                          "versions.yaml")
 _SKIP_HASH_DIRS = {
@@ -76,6 +79,73 @@ def parse_verifier_version(version: str | int | None) -> int:
     raw = str(version).strip().lower()
     m = re.search(r"v?(\d+)", raw)
     return int(m.group(1)) if m else 1
+
+
+def strip_regrade_suffix(job_name: str) -> str:
+    """Return the canonical original job name without -regrade-vN or legacy regraded_."""
+    clean = (job_name or "").strip()
+    while clean.startswith(LEGACY_REGRADE_PREFIX):
+        clean = clean[len(LEGACY_REGRADE_PREFIX):]
+    while True:
+        updated = REGRADE_SUFFIX_RE.sub("", clean)
+        if updated == clean:
+            break
+        clean = updated
+    return clean
+
+
+def parse_regrade_version(job_name: str) -> tuple[str, int]:
+    """Extract ``(orig_job_name, version_num)`` from a job directory name.
+
+    Original unsuffixed jobs return ``(job_name, 1)``.
+    Regraded jobs ``<orig>-regrade-v2`` return ``(<orig>, 2)``.
+    """
+    clean = (job_name or "").strip()
+    m = REGRADE_SUFFIX_RE.search(clean)
+    ver_num = int(m.group("ver")) if m else 1
+    return strip_regrade_suffix(clean), ver_num
+
+
+def is_regraded_job_name(job_name: str) -> bool:
+    """Return True if ``job_name`` carries a regrade prefix or ``-regrade-vN`` suffix."""
+    clean = (job_name or "").strip()
+    return clean.startswith(LEGACY_REGRADE_PREFIX) or bool(
+        REGRADE_SUFFIX_RE.search(clean))
+
+
+def format_regraded_job_name(
+    orig_job_name: str,
+    target_version: str | int,
+    max_len: int = 128,
+) -> str:
+    """Build deterministic ``{orig_job_name}-regrade-{version}`` within ``max_len``.
+
+    Canonicalizes nested regrade suffixes so multi-pass regrading (v1 -> v2 -> v3)
+    produces ``<orig>-regrade-v3`` instead of ``<orig>-regrade-v2-regrade-v3``.
+    If the full name exceeds ``max_len``, preserves ``_{sut}_{env}_{ts}-regrade-vN``
+    for standard 4-segment names and truncates the leading target slug with a 6-char
+    SHA-1 disambiguator of the original canonical name.
+    """
+    orig = strip_regrade_suffix(orig_job_name)
+    orig = re.sub(r"[^A-Za-z0-9._-]+", "-", orig).strip("-") or "eval-job"
+    ver = normalize_version_tag(target_version)
+    suffix = f"-regrade-{ver}"
+    candidate = f"{orig}{suffix}"
+    if len(candidate) <= max_len:
+        return candidate
+
+    digest = hashlib.sha1(orig.encode("utf-8")).hexdigest()[:6]
+    parts = orig.split("_")
+    if len(parts) == 4:
+        target, sut, env, ts = parts
+        tail = f"_{sut}_{env}_{ts}{suffix}"
+        avail = max_len - len(tail) - len(digest) - 1
+        if avail >= 4:
+            return f"{target[:avail].rstrip('-')}-{digest}{tail}"
+
+    avail = max(8, max_len - len(suffix) - len(digest) - 1)
+    prefix = orig[:avail].rstrip("-_")
+    return f"{prefix}-{digest}{suffix}"[:max_len]
 
 
 def load_verifier_versions(
@@ -144,7 +214,10 @@ _TPU_INFERENCE_VLLM_RE = re.compile(
 _CSET_WORD_RE = re.compile(r"(?<![a-z0-9])cset(?![a-z0-9])")
 
 
-def _is_tpu_knowledge_base_task(task_spec: str) -> bool:
+def _is_tpu_knowledge_base_task(
+    task_spec: str,
+    repo_root: Path | None = None,
+) -> bool:
     clean = task_spec.strip().lower()
     if not clean:
         return False
@@ -153,25 +226,21 @@ def _is_tpu_knowledge_base_task(task_spec: str) -> bool:
         return True
     if ("/" not in clean or clean.startswith("tpu-knowledge-base/")):
         if slug and not slug.startswith("."):
-            return (REPO_ROOT / "eval" / "datasets" / "tpu-knowledge-base" /
+            eff_root = repo_root or REPO_ROOT
+            return (eff_root / "eval" / "datasets" / "tpu-knowledge-base" /
                     slug).is_dir()
     return False
 
 
-def resolve_verifier_family(
-    target: str | None = None,
+def _classify_verifier_haystack(
+    haystack: str,
     task_names: Sequence[str] | None = None,
-    explicit_family: str | None = None,
+    repo_root: Path | None = None,
 ) -> str:
-    """Infer the verifier family slug from an explicit value, target, or task names."""
-    if explicit_family and explicit_family.strip():
-        return explicit_family.strip().lower().replace("-", "_")
-
+    """Classify lowercased haystack text and task names into a verifier family."""
     tasks = [
         str(t).strip().lower() for t in (task_names or ()) if str(t).strip()
     ]
-    haystack = " ".join([target or "", *tasks]).lower()
-
     if ("hillclimb" in haystack or "onboard-optimize" in haystack
             or "close-gaps" in haystack
             or _TPU_INFERENCE_VLLM_RE.search(haystack)):
@@ -180,11 +249,15 @@ def resolve_verifier_family(
         return "onboarding_routing"
     if "onboard" in haystack or "migration" in haystack:
         return "onboard"
+    if ("flag_optimization" in haystack or "flag-optimization" in haystack
+            or "flagopt" in haystack):
+        return "flag_optimization"
     if _CSET_WORD_RE.search(haystack) or any(m in haystack
                                              for m in _CSET_CATEGORY_MARKERS):
         return "cset"
     if "knowledge" in haystack or any(
-            _is_tpu_knowledge_base_task(t) for t in tasks):
+            _is_tpu_knowledge_base_task(t, repo_root=repo_root)
+            for t in tasks):
         return "knowledgebase"
     if "xprof" in haystack or any(m in haystack for m in _XPROF_TASK_MARKERS):
         return "xprof"
@@ -195,6 +268,37 @@ def resolve_verifier_family(
     if "csat" in haystack:
         return "cset"
     return "default"
+
+
+def resolve_verifier_family(
+    target: str | None = None,
+    task_names: Sequence[str] | None = None,
+    explicit_family: str | None = None,
+    repo_root: Path | None = None,
+) -> str:
+    """Infer the verifier family slug from an explicit value, target, or task names."""
+    if explicit_family and explicit_family.strip():
+        return explicit_family.strip().lower().replace("-", "_")
+
+    tasks = [
+        str(t).strip().lower() for t in (task_names or ()) if str(t).strip()
+    ]
+    if len(tasks) > 1:
+        counts: dict[str, int] = {}
+        for t in tasks:
+            fam = _classify_verifier_haystack(
+                " ".join([target or "", t]).lower(),
+                [t],
+                repo_root=repo_root,
+            )
+            counts[fam] = counts.get(fam, 0) + 1
+        return min(
+            counts.items(),
+            key=lambda kv: (-kv[1], kv[0] == "default", kv[0]),
+        )[0]
+
+    haystack = " ".join([target or "", *tasks]).lower()
+    return _classify_verifier_haystack(haystack, tasks, repo_root=repo_root)
 
 
 def _sha256_file(path: Path) -> str:
@@ -791,9 +895,15 @@ def resolve_verifier_info(
     strict: bool = False,
     strict_family: bool = False,
     strict_version: bool = False,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
     """Resolve verifier provenance including version, commit, and scoring digest."""
-    registry = load_verifier_versions(versions_path=versions_path)
+    eff_versions_path = versions_path
+    if eff_versions_path is None and repo_root is not None:
+        cand_versions = repo_root / "eval" / "verifiers" / "versions.yaml"
+        if cand_versions.is_file():
+            eff_versions_path = cand_versions
+    registry = load_verifier_versions(versions_path=eff_versions_path)
     families = registry.get("families") if isinstance(registry.get("families"),
                                                       dict) else {}
     fam_key = (family or "default").strip().lower().replace("-", "_")
@@ -833,7 +943,8 @@ def resolve_verifier_info(
     manifest = compute_scoring_inputs_manifest(
         tests_dir=tests_dir,
         family=fam_key,
-        versions_path=versions_path,
+        versions_path=eff_versions_path,
+        repo_root=repo_root,
     )
     verifier_digest = str(
         manifest.get("verifier_digest") or recorded_sha or "")
@@ -872,8 +983,11 @@ def _write_json_dict(path: Path, data: dict[str, Any]) -> None:
 def _resolve_trial_tests_dir(
     trial_dir: Path,
     task_search_roots: Sequence[Path] | None = None,
+    *,
+    repo_root: Path | None = None,
 ) -> Path | None:
     """Resolve the source task ``tests/`` directory for a Harbor trial directory."""
+    eff_root = (repo_root or REPO_ROOT).resolve()
     trial_cfg = _read_json_dict(trial_dir / "config.json")
     trial_res = _read_json_dict(trial_dir / "result.json")
 
@@ -892,7 +1006,7 @@ def _resolve_trial_tests_dir(
 
     for raw in raw_paths:
         p = Path(raw)
-        for base in ((p, ) if p.is_absolute() else (p, REPO_ROOT / p)):
+        for base in ((p, ) if p.is_absolute() else (p, eff_root / p)):
             tests_cand = base if base.name == "tests" else (base / "tests")
             if tests_cand.is_dir():
                 return tests_cand
@@ -901,7 +1015,7 @@ def _resolve_trial_tests_dir(
             if marker in raw_norm:
                 rel = raw_norm.split(marker, 1)[1].strip("/")
                 if rel:
-                    mapped = REPO_ROOT / marker.rstrip("/") / rel
+                    mapped = eff_root / marker.rstrip("/") / rel
                     tests_cand = (mapped if mapped.name == "tests" else
                                   (mapped / "tests"))
                     if tests_cand.is_dir():
@@ -918,8 +1032,8 @@ def _resolve_trial_tests_dir(
         seen_roots: set[Path] = set()
         for cand_root in (
                 *(task_search_roots or ()),
-                REPO_ROOT / "eval" / "datasets",
-                REPO_ROOT / "eval" / ".datasets",
+                eff_root / "eval" / "datasets",
+                eff_root / "eval" / ".datasets",
         ):
             if cand_root and cand_root not in seen_roots:
                 seen_roots.add(cand_root)
@@ -942,6 +1056,33 @@ def _resolve_trial_tests_dir(
     return None
 
 
+def _resolve_sidecar_filename(
+    *,
+    sidecar_filename: str | None = None,
+    regraded_at: str | None = None,
+    source_job_id: str | None = None,
+    source_job_name: str | None = None,
+    skipped: bool = False,
+    preserved: bool = False,
+    skipped_trials: Sequence[str] | None = None,
+    preserved_trials: Sequence[str] | None = None,
+) -> str:
+    """Route regrade runs to ``regrade_metadata.json`` and initial runs to ``verifier_metadata.json``."""
+    if sidecar_filename:
+        return sidecar_filename
+    if any((
+            regraded_at is not None,
+            bool(source_job_id),
+            bool(source_job_name),
+            skipped,
+            preserved,
+            skipped_trials is not None,
+            preserved_trials is not None,
+    )):
+        return "regrade_metadata.json"
+    return "verifier_metadata.json"
+
+
 def stamp_trial_verifier_provenance(
     trial_dir: Path,
     verifier_family: str,
@@ -949,29 +1090,56 @@ def stamp_trial_verifier_provenance(
     verifier_commit: str | None = None,
     *,
     job_dir: Path | None = None,
+    orig_job_name: str | None = None,
     job_name: str | None = None,
+    regraded_at: str | None = None,
+    source_job_id: str | None = None,
+    source_job_name: str | None = None,
     tests_dir: Path | None = None,
     scoring_manifest: dict[str, Any] | None = None,
     task_search_roots: Sequence[Path] | None = None,
+    skipped: bool = False,
+    preserved: bool = False,
     stamped_at: str | None = None,
     info: dict[str, Any] | None = None,
+    sidecar_filename: str | None = None,
+    versions_path: Path | None = None,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Stamp verifier provenance onto a trial's result.json and sidecar file."""
-    if not trial_dir.is_dir():
+    """Stamp initial or regraded verifier provenance on a single trial directory."""
+    if preserved or not trial_dir.is_dir():
         return {}
 
     effective_job_dir = job_dir or trial_dir.parent
     effective_job_name = job_name or effective_job_dir.name
+    orig_name = strip_regrade_suffix(orig_job_name or source_job_name
+                                     or effective_job_name)
     resolved_stamped_at = stamped_at or datetime.now(timezone.utc).isoformat()
+    resolved_sidecar = _resolve_sidecar_filename(
+        sidecar_filename=sidecar_filename,
+        regraded_at=regraded_at,
+        source_job_id=source_job_id,
+        source_job_name=source_job_name,
+        skipped=skipped,
+        preserved=preserved,
+    )
 
     trial_tests_dir: Path | None = (tests_dir if
                                     (tests_dir is not None
                                      and tests_dir.is_dir()) else None)
-    if trial_tests_dir is None and not isinstance(scoring_manifest, dict):
+    if (not skipped and trial_tests_dir is None
+            and not isinstance(scoring_manifest, dict)):
         trial_tests_dir = _resolve_trial_tests_dir(
             trial_dir,
             task_search_roots=task_search_roots,
+            repo_root=repo_root,
         )
+
+    eff_versions_path = versions_path
+    if eff_versions_path is None and repo_root is not None:
+        cand_versions = repo_root / "eval" / "verifiers" / "versions.yaml"
+        if cand_versions.is_file():
+            eff_versions_path = cand_versions
 
     if isinstance(info, Mapping):
         info_dict = dict(info)
@@ -979,21 +1147,84 @@ def stamp_trial_verifier_provenance(
         info_dict = resolve_verifier_info(
             family=verifier_family,
             version=verifier_version,
+            versions_path=eff_versions_path,
             tests_dir=trial_tests_dir,
+            repo_root=repo_root,
         )
     if verifier_commit:
         info_dict["verifier_commit"] = verifier_commit
+
+    trial_res_path = trial_dir / "result.json"
+    trial_res = _read_json_dict(
+        trial_res_path) if trial_res_path.is_file() else {}
+    verifier_dir = trial_dir / "verifier"
+    existing_meta = (_read_json_dict(verifier_dir / "regrade_metadata.json") or
+                     _read_json_dict(verifier_dir / "verifier_metadata.json"))
+
+    if skipped:
+        src_fam = (trial_res.get("verifier_family")
+                   or existing_meta.get("verifier_family")
+                   or info_dict["verifier_family"])
+        src_ver = trial_res.get("verifier_version") or existing_meta.get(
+            "verifier_version")
+        src_commit = trial_res.get("verifier_commit") or existing_meta.get(
+            "verifier_commit")
+        src_digest = trial_res.get("verifier_digest") or existing_meta.get(
+            "verifier_digest")
+        trial_manifest = (
+            dict(scoring_manifest) if isinstance(scoring_manifest, dict) else
+            (dict(existing_meta.get("scoring_inputs")) if isinstance(
+                existing_meta.get("scoring_inputs"), dict) else {}))
+        trial_meta: dict[str, Any] = {
+            "orig_job_name":
+            orig_name,
+            "job_name":
+            effective_job_name,
+            "trial_name":
+            trial_dir.name,
+            "regrade_status":
+            "skipped",
+            "verifier_family":
+            src_fam,
+            **({
+                "verifier_version": src_ver
+            } if src_ver else {}),
+            **({
+                "verifier_commit": src_commit
+            } if src_commit else {}),
+            **({
+                "verifier_digest": src_digest
+            } if src_digest else {}),
+            "stamped_at":
+            resolved_stamped_at,
+            "scoring_inputs":
+            trial_manifest,
+        }
+        if source_job_id:
+            trial_meta["source_job_id"] = source_job_id
+        if trial_res:
+            trial_res["orig_job_name"] = orig_name
+            trial_res["regrade_status"] = "skipped"
+            _write_json_dict(trial_res_path, trial_res)
+            if trial_res.get("id"):
+                trial_meta["trial_id"] = trial_res["id"]
+        verifier_dir.mkdir(parents=True, exist_ok=True)
+        _write_json_dict(verifier_dir / resolved_sidecar, trial_meta)
+        return trial_meta
 
     trial_manifest = (dict(scoring_manifest) if isinstance(
         scoring_manifest, dict) else compute_scoring_inputs_manifest(
             tests_dir=trial_tests_dir,
             family=info_dict["verifier_family"],
+            versions_path=eff_versions_path,
+            repo_root=repo_root,
         ))
     trial_digest = str(
         trial_manifest.get("verifier_digest")
         or info_dict.get("verifier_digest") or "")
 
-    trial_meta: dict[str, Any] = {
+    trial_meta = {
+        "orig_job_name": orig_name,
         "job_name": effective_job_name,
         "trial_name": trial_dir.name,
         "verifier_family": info_dict["verifier_family"],
@@ -1003,23 +1234,28 @@ def stamp_trial_verifier_provenance(
         "stamped_at": resolved_stamped_at,
         "scoring_inputs": trial_manifest,
     }
+    if regraded_at is not None:
+        trial_meta["regraded_at"] = regraded_at
+    if source_job_id:
+        trial_meta["source_job_id"] = source_job_id
 
-    trial_res_path = trial_dir / "result.json"
-    trial_res = _read_json_dict(
-        trial_res_path) if trial_res_path.is_file() else {}
     if trial_res_path.is_file() and trial_res:
+        trial_res["orig_job_name"] = orig_name
+        if trial_res.get("regrade_status") == "skipped":
+            trial_res.pop("regrade_status", None)
         trial_res["verifier_family"] = info_dict["verifier_family"]
         trial_res["verifier_version"] = info_dict["verifier_version"]
         trial_res["verifier_commit"] = info_dict["verifier_commit"]
         if trial_digest:
             trial_res["verifier_digest"] = trial_digest
+        if regraded_at is not None:
+            trial_res["regraded_at"] = regraded_at
         _write_json_dict(trial_res_path, trial_res)
         if trial_res.get("id"):
             trial_meta["trial_id"] = trial_res["id"]
 
-    verifier_dir = trial_dir / "verifier"
     verifier_dir.mkdir(parents=True, exist_ok=True)
-    _write_json_dict(verifier_dir / "verifier_metadata.json", trial_meta)
+    _write_json_dict(verifier_dir / resolved_sidecar, trial_meta)
     return trial_meta
 
 
@@ -1029,25 +1265,53 @@ def stamp_job_verifier_provenance(
     verifier_version: str,
     verifier_commit: str | None = None,
     *,
+    regraded_at: str | None = None,
+    source_job_id: str | None = None,
+    source_job_name: str | None = None,
     tests_dir: Path | None = None,
     scoring_manifest: dict[str, Any] | None = None,
     per_trial_scoring: Mapping[str, dict[str, Any]] | None = None,
+    per_trial_info: Mapping[str, Mapping[str, Any]] | None = None,
     task_search_roots: Sequence[Path] | None = None,
+    skipped_trials: Sequence[str] | None = None,
+    preserved_trials: Sequence[str] | None = None,
+    sidecar_filename: str | None = None,
+    versions_path: Path | None = None,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Stamp verifier provenance onto a Harbor job directory and its trials.
+    """Stamp initial or regraded verifier provenance on a Harbor job directory.
 
-    Preserves existing timestamps and scores in ``result.json``, records
-    ``verifier_family``, ``verifier_version``, ``verifier_commit``, and
-    ``verifier_digest`` on job/trial ``result.json``, and writes complete
-    ``scoring_inputs`` into ``verifier_metadata.json`` sidecars.
+    Preserves original ``started_at``, ``updated_at``, and ``finished_at`` in all
+    existing ``result.json`` files, stamps ``verifier_family``,
+    ``verifier_version``, ``verifier_commit``, ``verifier_digest``, and complete
+    ``scoring_inputs`` (scripts, reward weights, expectations, params) into
+    ``verifier_metadata.json`` (initial runs) or ``regrade_metadata.json``
+    (regraded exports). Trials in ``preserved_trials`` are left untouched.
     """
     if not job_dir.is_dir():
         return {}
 
+    skipped_set = {str(s) for s in (skipped_trials or ())}
+    preserved_set = {str(s) for s in (preserved_trials or ())}
+    resolved_sidecar = _resolve_sidecar_filename(
+        sidecar_filename=sidecar_filename,
+        regraded_at=regraded_at,
+        source_job_id=source_job_id,
+        source_job_name=source_job_name,
+        skipped_trials=skipped_trials,
+        preserved_trials=preserved_trials,
+    )
+    eff_versions_path = versions_path
+    if eff_versions_path is None and repo_root is not None:
+        cand_versions = repo_root / "eval" / "verifiers" / "versions.yaml"
+        if cand_versions.is_file():
+            eff_versions_path = cand_versions
     info = resolve_verifier_info(
         family=verifier_family,
         version=verifier_version,
+        versions_path=eff_versions_path,
         tests_dir=tests_dir,
+        repo_root=repo_root,
     )
     if verifier_commit:
         info["verifier_commit"] = verifier_commit
@@ -1059,19 +1323,102 @@ def stamp_job_verifier_provenance(
             for marker in ("result.json", "verifier", "agent", "artifacts"))
     ]
 
+    info_cache: dict[tuple[str, str], dict[str, Any]] = {
+        (str(info["verifier_family"]), str(info["verifier_version"])):
+        dict(info)
+    }
+
+    def _versions_path_has_pair(vpath: Path | None, fam_name: str,
+                                ver_name: str) -> bool:
+        if vpath is None or not vpath.is_file():
+            return False
+        reg = load_verifier_versions(versions_path=vpath)
+        fams = reg.get("families") if isinstance(reg.get("families"),
+                                                 dict) else {}
+        f_entry = fams.get(fam_name.strip().lower().replace("-", "_"))
+        if not isinstance(f_entry, dict):
+            return False
+        v_norm = normalize_version_tag(ver_name)
+        hist = f_entry.get("history") if isinstance(f_entry.get("history"),
+                                                    dict) else {}
+        shas = f_entry.get("inputs_sha256") if isinstance(
+            f_entry.get("inputs_sha256"), dict) else {}
+        known = {
+            normalize_version_tag(k)
+            for k in
+            ([f_entry.get("current")] if f_entry.get("current") else []) +
+            list(hist.keys()) + list(shas.keys())
+        }
+        return v_norm in known
+
+    def _trial_info_for(trial_name: str) -> dict[str, Any]:
+        override = (per_trial_info.get(trial_name) if isinstance(
+            per_trial_info, Mapping) else None)
+        if not isinstance(override, Mapping) or not override:
+            return dict(info)
+        t_fam = str(override.get("verifier_family") or info["verifier_family"])
+        t_ver = str(
+            override.get("verifier_version") or info["verifier_version"])
+        cache_key = (t_fam, t_ver)
+        if cache_key not in info_cache:
+            trial_vpath = eff_versions_path
+            if (versions_path is None
+                    and not _versions_path_has_pair(trial_vpath, t_fam, t_ver)
+                    and _versions_path_has_pair(DEFAULT_VERSIONS_PATH, t_fam,
+                                                t_ver)):
+                trial_vpath = DEFAULT_VERSIONS_PATH
+            info_cache[cache_key] = resolve_verifier_info(
+                family=t_fam,
+                version=t_ver,
+                versions_path=trial_vpath,
+                tests_dir=tests_dir,
+                repo_root=repo_root,
+            )
+        merged = dict(info_cache[cache_key])
+        for k, v in override.items():
+            if v is not None and v != "":
+                merged[k] = v
+        return merged
+
+    trial_infos = {
+        child.name: _trial_info_for(child.name)
+        for child in trial_dirs
+    }
+
     effective_per_trial: dict[str, dict[str, Any]] = ({
         k: dict(v)
         for k, v in per_trial_scoring.items()
     } if isinstance(per_trial_scoring, Mapping) else {})
     if not effective_per_trial and tests_dir is None:
         for child in trial_dirs:
+            if child.name in preserved_set or child.name in skipped_set:
+                continue
+            child_res = _read_json_dict(child / "result.json")
+            if (skipped_trials is None
+                    and child_res.get("regrade_status") == "skipped"):
+                skipped_set.add(child.name)
+                continue
             t_tests = _resolve_trial_tests_dir(
-                child, task_search_roots=task_search_roots)
+                child,
+                task_search_roots=task_search_roots,
+                repo_root=repo_root,
+            )
             if t_tests is not None:
+                t_info = trial_infos[child.name]
+                t_vpath = eff_versions_path
+                if (versions_path is None and not _versions_path_has_pair(
+                        t_vpath, t_info["verifier_family"],
+                        t_info["verifier_version"])
+                        and _versions_path_has_pair(
+                            DEFAULT_VERSIONS_PATH, t_info["verifier_family"],
+                            t_info["verifier_version"])):
+                    t_vpath = DEFAULT_VERSIONS_PATH
                 effective_per_trial[
                     child.name] = compute_scoring_inputs_manifest(
                         tests_dir=t_tests,
-                        family=info["verifier_family"],
+                        family=t_info["verifier_family"],
+                        versions_path=t_vpath,
+                        repo_root=repo_root,
                     )
 
     if isinstance(scoring_manifest, dict):
@@ -1087,6 +1434,8 @@ def stamp_job_verifier_provenance(
             base_manifest = compute_scoring_inputs_manifest(
                 tests_dir=None,
                 family=info["verifier_family"],
+                versions_path=eff_versions_path,
+                repo_root=repo_root,
             )
             trial_digests = {
                 k: str(m.get("verifier_digest") or "")
@@ -1108,13 +1457,18 @@ def stamp_job_verifier_provenance(
         resolved_manifest = compute_scoring_inputs_manifest(
             tests_dir=tests_dir,
             family=info["verifier_family"],
+            versions_path=eff_versions_path,
+            repo_root=repo_root,
         )
 
     verifier_digest = str(
         resolved_manifest.get("verifier_digest") or info.get("verifier_digest")
         or "")
+
+    orig_name = strip_regrade_suffix(source_job_name or job_dir.name)
     stamped_at = datetime.now(timezone.utc).isoformat()
     meta_payload: dict[str, Any] = {
+        "orig_job_name": orig_name,
         "job_name": job_dir.name,
         "verifier_family": info["verifier_family"],
         "verifier_version": info["verifier_version"],
@@ -1123,35 +1477,97 @@ def stamp_job_verifier_provenance(
         "stamped_at": stamped_at,
         "scoring_inputs": resolved_manifest,
     }
+    active_trial_infos = {
+        cname: ti
+        for cname, ti in sorted(trial_infos.items())
+        if cname not in preserved_set and cname not in skipped_set
+    }
+    distinct_families = sorted({
+        str(ti.get("verifier_family") or "")
+        for ti in active_trial_infos.values() if ti.get("verifier_family")
+    })
+    distinct_tuples = {(
+        str(ti.get("verifier_family") or ""),
+        str(ti.get("verifier_version") or ""),
+        str(ti.get("verifier_commit") or ""),
+    )
+                       for ti in active_trial_infos.values()}
+    if len(distinct_families) > 1:
+        meta_payload["verifier_families"] = distinct_families
+    if len(distinct_tuples) > 1:
+        meta_payload["per_trial_provenance"] = {
+            cname: {
+                "verifier_family": str(ti.get("verifier_family") or ""),
+                "verifier_version": str(ti.get("verifier_version") or ""),
+                "verifier_commit": str(ti.get("verifier_commit") or ""),
+            }
+            for cname, ti in active_trial_infos.items()
+        }
+    if regraded_at is not None:
+        meta_payload["regraded_at"] = regraded_at
+    if source_job_id:
+        meta_payload["source_job_id"] = source_job_id
 
     root_res_path = job_dir / "result.json"
     if root_res_path.is_file():
         root_res = _read_json_dict(root_res_path)
         if root_res:
+            root_res["orig_job_name"] = orig_name
             root_res["verifier_family"] = info["verifier_family"]
+            if len(distinct_families) > 1:
+                root_res["verifier_families"] = distinct_families
             root_res["verifier_version"] = info["verifier_version"]
             root_res["verifier_commit"] = info["verifier_commit"]
             if verifier_digest:
                 root_res["verifier_digest"] = verifier_digest
+            if regraded_at is not None:
+                root_res["regraded_at"] = regraded_at
             _write_json_dict(root_res_path, root_res)
 
-    _write_json_dict(job_dir / "verifier_metadata.json", meta_payload)
+    _write_json_dict(job_dir / resolved_sidecar, meta_payload)
 
     for child in trial_dirs:
-        trial_manifest_arg = (effective_per_trial[child.name] if child.name
-                              in effective_per_trial else resolved_manifest)
+        if child.name in preserved_set:
+            continue
+        trial_res = _read_json_dict(child / "result.json")
+        in_per_trial = (isinstance(per_trial_scoring, Mapping)
+                        and child.name in per_trial_scoring)
+        if child.name in skipped_set:
+            is_skipped = True
+        elif skipped_trials is not None or in_per_trial:
+            is_skipped = False
+        else:
+            is_skipped = (trial_res.get("regrade_status") == "skipped")
+
+        if is_skipped:
+            trial_manifest_arg = (effective_per_trial[child.name] if child.name
+                                  in effective_per_trial else None)
+        else:
+            trial_manifest_arg = (effective_per_trial[child.name]
+                                  if child.name in effective_per_trial else
+                                  resolved_manifest)
+
+        t_info = trial_infos[child.name]
         stamp_trial_verifier_provenance(
             child,
-            verifier_family=info["verifier_family"],
-            verifier_version=info["verifier_version"],
-            verifier_commit=info["verifier_commit"],
+            verifier_family=t_info["verifier_family"],
+            verifier_version=t_info["verifier_version"],
+            verifier_commit=t_info["verifier_commit"],
             job_dir=job_dir,
+            orig_job_name=orig_name,
             job_name=job_dir.name,
+            regraded_at=regraded_at,
+            source_job_id=source_job_id,
+            source_job_name=source_job_name,
             tests_dir=tests_dir,
             scoring_manifest=trial_manifest_arg,
             task_search_roots=task_search_roots,
+            skipped=is_skipped,
             stamped_at=stamped_at,
-            info=info,
+            info=t_info,
+            sidecar_filename=resolved_sidecar,
+            versions_path=eff_versions_path,
+            repo_root=repo_root,
         )
 
     return meta_payload
