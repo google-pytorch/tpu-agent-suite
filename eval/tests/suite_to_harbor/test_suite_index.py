@@ -128,8 +128,9 @@ class SuiteIndexTest(unittest.TestCase):
         self.assertIn("Suite 'no-such' not found.\nAvailable suites:",
                       str(missing.exception))
 
-        with self.assertRaises(suite_index.SuiteLookupError) as ambig:
+        with self.assertRaises(suite_index.AmbiguousSuiteError) as ambig:
             self._resolve("dup")
+        self.assertIsInstance(ambig.exception, suite_index.SuiteLookupError)
         self.assertEqual(
             str(ambig.exception).splitlines()[1:3],
             ["  eval/suites/a/one.yaml", "  eval/suites/b/two.yaml"],

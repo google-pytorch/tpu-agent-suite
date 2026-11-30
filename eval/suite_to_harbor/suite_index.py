@@ -28,6 +28,10 @@ class SuiteLookupError(LookupError):
     """A suite could not be resolved (not found or ambiguous)."""
 
 
+class AmbiguousSuiteError(SuiteLookupError):
+    """Multiple suites share the requested declared name."""
+
+
 def _is_suite_file(path: Path) -> bool:
     return path.suffix.lower() in _YAML_SUFFIXES and path.is_file()
 
@@ -192,7 +196,7 @@ def resolve_suite(
             listed = "\n".join(
                 f"  {p.resolve().relative_to(root_p).as_posix() if root_p and p.resolve().is_relative_to(root_p) else p}"
                 for p in declared)
-            raise SuiteLookupError(
+            raise AmbiguousSuiteError(
                 f"Suite '{clean}' is ambiguous; these suites declare that name:\n"
                 f"{listed}\nPass the file path instead.")
         if declared:
