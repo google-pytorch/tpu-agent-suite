@@ -3,6 +3,9 @@
    "$id": "kernel-worker-result.json",
    "additionalProperties": false,
    "status_requires": {
+      "needs_input": [
+         "error_message"
+      ],
       "optimized": [
          "optimized_kernel_artifact"
       ]
@@ -41,7 +44,7 @@
          "type": "number"
       },
       "status": {
-         "description": "What this iteration produced. 'optimized' means the iteration ended with a kernel that compiled and passed its tests. This replaces {success, failed, completed}, in which `success` and `completed` overlapped with no stated difference. 'needs_input' means the target needs a setting only the user can give, such as a `gke_job` profile with no `staging_bucket` to bring profile traces back; `error_message` carries the question and the setup command. The fields 'optimized' owes are declared in `status_requires` and enforced by the runtime, because this validator has no conditional keywords.",
+         "description": "What this iteration produced. 'optimized' means the iteration ended with a kernel that compiled and passed its tests. This replaces {success, failed, completed}, in which `success` and `completed` overlapped with no stated difference. 'needs_input' means the target needs a setting only the user can give, such as a `gke_job` profile with no `staging_bucket` to bring profile traces back; `error_message` carries the question and the setup command. The fields 'optimized' and 'needs_input' owe are declared in `status_requires` and enforced by the runtime, because this validator has no conditional keywords.",
          "enum": [
             "optimized",
             "invalid_input",

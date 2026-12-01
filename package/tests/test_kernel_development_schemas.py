@@ -787,3 +787,24 @@ class TestKernelResultNoSpeedup(unittest.TestCase):
         self.assertIn(
             "Integrate a kernel only when tpu-kernel-development returns"
             " `optimized`", skill)
+
+
+class TestNeedsInputStagingGate(unittest.TestCase):
+    """`needs_input` requires a question, and Phase 0 handles non-bucket staging failures."""
+
+    def test_needs_input_requires_question_field(self):
+        result_schema = jsonio.load_json(PACKAGE_DIR / "schemas" /
+                                         "kernel-result.json")
+        worker_schema = jsonio.load_json(PACKAGE_DIR / "schemas" /
+                                         "kernel-worker-result.json")
+        self.assertEqual(result_schema["status_requires"]["needs_input"],
+                         ["summary"])
+        self.assertEqual(worker_schema["status_requires"]["needs_input"],
+                         ["error_message"])
+
+    def test_staging_gate_mentions_key_tokens(self):
+        text = (PACKAGE_DIR / "agents" / "kernel-worker.md").read_text()
+        for token in ("staging:library", "staging:credentials",
+                      "compute setup verify"):
+            with self.subTest(token=token):
+                self.assertIn(token, text)

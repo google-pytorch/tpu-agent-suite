@@ -430,8 +430,12 @@ from the profile, so an answer in its `prompt` is never saved and its next
 preflight asks again. Set it up with the user instead, by following the compute
 setup guide this package's contract names: plan with the `--fields` that
 command gives, ask every question the plan returns, apply the answers, and
-verify. Delegate again only once verify passes; if it fails, or the user
-skips, report the question and what failed. A missing `image` you already
+verify. When the command is `setup verify` alone, the question quotes a fix
+only the user can do, such as installing a package or logging in: tell them,
+and verify once they say it is done. Delegate again only once verify passes
+and every check the question names is `ok` in its output -- a warning passes
+verify, and the specialist would stop on it again; if verify fails, or the
+user skips, report the question and what failed. A missing `image` you already
 know is the exception: see **If the compute profile has no `image`**.
 
 If no answer comes -- the question tool is not available, or it returns

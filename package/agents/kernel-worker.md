@@ -237,20 +237,33 @@ more specific, the phase wins. If the file cannot be read, stop and return
     software each check needs is on it. When `backend` is `gke_job` and
     `reachable` is `true`, check staging first, before `status`:
 
-    -   Find the `staging:bucket` and `staging:signing` entries in `checks`.
-        If either is absent -- preflight makes neither when the profile has
-        no `staging_bucket` -- or its `status` is `fail`, **stop and return
-        `needs_input`**. A profile trace is tens of MB, and without a bucket
+    -   Read every entry of `checks` whose name starts with `staging:`.
+        **Stop and return `needs_input`** if there is none, if
+        `staging:bucket` or `staging:signing` is absent, or if any of them has
+        `status` `fail`. A profile trace is tens of MB, and without a bucket
         the pod can reach, `gke_job` returns outputs through the pod's log,
         which carries 1 MiB: every Phase 4 capture would be lost and every
-        plan made without a profile. In `error_message`, say that, quote the
-        failing check's `detail` and `fix` (or "no `staging_bucket` is set"),
-        and give the setup command:
-        `{{runtime}} compute setup plan --fields staging_bucket` -- or, for a
-        failing `staging:signing`, `--fields` followed by that check's
-        `fields`, comma-separated. Do not attempt the fix: as below, setup is
-        done with the user in the main session. An unreachable target has no
-        staging checks for another reason; the `status` rule below covers it.
+        plan made without a profile. In `error_message`, say that, then:
+        -   No `staging:` entry at all: the profile has no `staging_bucket`.
+            Say so, and give the setup command
+            `{{runtime}} compute setup plan --fields staging_bucket`.
+        -   Otherwise a `staging_bucket` is set, and the entries that are not
+            `ok` say why it cannot be used. Preflight stops at the first
+            problem: a missing storage library (`staging:library`) or
+            credentials it cannot use (`staging:credentials`) leave no
+            `staging:bucket` or `staging:signing` entry. Quote each of those
+            entries' `detail` and `fix` verbatim; never say no bucket is set.
+            For an entry with `fields`, give the setup command
+            `{{runtime}} compute setup plan --fields` followed by its
+            `fields`, comma-separated. For one without, its `fix` is the
+            user's to do, such as installing a package or logging in, and the
+            command that confirms it is `{{runtime}} compute setup verify`:
+            say that `staging:bucket` and `staging:signing` must then both be
+            `ok`.
+
+        Do not attempt the fix: as below, setup is done with the user in the
+        main session. An unreachable target has no staging checks for
+        another reason; the `status` rule below covers it.
 
     Then read `status`:
 

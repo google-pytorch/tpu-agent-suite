@@ -94,9 +94,9 @@ def check_status_payload(schema: dict[str, Any],
         status = str(instance.get("status"))
         return [
             f"$: a {label} reporting '{status}' must carry"
-            f" {', '.join(missing)}; report the status for work that did not"
-            " reach an answer, with a failure_reason, rather than claiming"
-            f" '{status}' having measured nothing"
+            f" {', '.join(missing)}; add them, or report the status that"
+            " matches what the work produced -- for work that did not reach"
+            f" an answer, that status with a failure_reason, not '{status}'"
         ]
     return []
 
