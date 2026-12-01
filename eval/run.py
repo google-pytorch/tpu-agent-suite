@@ -66,6 +66,7 @@ REPO_ROOT = find_repo_root()
 # A config names the system under test; a dataset names the work. They are
 # separate axes, so each lives in one flat directory and is selected by name.
 CONFIGS_DIR = REPO_ROOT / "eval" / "configs"
+EXTRA_CONFIGS_DIR = REPO_ROOT / "google" / "eval" / "configs"
 DATASETS_DIR = REPO_ROOT / "eval" / "datasets"
 SUITES_DIR = REPO_ROOT / "eval" / "suites"
 DOT_DATASETS_DIR = REPO_ROOT / "eval" / ".datasets"
@@ -168,18 +169,31 @@ def config_package_manifest(config: dict[str, Any]) -> str:
         {"PACKAGE_MANIFEST": resolve_template(env.get("PACKAGE_MANIFEST"))})
 
 
+def _config_dirs() -> list[Path]:
+    """Config directories to search (public first, then optional local overlays)."""
+    return [d for d in (CONFIGS_DIR, EXTRA_CONFIGS_DIR) if d.is_dir()]
+
+
+def _find_config(name: str) -> Path | None:
+    """Resolve a config name (without .yaml) across config directories."""
+    for base in _config_dirs():
+        candidate = base / f"{name}.yaml"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def available_configs() -> str:
-    """Config names under eval/configs/, for error messages.
+    """Config names under eval/configs/ (and optional local overlay dir), for error messages.
 
     Configs are grouped by harness, so a name is the path under configs/
     without the extension -- claude-code/agent-suite, not just the stem.
     """
-    if not CONFIGS_DIR.is_dir():
-        return "(none)"
-    names = sorted(
-        str(p.relative_to(CONFIGS_DIR).with_suffix(""))
-        for p in CONFIGS_DIR.glob("**/*.yaml"))
-    return ", ".join(names) or "(none)"
+    names: set[str] = set()
+    for base in _config_dirs():
+        for p in base.glob("**/*.yaml"):
+            names.add(str(p.relative_to(base).with_suffix("")))
+    return ", ".join(sorted(names)) or "(none)"
 
 
 def available_datasets() -> str:
@@ -683,10 +697,10 @@ def resolve_config_files(
 
         resolved_files: list[Path] = []
         for name in config_names:
-            path = CONFIGS_DIR / f"{name}.yaml"
-            if not path.is_file():
+            path = _find_config(name)
+            if path is None:
                 raise RuntimeError(
-                    f"Config '{name}' not found. Expected: {path}\n"
+                    f"Config '{name}' not found. Expected: {CONFIGS_DIR / f'{name}.yaml'}\n"
                     f"Available configs: {available_configs()}")
             resolved_files.append(path)
         if resolved_files:
@@ -716,10 +730,11 @@ def resolve_config_files(
                 sub_clean = sub.strip()
                 if not sub_clean:
                     continue
-                path = CONFIGS_DIR / f"{sub_clean.removesuffix('.yaml')}.yaml"
-                if not path.is_file():
+                name = sub_clean.removesuffix(".yaml")
+                path = _find_config(name)
+                if path is None:
                     raise RuntimeError(
-                        f"Config '{sub_clean}' not found. Expected: {path}\n"
+                        f"Config '{sub_clean}' not found. Expected: {CONFIGS_DIR / f'{name}.yaml'}\n"
                         f"Available configs: {available_configs()}")
                 resolved_files.append(path)
         return resolved_files
@@ -2345,8 +2360,7 @@ def resolve_accelerator_slug(config: dict[str, Any]) -> str:
                 os.environ["GKE_TPU_ACCELERATOR"])
         cluster = (_expand_templates(agent_env.get("GKE_CLUSTER", ""))
                    or os.environ.get("GKE_CLUSTER", "")).lower()
-        if any(k in cluster
-               for k in ("tpu7", "v7", "bodaborg", "shared-capacity")):
+        if any(k in cluster for k in ("tpu7", "v7", "shared-capacity")):
             return "v7"
         raw_gke = agent_env.get("GKE_TPU_ACCELERATOR")
         if raw_gke:
@@ -2691,11 +2705,14 @@ def write_run_summary(path: Path,
     jobs = []
     for item in results_summary:
         cfg_p = Path(item["config_path"])
-        try:
-            config = str(
-                cfg_p.resolve().relative_to(CONFIGS_DIR).with_suffix(""))
-        except ValueError:
-            config = str(cfg_p)
+        config = str(cfg_p)
+        resolved_cfg = cfg_p.resolve()
+        for base in _config_dirs():
+            try:
+                config = str(resolved_cfg.relative_to(base).with_suffix(""))
+                break
+            except ValueError:
+                continue
         job_dir = Path(item["job_dir"])
         # get_harbor_hub_url() derives a link from the local job id even
         # when nothing was uploaded; a pipeline must not publish that.

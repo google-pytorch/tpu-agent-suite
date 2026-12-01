@@ -57,7 +57,7 @@ them.
 ### Live runs
 
 2026-09-30, Claude Code with Claude Opus 5 on Vertex, whole package, tpu7x
-`2x2x1` on `bodaborg-tpu7x-nap`. The control is the package at `main`
+`2x2x1` on a shared-capacity TPU v7x cluster. The control is the package at `main`
 (`b75408f0`), which has no query understanding.
 
 | Task | With the skill (`0e44439b`) | Without it (`main`) |

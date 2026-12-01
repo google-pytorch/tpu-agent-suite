@@ -243,9 +243,8 @@ class SuiteTest(unittest.TestCase):
                 self.assertIn(f"MaxText v{CATALOG['maxtext']['version']} ",
                               text)
                 self.assertIn(
-                    f"cluster `{cl['cluster']}` (project `{cl['project']}`, "
-                    f"`{cl['location']}`), namespace `{cl['namespace']}`, "
-                    f"Kueue queue `{cl['queue']}`", text)
+                    f"configured GKE cluster (namespace `{cl['namespace']}`, "
+                    f"Kueue queue `{cl['queue']}`)", text)
                 self.assertIn(
                     f"`{cl['accelerator']}` `{spec['cluster']['topology']}` slice",
                     text)
@@ -280,8 +279,7 @@ class SuiteTest(unittest.TestCase):
                                  CATALOG["measurement"]["loss_rtol"])
                 self.assertEqual(float(venv["GRAD_NORM_RTOL"]),
                                  CATALOG["measurement"]["grad_norm_rtol"])
-                self.assertEqual(cfg["metadata"]["gke_cluster"],
-                                 spec["cluster"]["cluster"])
+                self.assertNotIn("gke_cluster", cfg["metadata"])
 
     def test_cluster_target_is_left_to_the_config(self):
         """GKE_* in a task would fight the config's; the trial gate is the

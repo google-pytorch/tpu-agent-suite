@@ -53,7 +53,7 @@ read-only and never copy it elsewhere:
   for other clusters, projects or zones, do not switch kubectl contexts, and
   do not provision any.
 - **`queue`** is set only on a cluster that admits work through Kueue (e.g.
-  `default`, `priority-dev`, `ubench-regression-tests` on shared capacity clusters).
+  `default` or `priority-dev` on shared capacity clusters).
   Its presence or absence is already correct for the cluster; it changes how long
   admission takes, which matters when you read a timeout. Workload labels
   (`namespace`, `priority`, `declared-duration-minutes`) and Kueue queue labels

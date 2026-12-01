@@ -125,7 +125,6 @@ evaluation:
         VERIFY_DEADLINE_SEC: "8400"
       metadata:
         difficulty: hard
-        gke_cluster: bodaborg-tpu7x-nap
 
     - name: flagopt-gemma4-31b-v7x-2x2x2-sharding-remat
       description: "Tune sharding (DP / FSDP / TP) and rematerialization of Gemma 4 31B pre-training on TPU7x 2x2x2"
@@ -160,7 +159,6 @@ evaluation:
         VERIFY_DEADLINE_SEC: "8400"
       metadata:
         difficulty: hard
-        gke_cluster: bodaborg-tpu7x-nap
 
     - name: flagopt-gemma4-31b-v7x-2x2x2-full-stack
       description: "Tune sharding, remat, XLA flags, MaxText flags and kernel hyperparameters of Gemma 4 31B pre-training on TPU7x 2x2x2"
@@ -201,7 +199,6 @@ evaluation:
         VERIFY_DEADLINE_SEC: "8400"
       metadata:
         difficulty: hard
-        gke_cluster: bodaborg-tpu7x-nap
 
     - name: flagopt-qwen3-5-397b-a17b-v7x-4x4x4-all
       description: "Tune every performance knob of Qwen 3.5 397B-A17B (MoE) pre-training on TPU7x 4x4x4 in 3 hours"
@@ -242,7 +239,6 @@ evaluation:
         VERIFY_DEADLINE_SEC: "13800"
       metadata:
         difficulty: hard
-        gke_cluster: bodaborg-tpu7x-nap
 
     - name: flagopt-deepseek-v3-671b-v7x-4x4x4-all
       description: "Tune every performance knob of DeepSeek-V3 671B (MoE) pre-training on TPU7x 4x4x4"
@@ -283,7 +279,6 @@ evaluation:
         VERIFY_DEADLINE_SEC: "13800"
       metadata:
         difficulty: hard
-        gke_cluster: bodaborg-tpu7x-nap
 
     - name: flagopt-deepseek-v3-671b-v7x-8x8x8-all
       description: "Tune every performance knob of DeepSeek-V3 671B (MoE) pre-training on TPU7x 8x8x8 in 3 hours"
@@ -324,4 +319,3 @@ evaluation:
         VERIFY_DEADLINE_SEC: "13800"
       metadata:
         difficulty: hard
-        gke_cluster: bodaborg-tpu7x-nap

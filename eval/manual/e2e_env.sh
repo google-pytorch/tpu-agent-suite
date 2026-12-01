@@ -27,9 +27,9 @@ export GCS_ARCHIVE_DIR="gs://gh_zips/releases/nightly/latest"
 export DIST_NAME=$(basename "$(gcloud storage ls "$GCS_ARCHIVE_DIR/*-$HARNESS-*.tar.gz")" .tar.gz)
 
 export COMPUTE_BACKEND="gke_job"
-export GKE_PROJECT="cloud-tpu-shared-capacity"
-export GKE_LOCATION="us-central1"
-export GKE_CLUSTER="bodaborg-tpu7x-nap"
+export GKE_PROJECT="${GKE_PROJECT:-my-tpu-project}"
+export GKE_LOCATION="${GKE_LOCATION:-us-central1}"
+export GKE_CLUSTER="${GKE_CLUSTER:-tpu7x-shared-cluster}"
 export GKE_NAMESPACE="default"
 export GKE_QUEUE="default"
 export GKE_PRIORITY="low"

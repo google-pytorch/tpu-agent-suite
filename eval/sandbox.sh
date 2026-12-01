@@ -284,6 +284,7 @@ TASK_DIR=""
 if [ -n "$CONFIG_ARG" ]; then
   CONFIG_FILE="$CONFIG_ARG"
   [ -f "$CONFIG_FILE" ] || CONFIG_FILE="eval/configs/$CONFIG_ARG.yaml"
+  [ -f "$CONFIG_FILE" ] || [ ! -f "google/eval/configs/$CONFIG_ARG.yaml" ] || CONFIG_FILE="google/eval/configs/$CONFIG_ARG.yaml"
   if [ ! -f "$CONFIG_FILE" ]; then
     echo "Error: config not found: $CONFIG_ARG" >&2
     exit 1

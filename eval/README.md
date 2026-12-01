@@ -30,17 +30,14 @@ A config names the **system under test (SUT)** and nothing else: which agent har
 
 ### System-Under-Test (SUT) Matrix
 
-Each primary harness directory (`<harness>` = `claude-code` or `agy`) provides the same seven SUT configs:
+Each primary harness directory (`<harness>` = `claude-code` or `agy`) provides the same four SUT configs:
 
 | SUT (`--config <harness>/...`) | Installed Package | Agent Container Host | Default TPU Cluster |
 | :--- | :--- | :--- | :--- |
 | `<harness>/agent-suite` | Full package | Local Docker | `tpu-nexus-cluster` (`tpu-nexus-767207`, direct K8s `Job`) |
-| `<harness>/agent-suite-shared-capacity` | Full package | Local Docker | `bodaborg-tpu7x-nap` (`cloud-tpu-shared-capacity`, Kueue `priority-dev` / `default`) |
 | `<harness>/agent-suite-remote` | Full package | GKE pod (`harbor-nexus-cluster`, `GKE_AUTH_ACCOUNT=metadata`) | `tpu-nexus-cluster` *(used by CI smoke & nightly evals)* |
-| `<harness>/agent-suite-shared-capacity-remote` | Full package | GKE pod (`harbor-nexus-cluster`) | `bodaborg-tpu7x-nap` |
 | `<harness>/baseline` | None (control arm) | Local Docker | `tpu-nexus-cluster` |
 | `<harness>/baseline-remote` | None (control arm) | GKE pod (`harbor-nexus-cluster`) | `tpu-nexus-cluster` |
-| `<harness>/baseline-shared-capacity-remote` | None (control arm) | GKE pod (`harbor-nexus-cluster`) | `bodaborg-tpu7x-nap` |
 
 **User-scope install configs (`user-scope*.yaml`):** Unlike the project-scope SUTs above (staged on the host and mounted into `/workspace`), these run `installer.py install --scope user` inside the trial (`eval/agents/user_scope.py`) and start the harness in `/workspace` outside `$HOME` for the `user-scope-install` dataset:
 

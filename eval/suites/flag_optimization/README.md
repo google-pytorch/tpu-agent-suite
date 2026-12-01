@@ -21,7 +21,7 @@ and rewards the throughput improvement over the baseline.
 
 Every task runs MaxText `maxtext-v0.2.6` from the same pinned
 `maxtext-images/tpu_pre_training` image, initialised from the model's Hugging
-Face checkpoint, on the shared cluster `bodaborg-tpu7x-nap`. The DeepSeek-V3
+Face checkpoint, on a shared-capacity TPU v7x cluster. The DeepSeek-V3
 `8x8x8` baseline is `DP=2 x FSDP=512`: pure FSDP over 1024 devices does not
 compile, since some MLA weight dimensions are not divisible by 1024.
 
@@ -131,8 +131,8 @@ baseline; the verifier ignores a recording that does not match the spec.
 
 ## Running
 
-Run under the shared-capacity configs, whose kubeconfig targets
-`bodaborg-tpu7x-nap`: `claude-code/agent-suite-shared-capacity[-remote]` or
+Run under the shared-capacity configs, whose kubeconfig targets a
+shared-capacity TPU v7x cluster: `claude-code/agent-suite-shared-capacity[-remote]` or
 `agy/agent-suite-shared-capacity[-remote]` for the agent-suite arm, and
 `claude-code/baseline-shared-capacity-remote` or
 `agy/baseline-shared-capacity-remote` for the control (it gets the same

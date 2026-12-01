@@ -821,8 +821,8 @@ class TestSetupGkeCredentialsIfNeeded(unittest.TestCase):
             "agents": [{
                 "env": {
                     "KUBECONFIG": "/root/.kube/config",
-                    "GKE_CLUSTER": "bodaborg-tpu7x-nap",
-                    "GKE_PROJECT": "cloud-tpu-shared-capacity",
+                    "GKE_CLUSTER": "tpu7x-shared-cluster",
+                    "GKE_PROJECT": "my-tpu-project",
                     "GKE_LOCATION": "us-central1",
                     "GKE_AUTH_ACCOUNT": "metadata",
                 }
@@ -2929,7 +2929,16 @@ class TestJobNameGeneration(unittest.TestCase):
                                   dataset="smoke-check",
                                   job_name=None)
         cfg_path = CONFIGS_DIR / "agy" / "agent-suite-shared-capacity.yaml"
-        cfg = load_config(cfg_path)
+        cfg = {
+            "agents": [{
+                "name": "agy",
+                "env": {
+                    "COMPUTE_BACKEND": "gke_job",
+                    "GKE_TPU_ACCELERATOR": "tpu7x",
+                    "GKE_CLUSTER": "tpu7x-shared-cluster",
+                },
+            }]
+        }
         name = generate_job_name(cfg,
                                  cfg_path,
                                  args,

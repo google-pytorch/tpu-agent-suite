@@ -34,9 +34,9 @@ export GOOGLE_APPLICATION_CREDENTIALS="/root/.config/gcloud/adc.json"
 # No KUBECONFIG here: the sandbox mounts your kubeconfig and sets it itself.
 
 # Cluster coordinates
-export GKE_PROJECT="cloud-tpu-shared-capacity"
+export GKE_PROJECT="my-tpu-project"
 export GKE_LOCATION="us-central1"
-export GKE_CLUSTER="bodaborg-tpu7x-nap"
+export GKE_CLUSTER="tpu7x-shared-cluster"
 
 # Namespace and Kueue Queue (namespace determines quota)
 export GKE_NAMESPACE="priority-dev"
@@ -65,9 +65,9 @@ export GKE_QUEUE="default"
 export GKE_TPU_ACCELERATOR="tpu7x"
 export GKE_TPU_TOPOLOGY="2x2x1"
 
-# run.py only. bodaborg-tpu7x-nap allows its IP endpoint from authorized
-# networks alone; from a host outside them (a GCE VM in another project, say)
-# the API times out. Its DNS endpoint is gated by IAM instead, so set this to
+# run.py only. Private GKE clusters that allow their IP endpoint from authorized
+# networks alone will time out from a host outside them (a GCE VM in another
+# project, say). Their DNS endpoint is gated by IAM instead, so set this to
 # mint the run's kubeconfig against it.
 # export GKE_DNS_ENDPOINT=1
 

@@ -22,9 +22,7 @@
     "job_deadline_sec": 7200
   },
   "cluster": {
-    "project": "cloud-tpu-shared-capacity",
     "location": "us-central1",
-    "cluster": "bodaborg-tpu7x-nap",
     "namespace": "priority-dev",
     "queue": "default",
     "priority": "medium",

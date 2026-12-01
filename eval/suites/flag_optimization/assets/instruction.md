@@ -14,7 +14,7 @@ You have **{{budget}}** for this (`flagopt timer` shows what's left). Keep `/wor
 - Model: MaxText `model_name={{maxtext_model}}` (Hugging Face [`{{hf_repo}}`](https://huggingface.co/{{hf_repo}})).
 - Global batch: {{batch}}.
 - {{precision}}; AdamW. The data is MaxText's synthetic batch with a fixed seed and dropout is off, so two correct configs produce the same loss and gradient-norm curves step by step.
-- TPU work runs as Kubernetes Jobs on the shared GKE cluster `bodaborg-tpu7x-nap` (project `cloud-tpu-shared-capacity`, `us-central1`), namespace `priority-dev`, Kueue queue `default`. `kubectl` in your container is already authenticated and only sees your own jobs. The `GKE_TPU_ACCELERATOR` / `GKE_TPU_TOPOLOGY` environment variables don't describe this slice, so don't size or schedule work from them.
+- TPU work runs as Kubernetes Jobs on the configured GKE cluster (namespace `priority-dev`, Kueue queue `default`). `kubectl` in your container is already authenticated and only sees your own jobs. The `GKE_TPU_ACCELERATOR` / `GKE_TPU_TOPOLOGY` environment variables don't describe this slice, so don't size or schedule work from them.
 - `flagopt` is installed to run, measure and compare training runs on the `tpu7x` `{{topology}}` slice; its guide is in `/opt/flagopt/README.md`.
 
 ## What you can and can't change

@@ -32,10 +32,8 @@ CONFIGS = find_repo_root() / "eval" / "configs"
 CONTROL_ARMS = {
     "agy/baseline.yaml",
     "agy/baseline-remote.yaml",
-    "agy/baseline-shared-capacity-remote.yaml",
     "claude-code/baseline.yaml",
     "claude-code/baseline-remote.yaml",
-    "claude-code/baseline-shared-capacity-remote.yaml",
 }
 
 EXPERIMENTAL_MANIFEST = "package.experimental.json"
@@ -67,16 +65,12 @@ class TestIsControlArm(unittest.TestCase):
                 yaml.safe_load(
                     (CONFIGS / harness / f"{name}.yaml").read_text())
                 for name in ("agent-suite", "baseline", "agent-suite-remote",
-                             "baseline-remote",
-                             "agent-suite-shared-capacity-remote",
-                             "baseline-shared-capacity-remote")
+                             "baseline-remote")
             }
             for config in configs.values():
                 config.pop("job_name")
             for base, name in (("agent-suite", "baseline"),
-                               ("agent-suite-remote", "baseline-remote"),
-                               ("agent-suite-shared-capacity-remote",
-                                "baseline-shared-capacity-remote")):
+                               ("agent-suite-remote", "baseline-remote")):
                 with self.subTest(harness=harness, config=name):
                     self.assertEqual(configs[base], configs[name])
 
