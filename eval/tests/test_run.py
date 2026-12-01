@@ -3191,7 +3191,10 @@ class TestRunSuiteOption(unittest.TestCase):
         creds = _RUN_MOD.GkeCredentials(kubeconfig_path=dummy_kube,
                                         token="dummy-token")
         with patch("sys.argv", argv), \
-             patch.dict(os.environ, {"HOST_ADC": str(self.temp_dir / "adc.json")}), \
+             patch.dict(os.environ, {
+                 "HOST_ADC": str(self.temp_dir / "adc.json"),
+                 "VERTEXAI_PROJECT": "test-project",
+             }), \
              patch.object(_RUN_MOD,
                           "compile_suite_if_needed",
                           return_value=target_dir) as mock_compile, \

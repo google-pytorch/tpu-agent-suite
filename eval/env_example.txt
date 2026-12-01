@@ -21,7 +21,8 @@ export IS_SANDBOX=1
 
 # Instruct Claude Code to route through Google Cloud Vertex AI
 export CLAUDE_CODE_USE_VERTEX=1
-export ANTHROPIC_VERTEX_PROJECT_ID="tpu-nexus-767207"
+export VERTEXAI_PROJECT="my-vertex-project"
+export ANTHROPIC_VERTEX_PROJECT_ID="${VERTEXAI_PROJECT}"
 export CLOUD_ML_REGION="global"
 export ANTHROPIC_VERTEX_BASE_URL="https://aiplatform.googleapis.com/v1"
 
@@ -72,4 +73,10 @@ export GKE_TPU_TOPOLOGY="2x2x1"
 # export GKE_DNS_ENDPOINT=1
 
 # The Docker image containing PyTorch and torch_tpu to run on the TPU node
-export TASK_DOCKER="us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-tpu:latest"
+export TASK_DOCKER="us-docker.pkg.dev/<your-project>/<your-repo>/nexus-tpu:latest"
+
+# Remote (`*-remote`) Harbor configs also require a GKE runner cluster and registry:
+# export HARBOR_PROJECT="my-harbor-project"
+# export HARBOR_CLUSTER="my-harbor-cluster"
+# export HARBOR_LOCATION="us-central1"
+# export HARBOR_REGISTRY="my-artifact-registry"

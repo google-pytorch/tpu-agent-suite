@@ -1703,9 +1703,10 @@ def setup_host_auth(metadata_auth: bool = False) -> None:
     exported -- see setup_metadata_auth(); otherwise the host ADC is, as
     HOST_ADC -- see export_host_adc().
     """
-    vertex_project = (os.environ.get("VERTEXAI_PROJECT") or "tpu-nexus-767207")
-    os.environ["VERTEXAI_PROJECT"] = vertex_project
-    os.environ["QUOTA_PROJECT"] = vertex_project
+    vertex_project = os.environ.get("VERTEXAI_PROJECT") or ""
+    if vertex_project:
+        os.environ["VERTEXAI_PROJECT"] = vertex_project
+        os.environ["QUOTA_PROJECT"] = vertex_project
 
     if metadata_auth:
         setup_metadata_auth()
@@ -2967,10 +2968,10 @@ def main() -> None:
                         if get_adc_path().is_file():
                             harbor_env["GOOGLE_APPLICATION_CREDENTIALS"] = str(
                                 get_adc_path())
-                        quota_proj = (os.environ.get("VERTEXAI_PROJECT")
-                                      or "tpu-nexus-767207")
-                        harbor_env.setdefault("GOOGLE_CLOUD_QUOTA_PROJECT",
-                                              quota_proj)
+                        quota_proj = os.environ.get("VERTEXAI_PROJECT") or ""
+                        if quota_proj:
+                            harbor_env.setdefault("GOOGLE_CLOUD_QUOTA_PROJECT",
+                                                  quota_proj)
                         harbor_env.pop("GEMINI_API_KEY", None)
                         harbor_env.pop("GOOGLE_API_KEY", None)
                 if harbor_kubeconfig:

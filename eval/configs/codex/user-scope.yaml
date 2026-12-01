@@ -28,7 +28,7 @@ environment:
     read_only: true
 verifier:
   env:
-    VERTEXAI_PROJECT: ${VERTEXAI_PROJECT:-tpu-nexus-767207}
+    VERTEXAI_PROJECT: ${VERTEXAI_PROJECT}
     VERTEXAI_LOCATION: ${VERTEXAI_LOCATION:-global}
 agents:
 - import_path: eval.agents.user_scope:UserScopeCodex
@@ -39,9 +39,9 @@ agents:
     PACKAGE_MANIFEST: ${PACKAGE_MANIFEST:-package.release.json}
     COMPUTE_BACKEND: local
     GOOGLE_APPLICATION_CREDENTIALS: /root/.config/gcloud/application_default_credentials.json
-    VERTEXAI_PROJECT: ${VERTEXAI_PROJECT:-tpu-nexus-767207}
+    VERTEXAI_PROJECT: ${VERTEXAI_PROJECT}
     VERTEXAI_LOCATION: ${VERTEXAI_LOCATION:-global}
     # tpu-knowledge-base makes its own Claude calls on Vertex.
-    ANTHROPIC_VERTEX_PROJECT_ID: ${VERTEXAI_PROJECT:-tpu-nexus-767207}
+    ANTHROPIC_VERTEX_PROJECT_ID: ${VERTEXAI_PROJECT}
     CLOUD_ML_REGION: ${VERTEXAI_LOCATION:-global}
     EVAL_GIT_COMMIT: ${EVAL_GIT_COMMIT:-}

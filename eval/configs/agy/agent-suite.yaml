@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The agent-suite arm: the whole package, on the shared tpu-nexus-cluster
-# (kubeconfig mounted, submitted directly, no Kueue queue). baseline.yaml is
+# The agent-suite arm: the whole package, on your GKE TPU cluster
+# (kubeconfig mounted, submitted directly unless GKE_QUEUE is set). baseline.yaml is
 # the same config with nothing installed -- a config named `baseline` is a
 # control arm -- and a test keeps the two identical apart from job_name.
 
@@ -44,7 +44,7 @@ environment:
     read_only: true
 verifier:
   env:
-    VERTEXAI_PROJECT: ${VERTEXAI_PROJECT:-tpu-nexus-767207}
+    VERTEXAI_PROJECT: ${VERTEXAI_PROJECT}
     VERTEXAI_LOCATION: ${VERTEXAI_LOCATION:-global}
     DEFAULT_MAX_RETRIES: '10'
     INITIAL_RETRY_DELAY: '2.0'
@@ -68,12 +68,17 @@ agents:
     PACKAGE_MANIFEST: ${PACKAGE_MANIFEST:-package.release.json}
     # --- Unified Compute Backend Configuration ---
     COMPUTE_BACKEND: ${COMPUTE_BACKEND:-gke_job}
-    TASK_DOCKER: ${TASK_DOCKER:-us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-tpu:latest}
+    TASK_DOCKER: ${TASK_DOCKER}
     GKE_TPU_ACCELERATOR: ${GKE_TPU_ACCELERATOR:-tpu-v6e-slice}
     GKE_TPU_TOPOLOGY: ${GKE_TPU_TOPOLOGY:-2x4}
-    GKE_CLUSTER: ${GKE_CLUSTER:-tpu-nexus-cluster}
-    GKE_LOCATION: ${GKE_LOCATION:-us-central2-b}
-    GKE_PROJECT: ${GKE_PROJECT:-tpu-nexus-767207}
+    GKE_CLUSTER: ${GKE_CLUSTER}
+    GKE_LOCATION: ${GKE_LOCATION}
+    GKE_PROJECT: ${GKE_PROJECT}
+    # Optional Kueue settings for shared/queued GKE clusters (leave unset for direct Jobs).
+    GKE_NAMESPACE: ${GKE_NAMESPACE:-}
+    GKE_QUEUE: ${GKE_QUEUE:-}
+    GKE_PRIORITY: ${GKE_PRIORITY:-}
+    GKE_DECLARED_DURATION_MINUTES: ${GKE_DECLARED_DURATION_MINUTES:-}
     GKE_AUTH_ACCOUNT: ${GKE_AUTH_ACCOUNT:-adc}
     # GCS staging for outputs over 1 MiB, such as a kernel run's profile
     # trace: without a bucket the pod can write to, tpu-kernel-development
@@ -92,12 +97,12 @@ agents:
     # --- Agent & LLM Credentials ---
     GEMINI_API_KEY: ${GEMINI_API_KEY}
     GOOGLE_APPLICATION_CREDENTIALS: /root/.config/gcloud/application_default_credentials.json
-    GOOGLE_CLOUD_QUOTA_PROJECT: ${VERTEXAI_PROJECT:-tpu-nexus-767207}
-    VERTEXAI_PROJECT: ${VERTEXAI_PROJECT:-tpu-nexus-767207}
+    GOOGLE_CLOUD_QUOTA_PROJECT: ${VERTEXAI_PROJECT}
+    VERTEXAI_PROJECT: ${VERTEXAI_PROJECT}
     VERTEXAI_LOCATION: ${VERTEXAI_LOCATION:-global}
     # tpu-knowledge-base makes its own Claude calls on Vertex; Claude Code
     # sets these for itself, and Antigravity does not.
-    ANTHROPIC_VERTEX_PROJECT_ID: ${VERTEXAI_PROJECT:-tpu-nexus-767207}
+    ANTHROPIC_VERTEX_PROJECT_ID: ${VERTEXAI_PROJECT}
     CLOUD_ML_REGION: ${VERTEXAI_LOCATION:-global}
     # Hugging Face, for the onboarding datasets; unset unless exported.
     HF_TOKEN: ${HF_TOKEN:-}

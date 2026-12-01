@@ -34,16 +34,16 @@ Each primary harness directory (`<harness>` = `claude-code` or `agy`) provides t
 
 | SUT (`--config <harness>/...`) | Installed Package | Agent Container Host | Default TPU Cluster |
 | :--- | :--- | :--- | :--- |
-| `<harness>/agent-suite` | Full package | Local Docker | `tpu-nexus-cluster` (`tpu-nexus-767207`, direct K8s `Job`) |
-| `<harness>/agent-suite-remote` | Full package | GKE pod (`harbor-nexus-cluster`, `GKE_AUTH_ACCOUNT=metadata`) | `tpu-nexus-cluster` *(used by CI smoke & nightly evals)* |
-| `<harness>/baseline` | None (control arm) | Local Docker | `tpu-nexus-cluster` |
-| `<harness>/baseline-remote` | None (control arm) | GKE pod (`harbor-nexus-cluster`) | `tpu-nexus-cluster` |
+| `<harness>/agent-suite` | Full package | Local Docker | Set via `GKE_CLUSTER` / `GKE_PROJECT` (direct `Job`, or Kueue if `GKE_QUEUE` is set) |
+| `<harness>/agent-suite-remote` | Full package | GKE pod (`HARBOR_CLUSTER`, `GKE_AUTH_ACCOUNT=metadata`) | Set via `GKE_CLUSTER` / `GKE_PROJECT` *(used by CI smoke & nightly evals)* |
+| `<harness>/baseline` | None (control arm) | Local Docker | Set via `GKE_CLUSTER` / `GKE_PROJECT` |
+| `<harness>/baseline-remote` | None (control arm) | GKE pod (`HARBOR_CLUSTER`) | Set via `GKE_CLUSTER` / `GKE_PROJECT` |
 
 **User-scope install configs (`user-scope*.yaml`):** Unlike the project-scope SUTs above (staged on the host and mounted into `/workspace`), these run `installer.py install --scope user` inside the trial (`eval/agents/user_scope.py`) and start the harness in `/workspace` outside `$HOME` for the `user-scope-install` dataset:
 
 | SUT (`--config`) | What Runs |
 | :--- | :--- |
-| `claude-code/user-scope` / `agy/user-scope` | Claude Code or Antigravity after `--scope user` install, in a pod on `harbor-nexus-cluster` (no TPU cluster; run nightly). |
+| `claude-code/user-scope` / `agy/user-scope` | Claude Code or Antigravity after `--scope user` install, in a pod on `HARBOR_CLUSTER` (no TPU cluster; run nightly). |
 | `codex/user-scope` / `codex/user-scope-codex-home` | Codex after `--scope user` install in local Docker (`OPENAI_API_KEY`; `-codex-home` sets `CODEX_HOME` under `$HOME`). |
 | `claude-code/cpu-simulated-user` | CPU-only multi-turn simulated-user evaluation using `simulated-user-persona.md` (no TPU cluster). |
 
@@ -195,4 +195,30 @@ differ from the last release).
 # Optionally inspect drift or bump a family when cutting a verifier release
 eval/.venv/bin/python -m eval.job_naming --check-verifier-versions
 eval/.venv/bin/python -m eval.job_naming --bump-version <family>
+```
+
+## Cluster & Kueue Configuration
+
+Public configs under `eval/configs/` intentionally leave GCP project, cluster, and image variables unset so you point them at your own resources (see [`env_example.txt`](env_example.txt)):
+
+```bash
+export GKE_PROJECT="<your-gcp-project>"
+export GKE_CLUSTER="<your-tpu-gke-cluster>"
+export GKE_LOCATION="us-central2-b"          # zone or region of your cluster
+export VERTEXAI_PROJECT="<your-vertex-project>"
+export TASK_DOCKER="<your-tpu-workload-image>"
+# Remote (`*-remote`) configs also require:
+export HARBOR_PROJECT="<your-harbor-gcp-project>"
+export HARBOR_CLUSTER="<your-harbor-gke-cluster>"
+export HARBOR_LOCATION="<your-harbor-region>"
+export HARBOR_REGISTRY="<your-artifact-registry-repo>"
+```
+
+**Running on a Kueue-enabled GKE cluster:** The same `agent-suite` / `baseline` configs support Kueue out of the box. Export your namespace and queue (and optional priority / duration cap) before running `eval/run.py`:
+
+```bash
+export GKE_NAMESPACE="<your-kueue-namespace>"
+export GKE_QUEUE="default"
+export GKE_PRIORITY="medium"                 # optional: Kueue WorkloadPriorityClass
+export GKE_DECLARED_DURATION_MINUTES="120"   # optional: if your cluster enforces a time limit
 ```
