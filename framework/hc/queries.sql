@@ -493,3 +493,174 @@ ORDER BY h.id ASC;
 UPDATE Hypotheses
 SET state = :state
 WHERE id = :id;
+
+-- name: count_closed_rounds
+SELECT COUNT(*) AS cnt
+FROM Rounds
+WHERE campaign = :campaign_id AND state != :open_state;
+
+-- name: list_open_hypotheses
+SELECT h.id, h.lever_kind, h.target_scope, h.short_claim
+FROM Hypotheses h
+JOIN Rounds r ON r.id = h.round_created
+WHERE r.campaign = :campaign_id AND h.state = :open_state
+ORDER BY h.id ASC;
+
+-- name: get_campaign_round
+SELECT id
+FROM Rounds
+WHERE id = :round_id AND campaign = :campaign_id;
+
+-- name: search_hypotheses
+SELECT h.*
+FROM Hypotheses h
+JOIN Rounds r ON r.id = h.round_created
+WHERE r.campaign = :campaign_id
+  AND (:hypothesis_id IS NULL OR h.id = :hypothesis_id)
+  AND (:round_created IS NULL OR h.round_created = :round_created)
+  AND (:lever_kind IS NULL OR h.lever_kind = :lever_kind)
+  AND (:target_scope IS NULL OR h.target_scope = :target_scope)
+  AND (:state IS NULL OR h.state = :state)
+  AND (
+      :op_layer_kind IS NULL
+      OR EXISTS (
+          SELECT 1
+          FROM Hypothesis_Canonical_Ops hco
+          WHERE hco.hypothesis_id = h.id
+            AND hco.layer_kind = :op_layer_kind
+            AND hco.operator = :op_operator
+      )
+  )
+  AND (
+      :has_edge_filter = 0
+      OR EXISTS (
+          SELECT 1
+          FROM Hypothesis_Relayout_Edges hre
+          WHERE hre.hypothesis_id = h.id
+            AND hre.producer_layer_kind IS :edge_prod_lk
+            AND hre.producer_operator IS :edge_prod_op
+            AND hre.consumer_layer_kind IS :edge_cons_lk
+            AND hre.consumer_operator IS :edge_cons_op
+      )
+  )
+ORDER BY h.id ASC;
+
+-- name: list_hypothesis_canonical_ops_for_ids
+SELECT hypothesis_id, layer_kind, operator
+FROM Hypothesis_Canonical_Ops
+WHERE hypothesis_id IN (SELECT value FROM json_each(:ids_json))
+ORDER BY hypothesis_id ASC, op_index ASC;
+
+-- name: list_hypothesis_relayout_edges_for_ids
+SELECT hypothesis_id, producer_layer_kind, producer_operator,
+       consumer_layer_kind, consumer_operator
+FROM Hypothesis_Relayout_Edges
+WHERE hypothesis_id IN (SELECT value FROM json_each(:ids_json))
+ORDER BY hypothesis_id ASC, edge_index ASC;
+
+-- name: list_hypothesis_evidence_for_ids
+SELECT hypothesis_id, source_type, locator, summary
+FROM Hypothesis_Evidence
+WHERE hypothesis_id IN (SELECT value FROM json_each(:ids_json))
+ORDER BY hypothesis_id ASC, evidence_index ASC;
+
+-- name: list_hypothesis_code_refs_for_ids
+SELECT hypothesis_id, code_ref
+FROM Hypothesis_Code_Refs
+WHERE hypothesis_id IN (SELECT value FROM json_each(:ids_json))
+ORDER BY hypothesis_id ASC, ref_index ASC;
+
+-- name: list_hypothesis_candidates_for_hypotheses
+SELECT hypothesis_id, candidate_id
+FROM Hypothesis_Candidates
+WHERE hypothesis_id IN (SELECT value FROM json_each(:ids_json))
+ORDER BY hypothesis_id ASC, candidate_id ASC;
+
+-- name: list_reviews_for_hypotheses
+SELECT *
+FROM Reviews
+WHERE hypothesis IN (SELECT value FROM json_each(:ids_json))
+ORDER BY hypothesis ASC, id ASC;
+
+-- name: search_candidates
+SELECT *
+FROM Candidates
+WHERE campaign_id = :campaign_id
+  AND (:candidate_id IS NULL OR id = :candidate_id)
+  AND (:round_created IS NULL OR round = :round_created)
+ORDER BY id ASC;
+
+-- name: list_candidate_parents_for_ids
+SELECT candidate_id, parent_id
+FROM Candidate_Parents
+WHERE candidate_id IN (SELECT value FROM json_each(:ids_json))
+ORDER BY candidate_id ASC, parent_index ASC;
+
+-- name: list_hypothesis_candidates_for_candidates
+SELECT candidate_id, hypothesis_id
+FROM Hypothesis_Candidates
+WHERE candidate_id IN (SELECT value FROM json_each(:ids_json))
+ORDER BY candidate_id ASC, hypothesis_id ASC;
+
+-- name: search_measurements
+SELECT m.*
+FROM Measurements m
+JOIN Candidates c ON c.id = m.subject
+WHERE c.campaign_id = :campaign_id
+  AND (:measurement_id IS NULL OR m.id = :measurement_id)
+  AND (:candidate_id IS NULL OR m.subject = :candidate_id)
+  AND (:trial IS NULL OR m.trial = :trial)
+ORDER BY m.id ASC;
+
+-- name: list_measurement_artifacts_for_ids
+SELECT measurement_id, artifact_path
+FROM Measurement_Artifacts
+WHERE measurement_id IN (SELECT value FROM json_each(:ids_json))
+ORDER BY measurement_id ASC, artifact_index ASC;
+
+-- name: list_measurement_jobs_for_ids
+SELECT measurement_id, job_id
+FROM Measurement_Jobs
+WHERE measurement_id IN (SELECT value FROM json_each(:ids_json))
+ORDER BY measurement_id ASC, job_index ASC;
+
+-- name: list_measurement_metrics_for_ids
+SELECT measurement_id, cell_id, metric_name, value, n, stdev, min_val, max_val
+FROM Measurement_Metrics
+WHERE measurement_id IN (SELECT value FROM json_each(:ids_json))
+ORDER BY measurement_id ASC, cell_id ASC, metric_name ASC;
+
+-- name: search_decisions
+SELECT d.*
+FROM Decisions d
+JOIN Measurements sm ON sm.id = d.subject_measurement
+JOIN Candidates c ON c.id = sm.subject
+WHERE c.campaign_id = :campaign_id
+  AND (:decision_id IS NULL OR d.id = :decision_id)
+  AND (:candidate_id IS NULL OR sm.subject = :candidate_id)
+  AND (:round_id IS NULL OR d.round = :round_id)
+ORDER BY d.id ASC;
+
+-- name: search_jobs
+SELECT j.*
+FROM Jobs j
+JOIN Candidates c ON c.id = j.candidate
+WHERE c.campaign_id = :campaign_id
+  AND (:job_id IS NULL OR j.job_id = :job_id)
+  AND (:candidate_id IS NULL OR j.candidate = :candidate_id)
+  AND (:trial IS NULL OR j.trial = :trial)
+  AND (:kind IS NULL OR j.kind = :kind)
+  AND (:status IS NULL OR j.status = :status)
+ORDER BY j.rowid ASC;
+
+-- name: search_reviews
+SELECT rv.*
+FROM Reviews rv
+LEFT JOIN Candidates c ON c.id = rv.candidate
+LEFT JOIN Hypotheses h ON h.id = rv.hypothesis
+LEFT JOIN Rounds r ON r.id = h.round_created
+WHERE (c.campaign_id = :campaign_id OR r.campaign = :campaign_id)
+  AND (:review_id IS NULL OR rv.id = :review_id)
+  AND (:candidate_id IS NULL OR rv.candidate = :candidate_id)
+  AND (:hypothesis_id IS NULL OR rv.hypothesis = :hypothesis_id)
+ORDER BY rv.id ASC;

@@ -29,7 +29,7 @@ from framework import paths as base_paths
 from framework import utils
 from framework.hc import (campaign_ops, candidate_ops, constants, db,
                           hypothesis_ops, jobs_ops, paths, review_ops,
-                          round_ops, telemetry)
+                          round_ops, search_ops, status_ops, telemetry)
 from framework.hooks import events
 
 Path = pathlib.Path
@@ -91,6 +91,9 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
         leaf = group.add_parser(name, parents=[common], help=help_text)
         if fn is not None:
             sig_params = tuple(inspect.signature(fn).parameters.values())[1:]
+            if any(p.name == "package" for p in sig_params):
+                leaf.add_argument("--package",
+                                  help="Optional package tag override")
             leaf.set_defaults(_handler=lambda conn, a, ws, run_id, telem: fn(
                 conn,
                 **{
@@ -128,7 +131,6 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
                         dest="microbenchmark_protocol_path",
                         type=Path,
                         help="Optional microbenchmark Protocol Config JSON")
-    p_open.add_argument("--package", help="Optional package tag override")
 
     p_micro = _add_cmd(camp_sub, "set-microbenchmark-protocol",
                        campaign_ops.set_microbenchmark_protocol,
@@ -137,7 +139,6 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
                          metavar="protocol_config",
                          type=Path,
                          help="Microbenchmark Protocol Config JSON")
-    p_micro.add_argument("--package", help="Optional package tag override")
 
     p_set_base = _add_cmd(
         camp_sub,
@@ -148,7 +149,6 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
     p_set_base.add_argument("candidate_id",
                             type=parse_positive_int,
                             help="initial_version candidate ID")
-    p_set_base.add_argument("--package", help="Optional package tag override")
 
     p_block = _add_cmd(camp_sub, "block", campaign_ops.block_campaign,
                        "Halt the campaign pending human intervention")
@@ -163,6 +163,10 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
     p_close.add_argument("--abort",
                          action="store_true",
                          help="Record close_reason=Aborted instead of Manual")
+
+    # status
+    _add_cmd(sub, "status", status_ops.get_status,
+             "Show summary status of the active campaign")
 
     # round
     round_sub = _add_domain("round", "Manage hillclimbing rounds")
@@ -181,7 +185,6 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
         type=parse_positive_int,
         help="Optional candidate ID to evaluate for champion promotion",
     )
-    p_rnd_close.add_argument("--package", help="Optional package tag override")
 
     # hypothesis
     hyp_sub = _add_domain("hypothesis", "Manage optimization hypotheses")
@@ -200,6 +203,54 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
                               help="Hypothesis primary key")
     p_hyp_refute.add_argument("reason",
                               help="Immutable refutation explanation")
+
+    p_hyp_search = _add_cmd(
+        hyp_sub,
+        "search",
+        search_ops.search_hypotheses,
+        "Search hypotheses in the active campaign (JSONL output)",
+    )
+    p_hyp_search.add_argument("--id",
+                              dest="hypothesis_id",
+                              type=parse_positive_int,
+                              default=None,
+                              help="Filter to a specific hypothesis ID")
+    p_hyp_search.add_argument("--round-created",
+                              type=parse_positive_int,
+                              default=None,
+                              help="Filter by creation round ID")
+    p_hyp_search.add_argument("--lever-kind",
+                              default=None,
+                              help="Filter by hypothesis lever kind")
+    p_hyp_search.add_argument("--target-scope",
+                              default=None,
+                              help="Filter by hypothesis target scope")
+    p_hyp_search.add_argument(
+        "--target-canonical-op",
+        default=None,
+        help="Filter by canonical op (layer_kind:operator)")
+    p_hyp_search.add_argument(
+        "--target-relayout-edge",
+        default=None,
+        help="Filter by relayout edge (producer->consumer)")
+    p_hyp_search.add_argument("--state",
+                              default=None,
+                              help="Filter by hypothesis state")
+    p_hyp_search.add_argument(
+        "--roofline",
+        dest="roofline_path",
+        type=Path,
+        default=None,
+        help="Path to roofline_data.json for live headroom (requires --profile)"
+    )
+    p_hyp_search.add_argument(
+        "--profile",
+        dest="profile_path",
+        type=Path,
+        default=None,
+        help=
+        "Path to reconciled profile JSON (hc-profile.json; requires --roofline)"
+    )
 
     # candidate
     cand_sub = _add_domain("candidate", "Manage optimization candidates")
@@ -254,6 +305,35 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
                         help="Candidate primary key")
     p_aban.add_argument("reason", help="Explanation for abandoning candidate")
 
+    p_cand_search = _add_cmd(
+        cand_sub,
+        "search",
+        search_ops.search_candidates,
+        "Search candidates in the active campaign (JSONL output)",
+    )
+    p_cand_search.add_argument(
+        "--id",
+        dest="candidate_id",
+        type=parse_positive_int,
+        default=None,
+        help="Filter to a specific candidate ID (includes diffs)")
+    p_cand_search.add_argument("--round-created",
+                               type=parse_positive_int,
+                               default=None,
+                               help="Filter by creation round ID")
+    p_cand_search.add_argument("--state",
+                               default=None,
+                               help="Filter by derived candidate state")
+    p_cand_search.add_argument(
+        "--baseline-measurement",
+        type=parse_positive_int,
+        default=None,
+        help="Override reference measurement ID for derived state")
+    p_cand_search.add_argument(
+        "--diff-base",
+        default=None,
+        help="Diff base for --id lookup (initial | champion)")
+
     # review
     rev_sub = _add_domain("review", "Manage qualitative reviews")
     p_rev_add = _add_cmd(
@@ -279,6 +359,76 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
     p_rev_add.add_argument("--conditions",
                            help="Required caveats for ConditionalPass")
 
+    p_rev_search = _add_cmd(
+        rev_sub,
+        "search",
+        search_ops.search_reviews,
+        "Search reviews in the active campaign (JSONL output)",
+    )
+    p_rev_search.add_argument("--id",
+                              dest="review_id",
+                              type=parse_positive_int,
+                              default=None,
+                              help="Filter to a specific review ID")
+    rev_search_target = p_rev_search.add_mutually_exclusive_group(
+        required=False)
+    rev_search_target.add_argument("--candidate",
+                                   dest="candidate_id",
+                                   type=parse_positive_int,
+                                   default=None,
+                                   help="Filter by reviewed candidate ID")
+    rev_search_target.add_argument("--hypothesis",
+                                   dest="hypothesis_id",
+                                   type=parse_positive_int,
+                                   default=None,
+                                   help="Filter by reviewed hypothesis ID")
+
+    # measurement
+    meas_sub = _add_domain("measurement", "Query benchmark measurements")
+    p_meas_search = _add_cmd(
+        meas_sub,
+        "search",
+        search_ops.search_measurements,
+        "Search measurements in the active campaign (JSONL output)",
+    )
+    p_meas_search.add_argument("--id",
+                               dest="measurement_id",
+                               type=parse_positive_int,
+                               default=None,
+                               help="Filter to a specific measurement ID")
+    p_meas_search.add_argument("--candidate",
+                               dest="candidate_id",
+                               type=parse_positive_int,
+                               default=None,
+                               help="Filter by measured candidate ID")
+    p_meas_search.add_argument("--trial",
+                               default=None,
+                               help="Filter by benchmark trial key")
+
+    # decision
+    dec_sub = _add_domain("decision", "Query benchmark comparison decisions")
+    p_dec_search = _add_cmd(
+        dec_sub,
+        "search",
+        search_ops.search_decisions,
+        "Search decisions in the active campaign (JSONL output)",
+    )
+    p_dec_search.add_argument("--id",
+                              dest="decision_id",
+                              type=parse_positive_int,
+                              default=None,
+                              help="Filter to a specific decision ID")
+    p_dec_search.add_argument("--candidate",
+                              dest="candidate_id",
+                              type=parse_positive_int,
+                              default=None,
+                              help="Filter by subject candidate ID")
+    p_dec_search.add_argument("--round",
+                              dest="round_id",
+                              type=parse_positive_int,
+                              default=None,
+                              help="Filter by round ID")
+
     # accuracy
     acc_sub = _add_domain("accuracy", "Submit accuracy evaluations")
     p_acc_sub = _add_cmd(
@@ -292,7 +442,6 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
                            required=True,
                            type=parse_positive_int,
                            help="Candidate ID to evaluate")
-    p_acc_sub.add_argument("--package", help="Optional package tag override")
 
     # microbenchmark
     micro_sub = _add_domain("microbenchmark",
@@ -328,8 +477,6 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
         help=
         "Optional existing microbenchmark Measurement ID to compare against",
     )
-    p_micro_submit.add_argument("--package",
-                                help="Optional package tag override")
 
     # e2e-benchmark
     e2e_sub = _add_domain("e2e-benchmark",
@@ -355,8 +502,6 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
         help=
         "Optional symlink-free directory inside <workspace>/ for sweep mirror files",
     )
-    p_e2e_submit.add_argument("--package",
-                              help="Optional package tag override")
 
     # job
     job_sub = _add_domain("job", "Inspect tracked Hillclimber jobs")
@@ -370,7 +515,31 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
         "job_id",
         help="Tracked job ID, sweep ID, or sweep-spawned runtime job ID",
     )
-    p_job_logs.add_argument("--package", help="Optional package tag override")
+
+    p_job_search = _add_cmd(
+        job_sub,
+        "search",
+        search_ops.search_jobs,
+        "Search tracked jobs in the active campaign (JSONL output)",
+    )
+    p_job_search.add_argument("--id",
+                              dest="job_id",
+                              default=None,
+                              help="Filter to a specific tracked job ID")
+    p_job_search.add_argument("--candidate",
+                              dest="candidate_id",
+                              type=parse_positive_int,
+                              default=None,
+                              help="Filter by candidate ID")
+    p_job_search.add_argument("--trial",
+                              default=None,
+                              help="Filter by benchmark trial key")
+    p_job_search.add_argument("--kind",
+                              default=None,
+                              help="Filter by job kind")
+    p_job_search.add_argument("--status",
+                              default=None,
+                              help="Filter by job status")
 
     return parser
 
@@ -483,7 +652,11 @@ def main(argv: Sequence[str] | None = None,
                 raise constants.ValidationError(
                     f"unsupported command: {args.domain!r}")
             res = handler(conn, args, workspace, run_id, telem)
-            print(json.dumps(res, ensure_ascii=False))
+            if isinstance(res, list):
+                for row in res:
+                    print(json.dumps(row, ensure_ascii=False))
+            else:
+                print(json.dumps(res, ensure_ascii=False))
 
         # Emit telemetry strictly after all database transactions have committed.
         telem.flush()

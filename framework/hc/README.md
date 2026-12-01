@@ -13,7 +13,7 @@ Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`
 | `constants.py` | Domain `StrEnum`s, limits (`MAX_TEXT_LENGTH`, `MAX_SHORT_LENGTH`), and structured `HcError` subclasses (`INVALID_STATE`, `VALIDATION_ERROR`, `NOT_FOUND`, `GIT_ERROR`). |
 | `paths.py` | Layout helpers under `~/.tpu-agent-suite/campaigns/`, symlink rejection, and workspace subpath containment checks. |
 | `db.py`, `schema.sql`, `queries.sql` | Normalized `STRICT` SQLite schema (`SCHEMA_VERSION = 1`), named `:param` queries, WAL + FK connection setup, and `BEGIN IMMEDIATE` / `SAVEPOINT` transactions. |
-| `schemas.py` | Validators for Campaign, Protocol, and Hypothesis JSON configs (`framework/schemas/hc-*.json`) and canonical `__flags.json` serialization. |
+| `schemas.py` | Validators for Campaign, Protocol, Hypothesis, and Profile JSON configs (`framework/schemas/hc-*.json`) and canonical `__flags.json` serialization. |
 | `telemetry.py` | Post-commit JSONL event buffer (`events.jsonl` and `events_unscoped.jsonl`) with `cmd.rejected` and optional `cmd.called` logging. |
 | `git_ops.py` | Detached bare Git repository (`campaigns/<id>/git/`), `<workspace>/src/` working-tree population/3-way merges, `refs/candidates/<id>` pinning, and root-relative `patch_sha` computation. |
 | `campaign_ops.py` | Campaign lifecycle (`open`, `set-microbenchmark-protocol`, `set-baseline`, `block`, `unblock`, `close`), manifest-driven script sealing, and active-campaign/open-round guards. |
@@ -25,6 +25,9 @@ Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`
 | `metrics.py` | Sealed benchmark and accuracy `summary.json` parsing, environment consistency checks, and trial-scoped raw-replicate measurement pooling. |
 | `decisions.py` | Multi-cell weighted geometric mean benchmark verdicts (`Win`, `Viable`, `Neutral`, `Loss`, `Invalid`), per-cell regression guardrails, and accuracy gate evaluation. |
 | `candidate_state.py` | On-the-fly strict-precedence `CandidateState` (`Promoted` down to `Untested`) and `prior_decisions_count` computation relative to a reference baseline. |
+| `status_ops.py` | Campaign summary status (`status`) and shared read-command job settlement / telemetry setup. |
+| `search_ops.py` | Dual-mode JSONL search queries (`hypothesis`, `candidate`, `review`, `measurement`, `decision`, `job`) with broad-search prose truncation and strict filter validation. |
+| `headroom.py` | On-the-fly roofline headroom computation (`exact`, `subsumed`, `unprofiled`, weighted `e2e_ceiling_pct`) joining `roofline_data.json` against reconciled `--profile` JSON (`hc-profile.json`). |
 | `cli.py` | Argument parser (`build_parser`) and top-level CLI dispatch / rejection logging. |
 | `target_runner.py` | Standalone stdlib-only runner staged into target TPU job working directories for `serve-vllm`, `serve-sglang`, `eval-vllm`, and `run-microbenchmark`. |
 
@@ -102,17 +105,24 @@ Invoked as `{{runtime}} hc [--workspace PATH] [--run-id ID] <domain> <action> ..
 | `campaign set-baseline <candidate_id> [--package <pkg>]` | Verify settled `initial_version` E2E + Accuracy runs, anchor `entry_baseline` / `current_baseline` (and relative `accuracy_gate.relative_to`), and activate the campaign. |
 | `campaign block <reason>` / `campaign unblock` | Pause a campaign pending human intervention, or resume a `Blocked` campaign. |
 | `campaign close [--abort]` | Cancel `Dispatched` jobs and close the active campaign (`Manual` or `Aborted`). |
+| `status [--package <pkg>]` | Return active campaign summary (open round, champion, stopping-rule progress, open hypotheses, and active protocol). |
 | `round open` | Open the next sequential round in an `Active` campaign. |
 | `round close [<candidate_id>] [--package <pkg>]` | Close the open round (`Progressed` on verified E2E `Win` + passed accuracy gate, promoting hypotheses on the Git path; `Barren` otherwise) and evaluate stopping rules (`TargetMet`, `Plateau`, `MaxRounds`). |
 | `hypothesis add <hypothesis.json>` / `hypothesis refute <id> <reason>` | Register an `Open` hypothesis in the current round, or mark it `Refuted`. |
+| `hypothesis search [--id <id>] [--round-created <id>] [--lever-kind <k>] [--target-scope <s>] [--target-canonical-op <lk:op>] [--target-relayout-edge <p->c>] [--state <s>] [--roofline <roofline_data.json>] [--profile <profile.json>] [--package <pkg>]` | Dual-mode JSONL search over hypotheses with attached reviews and optional on-the-fly roofline headroom. |
 | `candidate prepare <p1> [<p2>] [--discard]` | Populate or 3-way merge `<workspace>/src/` from 1–2 parent candidates. |
 | `candidate propose [--hypotheses <id> ...] [--supersedes <id>] --innovation <text> --short-innovation <text>` | Commit `<workspace>/src/` as an immutable candidate and pin `refs/candidates/<id>`. |
 | `candidate abandon <id> <reason>` | Mark a non-`Promoted`, non-`Superseded` candidate as `Abandoned`. |
+| `candidate search [--id <id>] [--round-created <id>] [--state <s>] [--baseline-measurement <id>] [--diff-base <initial\|champion>] [--package <pkg>]` | Dual-mode JSONL search over candidates with derived `state`, `prior_decisions_count`, and specific-query code/flags diffs. |
 | `review add (--candidate <id> \| --hypothesis <id>) --approval <Pass\|ConditionalPass\|Fail> --comments <text> [--short-comments <text>] [--conditions <text>]` | Record a qualitative review (`--conditions` required iff `ConditionalPass`). |
+| `review search [--id <id>] [--candidate <id> \| --hypothesis <id>] [--package <pkg>]` | Dual-mode JSONL search over candidate and hypothesis reviews. |
+| `measurement search [--id <id>] [--candidate <id>] [--trial <str>] [--package <pkg>]` | JSONL search over recorded benchmark measurements, environment metadata, artifacts, jobs, and per-cell metrics. |
+| `decision search [--id <id>] [--candidate <id>] [--round <id>] [--package <pkg>]` | JSONL search over benchmark comparison decisions and verdicts. |
 | `microbenchmark submit --candidate <id> [--trial <str>] [--baseline-candidate <id> \| --baseline-measurement <id>] [--package <pkg>]` | Dispatch a single-job microbenchmark under `microbenchmark_protocol` into `campaigns/sealed_jobs/`. |
 | `e2e-benchmark submit --candidate <id> [--trial <str>] [--out-dir <dir>] [--package <pkg>]` | Spawn a detached `serving_sweep.py` E2E sweep under `protocol` with live mirror status in `<workspace>/`. |
 | `accuracy submit --candidate <id> [--package <pkg>]` | Dispatch a protected accuracy evaluation (`Unanchored` `initial_version`, or an `Active` round candidate with a settled E2E `Win`). |
 | `job logs <job_id> [--package <pkg>]` | Fetch logs for a tracked `Jobs` row, `sweep_*` wrapper, or sweep-spawned child serving job. |
+| `job search [--id <id>] [--candidate <id>] [--trial <str>] [--kind <k>] [--status <s>] [--package <pkg>]` | JSONL search over tracked benchmark and accuracy jobs. |
 
 ---
 

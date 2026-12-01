@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hillclimber Reconciled Profile",
+  "description": "Workload-agnostic reconciled per-regime profile timing payload passed to runtime.py hc hypothesis search --profile. Applies uniformly to inference (e.g. prefill/decode regimes) and training (e.g. train_step or fwd/bwd regimes) across any model architecture.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "unpriced_weight",
+    "regimes"
+  ],
+  "properties": {
+    "unpriced_weight": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "description": "Fraction of workload time/cost not covered by listed regimes; sum(regime.weight) + unpriced_weight must equal 1.0 within 1e-3."
+    },
+    "regimes": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Non-empty list of execution regimes (e.g. prefill/decode for inference, train_step or fwd/bwd for training) with unique names.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "step_ms",
+          "weight"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536,
+            "pattern": "\\S",
+            "description": "Unique regime label (defaults as the lookup key in roofline_data.json unless roofline_regime is set)."
+          },
+          "roofline_regime": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 65536,
+            "pattern": "\\S",
+            "description": "Optional regime key in roofline_data.json when it differs from name."
+          },
+          "step_ms": {
+            "type": "number",
+            "description": "Full-model single-pass wall time for this regime in milliseconds (must be finite and > 0)."
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "description": "Share of end-to-end workload time/cost attributed to this regime."
+          },
+          "canonical_ops": {
+            "type": "array",
+            "description": "Pairwise-disjoint canonical-operator timing blocks reconciled from traces; async overlap may allow sum(measured_ms) > step_ms.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ops",
+                "measured_ms"
+              ],
+              "properties": {
+                "ops": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "layer_kind",
+                      "operator"
+                    ],
+                    "properties": {
+                      "layer_kind": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 65536,
+                        "pattern": "\\S"
+                      },
+                      "operator": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 65536,
+                        "pattern": "\\S"
+                      }
+                    }
+                  }
+                },
+                "measured_ms": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "description": "Full-model single-pass measured time for this operator block in milliseconds."
+                }
+              }
+            }
+          },
+          "relayout_edges": {
+            "type": "array",
+            "description": "Pairwise-disjoint redundant dataflow layout-conversion timing blocks (analytic floor is 0.0 ms).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "edges",
+                "measured_ms"
+              ],
+              "properties": {
+                "edges": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "producer",
+                      "consumer"
+                    ],
+                    "properties": {
+                      "producer": {
+                        "oneOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "layer_kind",
+                              "operator"
+                            ],
+                            "properties": {
+                              "layer_kind": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 65536,
+                                "pattern": "\\S"
+                              },
+                              "operator": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 65536,
+                                "pattern": "\\S"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "consumer": {
+                        "oneOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "layer_kind",
+                              "operator"
+                            ],
+                            "properties": {
+                              "layer_kind": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 65536,
+                                "pattern": "\\S"
+                              },
+                              "operator": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 65536,
+                                "pattern": "\\S"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                "measured_ms": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "description": "Full-model single-pass measured time for this relayout block in milliseconds."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Input validators for Campaign, Protocol, Hypothesis, and `__flags.json` configs."""
+"""Input validators for Campaign, Protocol, Hypothesis, Profile, and `__flags.json` configs."""
 
 from __future__ import annotations
 
@@ -367,4 +367,63 @@ def validate_hypothesis_config(raw: dict[str, Any]) -> dict[str, Any]:
         _safe_script_relpath(ref, f"Hypothesis.target_code_refs[{i}]")
         for i, ref in enumerate(out["target_code_refs"])
     ]
+    return out
+
+
+def validate_profile_config(raw: dict[str, Any]) -> dict[str, Any]:
+    """Validate a reconciled Profile JSON object against `hc-profile.json`."""
+    out = _validate_structure(raw, "hc-profile.json", "Profile")
+    unpriced = float(out["unpriced_weight"])
+    out["unpriced_weight"] = unpriced
+
+    seen_regimes: set[str] = set()
+    weight_sum = 0.0
+    for idx, regime in enumerate(out["regimes"]):
+        rname = regime["name"]
+        rctx = f"Profile.regimes[{idx}] ({rname!r})"
+        if rname in seen_regimes:
+            raise constants.ValidationError(
+                f"duplicate regime {rname!r} in Profile.regimes")
+        seen_regimes.add(rname)
+
+        step_ms = float(regime["step_ms"])
+        if step_ms <= 0.0:
+            raise constants.ValidationError(
+                f"{rctx}.step_ms must be > 0.0, got {step_ms}")
+        weight = float(regime["weight"])
+        regime["step_ms"] = step_ms
+        regime["weight"] = weight
+        regime.setdefault("roofline_regime", None)
+        regime.setdefault("canonical_ops", [])
+        regime.setdefault("relayout_edges", [])
+        weight_sum += weight
+
+        for bidx, block in enumerate(regime["canonical_ops"]):
+            block["measured_ms"] = float(block["measured_ms"])
+            for oidx, op in enumerate(block["ops"]):
+                if op["operator"] == "TOTAL":
+                    raise constants.ValidationError(
+                        f"{rctx}.canonical_ops[{bidx}].ops[{oidx}].operator "
+                        "cannot reference summary row 'TOTAL'")
+
+        for bidx, block in enumerate(regime["relayout_edges"]):
+            block["measured_ms"] = float(block["measured_ms"])
+            for eidx, edge in enumerate(block["edges"]):
+                prod, cons = edge["producer"], edge["consumer"]
+                if prod is None and cons is None:
+                    raise constants.ValidationError(
+                        f"{rctx}.relayout_edges[{bidx}].edges[{eidx}] "
+                        "must have at least one non-null endpoint")
+                for ep_name, ep in (("producer", prod), ("consumer", cons)):
+                    if ep is not None and ep["operator"] == "TOTAL":
+                        raise constants.ValidationError(
+                            f"{rctx}.relayout_edges[{bidx}].edges[{eidx}]."
+                            f"{ep_name}.operator cannot reference summary row 'TOTAL'"
+                        )
+
+    if abs(weight_sum + unpriced - 1.0) > 1e-3:
+        raise constants.ValidationError(
+            f"Profile regime weights ({weight_sum:.6f}) + unpriced_weight "
+            f"({unpriced:.6f}) must sum to 1.0 within 1e-3 "
+            f"(got {weight_sum + unpriced:.6f})")
     return out
