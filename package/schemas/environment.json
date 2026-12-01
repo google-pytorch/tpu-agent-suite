@@ -222,6 +222,21 @@
         "params": {
           "type": "object",
           "properties": {
+            "max_tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum cumulative input, cached, and output tokens processed across the run's root and subagent transcripts before halting with BUDGET_EXCEEDED."
+            },
+            "max_cost_usd": {
+              "type": "number",
+              "minimum": 0.0001,
+              "description": "Maximum cumulative estimated USD token spend across the run's root and subagent transcripts before halting with BUDGET_EXCEEDED."
+            },
+            "max_iterations": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum optimization iterations (specialist optimization arms) allowed before halting further iterations."
+            },
             "max_tpu_jobs": {
               "type": "integer",
               "minimum": 0,

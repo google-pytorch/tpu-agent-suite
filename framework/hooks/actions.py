@@ -367,6 +367,9 @@ def _builtin_start_run(
     """Builtin hook handler to allocate a new run namespace and emit its run_id."""
     session_id = events.event_session_id(
         event_payload) if event_payload else ""
+    harness = str(((event_payload or {}).get("context") or {}).get("harness")
+                  or "")
+    transcript_path = guardrails.extract_event_transcript_path(event_payload)
     session_lock = (utils.path_lock(
         run_state.get_session_file(session_id).with_suffix(".lock"))
                     if session_id else contextlib.nullcontext())
@@ -384,7 +387,16 @@ def _builtin_start_run(
                                          workspace=workspace)["run_id"]
             message = f"Initialized TPU agent suite run namespace: {run_id}"
         if session_id:
-            run_state.record_session_run(session_id, run_id, package)
+            run_state.record_session_run(session_id,
+                                         run_id,
+                                         package,
+                                         harness=harness,
+                                         transcript_path=transcript_path)
+        elif transcript_path:
+            guardrails.record_session_transcript(run_id,
+                                                 "root",
+                                                 transcript_path,
+                                                 harness=harness)
 
     with contextlib.suppress(TpuAgentSuiteError):
         if guard_line := guardrails.format_guardrails_context(
@@ -546,18 +558,8 @@ def _installed_skill_allowed_tools(
 
 def _is_setup_command(package: str, command: str) -> bool:
     """Whether `command` is only this package's `compute setup`, `config`, or `guardrails status`."""
-    if any(c in command for c in "$`\n\r"):
+    if not (tokens := utils.tokenize_simple_shell_command(command)):
         return False
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        return False
-    if any(set(t) <= set(lexer.punctuation_chars) for t in tokens):
-        return False
-    # The rendered guide names the runtime as `~/...`; errors use the full path.
-    tokens = [os.path.expanduser(t) for t in tokens]
     rt_guard = shlex.split(
         compute.config.runtime_command(package, "guardrails", ""))
     prefixes = (
@@ -596,7 +598,7 @@ def _builtin_skill_tools(
         args = payload.get("args") or {}
         invoked = str(args.get("skill") or args.get("command") or "")
         # Plugin installs name skills `<plugin>:<skill>`.
-        name = invoked.rsplit(":", 1)[-1].lstrip("/").strip()
+        name = utils.strip_plugin_prefix(invoked).lstrip("/").strip()
         table = _installed_skill_allowed_tools(package, workspace)
         if name not in table:
             # Skills from other packages don't change anything.
@@ -712,4 +714,5 @@ BUILTIN_HOOK_ACTIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "record-event": _builtin_record_event,
     "skill-tools": _builtin_skill_tools,
     "track-background": _builtin_track_background,
+    "enforce-guardrails": guardrails.builtin_enforce_guardrails,
 }

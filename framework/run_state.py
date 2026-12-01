@@ -143,24 +143,53 @@ def record_session_run(
     session_id: str,
     run_id: str,
     package: str = "",
+    *,
+    harness: str = "",
+    transcript_path: str = "",
 ) -> None:
     """Record an active session-to-run mapping under ~/.tpu-agent-suite/sessions/."""
     if not session_id or not run_id:
         return
     session_file = get_session_file(session_id)
     existing = jsonio.load_json_or_empty(session_file)
-    session_doc = {
+    session_doc: dict[str, Any] = {
         "created_at": existing.get("created_at") or utils.utc_now_iso(),
         "package": package,
         "run_id": run_id,
         "session_id": session_id,
     }
-    if session_doc == existing:
-        return
-    jsonio.write_json(session_file, session_doc)
+    if resolved_h := (harness or str(existing.get("harness") or "")):
+        session_doc["harness"] = resolved_h
+    if resolved_t := (transcript_path
+                      or str(existing.get("transcript_path") or "")):
+        session_doc["transcript_path"] = resolved_t
+        guardrails.record_session_transcript(run_id,
+                                             session_id,
+                                             resolved_t,
+                                             harness=resolved_h)
+    if session_doc != existing:
+        jsonio.write_json(session_file, session_doc)
+    guardrails.record_run_session(run_id,
+                                  session_id,
+                                  package=package,
+                                  harness=resolved_h,
+                                  transcript_path=resolved_t)
 
 
-def _parent_session_id(session_id: str) -> str | None:
+def session_records_for_run(run_id: str) -> list[dict[str, Any]]:
+    """Return all session metadata documents under `sessions/` bound to `run_id`."""
+    sessions_dir = paths.get_sessions_root()
+    if not sessions_dir.is_dir():
+        return []
+    return [
+        doc for p in sorted(sessions_dir.glob("*.json"))
+        if not p.name.endswith(".active-skill.json") and (
+            doc := jsonio.load_json_or_empty(p)).get("run_id") == run_id
+        and doc.get("session_id")
+    ]
+
+
+def parent_session_id(session_id: str) -> str | None:
     """Return the immediate parent session ID across registered harnesses, or None."""
     for name in harnesses.names():
         parent_id = harnesses.HARNESSES[name].parent_session_id(session_id)
@@ -176,7 +205,7 @@ def _iter_session_ids(session_id: str) -> Iterator[str]:
     while current and current not in seen:
         seen.add(current)
         yield current
-        current = _parent_session_id(current)
+        current = parent_session_id(current)
 
 
 def resolve_session_run_id(session_id: str | None = None) -> str | None:

@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Unit and integration tests for compute and wall-clock guardrails."""
+"""Unit and integration tests for token, USD, iteration, compute, and wall-clock guardrails."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ import pathlib
 import shlex
 import tempfile
 import unittest
+from typing import Any
 from unittest import mock
 
 from framework import compute, guardrails, jsonio, paths, run_state, runtime
@@ -33,7 +34,12 @@ from framework.hooks import actions as hook_actions
 Path = pathlib.Path
 
 
-class TestGuardrails(unittest.TestCase):
+def _jsonl(path: Path, *records: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), "utf-8")
+
+
+class _GuardrailsTestBase(unittest.TestCase):
     PKG = "tpu-agent-suite"
 
     def setUp(self) -> None:
@@ -69,6 +75,9 @@ class TestGuardrails(unittest.TestCase):
         self.addCleanup(p.stop)
         for f in dataclasses.fields(guardrails.GuardrailsConfig):
             os.environ.pop(f"TPU_AGENT_SUITE_{f.name.upper()}", None)
+        for k in (guardrails.ENV_MODEL_PRICING_JSON, "CODEX_HOME",
+                  "CLAUDE_CONFIG_DIR"):
+            os.environ.pop(k, None)
 
     def _start(self, **env: str) -> str:
         with mock.patch.dict(os.environ, {
@@ -78,21 +87,85 @@ class TestGuardrails(unittest.TestCase):
             return run_state.start_run(package=self.PKG,
                                        workspace=self.ws)["run_id"]
 
+    def _hook(self,
+              rid: str,
+              event: str,
+              tool: str = "",
+              args: dict[str, Any] | None = None,
+              *,
+              sub: str = "",
+              sid: str = "",
+              harness: str = "",
+              raw: dict[str, Any] | None = None,
+              **extra: Any) -> dict[str, Any]:
+        ctx = {"run_id": rid, "session_id": sid}
+        if harness:
+            ctx["harness"] = harness
+        ev = {
+            "event": event,
+            "tool": tool,
+            "subagent": sub,
+            "args": args or {},
+            "raw_input": raw or {},
+            "context": ctx,
+            **extra
+        }
+        return guardrails.builtin_enforce_guardrails(self.PKG, self.ws, ev)
+
+    def _pre(self,
+             rid: str,
+             tool: str,
+             args: dict[str, Any] | None = None,
+             *,
+             sub: str = "",
+             sid: str = "",
+             harness: str = "",
+             raw: dict[str, Any] | None = None,
+             post_ok: bool | None = None) -> str:
+        dec = str(
+            self._hook(rid,
+                       "PreToolUse",
+                       tool,
+                       args,
+                       sub=sub,
+                       sid=sid,
+                       harness=harness,
+                       raw=raw)["decision"])
+        if dec == "allow" and post_ok is not None:
+            self._hook(rid,
+                       "PostToolUse",
+                       tool,
+                       args,
+                       sub=sub,
+                       sid=sid,
+                       harness=harness,
+                       raw=raw,
+                       success=post_ok)
+        return dec
+
     def _cfg(self, *assigns: str, ok: bool = True) -> None:
         compute_setup.config_set(assignments=list(assigns),
                                  package=self.PKG,
                                  workspace=self.ws,
                                  user_confirmed=ok)
 
+
+class TestGuardrails(_GuardrailsTestBase):
+
     def test_config_consent_validation_and_sealing(self) -> None:
         with self.assertRaises(ComputeConfigError):
-            self._cfg("guardrails_max_tpu_jobs=2", ok=False)
+            self._cfg("guardrails_max_tokens=5000", ok=False)
         for bad in ("guardrails_max_tpu_jobs=-1",
                     "guardrails_max_wall_clock_seconds=0",
                     "guardrails_max_wall_clock_seconds=-5",
-                    "guardrails_max_tpu_jobs=abc"):
+                    "guardrails_max_tpu_jobs=abc", "guardrails_max_tokens=0",
+                    "guardrails_max_cost_usd=-1",
+                    "guardrails_max_cost_usd=0.00005",
+                    "guardrails_max_iterations=0"):
             with self.assertRaises(ComputeConfigError):
                 self._cfg(bad)
+        with self.assertRaises(guardrails.TpuAgentSuiteError):
+            guardrails.parse_guardrails_dict({"max_cost_usd": 0.0})
 
         self._cfg("guardrails_max_tpu_jobs=0")
         zero_rid = self._start()
@@ -107,9 +180,11 @@ class TestGuardrails(unittest.TestCase):
                                                        cpu_only=True)
         self.assertEqual(cpu_res, "")
 
-        self._cfg("guardrails_max_tpu_jobs=5",
+        self._cfg("guardrails_max_tokens=100000",
+                  "guardrails_max_cost_usd=2.5", "guardrails_max_tpu_jobs=5",
                   "guardrails_max_wall_clock_seconds=120")
-        rid = self._start(max_tpu_jobs="2")
+        rid = self._start(max_tokens="25000", max_tpu_jobs="2")
+        self.assertIn("max_tokens=25000", run_state.format_run_context(rid))
         self.assertIn("max_tpu_jobs=2", run_state.format_run_context(rid))
         self.assertEqual(
             paths.get_run_guardrails_file(rid),
@@ -118,10 +193,10 @@ class TestGuardrails(unittest.TestCase):
         run_f = paths.get_run_root(rid) / "run.json"
         jsonio.write_json(run_f, {
             **jsonio.load_json(run_f), "guardrails": {
-                "max_tpu_jobs": 99
+                "max_tokens": 9
             }
         })
-        self.assertEqual(guardrails.load_run_guardrails(rid).max_tpu_jobs, 2)
+        self.assertEqual(guardrails.load_run_guardrails(rid).max_tokens, 25000)
 
         sf = paths.get_run_guardrails_file(rid)
         sf.unlink()
@@ -137,6 +212,7 @@ class TestGuardrails(unittest.TestCase):
             sf, {
                 **jsonio.load_json(sf), "sealed_at": "1999-01-01T00:00:00Z"
             })
+        self.assertEqual(self._pre(rid, "read"), "deny")
         with self.assertRaises(ComputeConfigError):
             guardrails.enforce_compute_launch(rid, kind="run", target="a.py")
 
@@ -152,6 +228,145 @@ class TestGuardrails(unittest.TestCase):
         with self.assertRaises((json.JSONDecodeError, ValueError)):
             guardrails.resolve_guardrails_config(package=self.PKG,
                                                  workspace=self.ws)
+
+    def test_post_halt_allowlist_and_wall_clock_wait(self) -> None:
+        rid = self._start(max_tokens="100", max_wall_clock_seconds="60")
+        log = self.root / "over.jsonl"
+        _jsonl(
+            log, {
+                "model": "claude-sonnet-4-6",
+                "usage": {
+                    "input_tokens": 500,
+                    "output_tokens": 50
+                }
+            })
+        guardrails.record_session_transcript(rid, "s", str(log))
+
+        rt, art_dir = str(
+            compute.config.RUNTIME), paths.get_run_artifacts_dir(rid)
+        for tool, k, v, want in (
+            ("delegate", "subagent", "tpu-pallas", "deny"),
+            ("write", "path", "m.py", "deny"),
+            ("read", "path", "a.md", "allow"),
+            ("write", "path", str(art_dir / "out.json"), "allow"),
+        ):
+            self.assertEqual(self._pre(rid, tool, {k: v}), want, msg=(tool, v))
+        for cmd, want in (
+            ("pytest -q", "deny"),
+            (f"python3 {art_dir / 'framework/runtime.py'} guardrails status",
+             "deny"),
+            (f"python3 {rt} guardrails reset", "deny"),
+            (f"python3 {rt} hc campaign start", "deny"),
+            (f"python3 {rt} --run-id {rid} guardrails status", "allow"),
+            (f"python3 {rt} config --package {self.PKG} show", "allow"),
+            (f"python3 {rt} trajectory export", "allow"),
+            (f"python3 {rt} hc campaign close", "allow"),
+        ):
+            self.assertEqual(self._pre(rid, "shell", {"command": cmd}),
+                             want,
+                             msg=cmd)
+        self.assertEqual(
+            self._pre(rid,
+                      "SubagentHandback",
+                      harness="claude-code",
+                      raw={"tool_name": "SubagentHandback"}), "allow")
+
+        eff, clamped = guardrails.check_wait_wall_clock(
+            rid, requested_timeout=500.0, default_timeout=540.0)
+        self.assertTrue(clamped and eff <= 60.0)
+        with mock.patch.object(guardrails, "run_elapsed_seconds", return_value=90.0), \
+             mock.patch.object(jobs, "reap_jobs", return_value=(["j9"], [])) as mock_reap:
+            with self.assertRaises(ComputeConfigError):
+                guardrails.check_wait_wall_clock(rid,
+                                                 requested_timeout=10.0,
+                                                 default_timeout=60.0)
+            mock_reap.assert_called_once()
+
+    def test_optimization_iteration_cap_and_activation_gate(self) -> None:
+        rid = self._start(max_iterations="2")
+        for sub, raw, post_ok, want in (
+            ("tpu-code-arm", {
+                "tool_use_id": "tu-fail"
+            }, False, "allow"),
+            ("tpu-code-arm", {
+                "tool_use_id": "tu-p1"
+            }, None, "allow"),
+            ("tpu-sharding-executor", {
+                "tool_use_id": "tu-p2"
+            }, None, "allow"),
+            ("tpu-code-arm", {
+                "tool_use_id": "tu-p3"
+            }, None, "deny"),
+            ("tpu-diagnostics", {}, True, "allow"),
+            ("tpu-code-arm", {
+                "agent_id": "s1"
+            }, True, "allow"),
+        ):
+            self.assertEqual(
+                self._pre(rid,
+                          "delegate", {"subagent": sub},
+                          sub=sub,
+                          sid="cx1",
+                          raw=raw,
+                          post_ok=post_ok), want)
+
+        rid_b = self._start(max_iterations="2")
+        for sub in ("tpu-pallas", "tpu-code-arm"):
+            self.assertEqual(
+                self._pre(rid_b,
+                          "delegate", {"subagent": sub},
+                          sub=sub,
+                          sid="ag1",
+                          raw={"call_id": "ag-batch-1"}), "allow")
+        self._hook(rid_b,
+                   "PostToolUse",
+                   "delegate",
+                   sub="tpu-diagnostics",
+                   sid="ag1",
+                   raw={"call_id": "ag-batch-1"},
+                   success=False)
+        self.assertEqual(
+            self._pre(rid_b,
+                      "delegate", {"subagent": "tpu-pallas"},
+                      sub="tpu-pallas",
+                      sid="ag1"), "allow")
+
+        # User-scope guardrails stay dormant on unrelated sessions until active.
+        self._cfg("guardrails_max_wall_clock_seconds=10")
+        dormant = self._start()
+        self.assertIsNone(guardrails._peek_state(dormant).get("activated_at"))
+        pre_sub = self.root / "pre-sub.jsonl"
+        _jsonl(
+            pre_sub, {
+                "model": "claude-sonnet-4-6",
+                "usage": {
+                    "input_tokens": 5000,
+                    "output_tokens": 500
+                }
+            })
+        self._hook(dormant,
+                   "SubagentStop",
+                   "delegate",
+                   sid="unrelated",
+                   raw={"agent_transcript_path": str(pre_sub)})
+        self.assertEqual(
+            guardrails.measure_run_tokens(dormant)["total_tokens"], 0)
+        with mock.patch.object(guardrails,
+                               "run_elapsed_seconds",
+                               return_value=999.0):
+            self.assertEqual(
+                self._pre(dormant,
+                          "shell", {"command": "echo hi"},
+                          sid="unrelated"), "allow")
+            self.assertIsNone(guardrails._peek_state(dormant).get("halted"))
+            jsonio.write_json(run_state.get_active_skill_file("unrelated"),
+                              {"skill": "tpu-agent"})
+            self.assertEqual(
+                self._pre(dormant,
+                          "shell", {"command": "echo hi"},
+                          sid="unrelated"), "deny")
+            self.assertIsNotNone(
+                guardrails._peek_state(dormant).get("activated_at"))
 
     def test_compute_caps_reservations_wall_clock_and_status_cli(self) -> None:
         code = self.ws / "ok.py"
@@ -210,10 +425,6 @@ class TestGuardrails(unittest.TestCase):
                 compute.handle_compute_cli(ps, resolve=lambda **_k: drv), 0)
         with self.assertRaises(ComputeConfigError):
             compute.handle_compute_cli(pr, resolve=lambda **_k: drv)
-
-        eff, clamped = guardrails.check_wait_wall_clock(
-            rid, requested_timeout=500.0, default_timeout=540.0)
-        self.assertTrue(clamped and eff <= 60.0)
 
         with mock.patch.object(guardrails, "run_elapsed_seconds", return_value=90.0), \
              mock.patch.object(jobs, "reap_jobs", side_effect=[([], {"j2": "boom"}), (["j2"], {})]) as mr:

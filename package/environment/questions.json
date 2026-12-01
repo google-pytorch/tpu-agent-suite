@@ -385,6 +385,27 @@
       }
     },
     {
+      "name": "guardrails_max_tokens",
+      "path": "guardrails.params.max_tokens",
+      "prompt": "Optional cumulative token cap per run across root and subagent transcripts (leave blank for uncapped)",
+      "type": "integer",
+      "minimum": 1
+    },
+    {
+      "name": "guardrails_max_cost_usd",
+      "path": "guardrails.params.max_cost_usd",
+      "prompt": "Optional cumulative estimated USD spend cap per run across root and subagent transcripts (leave blank for uncapped)",
+      "type": "number",
+      "minimum": 0.0001
+    },
+    {
+      "name": "guardrails_max_iterations",
+      "path": "guardrails.params.max_iterations",
+      "prompt": "Optional maximum optimization iterations (specialist arms) per run (leave blank for uncapped)",
+      "type": "integer",
+      "minimum": 1
+    },
+    {
       "name": "guardrails_max_tpu_jobs",
       "path": "guardrails.params.max_tpu_jobs",
       "prompt": "Optional maximum TPU compute launches (`compute run` + `compute submit`) per run (0 disallows TPU launches; leave blank for uncapped)",

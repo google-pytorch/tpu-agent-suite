@@ -26,6 +26,7 @@ import math
 import os
 import pathlib
 import re
+import shlex
 import threading
 from typing import Any, Iterator, Sequence
 
@@ -296,14 +297,43 @@ def parse_answer(question: dict[str, Any], raw: Any) -> Any:
             except ValueError as exc:
                 raise TpuAgentSuiteError(f"{key} must be an integer") from exc
 
+    if q_type == "number":
+        if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+            raise TpuAgentSuiteError(f"{key} must be a number")
+        try:
+            raw = float(raw.strip() if isinstance(raw, str) else raw)
+        except ValueError as exc:
+            raise TpuAgentSuiteError(f"{key} must be a number") from exc
+        if not math.isfinite(raw):
+            raise TpuAgentSuiteError(f"{key} must be a finite number")
+
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         if (minimum := question.get("minimum")) is not None and raw < minimum:
             raise TpuAgentSuiteError(f"{key} must be >= {minimum}")
+        if (ex_min := question.get("exclusiveMinimum")
+            ) is not None and raw <= ex_min:
+            raise TpuAgentSuiteError(f"{key} must be > {ex_min}")
 
     if "choices" in question and raw not in question["choices"]:
         raise TpuAgentSuiteError(f"{key} must be one of {question['choices']}")
 
     return raw
+
+
+def tokenize_simple_shell_command(command: str) -> list[str] | None:
+    """Split a single shell command into `~`-expanded argv, or None if compound."""
+    if not command or any(c in command for c in "$`\n\r"):
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    if not tokens or any(
+            set(t) <= set(lexer.punctuation_chars) for t in tokens):
+        return None
+    return [os.path.expanduser(t) for t in tokens]
 
 
 def question_path(question: dict[str, Any]) -> list[str]:
@@ -516,6 +546,11 @@ def runtime_schema_path(name: str) -> Path:
 def safe_path_component(value: str) -> str:
     """Reduce an identifier to characters that are safe inside a file name."""
     return re.sub(r"[^a-zA-Z0-9_.-]", "_", value)
+
+
+def strip_plugin_prefix(value: str) -> str:
+    """Strip an optional `<plugin>:` namespace prefix from an agent or skill name."""
+    return value.rsplit(":", 1)[-1].strip()
 
 
 def extract_by_path(data: Any, path: str) -> Any:

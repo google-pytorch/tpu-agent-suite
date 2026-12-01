@@ -74,6 +74,11 @@ VALID_BUILTIN_HOOK_ACTIONS: dict[str, frozenset[str]] = {
     # ledger (SessionEnd). The stop gate reads the ledger itself.
     "track-background":
     frozenset({"PreToolUse", "PostToolUse", "SessionEnd"}),
+    # Blocks tool calls past sealed spend/iteration/scope caps (PreToolUse),
+    # records accepted optimization-arm delegations (PostToolUse), and records
+    # subagent transcript paths for token metering (SubagentStop / Stop).
+    "enforce-guardrails":
+    frozenset({"PreToolUse", "PostToolUse", "SubagentStop", "Stop"}),
     # The other builtins act: `start-run` initializes a run, `reap-jobs`
     # cancels compute. Each is pinned to the events where that action is
     # correct. `record-event` only appends to the study's event log, so it

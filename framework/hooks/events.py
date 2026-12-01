@@ -80,12 +80,15 @@ def _build_event_context(
     workspace: Path,
     package: str,
     session_id: str | None = None,
+    harness: str = "",
 ) -> dict[str, Any]:
     """Construct canonical context dictionary enriched with active session and run IDs."""
     context: dict[str, Any] = {
         "workspace": str(workspace),
         "package": package,
     }
+    if harness:
+        context["harness"] = harness
     if session_id:
         context["session_id"] = session_id
         active_run_id = run_state.resolve_session_run_id(session_id)
@@ -135,12 +138,12 @@ def _normalize_subagent_stop_event(
                                 fields.get("session_id", []),
                                 container=container_dict) or "")
 
+    tpath = str(
+        extract_canonical_field(raw_payload,
+                                fields.get("transcript_path", []),
+                                container=container_dict) or "")
     adaptor = harnesses.get(harness)
     if adaptor is not None:
-        tpath = str(
-            extract_canonical_field(raw_payload,
-                                    fields.get("transcript_path", []),
-                                    container=container_dict) or "")
         subagent, subagent_output = adaptor.complete_subagent_stop(
             subagent,
             subagent_output,
@@ -157,6 +160,8 @@ def _normalize_subagent_stop_event(
                                         skip=fields.get("container",
                                                         [])).items():
         normalized_args.setdefault(key, value)
+    if tpath:
+        normalized_args["transcript_path"] = tpath
 
     stop_reason = extract_canonical_field(raw_payload,
                                           fields.get("stop_reason", []),
@@ -187,9 +192,14 @@ def _normalize_subagent_stop_event(
             if outstanding:
                 normalized_args["outstanding_work"] = outstanding
 
-    return _subagent_stop_event(subagent, subagent_output, normalized_args,
-                                session_id_val, raw_payload, package,
-                                workspace)
+    return _subagent_stop_event(subagent,
+                                subagent_output,
+                                normalized_args,
+                                session_id_val,
+                                raw_payload,
+                                package,
+                                workspace,
+                                harness=harness)
 
 
 def _passthrough_args(
@@ -211,14 +221,16 @@ def _subagent_stop_event(
     raw_payload: dict[str, Any],
     package: str,
     workspace: Path,
+    harness: str = "",
 ) -> dict[str, Any]:
+    ctx = _build_event_context(workspace, package, session_id, harness=harness)
     return {
         "event": "SubagentStop",
         "subagent": subagent,
         "tool": "delegate",
         "args": args,
         "output": output,
-        "context": _build_event_context(workspace, package, session_id),
+        "context": ctx,
         "raw_input": raw_payload,
     }
 
@@ -249,6 +261,7 @@ def _normalize_handback_event(
     handback_mapping: dict[str, Any],
     package: str,
     workspace: Path,
+    harness: str = "",
 ) -> dict[str, Any]:
     """Normalize a hand-back tool call into a canonical SubagentStop event with `args.handback = True`."""
     fields = handback_mapping.get("fields", {})
@@ -266,8 +279,14 @@ def _normalize_handback_event(
     }
     for key, value in _passthrough_args(raw_payload, fields).items():
         args.setdefault(key, value)
-    return _subagent_stop_event(subagent, output, args, session_id,
-                                raw_payload, package, workspace)
+    return _subagent_stop_event(subagent,
+                                output,
+                                args,
+                                session_id,
+                                raw_payload,
+                                package,
+                                workspace,
+                                harness=harness)
 
 
 def is_handback_event(event_payload: dict[str, Any]) -> bool:
@@ -340,10 +359,10 @@ def _normalize_tool_event(
     subagent_val = normalized_args.get(
         "subagent") if normalized_tool == "delegate" else None
 
-    # Named as termination events already do it: a builtin that reads a
-    # harness mapping (the background ledger) is handed only the event.
-    context = _build_event_context(workspace, package, session_id_val)
-    context["harness"] = harness
+    context = _build_event_context(workspace,
+                                   package,
+                                   session_id_val,
+                                   harness=harness)
     event_dict: dict[str, Any] = {
         "event": canonical_event,
         "tool": normalized_tool,
@@ -410,9 +429,8 @@ def _normalize_termination_event(
     cid = str(
         first(fields.get("conversation_id", []), "")
         or first(fields.get("session_id", []), ""))
-    context = _build_event_context(workspace, package, cid)
+    context = _build_event_context(workspace, package, cid, harness=harness)
     context["conversation_id"] = cid
-    context["harness"] = harness
 
     fully_idle = _extract_idle_flag(raw_payload, fields, harness, event_name)
     return {
@@ -475,13 +493,17 @@ def _normalize_session_start_event(
     subagent = (adaptor.resolve_subagent(session_id_val, trans_path)
                 if adaptor is not None else None)
 
+    ctx = _build_event_context(workspace,
+                               package,
+                               session_id_val,
+                               harness=harness)
     return {
         "event": "SessionStart",
         "tool": None,
         "subagent": subagent,
         "args": normalized_args,
         "output": None,
-        "context": _build_event_context(workspace, package, session_id_val),
+        "context": ctx,
         "raw_input": raw_payload,
     }
 
@@ -497,8 +519,11 @@ def normalize_inbound_event(
     if event == "SubagentStop":
         handback_mapping = _match_handback(raw_payload, harness)
         if handback_mapping is not None:
-            return _normalize_handback_event(raw_payload, handback_mapping,
-                                             package, workspace)
+            return _normalize_handback_event(raw_payload,
+                                             handback_mapping,
+                                             package,
+                                             workspace,
+                                             harness=harness)
     adaptor = harnesses.get(harness)
     canonical_event = (adaptor.canonical_event(event, raw_payload) if adaptor
                        is not None else harnesses.to_canonical_event(

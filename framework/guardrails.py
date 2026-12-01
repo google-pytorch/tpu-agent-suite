@@ -11,22 +11,24 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Framework-enforced TPU compute and wall-clock guardrails with SHA-256 run sealing."""
+"""Framework-enforced token, USD, iteration, TPU compute, and wall-clock guardrails."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
 import dataclasses
+import functools
 import json
 import math
 import os
 import pathlib
+import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
-from framework import jsonio, paths, utils
+from framework import harnesses, jsonio, paths, token_usage, utils
 from framework.compute import lease as compute_lease
 from framework.compute.drivers import errors as compute_errors
 from framework.compute.drivers import jobs as compute_jobs
@@ -36,7 +38,28 @@ TpuAgentSuiteError = utils.TpuAgentSuiteError
 
 BUDGET_EXCEEDED = "BUDGET_EXCEEDED"
 ENV_PREFIX = "TPU_AGENT_SUITE_"
+ENV_MODEL_PRICING_JSON = token_usage.ENV_MODEL_PRICING_JSON
+model_rates_per_1m = token_usage.model_rates_per_1m
+measure_run_tokens = token_usage.measure_run_tokens
+trajectory_resolvers = token_usage.trajectory_resolvers
+_num = token_usage._num
+
 _CAP_SPECS: dict[str, dict[str, Any]] = {
+    "max_tokens": {
+        "name": "max_tokens",
+        "type": "integer",
+        "minimum": 1,
+    },
+    "max_cost_usd": {
+        "name": "max_cost_usd",
+        "type": "number",
+        "minimum": 0.0001,
+    },
+    "max_iterations": {
+        "name": "max_iterations",
+        "type": "integer",
+        "minimum": 1,
+    },
     "max_tpu_jobs": {
         "name": "max_tpu_jobs",
         "type": "integer",
@@ -49,11 +72,33 @@ _CAP_SPECS: dict[str, dict[str, Any]] = {
     },
 }
 
+# Default optimization-arm specialist names counted toward `max_iterations`
+# (can be moved to package build metadata once a second package needs custom names).
+OPTIMIZATION_ARM_AGENTS = frozenset({
+    "tpu-pallas", "tpu-kernel-development", "tpu-code-arm",
+    "tpu-sharding-executor"
+})
+_APPLY_PATCH_RE = re.compile(
+    r"^\*\*\*\s+(?:Add File|Update File|Delete File|Move to):\s+(.+?)\s*$",
+    re.MULTILINE)
+_READONLY_VERBS = {
+    "guardrails": ("status", ),
+    "trajectory": ("export", ),
+}
+_READONLY_POST_HALT_TOOLS = frozenset(
+    {"read", "search", "ask", "web_search", "web_fetch"})
+_RUNTIME_VALUE_FLAGS = frozenset(
+    {"--package", "--workspace", "--run-id", "--profile"})
+_PYTHON_BIN_RE = re.compile(r"^python(?:3(?:\.\d+)?)?$")
+
 
 @dataclasses.dataclass(frozen=True)
 class GuardrailsConfig:
     """Normalized, immutable guardrail settings for a run."""
 
+    max_tokens: int | None = None
+    max_cost_usd: float | None = None
+    max_iterations: int | None = None
     max_tpu_jobs: int | None = None
     max_wall_clock_seconds: int | None = None
 
@@ -82,15 +127,18 @@ def parse_guardrails_dict(data: Mapping[str, Any] | None) -> GuardrailsConfig:
            for k in _CAP_SPECS}) if data else GuardrailsConfig()
 
 
+def _env_overrides(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    env_vars = os.environ if environ is None else environ
+    return {
+        k: raw
+        for k in _CAP_SPECS
+        if (raw := env_vars.get(f"{ENV_PREFIX}{k.upper()}")) and raw.strip()
+    }
+
+
 def _validate_env_overrides(environ: Mapping[str, str] | None = None) -> None:
     """Fail closed if any `TPU_AGENT_SUITE_MAX_*` env var is malformed."""
-    env_vars = os.environ if environ is None else environ
-    overrides: dict[str, Any] = {}
-    for f in dataclasses.fields(GuardrailsConfig):
-        if (raw :=
-                env_vars.get(f"{ENV_PREFIX}{f.name.upper()}")) and raw.strip():
-            overrides[f.name] = raw
-    if overrides:
+    if overrides := _env_overrides(environ):
         try:
             parse_guardrails_dict(overrides)
         except TpuAgentSuiteError as exc:
@@ -104,17 +152,13 @@ def resolve_guardrails_config(
         workspace: Path | str | None = None,
         environ: Mapping[str, str] | None = None) -> GuardrailsConfig:
     """Resolve active guardrails from `environment.json` overlaid with env vars."""
-    env_vars = os.environ if environ is None else environ
     merged: dict[str, Any] = {}
     if package:
         env_doc, _ = paths.resolve_environment(package, workspace)
         if isinstance(p := (env_doc.get("guardrails") or {}).get("params"),
                       dict):
             merged.update(p)
-    for f in dataclasses.fields(GuardrailsConfig):
-        if (raw :=
-                env_vars.get(f"{ENV_PREFIX}{f.name.upper()}")) and raw.strip():
-            merged[f.name] = raw
+    merged.update(_env_overrides(environ))
     return parse_guardrails_dict(merged)
 
 
@@ -133,20 +177,22 @@ def _state_lock(run_id: str) -> Iterator[Path]:
         yield state_file
 
 
-def _new_state(run_id: str, sealed_at: str,
-               payload: dict[str, Any]) -> dict[str, Any]:
+def _default_state_fields() -> dict[str, Any]:
     return {
-        "run_id": run_id,
-        "sealed_at": sealed_at,
-        "guardrails": payload,
-        "sha256": sealed_digest(run_id, sealed_at, payload),
+        "activated_at": None,
         "compute_launches": [],
+        "iterations": [],
+        "sessions": {},
+        "transcripts": {},
+        "session_cuts": {},
         "halted": None,
         "wall_clock_reaped": False,
     }
 
 
-def _read_verified_state(run_id: str, state_file: Path) -> dict[str, Any]:
+def _open_state(run_id: str, state_file: Path) -> dict[str, Any]:
+    if not state_file.is_file():
+        raise TpuAgentSuiteError(f"sealed guardrails missing for run {run_id}")
     doc = jsonio.load_json(state_file)
     payload = doc.get("guardrails") if isinstance(doc, dict) else None
     sealed_at = str(doc.get("sealed_at") or "") if isinstance(doc,
@@ -155,16 +201,9 @@ def _read_verified_state(run_id: str, state_file: Path) -> dict[str, Any]:
             or doc.get("sha256") != sealed_digest(run_id, sealed_at, payload)):
         raise TpuAgentSuiteError(
             f"sealed guardrails integrity check failed for run {run_id}")
-    for k, default in (("compute_launches", []), ("halted", None),
-                       ("wall_clock_reaped", False)):
+    for k, default in _default_state_fields().items():
         doc.setdefault(k, default)
     return doc
-
-
-def _open_state(run_id: str, state_file: Path) -> dict[str, Any]:
-    if not state_file.is_file():
-        raise TpuAgentSuiteError(f"sealed guardrails missing for run {run_id}")
-    return _read_verified_state(run_id, state_file)
 
 
 def seal_run_guardrails(run_id: str,
@@ -175,8 +214,21 @@ def seal_run_guardrails(run_id: str,
     payload, stamped = config.to_dict(), started_at or utils.utc_now_iso()
     with _state_lock(run_id) as state_file:
         if state_file.is_file():
-            return dict(_read_verified_state(run_id, state_file)["guardrails"])
-        jsonio.write_json(state_file, _new_state(run_id, stamped, payload))
+            return dict(_open_state(run_id, state_file)["guardrails"])
+        doc = {
+            "run_id":
+            run_id,
+            "sealed_at":
+            stamped,
+            "guardrails":
+            payload,
+            "sha256":
+            sealed_digest(run_id, stamped, payload),
+            **_default_state_fields(),
+            "activated_at":
+            stamped if _env_overrides() else None,
+        }
+        jsonio.write_json(state_file, doc)
     return payload
 
 
@@ -207,17 +259,155 @@ def format_guardrails_context(config: GuardrailsConfig) -> str:
     """Format a concise run-context line describing active non-default guardrails."""
     if config.is_default():
         return ""
-    parts = ([f"max_tpu_jobs={config.max_tpu_jobs}"]
-             if config.max_tpu_jobs is not None else [])
+    parts = [
+        f"{k}={val}" for k in ("max_tokens", "max_iterations", "max_tpu_jobs")
+        if (val := getattr(config, k)) is not None
+    ]
+    if config.max_cost_usd is not None:
+        parts.append(f"max_cost_usd=${config.max_cost_usd:g}")
     if config.max_wall_clock_seconds is not None:
         parts.append(
             f"max_wall_clock_seconds={config.max_wall_clock_seconds}s")
     return "Active guardrails: " + ", ".join(parts)
 
 
+def extract_event_transcript_path(
+        event_payload: Mapping[str, Any] | None) -> str:
+    """Extract a session or subagent transcript path from a normalized hook event."""
+    if not event_payload:
+        return ""
+    keys = ([
+        "args.transcript_path", "raw_input.agent_transcript_path",
+        "args.agent_transcript_path", "raw_input.transcriptPath"
+    ] if str(event_payload.get("event") or "") == "SubagentStop" else [
+        "args.transcript_path", "raw_input.transcript_path",
+        "raw_input.transcriptPath"
+    ])
+    val = utils.extract_first_field(dict(event_payload), keys)
+    return str(val) if val else ""
+
+
+def _activate_run(run_id: str) -> None:
+    if (_peek_state(run_id)).get("activated_at"):
+        return
+    _update_state(
+        run_id, lambda doc: False if doc.get("activated_at") else
+        (doc.__setitem__("activated_at", utils.utc_now_iso()) or True))
+
+
+def _record_state_entry(run_id: str, bucket: str, key: str,
+                        entry: dict[str, Any], *, overwrite: bool) -> None:
+    existing = (_peek_state(run_id).get(bucket) or {}).get(key)
+    if existing == entry or (not overwrite and existing is not None):
+        return
+
+    def _mutate(doc: dict[str, Any]) -> bool:
+        cur = doc[bucket].get(key)
+        if cur == entry or (not overwrite and cur is not None):
+            return False
+        doc[bucket][key] = entry
+        return True
+
+    _update_state(run_id, _mutate)
+
+
+def record_run_session(run_id: str,
+                       session_id: str,
+                       *,
+                       package: str = "",
+                       harness: str = "",
+                       transcript_path: str = "") -> None:
+    """Cache session metadata in `run_id`'s state to avoid scanning `sessions/`."""
+    if not run_id or not session_id:
+        return
+    _record_state_entry(
+        run_id,
+        "sessions",
+        session_id,
+        {
+            "session_id": session_id,
+            "package": package,
+            "harness": harness,
+            "transcript_path": transcript_path,
+        },
+        overwrite=True,
+    )
+
+
+def record_session_transcript(run_id: str,
+                              actor_id: str,
+                              transcript_path: str,
+                              harness: str = "") -> None:
+    """Record a discovered session or subagent transcript path in `run_id`'s state."""
+    if not transcript_path or "\x00" in transcript_path:
+        return
+    if not (key := os.path.expanduser(transcript_path.strip())):
+        return
+    _record_state_entry(
+        run_id,
+        "transcripts",
+        key,
+        {
+            "path": key,
+            "actor": actor_id.strip(),
+            "harness": harness
+        },
+        overwrite=False,
+    )
+
+
+def _resolve_candidate(raw_path: str, workspace: Path) -> Path:
+    if "\x00" in raw_path:
+        raise ValueError("NUL byte in path")
+    expanded = Path(os.path.expanduser(raw_path))
+    ws = Path(os.path.expanduser(str(workspace))).resolve()
+    return (expanded if expanded.is_absolute() else (ws / expanded)).resolve()
+
+
+def _is_run_artifact_path(target: Path, run_id: str) -> bool:
+    with contextlib.suppress(TpuAgentSuiteError, OSError, ValueError):
+        return bool(run_id and target.resolve().is_relative_to(
+            paths.get_run_artifacts_dir(run_id).resolve()))
+    return False
+
+
+@functools.lru_cache(maxsize=1)
+def _write_edit_spec() -> tuple[frozenset[str], tuple[str, ...]]:
+    tools = {"write", "edit", "write_file", "edit_file", "apply_patch"}
+    path_keys: dict[str, None] = {"path": None, "Path": None}
+    tm = utils.get_tool_mappings()
+    for canonical in ("write", "edit"):
+        for h_def in ((tm.get(canonical) or {}).get("harnesses")
+                      or {}).values():
+            tools.update(h_def.get("tools") or ())
+            raw_p = (h_def.get("args") or {}).get("path")
+            for k in ([raw_p] if isinstance(raw_p, str) else (raw_p or [])):
+                path_keys[str(k)] = None
+    return frozenset(tools), tuple(path_keys)
+
+
+def extract_mutation_paths(tool: str, args: Mapping[str, Any]) -> list[str]:
+    """Extract target file path(s) from `write`, `edit`, or `apply_patch` args."""
+    tools, path_keys = _write_edit_spec()
+    if tool not in tools:
+        return []
+    for key in path_keys:
+        if isinstance(val := args.get(key), str) and val.strip():
+            return [val.strip()]
+    for key in ("content", "input", "patch", "command"):
+        if isinstance(val := args.get(key), str) and "*** Begin Patch" in val:
+            if out := [
+                    m.group(1).strip() for m in _APPLY_PATCH_RE.finditer(val)
+                    if m.group(1).strip()
+            ]:
+                return out
+    return []
+
+
 def run_elapsed_seconds(run_id: str) -> float:
-    """Return elapsed wall-clock seconds since `run_id` started."""
-    started = str(_peek_state(run_id).get("sealed_at") or "")
+    """Return elapsed wall-clock seconds since `run_id` activated or started."""
+    state = _peek_state(run_id)
+    started = str(state.get("activated_at") or state.get("sealed_at") or "")
     if not started and (rf :=
                         paths.get_run_root(run_id) / "run.json").is_file():
         started = str(jsonio.load_json_or_empty(rf).get("created_at") or "")
@@ -297,41 +487,77 @@ def _reap_run_jobs_best_effort(run_id: str,
 
 
 def _check_and_record_global_halt(
-        run_id: str,
-        config: GuardrailsConfig,
-        *,
-        package: str = "",
-        workspace: Path | None = None) -> dict[str, Any] | None:
-    if config.max_wall_clock_seconds is None:
+    run_id: str,
+    config: GuardrailsConfig,
+    *,
+    package: str = "",
+    workspace: Path | None = None,
+    precomputed_usage: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    if (config.max_wall_clock_seconds is None and config.max_tokens is None
+            and config.max_cost_usd is None):
         h = _peek_state(run_id).get("halted")
         return h if isinstance(h, dict) else None
     elapsed = run_elapsed_seconds(run_id)
-    expired = elapsed >= config.max_wall_clock_seconds
+    wall_expired = (config.max_wall_clock_seconds is not None
+                    and elapsed >= config.max_wall_clock_seconds)
+    usage = (precomputed_usage if precomputed_usage is not None else
+             (measure_run_tokens(run_id) if
+              (config.max_tokens is not None
+               or config.max_cost_usd is not None) else {
+                   "total_tokens": 0,
+                   "estimated_cost_usd": 0.0
+               }))
+    tot_tok, cost = int(usage["total_tokens"]), float(
+        usage["estimated_cost_usd"])
+    unknown_models = list(usage.get("unknown_models") or [])
+    checks = (
+        ("wall_clock_seconds", config.max_wall_clock_seconds,
+         round(elapsed, 2), elapsed,
+         (f"wall-clock cap reached ({round(elapsed, 1)}s >= "
+          f"{config.max_wall_clock_seconds}s). Active TPU jobs have been reaped."
+          )),
+        ("tokens", config.max_tokens, tot_tok, tot_tok,
+         f"token budget reached ({tot_tok:,} >= {config.max_tokens or 0:,} tokens)."
+         ),
+        ("cost_usd", config.max_cost_usd, round(cost, 4), cost,
+         f"dollar budget reached (${cost:.4f} >= ${config.max_cost_usd or 0:.4f})."
+         ),
+    )
+    hit = next(((m, lim, obs, msg) for m, lim, obs, raw, msg in checks
+                if lim is not None and raw >= lim), None)
+    if hit is None and config.max_cost_usd is not None and unknown_models:
+        hit = (
+            "cost_usd",
+            config.max_cost_usd,
+            round(cost, 4),
+            (f"unknown pricing for model(s) {', '.join(unknown_models)}; "
+             f"set {ENV_MODEL_PRICING_JSON} or use max_tokens."),
+        )
     need_reap = False
     with _state_lock(run_id) as state_file:
         doc = _open_state(run_id, state_file)
         changed = False
-        if expired and not doc.get("wall_clock_reaped"):
+        if wall_expired and not doc.get("wall_clock_reaped"):
             need_reap = True
         halt_rec = doc.get("halted") if isinstance(doc.get("halted"),
                                                    dict) else None
-        if halt_rec is None and expired:
+        if halt_rec is None and hit is not None:
+            metric, limit, obs, msg = hit
             halt_rec = doc["halted"] = {
                 "code":
                 BUDGET_EXCEEDED,
                 "metric":
-                "wall_clock_seconds",
+                metric,
                 "limit":
-                config.max_wall_clock_seconds,
+                limit,
                 "observed":
-                round(elapsed, 2),
+                obs,
                 "triggered_at":
                 utils.utc_now_iso(),
-                "reason":
-                (f"{BUDGET_EXCEEDED}: wall-clock cap reached "
-                 f"({round(elapsed, 1)}s >= {config.max_wall_clock_seconds}s). "
-                 "Active TPU jobs have been reaped. Report the best verified "
-                 "results so far to the user."),
+                "reason": (f"{BUDGET_EXCEEDED}: {msg} Do not launch new jobs, "
+                           "subagents, or workspace edits; report the best "
+                           "verified results so far to the user."),
             }
             changed = True
         if changed:
@@ -344,23 +570,43 @@ def _check_and_record_global_halt(
     return halt_rec
 
 
-def _load_and_check_compute(run_id: str,
-                            package: str = "",
-                            workspace: Path | None = None
-                            ) -> tuple[GuardrailsConfig, float | None]:
+def _load_and_check_compute(
+        run_id: str,
+        package: str = "",
+        workspace: Path | None = None,
+        wall_only: bool = False) -> tuple[GuardrailsConfig, float | None]:
     _validate_env_overrides()
     try:
         config = load_run_guardrails(run_id)
     except TpuAgentSuiteError as exc:
         raise compute_errors.ComputeConfigError(
             str(exc), error_code=BUDGET_EXCEEDED) from exc
-    if halt := _check_and_record_global_halt(run_id,
-                                             config,
-                                             package=package,
-                                             workspace=workspace):
+    if wall_only and config.max_wall_clock_seconds is None:
+        return config, None
+    halt = _check_and_record_global_halt(
+        run_id,
+        config,
+        package=package,
+        workspace=workspace,
+        precomputed_usage=({
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0
+        } if wall_only else None))
+    rem = _remaining_wall_sec(run_id, config)
+    if wall_only:
+        if rem is not None and rem <= 0:
+            msg = (halt["reason"]
+                   if halt and halt.get("metric") == "wall_clock_seconds" else
+                   f"{BUDGET_EXCEEDED}: wall-clock cap reached "
+                   f"({config.max_wall_clock_seconds}s). Active TPU jobs have "
+                   "been reaped.")
+            raise compute_errors.ComputeConfigError(msg,
+                                                    error_code=BUDGET_EXCEEDED)
+        return config, rem
+    if halt is not None:
         raise compute_errors.ComputeConfigError(halt["reason"],
                                                 error_code=BUDGET_EXCEEDED)
-    return config, _remaining_wall_sec(run_id, config)
+    return config, rem
 
 
 def enforce_compute_launch(
@@ -376,6 +622,7 @@ def enforce_compute_launch(
     _validate_env_overrides()
     if not run_id:
         return timeout, ""
+    _activate_run(run_id)
     config, rem = _load_and_check_compute(run_id, package, workspace)
     clamped = None if rem is None else max(1, math.ceil(rem))
     eff = (timeout if clamped is None else
@@ -440,7 +687,10 @@ def check_wait_wall_clock(run_id: str | None,
         requested_timeout)
     if not run_id:
         return base, False
-    _, rem = _load_and_check_compute(run_id, package, workspace)
+    _, rem = _load_and_check_compute(run_id,
+                                     package,
+                                     workspace,
+                                     wall_only=True)
     return (rem, True) if (rem is not None and rem < base) else (base, False)
 
 
@@ -464,6 +714,274 @@ def expire_wall_clock_after_wait(
                                          workspace=workspace)
 
 
+def _strip_runtime_flags(tokens: list[str]) -> list[str]:
+    out, it = [], iter(tokens)
+    for tok in it:
+        if tok == "--":
+            out.extend(it)
+            break
+        if tok in _RUNTIME_VALUE_FLAGS:
+            next(it, None)
+        elif tok != "--json" and not any(
+                tok.startswith(f"{f}=") for f in _RUNTIME_VALUE_FLAGS):
+            out.append(tok)
+    return out
+
+
+def is_readonly_runtime_command(command: str,
+                                *,
+                                workspace: Path | None = None,
+                                package: str = "") -> bool:
+    """Return True if `command` invokes this runtime's read-only/cleanup verbs."""
+    tokens = utils.tokenize_simple_shell_command(command)
+    if (not tokens or len(tokens) < 3
+            or not _PYTHON_BIN_RE.match(os.path.basename(tokens[0]))):
+        return False
+    try:
+        cand_rt = _resolve_candidate(tokens[1], workspace or Path.cwd())
+    except (OSError, ValueError, RuntimeError):
+        return False
+    allowed = {(Path(__file__).resolve().parent / "runtime.py").resolve()}
+    if package:
+        with contextlib.suppress(TpuAgentSuiteError, OSError):
+            allowed.add((paths.get_installed_package_root(package) /
+                         "framework" / "runtime.py").resolve())
+    if cand_rt not in allowed:
+        return False
+    stripped = _strip_runtime_flags(tokens[2:])
+    if not stripped:
+        return False
+    sub, pos = stripped[0], stripped[1:]
+    if sub in _READONLY_VERBS:
+        return bool(pos) and pos[0] in _READONLY_VERBS[sub]
+    if sub == "config":
+        return not pos or pos[0] == "show"
+    if sub == "hc":
+        return bool(pos) and (pos[0] == "status" or
+                              (len(pos) >= 2 and pos[0] == "campaign"
+                               and pos[1] in ("show", "close", "block")))
+    return (sub == "compute" and len(pos) >= 2 and pos[0] == "job" and pos[1]
+            in ("status", "logs", "artifacts", "list", "cancel", "reap"))
+
+
+def _subagent_field(raw_input: Any,
+                    harness: str,
+                    *,
+                    include_type: bool = False) -> str:
+    if not isinstance(raw_input, dict):
+        return ""
+    idle = harnesses.subagent_idle_mapping(harness) if harness else None
+    keys = [*(idle.get("agent_id", []) if idle else ()), "agent_id"]
+    if include_type:
+        keys.extend(
+            [*(idle.get("agent_type", []) if idle else ()), "agent_type"])
+    return str(utils.extract_first_field(raw_input, keys) or "")
+
+
+def _is_subagent_event(event_payload: Mapping[str, Any], harness: str,
+                       session_id: str, run_id: str) -> bool:
+    from framework import run_state
+
+    if _subagent_field(event_payload.get("raw_input"), harness):
+        return True
+    if not session_id:
+        return False
+    if run_state.parent_session_id(session_id) is not None:
+        return True
+    s_rid = jsonio.load_json_or_empty(
+        run_state.get_session_file(session_id)).get("run_id")
+    return bool(s_rid and s_rid != run_id)
+
+
+def _extract_tool_call_id(payload: Mapping[str, Any]) -> str:
+    raw = payload.get("raw_input")
+    tc = raw.get("toolCall") if isinstance(raw, dict) else None
+    return str(
+        payload.get("tool_use_id") or (utils.extract_first_field(
+            raw, ["tool_use_id", "call_id", "toolCallId", "id"]) if isinstance(
+                raw, dict) else "")
+        or (tc.get("id") if isinstance(tc, dict) else "") or "")
+
+
+def _reserve_arm_iteration(run_id: str, config: GuardrailsConfig, bare: str,
+                           call_id: str) -> str | None:
+    """Atomically check `max_iterations` and reserve an optimization-arm slot."""
+    with _state_lock(run_id) as state_file:
+        doc = _open_state(run_id, state_file)
+        used = len(doc["iterations"])
+        if config.max_iterations is not None and used >= config.max_iterations:
+            return (f"{BUDGET_EXCEEDED}: max optimization iterations reached "
+                    f"({used}/{config.max_iterations}). Verify or report the "
+                    "best result so far.")
+        doc["iterations"].append({
+            "index": used + 1,
+            "kind": "delegate",
+            "target": bare,
+            "started_at": utils.utc_now_iso(),
+            **({
+                "call_id": call_id
+            } if call_id else {}),
+        })
+        jsonio.write_json(state_file, doc)
+    return None
+
+
+def _finish_arm_iteration(run_id: str, bare: str, call_id: str, *,
+                          failed: bool) -> None:
+    """Finalize reserved iteration slot(s) on `PostToolUse`, releasing failed ones."""
+
+    def _mutate(doc: dict[str, Any]) -> bool:
+        iters = doc["iterations"]
+        if call_id:
+            matched = [
+                i for i, e in enumerate(iters) if e.get("call_id") == call_id
+            ]
+            if not matched:
+                return False
+            for idx in reversed(matched):
+                iters.pop(idx) if failed else iters[idx].__setitem__(
+                    "completed", True)
+            return True
+        for idx in range(len(iters) - 1, -1, -1):
+            e = iters[idx]
+            if e.get("target") == bare and not e.get("completed"):
+                iters.pop(idx) if failed else e.__setitem__("completed", True)
+                return True
+        return False
+
+    _update_state(run_id, _mutate)
+
+
+def _allow_post_halt(tool: str, args: Mapping[str, Any], raw_input: Any,
+                     harness: str, workspace: Path, package: str,
+                     run_id: str) -> bool:
+    from framework.hooks import events
+
+    if tool in _READONLY_POST_HALT_TOOLS or (
+            harness and events._match_handback(raw_input, harness)):
+        return True
+    if tool in _write_edit_spec()[0]:
+        raw_muts = extract_mutation_paths(tool, args)
+        with contextlib.suppress(OSError, ValueError, RuntimeError):
+            return bool(raw_muts) and all(
+                _is_run_artifact_path(_resolve_candidate(mp, workspace),
+                                      run_id) for mp in raw_muts)
+        return False
+    if tool == "shell":
+        return is_readonly_runtime_command(str(args.get("command") or ""),
+                                           workspace=workspace,
+                                           package=package)
+    return False
+
+
+def _ensure_run_activated(run_id: str, session_id: str, tool: str,
+                          bare_subagent: str) -> bool:
+    """Return True once `run_id` has entered a package skill/agent/compute workflow."""
+    from framework import run_state
+
+    state = _peek_state(run_id)
+    if state.get("activated_at"):
+        return True
+    if (_env_overrides() or state.get("compute_launches")
+            or state.get("iterations") or state.get("session_cuts") or
+        (tool == "delegate" and bare_subagent in OPTIMIZATION_ARM_AGENTS)
+            or (session_id
+                and run_state.get_active_skill_file(session_id).is_file())):
+        _activate_run(run_id)
+        return True
+    measure_run_tokens(run_id)
+    return bool(_peek_state(run_id).get("activated_at"))
+
+
+def builtin_enforce_guardrails(package: str,
+                               workspace: Path,
+                               event_payload: dict[str, Any] | None = None,
+                               **_kwargs: Any) -> dict[str, Any]:
+    """Builtin hook handler enforcing token/USD, iteration, and wall-clock caps."""
+    from framework import run_state
+    from framework.hooks import events
+
+    allow = {"decision": "allow"}
+
+    def deny(reason: str) -> dict[str, str]:
+        return {"decision": "deny", "reason": reason}
+
+    payload = event_payload or {}
+    ctx = payload.get("context") or {}
+    harness, session_id = str(ctx.get("harness")
+                              or ""), events.event_session_id(payload)
+    run_id = (str(ctx.get("run_id") or "")
+              or (run_state.resolve_session_run_id(session_id) or ""
+                  if session_id else "")
+              or (paths.get_active_run_id(workspace) or ""))
+
+    ev_name, tool = str(payload.get("event")
+                        or ""), str(payload.get("tool") or "")
+    if (run_id and (tpath := extract_event_transcript_path(payload))
+            and (ev_name != "SubagentStop"
+                 or _peek_state(run_id).get("activated_at"))):
+        actor = (_subagent_field(
+            payload.get("raw_input"), harness, include_type=True) or session_id
+                 or "session")
+        record_session_transcript(run_id, actor, tpath, harness=harness)
+
+    args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
+    subagent = str(payload.get("subagent") or args.get("subagent")
+                   or "").strip()
+    bare = utils.strip_plugin_prefix(subagent) if subagent else ""
+
+    if ev_name == "PostToolUse":
+        if run_id and tool == "delegate" and not _is_subagent_event(
+                payload, harness, session_id, run_id):
+            call_id = _extract_tool_call_id(payload)
+            failed = payload.get("success") is False
+            if call_id:
+                _finish_arm_iteration(run_id, bare, call_id, failed=failed)
+            elif isinstance(subs := args.get("Subagents"), list):
+                for item in subs:
+                    name = (item.get("TypeName") or item.get("subagent_type")
+                            or item.get("subagent") or "" if isinstance(
+                                item, dict) else str(item or ""))
+                    sub_bare = utils.strip_plugin_prefix(str(name).strip())
+                    if sub_bare in OPTIMIZATION_ARM_AGENTS:
+                        _finish_arm_iteration(run_id,
+                                              sub_bare,
+                                              "",
+                                              failed=failed)
+            elif bare in OPTIMIZATION_ARM_AGENTS:
+                _finish_arm_iteration(run_id, bare, "", failed=failed)
+        return allow
+
+    if ev_name != "PreToolUse" or not run_id:
+        return allow
+
+    try:
+        config = load_run_guardrails(run_id)
+    except TpuAgentSuiteError as exc:
+        return deny(f"{BUDGET_EXCEEDED}: {exc}")
+
+    if config.is_default() and not _peek_state(run_id).get("halted"):
+        return allow
+
+    if not _ensure_run_activated(run_id, session_id, tool, bare):
+        return allow
+
+    if halt := _check_and_record_global_halt(run_id,
+                                             config,
+                                             package=package,
+                                             workspace=workspace):
+        return (allow if _allow_post_halt(tool, args, payload.get("raw_input"),
+                                          harness, workspace, package, run_id)
+                else deny(str(halt["reason"])))
+
+    if tool == "delegate" and bare in OPTIMIZATION_ARM_AGENTS and not _is_subagent_event(
+            payload, harness, session_id, run_id):
+        if err := _reserve_arm_iteration(run_id, config, bare,
+                                         _extract_tool_call_id(payload)):
+            return deny(err)
+    return allow
+
+
 def guardrails_status(run_id: str,
                       *,
                       package: str = "",
@@ -471,17 +989,22 @@ def guardrails_status(run_id: str,
     """Return a structured snapshot of `run_id`'s guardrails and live usage."""
     utils.validate_run_id(run_id)
     config = load_run_guardrails(run_id)
+    tok_usage = measure_run_tokens(run_id)
     halt = _check_and_record_global_halt(run_id,
                                          config,
                                          package=package,
-                                         workspace=workspace)
+                                         workspace=workspace,
+                                         precomputed_usage=tok_usage)
     doc, rem = _peek_state(run_id), _remaining_wall_sec(run_id, config)
     return {
         "run_id": run_id,
         "guardrails": config.to_dict(),
         "usage": {
+            **tok_usage,
             "tpu_jobs_launched":
             count_run_tpu_jobs(run_id, doc),
+            "iterations_used":
+            len(doc.get("iterations") or []),
             "elapsed_wall_clock_seconds":
             round(run_elapsed_seconds(run_id), 2),
             "remaining_wall_clock_seconds":
@@ -505,7 +1028,7 @@ def register_guardrails_parser(
     p_guard = subparsers.add_parser(
         "guardrails",
         parents=[common],
-        help="Inspect sealed compute and wall-clock guardrails")
+        help="Inspect sealed token, compute, and wall-clock guardrails")
     sub = p_guard.add_subparsers(dest="guardrails_action", required=True)
     sub.add_parser("status",
                    parents=[common],

@@ -61,7 +61,7 @@
         },
         "harness": {
           "type": "string",
-          "description": "Name of the harness the event came from (tool and termination events)."
+          "description": "Name of the harness the event came from."
         }
       },
       "required": [

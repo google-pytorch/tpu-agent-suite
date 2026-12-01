@@ -80,6 +80,20 @@
       "description": "Cancels compute jobs the run left active once the session is over, so an executor that died mid-job does not leave a workload holding chips."
     },
     {
+      "name": "enforce-guardrails",
+      "event": "PreToolUse",
+      "action": "builtin:enforce-guardrails",
+      "timeout": 10,
+      "on_failure": "allow",
+      "visibility": "external",
+      "description": "Enforces sealed token/dollar caps, max optimization iterations, and wall-clock stopping rules.",
+      "action_level": {
+        "effect": "write",
+        "scope": "session",
+        "approval": "never"
+      }
+    },
+    {
       "name": "validate-delegate-request",
       "event": "PreToolUse",
       "matchers": [
@@ -185,6 +199,37 @@
       "description": "Blocks any main-conversation tool the active skill doesn't allow, so tpu-agent keeps delegating after the first turn. Matches every tool so unknown and new tools are blocked too.",
       "action_level": {
         "effect": "read",
+        "scope": "session",
+        "approval": "never"
+      }
+    },
+    {
+      "name": "record-guardrails-iteration",
+      "event": "PostToolUse",
+      "matchers": [
+        "delegate"
+      ],
+      "action": "builtin:enforce-guardrails",
+      "timeout": 10,
+      "on_failure": "allow",
+      "visibility": "external",
+      "description": "Records accepted root delegations to optimization-arm specialists toward max_iterations.",
+      "action_level": {
+        "effect": "write",
+        "scope": "session",
+        "approval": "never"
+      }
+    },
+    {
+      "name": "record-subagent-guardrails-transcript",
+      "event": "SubagentStop",
+      "action": "builtin:enforce-guardrails",
+      "timeout": 10,
+      "on_failure": "allow",
+      "visibility": "external",
+      "description": "Records subagent transcript paths in the sealed run guardrail state so subagent token spend is metered across all harnesses.",
+      "action_level": {
+        "effect": "write",
         "scope": "session",
         "approval": "never"
       }
