@@ -388,7 +388,7 @@
 {"task": "general", "kind": "question", "query": "does int8 give a speedup over bf16 on v5p", "want": ["concept-quantization", "hw-tpu-v5p", "cloud-tpu-v5p"]}
 {"task": "jaxbench-level1", "kind": "question", "query": "what is vmem and how does it differ from hbm", "want": ["concept-vmem", "pallas-tpu-details"]}
 {"task": "hf-onboarding-torchtpu/baseline", "kind": "question", "query": "lessons from onboarding many models to torch_tpu", "want": ["analysis-30-model-onboarding-learnings"]}
-{"task": "onboarding/qwen3-32b", "kind": "term", "query": "Qwen3-32B", "want": ["hf-qwen3-32b", "hf-qwen3-32b-config"]}
+{"task": "onboarding/qwen3-32b", "kind": "term", "query": "Qwen3-32B", "want": ["hf-qwen3-32b", "hf-qwen3-32b-config", "golden-config-qwen3-32b"]}
 {"task": "onboarding/qwen3-32b", "kind": "question", "query": "how many layers and kv heads does qwen3 32b have, and what is its head_dim", "want": ["hf-qwen3-32b-config", "hf-qwen3-32b"]}
 {"task": "onboarding/qwen3-32b", "kind": "term", "query": "VLLM_ENGINE_READY_TIMEOUT_S", "want": ["vllm-env-vars"]}
 {"task": "onboarding/qwen3-32b", "kind": "question", "query": "vllm server times out waiting for the engine to start while it compiles", "want": ["vllm-env-vars"]}
@@ -806,3 +806,11 @@
 {"task": "kernel-strategies", "kind": "question", "query": "ratio to the roofline floor widens as work is removed", "want": ["strat-mla-07"]}
 {"task": "kernel-strategies", "kind": "question", "query": "localize the fixed cost before building a grid lever", "want": ["strat-mla-11"]}
 {"task": "kernel-strategies", "kind": "question", "query": "barrier the loop carry on sparsecore", "want": ["strat-sc-03"]}
+{"task": "golden-configs", "kind": "question", "query": "serving config for qwen3.5 397b on v7x", "want": ["golden-config-qwen3-5-397b-a17b"]}
+{"task": "golden-configs", "kind": "question", "query": "how to serve gemma 4 31b on tpu v7x with vllm", "want": ["golden-config-gemma-4-31b"]}
+{"task": "golden-configs", "kind": "question", "query": "llama 3.3 70b vllm config on v6e", "want": ["golden-config-llama-3-3-70b"]}
+{"task": "golden-configs", "kind": "question", "query": "deepseek v4 flash tp dp ep layout on tpu7x", "want": ["golden-config-deepseek-v4-flash"]}
+{"task": "golden-configs", "kind": "question", "query": "qwen3 32b serving throughput per chip on tpu", "want": ["golden-config-qwen3-32b"]}
+{"task": "golden-configs", "kind": "question", "query": "which models have published tpu serving configs", "want": ["golden-configs"]}
+{"task": "golden-configs", "kind": "question", "query": "find a serving config for a model similar to mine", "want": ["golden-configs"]}
+{"task": "golden-configs", "kind": "question", "query": "glm 5.2 serving config for agentic traffic on tpu7x", "want": ["golden-config-glm-5-2"]}

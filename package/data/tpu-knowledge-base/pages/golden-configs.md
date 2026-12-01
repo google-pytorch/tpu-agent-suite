@@ -1,0 +1,43 @@
+<!--
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+---
+entry: golden-configs
+keyword: golden-configs
+url: not applicable -- generated from the golden-config-* pages
+authority: first-party-verified
+generator: package/scripts/tpu-knowledge-base/golden_configs.py render-index
+---
+
+# Golden Configs: model index
+
+Published serving configs for models on TPU, one page per model. This table
+is generated from those pages; edit the model pages, not this one.
+
+Use it to find a model's page, or similar models when yours has none. Which
+traits matter depends on the problem: head counts for TP layouts, MoE and
+expert counts for EP, weight size for how many chips, special blocks
+(linear attention, sliding window, vision, MTP) for kernel and backend
+support. A config is a starting point, not a guarantee: check its source,
+image and caveats on the model page, and measure on your own deployment.
+
+| Model | Kind | Attention | Special blocks | Size | Configs on | Page |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `deepseek-ai/DeepSeek-V4-Flash` | MoE, 256 experts, top-6, shared expert | CSA_HCA 64/1, head 512, sliding window 128; 21 compress ratio 4, 20 compress ratio 128, 3 compress ratio 0 | hybrid compressed attention, sparse attention indexer, sliding window, mhc hyper connections, hash layers, mtp 1 layer, low rank q and o, yarn rope | 284B total / 13B active; fp8 | tpu7x 2x2x1 (4 chips): vllm-torchtpu | `index.py get golden-config-deepseek-v4-flash` |
+| `google/gemma-4-31B-it` | dense | GQA 32/16, head 256, sliding window 1024; 50 sliding attention, 10 full attention | vision tower, sliding window, global attention shared kv, final logit softcapping | 30.7B | tpu7x 2x2x1 (4 chips): tpu-inference, vllm-torchtpu; v6e 2x4 (8 chips): tpu-inference | `index.py get golden-config-gemma-4-31b` |
+| `zai-org/GLM-5.2-FP8` | MoE, 256 experts, top-8, shared expert | MLA 64/64, head 192 | dsa sparse attention indexer, indexshare, mtp 1 layer | not stated on the card; fp8 | tpu7x 2x2x2 (8 chips, 2 hosts): vllm-torchtpu | `index.py get golden-config-glm-5-2` |
+| `meta-llama/Llama-3.3-70B-Instruct` | dense | GQA 64/8, head 128 | none | 70B | tpu7x 2x2x1 (4 chips): sglang-jax; v6e 2x4 (8 chips): tpu-inference; v6e 4x4 (16 chips, 4 hosts): sglang-jax | `index.py get golden-config-llama-3-3-70b` |
+| `Qwen/Qwen3-32B` | dense | GQA 64/8, head 128 | none | 32.8B | tpu7x 1x1x1 (1 chip): tpu-inference; v6e 2x2 (4 chips): sglang-jax, tpu-inference | `index.py get golden-config-qwen3-32b` |
+| `Qwen/Qwen3.5-397B-A17B-FP8` | MoE, 512 experts, top-10, shared expert | GQA 32/2, head 256; 45 linear attention, 15 full attention | linear attention, attn output gate, vision tower, mtp 1 layer | 397B total / 17B active; fp8 | tpu7x 2x2x1 (4 chips): tpu-inference, vllm-torchtpu | `index.py get golden-config-qwen3-5-397b-a17b` |
