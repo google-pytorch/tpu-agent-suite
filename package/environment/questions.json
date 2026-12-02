@@ -418,6 +418,31 @@
       "prompt": "Optional maximum wall-clock duration in seconds per run before active TPU jobs are reaped (leave blank for uncapped)",
       "type": "integer",
       "minimum": 1
+    },
+    {
+      "name": "guardrails_optimization_scope",
+      "path": "guardrails.params.optimization_scope",
+      "prompt": "Explicit optimization scope boundary: 'config_only' (flags/recipes/configs only), 'kernels_only', 'model_and_config', or 'full'",
+      "type": "string",
+      "choices": [
+        "config_only",
+        "kernels_only",
+        "model_and_config",
+        "full"
+      ],
+      "default": "full"
+    },
+    {
+      "name": "guardrails_allowed_paths",
+      "path": "guardrails.params.allowed_paths",
+      "prompt": "Optional comma-separated workspace-relative glob patterns allowed for file writes/edits (leave blank to allow all workspace paths within scope)",
+      "type": "array"
+    },
+    {
+      "name": "guardrails_denied_paths",
+      "path": "guardrails.params.denied_paths",
+      "prompt": "Optional comma-separated workspace-relative glob patterns forbidden for file writes/edits (e.g. benchmarks/**,eval/**)",
+      "type": "array"
     }
   ]
 }

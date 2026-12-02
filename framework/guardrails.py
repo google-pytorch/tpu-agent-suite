@@ -11,14 +11,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Framework-enforced token, USD, iteration, TPU compute, and wall-clock guardrails."""
+"""Framework-enforced token, compute, wall-clock, iteration, and scope guardrails."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
 import dataclasses
-import functools
 import json
 import math
 import os
@@ -28,7 +27,8 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
-from framework import harnesses, jsonio, paths, token_usage, utils
+from framework import (harnesses, jsonio, paths, scope_fencing, token_usage,
+                       utils)
 from framework.compute import lease as compute_lease
 from framework.compute.drivers import errors as compute_errors
 from framework.compute.drivers import jobs as compute_jobs
@@ -37,6 +37,19 @@ Path = pathlib.Path
 TpuAgentSuiteError = utils.TpuAgentSuiteError
 
 BUDGET_EXCEEDED = "BUDGET_EXCEEDED"
+SCOPE_VIOLATION = scope_fencing.SCOPE_VIOLATION
+VALID_SCOPES = scope_fencing.VALID_SCOPES
+DEFAULT_SCOPE = scope_fencing.DEFAULT_SCOPE
+SCOPE_BLOCKED_AGENTS = scope_fencing.SCOPE_BLOCKED_AGENTS
+CODE_EXTENSIONS = scope_fencing.CODE_EXTENSIONS
+LOW_LEVEL_KERNEL_EXTENSIONS = scope_fencing.LOW_LEVEL_KERNEL_EXTENSIONS
+validate_glob_pattern = scope_fencing.validate_glob_pattern
+check_path_fence = scope_fencing.check_path_fence
+check_delegate_scope = scope_fencing.check_delegate_scope
+extract_mutation_paths = scope_fencing.extract_mutation_paths
+_resolve_candidate = scope_fencing._resolve_candidate
+_is_run_artifact_path = scope_fencing._is_run_artifact_path
+_write_edit_spec = scope_fencing._write_edit_spec
 ENV_PREFIX = "TPU_AGENT_SUITE_"
 ENV_MODEL_PRICING_JSON = token_usage.ENV_MODEL_PRICING_JSON
 model_rates_per_1m = token_usage.model_rates_per_1m
@@ -71,6 +84,11 @@ _CAP_SPECS: dict[str, dict[str, Any]] = {
         "minimum": 1,
     },
 }
+_SCOPE_SPEC = {
+    "name": "optimization_scope",
+    "type": "string",
+    "choices": list(VALID_SCOPES)
+}
 
 # Default optimization-arm specialist names counted toward `max_iterations`
 # (can be moved to package build metadata once a second package needs custom names).
@@ -78,9 +96,6 @@ OPTIMIZATION_ARM_AGENTS = frozenset({
     "tpu-pallas", "tpu-kernel-development", "tpu-code-arm",
     "tpu-sharding-executor"
 })
-_APPLY_PATCH_RE = re.compile(
-    r"^\*\*\*\s+(?:Add File|Update File|Delete File|Move to):\s+(.+?)\s*$",
-    re.MULTILINE)
 _READONLY_VERBS = {
     "guardrails": ("status", ),
     "trajectory": ("export", ),
@@ -101,17 +116,31 @@ class GuardrailsConfig:
     max_iterations: int | None = None
     max_tpu_jobs: int | None = None
     max_wall_clock_seconds: int | None = None
+    optimization_scope: str = DEFAULT_SCOPE
+    allowed_paths: tuple[str, ...] = ()
+    denied_paths: tuple[str, ...] = ()
 
     def is_default(self) -> bool:
-        """Return True when no guardrails are configured."""
+        """Return True when no caps, non-default scope, or path globs are set."""
         return self == GuardrailsConfig()
+
+    def has_scope_or_path_fence(self) -> bool:
+        """Return True when optimization-scope or path-glob fencing is active."""
+        return bool(self.optimization_scope != DEFAULT_SCOPE
+                    or self.allowed_paths or self.denied_paths)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize active guardrails to a JSON-compatible dictionary."""
-        return {
-            k: val
-            for k in _CAP_SPECS if (val := getattr(self, k)) is not None
-        }
+        out: dict[str, Any] = {}
+        if self.optimization_scope != DEFAULT_SCOPE:
+            out["optimization_scope"] = self.optimization_scope
+        for k in _CAP_SPECS:
+            if (val := getattr(self, k)) is not None:
+                out[k] = val
+        for k in ("allowed_paths", "denied_paths"):
+            if vals := getattr(self, k):
+                out[k] = list(vals)
+        return out
 
 
 def _parse_cap(field: str, raw: Any) -> Any:
@@ -120,19 +149,37 @@ def _parse_cap(field: str, raw: Any) -> Any:
     return utils.parse_answer(_CAP_SPECS[field], raw)
 
 
+def _parse_globs(field: str, raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    items = utils.parse_answer({"name": field, "type": "array"}, raw)
+    return tuple(validate_glob_pattern(item, field) for item in items)
+
+
 def parse_guardrails_dict(data: Mapping[str, Any] | None) -> GuardrailsConfig:
     """Parse and validate a dictionary into a `GuardrailsConfig`."""
+    if not data:
+        return GuardrailsConfig()
+    rs = data.get("optimization_scope")
+    scope = (DEFAULT_SCOPE if rs is None or
+             (isinstance(rs, str) and not rs.strip()) else utils.parse_answer(
+                 _SCOPE_SPEC,
+                 rs.strip() if isinstance(rs, str) else rs))
     return GuardrailsConfig(
         **{k: _parse_cap(k, data.get(k))
-           for k in _CAP_SPECS}) if data else GuardrailsConfig()
+           for k in _CAP_SPECS},
+        optimization_scope=scope,
+        allowed_paths=_parse_globs("allowed_paths", data.get("allowed_paths")),
+        denied_paths=_parse_globs("denied_paths", data.get("denied_paths")),
+    )
 
 
 def _env_overrides(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     env_vars = os.environ if environ is None else environ
     return {
-        k: raw
-        for k in _CAP_SPECS
-        if (raw := env_vars.get(f"{ENV_PREFIX}{k.upper()}")) and raw.strip()
+        f.name: raw
+        for f in dataclasses.fields(GuardrailsConfig) if
+        (raw := env_vars.get(f"{ENV_PREFIX}{f.name.upper()}")) and raw.strip()
     }
 
 
@@ -259,15 +306,18 @@ def format_guardrails_context(config: GuardrailsConfig) -> str:
     """Format a concise run-context line describing active non-default guardrails."""
     if config.is_default():
         return ""
-    parts = [
-        f"{k}={val}" for k in ("max_tokens", "max_iterations", "max_tpu_jobs")
-        if (val := getattr(config, k)) is not None
-    ]
+    parts = ([f"scope={config.optimization_scope}"]
+             if config.optimization_scope != DEFAULT_SCOPE else [])
+    parts.extend(f"{k}={val}"
+                 for k in ("max_tokens", "max_iterations", "max_tpu_jobs")
+                 if (val := getattr(config, k)) is not None)
     if config.max_cost_usd is not None:
         parts.append(f"max_cost_usd=${config.max_cost_usd:g}")
     if config.max_wall_clock_seconds is not None:
         parts.append(
             f"max_wall_clock_seconds={config.max_wall_clock_seconds}s")
+    parts.extend(f"{k}={list(vals)}" for k in ("allowed_paths", "denied_paths")
+                 if (vals := getattr(config, k)))
     return "Active guardrails: " + ", ".join(parts)
 
 
@@ -354,54 +404,6 @@ def record_session_transcript(run_id: str,
         },
         overwrite=False,
     )
-
-
-def _resolve_candidate(raw_path: str, workspace: Path) -> Path:
-    if "\x00" in raw_path:
-        raise ValueError("NUL byte in path")
-    expanded = Path(os.path.expanduser(raw_path))
-    ws = Path(os.path.expanduser(str(workspace))).resolve()
-    return (expanded if expanded.is_absolute() else (ws / expanded)).resolve()
-
-
-def _is_run_artifact_path(target: Path, run_id: str) -> bool:
-    with contextlib.suppress(TpuAgentSuiteError, OSError, ValueError):
-        return bool(run_id and target.resolve().is_relative_to(
-            paths.get_run_artifacts_dir(run_id).resolve()))
-    return False
-
-
-@functools.lru_cache(maxsize=1)
-def _write_edit_spec() -> tuple[frozenset[str], tuple[str, ...]]:
-    tools = {"write", "edit", "write_file", "edit_file", "apply_patch"}
-    path_keys: dict[str, None] = {"path": None, "Path": None}
-    tm = utils.get_tool_mappings()
-    for canonical in ("write", "edit"):
-        for h_def in ((tm.get(canonical) or {}).get("harnesses")
-                      or {}).values():
-            tools.update(h_def.get("tools") or ())
-            raw_p = (h_def.get("args") or {}).get("path")
-            for k in ([raw_p] if isinstance(raw_p, str) else (raw_p or [])):
-                path_keys[str(k)] = None
-    return frozenset(tools), tuple(path_keys)
-
-
-def extract_mutation_paths(tool: str, args: Mapping[str, Any]) -> list[str]:
-    """Extract target file path(s) from `write`, `edit`, or `apply_patch` args."""
-    tools, path_keys = _write_edit_spec()
-    if tool not in tools:
-        return []
-    for key in path_keys:
-        if isinstance(val := args.get(key), str) and val.strip():
-            return [val.strip()]
-    for key in ("content", "input", "patch", "command"):
-        if isinstance(val := args.get(key), str) and "*** Begin Patch" in val:
-            if out := [
-                    m.group(1).strip() for m in _APPLY_PATCH_RE.finditer(val)
-                    if m.group(1).strip()
-            ]:
-                return out
-    return []
 
 
 def run_elapsed_seconds(run_id: str) -> float:
@@ -897,7 +899,7 @@ def builtin_enforce_guardrails(package: str,
                                workspace: Path,
                                event_payload: dict[str, Any] | None = None,
                                **_kwargs: Any) -> dict[str, Any]:
-    """Builtin hook handler enforcing token/USD, iteration, and wall-clock caps."""
+    """Builtin hook handler enforcing token/USD, iteration, wall-clock, and scope caps."""
     from framework import run_state
     from framework.hooks import events
 
@@ -952,19 +954,32 @@ def builtin_enforce_guardrails(package: str,
                 _finish_arm_iteration(run_id, bare, "", failed=failed)
         return allow
 
-    if ev_name != "PreToolUse" or not run_id:
+    if ev_name != "PreToolUse":
         return allow
+
+    def _deny_protected_mutation(rid: str = "") -> dict[str, Any]:
+        for mp in extract_mutation_paths(tool,
+                                         args,
+                                         workspace=workspace,
+                                         protected_only=True):
+            if err := check_path_fence(mp,
+                                       GuardrailsConfig(),
+                                       workspace,
+                                       run_id=rid):
+                return deny(err)
+        return allow
+
+    if not run_id:
+        return _deny_protected_mutation()
 
     try:
         config = load_run_guardrails(run_id)
     except TpuAgentSuiteError as exc:
         return deny(f"{BUDGET_EXCEEDED}: {exc}")
 
-    if config.is_default() and not _peek_state(run_id).get("halted"):
-        return allow
-
-    if not _ensure_run_activated(run_id, session_id, tool, bare):
-        return allow
+    if (config.is_default() and not _peek_state(run_id).get("halted")) or (
+            not _ensure_run_activated(run_id, session_id, tool, bare)):
+        return _deny_protected_mutation(run_id)
 
     if halt := _check_and_record_global_halt(run_id,
                                              config,
@@ -974,11 +989,22 @@ def builtin_enforce_guardrails(package: str,
                                           harness, workspace, package, run_id)
                 else deny(str(halt["reason"])))
 
-    if tool == "delegate" and bare in OPTIMIZATION_ARM_AGENTS and not _is_subagent_event(
-            payload, harness, session_id, run_id):
-        if err := _reserve_arm_iteration(run_id, config, bare,
-                                         _extract_tool_call_id(payload)):
+    for mp in extract_mutation_paths(
+            tool,
+            args,
+            workspace=workspace,
+            protected_only=not config.has_scope_or_path_fence()):
+        if err := check_path_fence(mp, config, workspace, run_id=run_id):
             return deny(err)
+
+    if tool == "delegate" and subagent:
+        if err := check_delegate_scope(subagent, config):
+            return deny(err)
+        if bare in OPTIMIZATION_ARM_AGENTS and not _is_subagent_event(
+                payload, harness, session_id, run_id):
+            if err := _reserve_arm_iteration(run_id, config, bare,
+                                             _extract_tool_call_id(payload)):
+                return deny(err)
     return allow
 
 
@@ -1028,7 +1054,7 @@ def register_guardrails_parser(
     p_guard = subparsers.add_parser(
         "guardrails",
         parents=[common],
-        help="Inspect sealed token, compute, and wall-clock guardrails")
+        help="Inspect sealed token, compute, wall-clock, and scope guardrails")
     sub = p_guard.add_subparsers(dest="guardrails_action", required=True)
     sub.add_parser("status",
                    parents=[common],

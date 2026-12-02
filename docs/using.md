@@ -24,7 +24,7 @@ The following list can be used to help you build your prompt:
   - Checking that compute is set up correctly
   - Querying information about the model or environment
 - Environment configuration: users are responsible for configuring the environment that their model needs on the compute backend (where the TPUs are provisioned). If your compute profile names a container image, it is used automatically. Otherwise, a good starting point is the python dependencies in the distribution's `requirements-tpu.txt`. You could also choose to build a custom docker container, as exemplified in [`eval`](https://github.com/google-pytorch/tpu-agent-suite/tree/main/eval).
-- Resource limits: You can specify the maximum number of profiling runs, optimization attempts, etc.
+- Resource limits: You can specify soft limits in your prompt, or enforce hard token, USD, TPU job, iteration, wall-clock, and scope caps via [Budgets and Scope Guardrails](#budgets-and-scope-guardrails).
 - Output: You can specify the format in which you want the output to be delivered (e.g. markdown, json, etc.). By default, the output is placed in the artifacts directory of the current run, under `~/.tpu-agent-suite/runs/<run_id>/artifacts/`. However, you can manually specify wherever you like.
 
 ### Example Prompts
@@ -230,6 +230,75 @@ exported, and it doesn't ask again unless you ask it to share. See
 
 The bundle is not redacted. It contains your transcripts and artifacts
 verbatim, so only enable sharing to a bucket or Harbor organization you trust.
+
+---
+
+## Budgets and Scope Guardrails
+
+You can set hard caps on token/USD spend, TPU job launches, optimization
+rounds, wall-clock time, and which files or layers agents are allowed to touch.
+Limits are locked in with a checksum under
+`~/.tpu-agent-suite/campaigns/runs/<run_id>/guardrails.json` when a session
+starts, so the agent can't raise its own budget mid-run. User-level defaults
+stay dormant on unrelated sessions until you actually invoke a TPU skill or
+compute command.
+
+### Quick one-off limits (environment variables)
+
+Prefix your harness command with any `TPU_AGENT_SUITE_*` override (these win
+over `environment.json` for that session):
+
+```bash
+TPU_AGENT_SUITE_MAX_COST_USD=5.0 \
+TPU_AGENT_SUITE_MAX_TPU_JOBS=4 \
+TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS=1800 \
+TPU_AGENT_SUITE_OPTIMIZATION_SCOPE=config_only \
+claude   # or: codex / antigravity
+```
+
+### Persistent defaults (`environment.json`)
+
+Save defaults via `runtime.py config set` (`--user-confirmed` keeps agents
+from editing guardrails on their own):
+
+```bash
+python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@<version>/framework/runtime.py \
+    config --package tpu-agent-suite@<version> set --user-confirmed \
+    guardrails_max_tokens=500000 \
+    guardrails_max_cost_usd=10.0 \
+    guardrails_max_tpu_jobs=8 \
+    guardrails_max_iterations=4 \
+    guardrails_max_wall_clock_seconds=3600 \
+    guardrails_optimization_scope=config_only \
+    guardrails_denied_paths="benchmarks/**,eval/**"
+```
+
+### Settings
+
+| `config set` key | Environment variable | What it does |
+| :--- | :--- | :--- |
+| `guardrails_max_tokens` | `TPU_AGENT_SUITE_MAX_TOKENS` | Caps total input + cache + output tokens across the main session and subagents |
+| `guardrails_max_cost_usd` | `TPU_AGENT_SUITE_MAX_COST_USD` | Caps estimated USD spend (override per-1M rates with `TPU_AGENT_SUITE_MODEL_PRICING_JSON`) |
+| `guardrails_max_tpu_jobs` | `TPU_AGENT_SUITE_MAX_TPU_JOBS` | Caps `compute run` / `compute submit` TPU launches in the run |
+| `guardrails_max_iterations` | `TPU_AGENT_SUITE_MAX_ITERATIONS` | Caps optimization-arm subagent delegations in the run |
+| `guardrails_max_wall_clock_seconds` | `TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS` | Caps wall-clock time from activation; clamps `compute wait` and reaps active TPU jobs when time runs out |
+| `guardrails_optimization_scope` | `TPU_AGENT_SUITE_OPTIMIZATION_SCOPE` | `config_only`, `kernels_only`, `model_and_config`, or `full` (default) |
+| `guardrails_allowed_paths` | `TPU_AGENT_SUITE_ALLOWED_PATHS` | Comma-separated workspace-relative allow globs (e.g. `"configs/**,src/**"`) |
+| `guardrails_denied_paths` | `TPU_AGENT_SUITE_DENIED_PATHS` | Comma-separated workspace-relative deny globs (e.g. `"benchmarks/**,eval/**"`) |
+
+### Checking usage and what happens on a halt
+
+Check live usage and halt status at any time:
+
+```bash
+python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@<version>/framework/runtime.py \
+    guardrails status --json
+```
+
+Once a cap hits, new edits, delegations, and TPU launches are blocked with
+`BUDGET_EXCEEDED` (or `SCOPE_VIOLATION` for out-of-scope changes). Read-only
+tools, `guardrails status`, and writing a final summary into the run's
+artifacts directory still work.
 
 ---
 

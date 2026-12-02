@@ -91,7 +91,7 @@ What each request routes to, where workloads run, and where outputs land are in 
 | Guide | For |
 | :--- | :--- |
 | [`docs/install.md`](docs/install.md) | Host and TPU prerequisites, build, install scopes and backends, upgrade/uninstall |
-| [`docs/using.md`](docs/using.md) | Prompting guide, what `tpu-agent` routes each request to, and where outputs land |
+| [`docs/using.md`](docs/using.md) | Prompting guide, what `tpu-agent` routes each request to, where outputs land, and budget/scope guardrails |
 | [`docs/developing.md`](docs/developing.md) | Dev environment, `make` loop, CI gates, adding agents, tpu-knowledge-base sources and eval contributions |
 | [`docs/design/`](docs/design/README.md) | How the framework and the suite are designed |
 | [`framework/README.md`](framework/README.md) | Compiler, installer, hooks, and runtime reference |

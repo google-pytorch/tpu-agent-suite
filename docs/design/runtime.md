@@ -35,7 +35,7 @@ the same path in the repository and in a build, and its imports have one form,
 | `framework/agent_contracts.py` | Contract checks for delegations and subagent results. |
 | `framework/run_state.py` | Run namespaces and the session records that point at them. |
 | `framework/compute/` | The compute commands and their backend drivers. |
-| `framework/guardrails.py` | Sealed token, dollar, iteration, TPU compute, and wall-clock guardrails. |
+| `framework/guardrails.py` | Sealed per-run budget, compute, wall-clock, and scope guardrails (with transcript metering in `token_usage.py` and path/shell fencing in `scope_fencing.py`). |
 | `framework/study.py` | The store and commands for long-running studies. |
 | `framework/journal.py` | The session journal: one experiment timeline per run. |
 | `framework/bg_ledger.py` | The per-agent ledger of background work and the idle gate: a subagent does not finish while a child or command it launched is still running. |
@@ -112,7 +112,7 @@ The runtime also provides seven built-in hooks that a package can enable in its
 | `record-event` | Appends lifecycle events to the study a run belongs to. |
 | `skill-tools` | Keeps the main conversation to the active skill's `tools` list. |
 | `track-background` | Records each background agent or command an agent launches, refuses a background delegation from an agent with no shell to wait with, and clears the record when the session ends. The stop gate reads the record to tell a pause from a finished subagent. |
-| `enforce-guardrails` | Enforces sealed token, USD, iteration, and wall-clock caps on tool calls, records accepted optimization-arm iterations, and tracks subagent transcripts for spend metering. |
+| `enforce-guardrails` | Enforces sealed token, USD, iteration, wall-clock, and optimization-scope/path guardrails on tool calls, records accepted optimization-arm iterations, and tracks subagent transcripts for spend metering. |
 
 A hook can fail without reaching a decision: it may crash, time out, or print
 something that is not valid output. Each hook declares what such a failure

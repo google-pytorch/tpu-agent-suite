@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Unit and integration tests for token, USD, iteration, compute, and wall-clock guardrails."""
+"""Unit and integration tests for token, compute, and scope guardrails."""
 
 from __future__ import annotations
 
@@ -158,10 +158,13 @@ class TestGuardrails(_GuardrailsTestBase):
         for bad in ("guardrails_max_tpu_jobs=-1",
                     "guardrails_max_wall_clock_seconds=0",
                     "guardrails_max_wall_clock_seconds=-5",
-                    "guardrails_max_tpu_jobs=abc", "guardrails_max_tokens=0",
-                    "guardrails_max_cost_usd=-1",
+                    "guardrails_max_tpu_jobs=abc",
+                    "guardrails_allowed_paths=../esc/**",
+                    "guardrails_denied_paths=/etc/passwd",
+                    "guardrails_max_tokens=0", "guardrails_max_cost_usd=-1",
                     "guardrails_max_cost_usd=0.00005",
-                    "guardrails_max_iterations=0"):
+                    "guardrails_max_iterations=0",
+                    "guardrails_optimization_scope=bad"):
             with self.assertRaises(ComputeConfigError):
                 self._cfg(bad)
         with self.assertRaises(guardrails.TpuAgentSuiteError):
@@ -182,7 +185,8 @@ class TestGuardrails(_GuardrailsTestBase):
 
         self._cfg("guardrails_max_tokens=100000",
                   "guardrails_max_cost_usd=2.5", "guardrails_max_tpu_jobs=5",
-                  "guardrails_max_wall_clock_seconds=120")
+                  "guardrails_max_wall_clock_seconds=120",
+                  "guardrails_optimization_scope=model_and_config")
         rid = self._start(max_tokens="25000", max_tpu_jobs="2")
         self.assertIn("max_tokens=25000", run_state.format_run_context(rid))
         self.assertIn("max_tpu_jobs=2", run_state.format_run_context(rid))
@@ -530,6 +534,97 @@ class TestGuardrails(_GuardrailsTestBase):
                     str(self.ws), "--json"
                 ]), 0)
         self.assertEqual(json.loads(buf2.getvalue())["run_id"], rid2)
+
+    def test_scope_globs_shell_and_codex_fencing(self) -> None:
+        full_rid = self._start()
+        self.assertEqual(guardrails.GuardrailsConfig().to_dict(), {})
+        guardrails._activate_run(full_rid)
+        for cmd, want in (
+            ("cp /tmp/foo.py .", "allow"),
+            ("touch .", "allow"),
+            ("cp $UNSET_FOO ./sessions/", "allow"),
+            ("cp $UNSET_FOO ~/.tpu-agent-suite/sessions/", "deny"),
+            ("rm -rf .tpu-agent-suite", "deny"),
+            ("# comment\nrm -rf .tpu-agent-suite", "deny"),
+            ("echo hi # note\nrm -rf .tpu-agent-suite", "deny"),
+            ('echo "1 << 4"\nrm -rf .tpu-agent-suite', "deny"),
+            ("cd .tpu-agent-suite && rm environment.json", "deny"),
+            ("rm .tpu-agent-suite/current_run_id", "deny"),
+            ("rm -rf $HOME/.tpu-agent-suite/campaigns", "deny"),
+            ('rm -rf "$HOME/.tpu-agent-suite/sessions"', "deny"),
+            ("sudo -n rm -rf .tpu-agent-suite", "deny"),
+            (f"rm -rf {paths.get_tpu_agent_suite_home()}", "deny"),
+            (f"rm -rf {paths.get_run_root(full_rid)}", "deny"),
+            (f"mv {paths.get_run_guardrails_file(full_rid)} /tmp/x", "deny"),
+        ):
+            self.assertEqual(self._pre(full_rid, "shell", {"command": cmd}),
+                             want,
+                             msg=cmd)
+        # Dormant configured runs still block protected-store mutations.
+        self._cfg("guardrails_max_cost_usd=5.0")
+        dormant_rid = self._start()
+        self.assertEqual(
+            self._pre(dormant_rid, "shell",
+                      {"command": "rm .tpu-agent-suite/environment.json"}),
+            "deny")
+        self.assertEqual(self._pre(full_rid, "write", {"path": "a\x00b.py"}),
+                         "deny")
+        art_rj = str(paths.get_run_artifacts_dir(full_rid) / "sub/run.json")
+        self.assertEqual(self._pre(full_rid, "write", {"path": art_rj}),
+                         "allow")
+
+        rid = self._start(optimization_scope="config_only",
+                          allowed_paths="configs/**,src/**",
+                          denied_paths="configs/frozen/**")
+        p_env = "*** Begin Patch\n*** Update File: .tpu-agent-suite/environment.json\n*** End Patch"
+        p_py = "*** Begin Patch\n*** Add File: kernel.py\n+x=1\n*** End Patch"
+        p_cfg = "*** Begin Patch\n*** Add File: configs/a.yaml\n+k: 1\n*** End Patch"
+        for tool, key, val, want in (
+            ("write", "path", "configs/vllm.yaml", "allow"),
+            ("write", "path", "configs/frozen/base.yaml", "deny"),
+            ("edit", "path", "other/vllm.yaml", "deny"),
+            ("edit", "path", "src/ok.py", "deny"),
+            ("edit", "content", p_env, "deny"),
+            ("apply_patch", "input", p_py, "deny"),
+            ("apply_patch", "input", p_cfg, "allow"),
+            ("shell", "command", f"apply_patch <<'EOF'\n{p_py}\nEOF", "deny"),
+            ("shell", "command",
+             "cat > kernel.py <<'EOF'\nprint(f\"{a}\")\nEOF", "deny"),
+            ("shell", "command", "echo 'unclosed > configs/vllm.yaml", "deny"),
+            ("shell", "command", "echo hi\nrm src/kernel.py", "deny"),
+            ("shell", "command", "cp /tmp/foo.py .", "deny"),
+            ("shell", "command", "cp /tmp/vllm.yaml configs/", "allow"),
+            ("shell", "command", "cd configs && echo x > vllm.yaml", "allow"),
+            ("shell", "command", "cd configs/frozen && echo x > a.yaml",
+             "deny"),
+            ("shell", "command", "cd $DYNAMIC_DIR && echo x > a.yaml", "deny"),
+            ("shell", "command",
+             "env X=1 sed -i 's/x/y/' src/kernel.py configs/vllm.yaml",
+             "deny"),
+            ("shell", "command",
+             "mv configs/frozen/base.yaml configs/vllm.yaml", "deny"),
+            ("shell", "command", 'echo ">" kernel.py', "allow"),
+            ("shell", "command", "echo x | tee configs/frozen/a.yaml", "deny"),
+            ("shell", "command", "python3 -c \"open('k.py', 'w')\"", "deny"),
+            ("shell", "command", "printf 'k: 1' > configs/vllm.yaml", "allow"),
+        ):
+            self.assertEqual(self._pre(rid, tool, {key: val}),
+                             want,
+                             msg=(tool, val))
+
+        self.assertIsNotNone(
+            guardrails.check_path_fence(
+                "a.cu",
+                guardrails.GuardrailsConfig(
+                    optimization_scope="model_and_config"), self.ws))
+        cfg_only = guardrails.GuardrailsConfig(
+            optimization_scope="config_only")
+        self.assertIsNone(
+            guardrails.check_delegate_scope("tpu-code-stack", cfg_only))
+        for agent in ("pkg:tpu-code-arm", "tpu-sharding",
+                      "tpu-sharding-executor"):
+            self.assertIsNotNone(
+                guardrails.check_delegate_scope(agent, cfg_only))
 
 
 if __name__ == "__main__":

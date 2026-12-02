@@ -307,6 +307,16 @@ def parse_answer(question: dict[str, Any], raw: Any) -> Any:
         if not math.isfinite(raw):
             raise TpuAgentSuiteError(f"{key} must be a finite number")
 
+    if q_type == "array":
+        if isinstance(raw, str):
+            raw = [item.strip() for item in raw.split(",") if item.strip()]
+        elif isinstance(raw, (list, tuple)) and all(
+                isinstance(x, str) for x in raw):
+            raw = [x.strip() for x in raw if x.strip()]
+        else:
+            raise TpuAgentSuiteError(
+                f"{key} must be a comma-separated string or list of strings")
+
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         if (minimum := question.get("minimum")) is not None and raw < minimum:
             raise TpuAgentSuiteError(f"{key} must be >= {minimum}")

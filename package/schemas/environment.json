@@ -217,7 +217,7 @@
     },
     "guardrails": {
       "type": "object",
-      "description": "Framework-enforced TPU compute and wall-clock guardrails sealed at session start.",
+      "description": "Framework-enforced token, USD, iteration, TPU compute, wall-clock, and scope guardrails sealed at session start.",
       "properties": {
         "params": {
           "type": "object",
@@ -246,6 +246,32 @@
               "type": "integer",
               "minimum": 1,
               "description": "Maximum elapsed wall-clock seconds for a run before active TPU jobs are reaped and new compute launches are blocked (enforced on host CLI/hook calls)."
+            },
+            "optimization_scope": {
+              "type": "string",
+              "enum": [
+                "config_only",
+                "kernels_only",
+                "model_and_config",
+                "full"
+              ],
+              "description": "Explicit boundary on allowed optimization levers: 'config_only', 'kernels_only', 'model_and_config', or 'full'."
+            },
+            "allowed_paths": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Optional workspace-relative glob patterns restricting where file writes and edits are permitted."
+            },
+            "denied_paths": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Optional workspace-relative glob patterns forbidding file writes and edits (takes precedence over `allowed_paths`)."
             }
           },
           "additionalProperties": false
