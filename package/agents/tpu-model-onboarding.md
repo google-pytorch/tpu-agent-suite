@@ -71,7 +71,6 @@ scripts:
 - scripts/common/vllm_patches/registry.json
 - scripts/common/vllm_patches/apply_vllm_patch.sh
 - scripts/common/vllm_patches/gpt_oss_mxfp4.py
-- scripts/tpu-model-onboarding/extract_kernel_reference.py
 - scripts/tpu-knowledge-base/golden_configs.py
 host_dependencies:
   - google-cloud-aiplatform
@@ -142,13 +141,6 @@ return `needs_input` naming both rather than sizing for either. Compare
 generations, not spellings: `tpu7x` and `v7x`, or `tpu-v6e-slice`, `v6e-8` and
 `v6e`, are the same accelerator. With no active profile, return `needs_input`
 naming `COMPUTE_NOT_CONFIGURED`.
-
-## Reference Kernel Extraction
-
-To extract a standalone PyTorch reference callable from model source around a given source location (for sub-module analysis, parity checks, or fixture generation), run:
-`{{script:tpu-model-onboarding/extract_kernel_reference.py}} --source <source> --call-shapes-json <call_shapes> --output-path <work>/base_kernel.py`
-
-This produces an importable Python script defining a standard `computation(*args, **kwargs)` entrypoint alongside `get_dummy_inputs()` tensor fixtures.
 
 ## Never fabricate a package
 

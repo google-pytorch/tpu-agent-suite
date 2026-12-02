@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-_SCRIPT = (_PACKAGE_ROOT / "scripts" / "tpu-model-onboarding" /
+_SCRIPT = (_PACKAGE_ROOT / "scripts" / "tpu-agent" /
            "extract_kernel_reference.py")
 
 _spec = importlib.util.spec_from_file_location("extract_kernel_reference",

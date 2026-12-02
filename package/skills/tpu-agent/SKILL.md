@@ -13,8 +13,11 @@ references:
 - references/tpu-agent/workload-triage.md
 - references/tpu-agent/query-understanding.md
 - references/tpu-agent/hill-climb.md
+scripts:
+- scripts/tpu-agent/extract_kernel_reference.py
 # `shell` is for the query-understanding and hill-climb references only: the
-# TPU probe before onboarding, and the hill-climb's slots and preflight.
+# TPU probe before onboarding, and the hill-climb's slots and preflight; and
+# for the reference extraction of a compiler-generated op (After a profile).
 # Microbenchmark jobs go to tpu-forward-bench, servers and serving benchmarks
 # to tpu-serving-bench, and trace queries and gap ranking to
 # tpu-performance-optimization. The prompt holds that limit, since the tool
@@ -96,7 +99,7 @@ flowchart LR
   {"prompt": "Convert this attention module to Pallas, using the CUDA kernel for ideas.", "run_id": "<run_id>", "base_kernel_path": "work/attn.py", "input_language": "pytorch", "reference_paths": ["work/flash.cu"]}
   ```
 - {{agent:tpu-knowledge-base}} provides the context needed to complete a specific task: public facts about TPU hardware, runtimes and software, and the authored playbooks and concept pages behind them. Delegate to it as needed, including for multi-part questions, rather than answering from memory. It takes a JSON object, not prose -- `{"query": "<the key terms and what you need to know>"}`, adding `"run_id"` when you have one, which only decides where its lookup jobs are kept. It cannot see your context window: identify the key terms to look up and pass them in `query`. Cite the `citations` it returns as clean numbered footnotes with a References section at the end of your report.
-- Read `accelerator_type` with the one `compute inspect` of an ask, which {{reference:tpu-agent/query-understanding.md}} runs, and pass it whenever delegating to a specialist that needs to know the TPU; don't inspect again for the same ask. Never guess or infer TPU specs from a profile, VM, or cluster name, as names can be misleading (e.g. a VM named `v6e-8` might only allocate a v6e-4). If inspect finds no accelerator, which TPU is a question for the user. Use the shell only as that reference and {{reference:tpu-agent/hill-climb.md}} direct; never for a microbenchmark job, which tpu-forward-bench runs, a server or serving benchmark, which tpu-serving-bench runs, or a trace query, which tpu-diagnostics and tpu-performance-optimization run. You are a router: delegate everything else to a specialist, including the sizing.
+- Read `accelerator_type` with the one `compute inspect` of an ask, which {{reference:tpu-agent/query-understanding.md}} runs, and pass it whenever delegating to a specialist that needs to know the TPU; don't inspect again for the same ask. Never guess or infer TPU specs from a profile, VM, or cluster name, as names can be misleading (e.g. a VM named `v6e-8` might only allocate a v6e-4). If inspect finds no accelerator, which TPU is a question for the user. Use the shell only as that reference and {{reference:tpu-agent/hill-climb.md}} direct, and to run the reference extraction under **After a profile**; never for a microbenchmark job, which tpu-forward-bench runs, a server or serving benchmark, which tpu-serving-bench runs, or a trace query, which tpu-diagnostics and tpu-performance-optimization run. You are a router: delegate everything else to a specialist, including the sizing.
 - If it is unclear which specialist an ask needs, default to {{agent:tpu-diagnostics}} when the question is where the time goes.
 
 ## After a profile
@@ -131,14 +134,23 @@ Route on the first lever, and don't re-rank them. If `levers` is missing, ask
   - **Compiler-generated op, no kernel file**: the `hlo_op` is not a custom
     call -- an internal XLA compiler `%fusion` or another op XLA compiled
     itself -- so no kernel file exists to start from. Do **NOT** assign kernel
-    authoring to `tpu-model-onboarding`. Instead, extract the standalone
-    PyTorch reference module and its `call_shapes` to a host file
-    `<work>/base_kernel.py` (e.g. using `extract_kernel_reference.py` or from
-    the model source), and pass `fusion_context` and `served_calls` as
-    detailed below. Then delegate to `tpu-kernel-development` with
-    `base_kernel_path: "<work>/base_kernel.py"`. Never use this for a custom
-    call: `extract_kernel_reference.py` builds a PyTorch reference, not the
-    kernel the server runs.
+    authoring or this extraction to `tpu-model-onboarding`. Instead, extract
+    a standalone PyTorch reference yourself, from the `source` and
+    `call_shapes` of the lever's `hot_ops` row (omit `--call-shapes-json`
+    when the row has no `call_shapes`):
+    ```bash
+    python3 {{script:tpu-agent/extract_kernel_reference.py}} \
+      --source '<source of that row>' \
+      --call-shapes-json '<call_shapes of that row, as JSON, verbatim>' \
+      --output-path {{runs}}/<run_id>/artifacts/tpu-agent/<trace_name>/base_kernel.py
+    ```
+    If `source` is `empty in trace` or not a file on this host, or the
+    script exits non-zero, do not delegate: report that no reference could
+    be extracted, with the row. Otherwise delegate to `tpu-kernel-development`
+    with that path as `base_kernel_path`, and pass `fusion_context` and
+    `served_calls` as detailed below. Never use this for a custom call:
+    `extract_kernel_reference.py` builds a PyTorch reference, not the kernel
+    the server runs.
   - **Custom call whose file is not on this host**: the `hlo_op` is a custom
     call (a Pallas or Mosaic kernel) and `source_file` is absent, a path inside
     the server's image (e.g. under `site-packages` or `/workspace`), or not a

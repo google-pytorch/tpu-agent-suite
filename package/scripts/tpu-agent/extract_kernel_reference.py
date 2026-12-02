@@ -119,7 +119,7 @@ def build_standalone_module(
     """Synthesize standalone <work>/base_kernel.py content."""
     lines = [
         "# Auto-generated standalone kernel reference module",
-        "# Extracted for tpu-kernel-development by tpu-model-onboarding",
+        "# Extracted for tpu-kernel-development by tpu-agent",
         "import torch",
         "import torch.nn as nn",
         "import torch.nn.functional as F",
