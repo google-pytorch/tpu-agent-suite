@@ -29,7 +29,8 @@ tpu-model-onboarding does not search for a layout. The
 `vllm-engine-compatibility` check (`engine_compatibility_check.py`) writes
 `tp_plan.json` with one tensor-parallel size (TP) and one data-parallel size
 (DP), and the recipe copies them into `deployments.json` unless the user
-stated a layout or the model is in the patch registry. The plan takes the
+stated a layout, the model is in the patch registry, or a golden config gave
+the TP. The plan takes the
 **largest** TP that fits, so one engine serves the model.
 
 ## Terms
@@ -77,8 +78,12 @@ KV check (`oss_meshes.py`) and the traffic rule added after it.
    records what it costs: idle devices, replica startup, an expected OOM.
    Next comes a model in the patch registry (`vllm_patches/registry.json`):
    its entry's `validated.serving` settings take precedence over the plan,
-   and the manifest records `parallelism.source` as `registry`. The steps
-   below are the plan, which decides every other model.
+   and the manifest records `parallelism.source` as `registry`. Then a golden
+   config (`source: "golden"`): the TP from the model's `golden-config-<model>`
+   page, which onboarding's preflight picks when the user states no TP, is
+   passed to the check as a stated TP is, and on an `exact` or
+   `different_image` match its engine arguments follow (`index.py get golden-configs`). The steps below are the
+   plan, which decides every other model.
 2. **Candidates** are the TPs that divide the device count and suit the
    heads:
    - query heads split evenly;

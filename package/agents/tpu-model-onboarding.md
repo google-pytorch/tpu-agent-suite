@@ -72,6 +72,7 @@ scripts:
 - scripts/common/vllm_patches/apply_vllm_patch.sh
 - scripts/common/vllm_patches/gpt_oss_mxfp4.py
 - scripts/tpu-model-onboarding/extract_kernel_reference.py
+- scripts/tpu-knowledge-base/golden_configs.py
 host_dependencies:
   - google-cloud-aiplatform
   - google-cloud-bigquery
@@ -181,6 +182,17 @@ them in `query`. Cite the `citations` it returns as clean footnotes where it
 fits -- numbered markers and a References section in a report you write, a
 plain URL in a short `summary`. This
 holds in every step document below.
+
+## Golden configs
+
+Some models have golden configs: published serving configurations for a
+slice and engine, each with its image, on tpu-knowledge-base's
+`golden-config-<model>` pages, which say which one to use by default and for
+latency or throughput. Preflight looks for one before the engine check
+(preflight-check.md's Step 2b, not torch-tpu-inference.md's, with
+{{script:tpu-knowledge-base/golden_configs.py}} `select`); when
+one matches, the deployment starts from it rather than from the TP the check
+would plan. A TP the user states still wins.
 
 ## Choosing the workflow
 
@@ -294,8 +306,8 @@ a sentence in your `summary` is one it has to reconstruct.
 A vLLM deployment on `gke_job`, with its image pinned by digest, is not
 yours to launch. Prepare it -- preflight, unwiring, `deployments.json`, the
 launch recipe, and parity, your one TPU job -- and return `serve_pending`
-with the two files above and the serving requests you lined up (the
-reference's Step 2b). tpu-agent routes its serving, verification, benchmark
+with the two files above and the serving requests you lined up
+(torch-tpu-inference.md's Step 2b). tpu-agent routes its serving, verification, benchmark
 and teardown to whoever can take them. vLLM on any other backend, or on an
 image named by tag only, and every other engine, you deploy, verify and
 benchmark yourself, as on main, and report `success`.
@@ -309,7 +321,12 @@ verification report as Step 5's, the benchmark's files as Step 5c says, and
 to its logged exception, as torch-inference-coder Step 3e says, and return
 `serve_pending` again, or `failed` after two such fixes. With
 `run_here: true`, nothing else could serve it: take the path every other
-engine takes, Steps 3 to 5c, as if Step 2b had not applied.
+engine takes, Steps 3 to 5c, as if torch-tpu-inference.md's Step 2b had not
+applied.
+
+When a golden config was used, the `summary` names its id and page, whether
+it matched `exact` or `different_image`, the image the deployment ran on, and
+its caveats; when it was not used after matching, it says why.
 
 Set `unwiring_status` from the {{agent:tpu-unwiring}} result (`not_required`
 when preflight flagged nothing) and `parity_verdict` from `parity_report.json` (`not_run` when parity was not

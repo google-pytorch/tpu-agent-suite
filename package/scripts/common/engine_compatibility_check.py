@@ -221,10 +221,13 @@ def plan_parallelism(devices,
                      linear_heads=None,
                      points=None,
                      objective="throughput",
-                     engine="vllm"):
+                     engine="vllm",
+                     tp_source="user"):
     """Choose TP and DP so that TP x DP uses every device.
 
     A TP the user states always wins; the plan only records what it costs.
+    A golden config's TP (`tp_source="golden"`, preflight-check.md Step 2b)
+    wins the same way, and the plan's `source` says `golden`.
     Otherwise the largest TP that divides the device count, suits the head
     counts, and fits the weights is chosen, so one engine serves the model.
     Data-parallel replicas are added only when the head counts, the device
@@ -273,10 +276,15 @@ def plan_parallelism(devices,
                                    and weights_gib is not None else None)
 
     if user_tp is not None:
-        plan["source"] = "user"
+        # `user_tp` is the user's TP, or a golden config's (tp_source "golden"):
+        # either wins, and the plan only records what it costs.
+        plan["source"] = tp_source
         plan["tensor_parallel_size"] = user_tp
         plan["data_parallel_size"] = max(devices // user_tp, 1)
-        notes = ["TP stated by the user"]
+        notes = [
+            "TP from the golden config"
+            if tp_source == "golden" else "TP stated by the user"
+        ]
         problem = head_problem(user_tp, num_heads, num_kv_heads, use_mla,
                                linear_heads)
         if problem:
@@ -888,7 +896,13 @@ def main():
     parser.add_argument("--tp",
                         type=int,
                         default=None,
-                        help="Tensor parallel size the user stated, if any")
+                        help="Tensor parallel size the user stated, if any,"
+                        " or a golden config's (with --tp-source golden)")
+    parser.add_argument("--tp-source",
+                        choices=["user", "golden"],
+                        default="user",
+                        help="Where --tp comes from; recorded as the plan's"
+                        " source (default: user)")
     parser.add_argument("--plan-json",
                         type=str,
                         default="tp_plan.json",
@@ -925,6 +939,8 @@ def main():
                         help="What the target traffic needs: throughput"
                         " (tokens/s) or latency (time to first token)")
     args = parser.parse_args()
+    if args.tp_source != "user" and args.tp is None:
+        parser.error("--tp-source golden needs --tp")
     try:
         points = parse_points(args.points)
     except ValueError as e:
@@ -1202,7 +1218,8 @@ def main():
                                 linear_heads,
                                 points if use_traffic else None,
                                 args.objective,
-                                engine=args.engine)
+                                engine=args.engine,
+                                tp_source=args.tp_source)
 
     kv_cache = {}
 

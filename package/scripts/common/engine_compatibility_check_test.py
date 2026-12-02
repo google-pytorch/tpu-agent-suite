@@ -395,6 +395,43 @@ class TestPlanParallelism(unittest.TestCase):
         self.assertEqual(plan["data_parallel_size"], 2)
         self.assertIn("stated by the user", plan["reason"])
 
+    def test_golden_tp_wins_and_is_recorded_as_golden(self):
+        plan = check.plan_parallelism(8,
+                                      32.0,
+                                      32,
+                                      8,
+                                      15.0,
+                                      user_tp=4,
+                                      tp_source="golden")
+        self.assertTrue(plan["ok"])
+        self.assertEqual(plan["source"], "golden")
+        self.assertEqual(plan["tensor_parallel_size"], 4)
+        self.assertIn("golden config", plan["reason"])
+
+    def test_golden_tp_that_does_not_fit_is_kept_with_the_oom_note(self):
+        # The fit check leaves out what a golden config relies on (DCP, an fp8
+        # KV cache, a fixed KV size): it warns and keeps the layout.
+        plan = check.plan_parallelism(8,
+                                      32.0,
+                                      32,
+                                      8,
+                                      200.0,
+                                      user_tp=4,
+                                      tp_source="golden")
+        self.assertTrue(plan["ok"])
+        self.assertIn("expect OOM", plan["reason"])
+
+    def test_golden_tp_the_heads_rule_out_fails(self):
+        plan = check.plan_parallelism(8,
+                                      32.0,
+                                      24,
+                                      24,
+                                      15.0,
+                                      user_tp=16,
+                                      tp_source="golden")
+        self.assertFalse(plan["ok"])
+        self.assertEqual(plan["source"], "golden")
+
     def test_user_tp_records_unused_devices_and_oom_risk(self):
         plan = check.plan_parallelism(8, 32.0, 24, 24, 131.0, user_tp=3)
         self.assertTrue(plan["ok"])
@@ -813,6 +850,63 @@ class TestGcsModel(unittest.TestCase):
         self.assertEqual((by_tp[32]["nnodes"], by_tp[32]["node_rank"],
                           by_tp[32]["master_addr"], by_tp[32]["master_port"]),
                          (4, 1, "worker-0", 29500))
+
+    def test_main_passes_a_golden_tp_source_to_the_plan(self):
+
+        @dataclasses.dataclass
+        class EngineArgs:
+            model: str
+            tensor_parallel_size: int = 1
+            data_parallel_size: int = 1
+            enforce_eager: bool = False
+
+            def create_engine_config(self):
+                mc = unittest.mock.MagicMock()
+                mc.model_arch_config.total_num_attention_heads = 32
+                mc.get_total_num_kv_heads.return_value = 8
+                mc.use_mla = False
+                mc.hf_text_config = types.SimpleNamespace()
+                return types.SimpleNamespace(model_config=mc)
+
+        arg_utils = types.ModuleType("vllm.engine.arg_utils")
+        arg_utils.EngineArgs = EngineArgs
+        modules = {
+            "fetch_weights": self.module,
+            "vllm_torchtpu": types.ModuleType("vllm_torchtpu"),
+            "vllm": types.ModuleType("vllm"),
+            "vllm.engine": types.ModuleType("vllm.engine"),
+            "vllm.engine.arg_utils": arg_utils,
+        }
+        plan = os.path.join(self.tmp, "plan.json")
+        argv = [
+            "check", "--model", "gs://b/m", "--devices", "8",
+            "--hbm-gb-per-device", "96", "--tp", "8", "--tp-source", "golden",
+            "--plan-json", plan
+        ]
+        with unittest.mock.patch.dict(sys.modules, modules), \
+                unittest.mock.patch.object(sys, "argv", argv), \
+                unittest.mock.patch.object(check, "find_topology_lookup",
+                                           return_value=None), \
+                contextlib.redirect_stdout(io.StringIO()) as out, \
+                self.assertRaises(SystemExit) as cm:
+            check.main()
+        self.assertEqual(cm.exception.code, 0, out.getvalue())
+        with open(plan, encoding="utf-8") as f:
+            written = json.load(f)
+        self.assertEqual(written["source"], "golden")
+        self.assertEqual(written["tensor_parallel_size"], 8)
+
+    def test_main_refuses_a_golden_source_without_a_tp(self):
+        argv = [
+            "check", "--model", "org/m", "--devices", "8",
+            "--hbm-gb-per-device", "96", "--tp-source", "golden"
+        ]
+        with unittest.mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit) as cm:
+            check.main()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--tp-source golden needs --tp", err.getvalue())
 
     def test_main_fails_clearly_when_the_folder_cannot_be_read(self):
 

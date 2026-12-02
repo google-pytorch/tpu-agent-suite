@@ -175,8 +175,9 @@ per replica at startup; Step 3d checks for that and updates the manifest.
 
 Apply these in order; the first that matches decides:
 
-1.  **The user stated a TP** (the plan's `source` is `"user"`): use its
-    `tensor_parallel_size` as the TP key, whatever else holds. Copy
+1.  **The user stated a TP, or a golden config set it** (the plan's
+    `source` is `"user"` or `"golden"`): use its `tensor_parallel_size` as
+    the TP key, whatever else holds. Copy
     `data_parallel_size` as the DP key too when the DP flag appears in the
     flags file; when it does not, omit it and run one replica, leaving the
     other devices unused.
@@ -201,6 +202,11 @@ Set the requests-per-replica key when its flag appears in the flags file,
 from the first that applies:
 
 1.  A value the user states, or the patch registry's `serving` settings name.
+    For a golden config's engine arguments (below; `golden_match` `exact` or
+    `different_image`): its `max_num_seqs`, raised to the highest `--points`
+    concurrency divided by your DP, rounded up, when that is higher. The
+    plan's value comes from the same KV estimate the golden layout overrides,
+    so it is not used.
 2.  The plan's value for the layout you deploy: `max_num_seqs.value` when
     you deploy the plan's TP and DP, else the
     `max_num_seqs_other_layouts` entry with your TP and DP (a manifest
@@ -218,6 +224,21 @@ for more than 8, or a cache that holds fewer than 8 sequences at every
 point. With the key omitted, the engine keeps its own default; a sweep then
 runs without `--max-concurrency-limit`, and its top points may measure
 queueing rather than the server.
+
+**Golden config.** When `<inference_work>/golden_config.json` (preflight's
+Step 2b) has `match` `exact` or `different_image` and the plan's `source` is
+`"golden"` (a plan from a rerun without `--tp` means the check refused the
+golden layout: take nothing from it), its `deployment.engine_args` are the
+golden config's engine arguments, keyed by vLLM's argument names. Copy each
+into the manifest under its own key when its flag appears in the flags file;
+list any whose flag does not in `parallelism.golden_skipped`. They take
+precedence over the values these rules derive, except the user's and the
+patch registry's `serving` settings; `max_num_seqs` follows item 1 above.
+Record `source: "golden"`, `golden_id` (the file's `config_id`), the page,
+and `golden_match` in `parallelism`, and copy the file's `caveats` into
+`parallelism.caveats`: follow them, and tell the user. `deployment.env`
+(empty on `different_image`) goes into the launch recipe (Task 2), not the
+manifest. A `compatible` match only seeded the TP; take nothing else from it.
 
 **Check the layout with tpu-knowledge-base: required for every `vllm`
 deployment, before you write the manifest.** Delegate to
@@ -364,9 +385,20 @@ If the vLLM engine is requested:
     the extra keys in the manifest and append them as CLI flags to the vLLM command
     (changing `tensor_parallel_size` to `--tensor-parallel-size`, etc.), using
     only flags that appeared in `vllm_flags.txt`. Skip `parallelism`; it
-    records why, and is not a flag.
+    records why, and is not a flag. A `true` value is the bare flag. A
+    `false` one is the flag's `--no-` form (`enable_prefix_caching: false` is
+    `--no-enable-prefix-caching`) when the flags file lists that form, since
+    vLLM's default may be on; otherwise it is left out (a flag with no `--no-`
+    form rejects one), and a golden config's goes into
+    `parallelism.golden_skipped`. An object
+    (`speculative_config`, `kv_transfer_config`) is one flag whose value is
+    its JSON in single quotes. For a golden config, write each
+    `deployment.env` entry as `export NAME='value'` before `serve_vllm.sh`.
 3.  You MUST append `--host 0.0.0.0` to the generated bash script, and
     `--attention-backend CUSTOM` unless the manifest sets `attention_backend`
+    or comes from a golden config's engine arguments
+    (`parallelism.golden_match` `exact` or `different_image`), which are
+    complete; a `compatible` match carried only its TP and gets CUSTOM
     (a serving candidate's manifest can; step 2 has then appended it, and a
     second `--attention-backend` would override it). `--host 0.0.0.0` is what
     makes the port forwardable; a server bound to `127.0.0.1` inside a pod
@@ -591,7 +623,10 @@ ships its patch and the applier:
 ```
 
 Pass `--shm-size-gb` only on a resubmission Step 3e asks for: it overrides
-the profile's `shm_size_gb` for this Job alone.
+the profile's `shm_size_gb` for this Job alone. With an `exact` golden config
+(preflight's Step 2b), add `--image <deployment.image_ref>` from
+`golden_config.json` (`deployment.image` when `image_ref` is null) to the
+submit, before `--recipe`: the configuration is tuned for that image.
 
 Then find the job id the same way:
 
@@ -736,6 +771,18 @@ the same failure, so every resubmission must answer a line from the log.
     new pods -- and each retry holds the chips and fails the same way.
     `job cancel` (Task 5) stops the retries.
 3.  **Decide which kind of failure it is.**
+    -   *Golden config* (`parallelism.source: "golden"`), when the engine
+        raised an exception after `WEIGHTS READY`: the server built from the
+        golden config's engine arguments did not start. Fall back once before
+        the fixes below: run the engine check without `--tp`
+        (`engine-compatibility.md`), rebuild `deployments.json` and the launch
+        recipe from its plan without the golden engine arguments or
+        environment (the image stays: the preflight checks ran on it), and
+        submit under a new `--name`. Record `golden_fallback` with the logged
+        exception in `parallelism`, and tell the user. A failure after that is
+        handled as below. Disk and infrastructure failures (`WEIGHTS FAILED`,
+        an eviction or exit 137 without a Traceback, a stalled download) are
+        not the golden config's: fix them as below and keep it.
     -   *Patched registry model (`registry.json`)*: when the model is listed
         in {{script:common/vllm_patches/registry.json}} and the deployment
         with the current candidate from `vllm_patches[<model_id>].candidates`

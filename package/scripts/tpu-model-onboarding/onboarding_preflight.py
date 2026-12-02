@@ -59,7 +59,8 @@ Usage:
     --output preflight.json:<local> ... \
     -- --model <id> --mode inference \
        [--engine vllm|sglang] [--trust-remote-code] \
-       [--devices <n> --hbm-gb-per-device <gb> [--hosts <n>] [--tp <n>]
+       [--devices <n> --hbm-gb-per-device <gb> [--hosts <n>]
+        [--tp <n> [--tp-source user|golden]]
         [--vllm-patch <py>]
         [--points <isl:osl:c,...>]
         [--objective throughput|latency]]
@@ -134,6 +135,11 @@ def main(argv: list[str] | None = None) -> int:
     # Hosts the devices span; passed to the engine check.
     parser.add_argument("--hosts", type=int, default=1)
     parser.add_argument("--tp", type=int)
+    # Where --tp came from, passed to the engine check: the user, or a
+    # golden config (preflight-check.md Step 2b).
+    parser.add_argument("--tp-source",
+                        choices=("user", "golden"),
+                        default="user")
     parser.add_argument("--vllm-patch")
     # Passed to the engine check: the target points the KV check and the
     # traffic rule use.
@@ -147,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="TPU type (e.g. tpu7x), for chip-specific"
                         " recorded failures")
     args = parser.parse_args(argv)
+    if args.tp_source != "user" and args.tp is None:
+        parser.error("--tp-source golden needs --tp")
     if args.devices is not None and args.hbm_gb_per_device is None:
         parser.error("--devices needs --hbm-gb-per-device")
 
@@ -219,6 +227,8 @@ def main(argv: list[str] | None = None) -> int:
             check_args += ["--hosts", str(args.hosts)]
         if args.tp is not None:
             check_args += ["--tp", str(args.tp)]
+            if args.tp_source != "user":
+                check_args += ["--tp-source", args.tp_source]
         if args.vllm_patch:
             check_args += ["--vllm-patch", args.vllm_patch]
         if args.points:

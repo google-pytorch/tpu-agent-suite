@@ -252,6 +252,8 @@ runnable_as_written: 'yes'
 verification_state: source-checked
 recommended_for:
 - latency
+recommended_workloads:
+- {isl: 8192, osl: 1024, concurrency: [32, 64, 128, 256]}
 basis: source-designated
 basis_detail: 'v7x_recipes.md: TP2 x DP4 or TP8 ''for lower per-request latency at smaller concurrencies''.
   vllm-torchtpu''s InferenceX sweep (scripts/vllm/benchmark/inferencex/qwen3.5/sweep.sh) uses TP2 x DP4
@@ -383,6 +385,8 @@ runnable_as_written: 'yes'
 verification_state: source-checked
 recommended_for:
 - latency
+recommended_workloads:
+- {isl: 8192, osl: 1024, concurrency: [4, 8, 16]}
 basis: source-designated
 basis_detail: 'v7x_recipes.md: TP2 x DP4 or TP8 ''for lower per-request latency at smaller concurrencies''.
   vllm-torchtpu''s InferenceX sweep uses TP8 at 8k/1k concurrency 4-16 (''Low concurrency runs TP8_EP'').'

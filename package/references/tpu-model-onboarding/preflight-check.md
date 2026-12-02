@@ -5,6 +5,7 @@ scripts:
   - scripts/tpu-model-onboarding/fetch_weights.py
   - scripts/tpu-model-onboarding/onboarding_preflight.py
   - scripts/tpu-model-onboarding/chipless_tpu.py
+  - scripts/tpu-knowledge-base/golden_configs.py
   - scripts/common/engine_compatibility_check.py
   - scripts/common/oss_meshes.py
   - scripts/common/discover_vllm_flags.sh
@@ -28,7 +29,8 @@ The core validator script is located at
 `<artifacts> = {{runs}}/<run_id>/artifacts`.
 Return `invalid_input` if `run_id` is missing. Write only to `<artifacts>`, never to CWD or package files.
 `<inference_work>` is torch-tpu-inference's `<work>/inference`, under
-`<artifacts>`; only a vLLM onboarding's Step 3 writes there.
+`<artifacts>`; only a vLLM onboarding's Step 2b (`golden_config.json`) and
+Step 3 write there.
 
 ## CUDA Kernels Report (`<cuda_report>`)
 
@@ -97,6 +99,54 @@ script, with the host's own credentials. A `Could not read gs://...: no
 permission to read` failure is the user's to fix (an identity that can read the
 bucket); do not fall back to a Hub id.
 
+### Step 2b: Golden Config (host, vLLM inference only)
+
+Golden configs are published serving configurations, one
+`golden-config-<model>` page per model in
+`{{data:tpu-knowledge-base/pages}}/`, each config with its slice, image,
+engine arguments and env; the page marks which config is the default and which
+suit latency or throughput (`recommended_for`). Look for one before Step 3, so
+the engine check plans the golden layout. Skip this step when the user stated a
+TP, or when the model is in the patch registry
+({{script:common/vllm_patches/registry.json}}): the user's layout, and then
+the registry's validated `serving` settings, win.
+
+```bash
+python3 {{script:tpu-knowledge-base/golden_configs.py}} select \
+  --model <MODEL_ID> --accelerator <accelerator_type> \
+  --devices <JOB_DEVICES> --hosts <JOB_HOSTS> --engine vllm \
+  --points <ISL:OSL:C,...> [--objective latency|throughput] \
+  --out <inference_work>/golden_config.json
+```
+
+`--points` are the target points Step 3 passes the check; a config whose
+`max_model_len` cannot hold them is not chosen. Add `--objective` only when
+the user said which matters: `latency` for time to first token, per-user speed
+or latency; `throughput` for tokens per second or cost. Without it, the page's
+default is chosen. The file names the config (`config_id`, and `page` for
+`index.py get <page>`) and why it was picked (`picked_by`). Act on `match`:
+
+| `match` | Action |
+| :--- | :--- |
+| `exact` | Use the golden config. Its image is the one the page gives for it: `deployment.image_ref`, the image pinned to its digest (`deployment.image` when `image_ref` is null). Run Step 3 as a job, not on this machine, and run it and every job of this onboarding after it with `--image <that image>` before `--`; tell the user the image changed and why. Pass Step 3's check `--tp <deployment.engine_args.tensor_parallel_size> --tp-source golden`, and `--image <deployment.image_digest>` after `--` so it scopes recorded failures to the golden image. |
+| `compatible` | A config for another slice of the same chip, whose layout does not rely on expert parallelism: a layout hint. Pass the check `--tp <deployment.engine_args.tensor_parallel_size> --tp-source golden`, keep the configured image, and take nothing else from it. |
+| `none` | No golden config: go on as before. |
+
+If a job on the golden image fails with `The image could not be pulled:`
+(`ErrImagePull` or `ImagePullBackOff`, usually `403 Forbidden`), the cluster's
+nodes have no read access to that image: rerun `select` with
+`--image <the configured image>`, which answers `different_image`, and go on
+on the configured image with the golden TP and engine arguments but none of
+the config's environment. Tell the user that the golden image needs read access
+granted to the nodes' service account, and that the deployment runs without
+the configuration's tuning until then.
+
+Only a `gke_job` profile runs jobs on an image of the job's choosing; on a
+backend that runs on the host (`gce_tpu_vm`, `gke_pod`, `local`) `--image`
+does nothing. There, an `exact` match cannot run on the golden image: rerun
+`select` with `--image <the profile's image, or host>`, which answers
+`different_image`, and go on as above, without the config's environment.
+
 ### Step 3: Check in the Task Image
 
 Every compute job takes a whole TPU node and queues for it on its own, so the
@@ -120,8 +170,9 @@ it on a slice; from a CPU node or this machine, the check rejects every such
 TP (`this job runs on 1`). Compute hands back host 0's `tp_plan.json`; every
 host plans the same.
 
-**Here, when this host has the software.** On a single-host slice only: if
-this machine's own Python already has torch_tpu and vLLM (`python3 -c 'import
+**Here, when this host has the software.** On a single-host slice only, and
+not after an `exact` golden match (Step 2b: its check runs on the golden image,
+as a job): if this machine's own Python already has torch_tpu and vLLM (`python3 -c 'import
 torch_tpu, vllm'` exits 0), run the check here instead of as a job, with no
 node and no queue.
 Put the script and every file the job form below names with `--input` in one
@@ -197,7 +248,8 @@ only when the user stated one, `--vllm-patch gpt_oss_mxfp4.py` for a model in
 the patch registry, and always `--points <ISL:OSL:C,...>` (the request's target
 points), which the check needs to check the KV cache at those points, to pick
 the layout for that traffic, and to size `--max-num-seqs` so the server holds
-them. For one measurement, the point is the one it measures (`1024:128:1` unless
+them. When Step 2b matched a golden config, pass its TP the same way, as
+`--tp <N> --tp-source golden`. For one measurement, the point is the one it measures (`1024:128:1` unless
 the request names another). For a sweep that doubles concurrency until
 throughput stops rising, the points are each ISL/OSL pair at the concurrencies
 the sweep can reach, up to the request's limit or 256 when it names none: that
@@ -207,7 +259,8 @@ for the whole sweep, low-concurrency points included, where the halved layout is
 slower; the plan's `traffic_rule` says so. Add `--objective latency` when the
 request says time to first token or latency matters more than throughput; leave
 it out otherwise. For vLLM, add `--accelerator <the request's accelerator_type>`
-and, when the compute profile pins one, `--image <digest>`: the check refuses
+and, when the compute profile pins one, `--image <digest>` (after an `exact`
+golden match, the golden image's `deployment.image_digest`): the check refuses
 layouts the recorded failures in `oss_meshes.py` rule out for that chip and
 image, and only warns about failures seen on other images.
 
@@ -229,7 +282,11 @@ took it and has been deleted. Do not resubmit or `job wait`: return
 broken, and the user decides whether to wait, free a job, or change the
 compute profile.
 If your shell killed the run first, `compute` prints one line saying the
-same; treat it the same way.
+same; treat it the same way. The exception is a job whose error starts `The
+image could not be pulled:` (`never_started` is set for it too): the node
+could not pull the image, which is not a full target. On a golden config's
+image, that is Step 2b's no-access case; on the configured image, return
+`failed` with the error.
 
 Read `<artifacts>/image_probe.json`. With an `error` key, the probe itself
 failed: return `failed` with `preflight.json`'s `image_probe.tail` in `error`.

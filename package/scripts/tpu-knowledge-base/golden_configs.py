@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Golden Config pages: parse, check, and build the model index.
+"""Golden Config pages: parse, check, build the model index, and select.
 
 A model page, `pages/golden-config-<slug>.md`, is the only copy of its
 facts. Its frontmatter holds the model and its architecture; each config is
@@ -25,12 +25,20 @@ model pages' frontmatter and config slices.
 
     golden_configs.py check            # every model page and the index
     golden_configs.py render-index     # rewrite pages/golden-configs.md
+    golden_configs.py select --model zai-org/GLM-5.2-FP8 --accelerator tpu7x \\
+        --devices 16 --hosts 2 --engine vllm --points 8192:1024:8 \\
+        [--objective latency|throughput] [--image <ref>] [--out <file>]
 
-This is a maintainer tool. It reads files and writes only the index page.
+`check` and `render-index` are maintainer commands; `render-index` writes
+only the index page. `select` only reads: it picks the config a deployment
+starts from (the one the page recommends for the request) and writes one
+JSON object, with `match` `exact`, `different_image`, `compatible` or `none`.
 """
 
 import argparse
+import json
 import math
+import os
 import pathlib
 import re
 import shlex
@@ -128,6 +136,12 @@ VLLM_FLAGS = (
 )
 TUNABLE_KEYS = {k for k, _ in VLLM_FLAGS} | {"args"}
 RECOMMENDED = {"default", "throughput", "latency"}
+# Recommendations that may repeat within a model, checkpoint, slice and
+# backend when each names the workloads it is for (`recommended_workloads`).
+OBJECTIVES = {"throughput", "latency"}
+# A recommended workload: the concurrencies it is recommended at, and
+# optionally the ISL and OSL (absent: any) and a dataset name (for readers).
+WORKLOAD_FIELDS = {"isl", "osl", "concurrency", "dataset"}
 BASES = {"source-designated", "same-commit-ranking", "only-option"}
 REQUIRED_KEYS = {"quantization", "args", "env"}
 
@@ -135,7 +149,7 @@ FENCE = re.compile(r"^```(\w*)\n(.*?)^```", re.M | re.S)
 
 
 def _yaml():
-    import yaml  # maintainer tool; the runtime lookup never imports this
+    import yaml  # pyyaml: a host dependency of the agents that run select
     return yaml
 
 
@@ -338,6 +352,12 @@ def check_config(front: dict, item: dict) -> list[str]:
                     "what the basis is")
     if rec and cfg.get("completeness") != "full":
         errs.append(f"{where}: only a full config can be recommended")
+    rw = cfg.get("recommended_workloads")
+    if rw is not None:
+        errs += _workload_errors(where, rw)
+        if not set(rec) & OBJECTIVES:
+            errs.append(f"{where}: recommended_workloads needs a "
+                        "latency or throughput recommendation")
     for w in item["workloads"]:
         wl = w["workload"] or {}
         errs += [
@@ -448,19 +468,90 @@ def check_page(path: pathlib.Path) -> list[str]:
         errs.append("config ids repeat")
     for item in configs:
         errs += check_config(front, item)
-    defaults: dict[tuple, list[str]] = {}
+    tagged: dict[tuple, list[dict]] = {}
     for item in configs:
         cfg = item["config"]
-        if "default" in (cfg.get("recommended_for") or []):
-            sl = cfg.get("slice") or {}
-            key = (cfg.get("hf_id", (front.get("model") or {}).get("hf_id")),
-                   sl.get("chip_gen"), sl.get("topology"), cfg.get("backend"))
-            defaults.setdefault(key, []).append(cfg.get("id"))
-    errs += [
-        f"more than one default for {key}: {ids}"
-        for key, ids in defaults.items() if len(ids) > 1
-    ]
+        for tag in cfg.get("recommended_for") or []:
+            tagged.setdefault((tag, _group(front, cfg)), []).append(cfg)
+    for (tag, key), cfgs in tagged.items():
+        if len(cfgs) < 2:
+            continue
+        ids = [c.get("id") for c in cfgs]
+        if tag not in OBJECTIVES:
+            errs.append(f"more than one {tag} for {key}: {ids}")
+            continue
+        if not all(
+                c.get("recommended_workloads")
+                and not _workload_errors("", c["recommended_workloads"])
+                for c in cfgs):
+            errs.append(f"more than one {tag} for {key}: {ids}; give each "
+                        "its recommended_workloads")
+            continue
+        for i, a in enumerate(cfgs):
+            for b in cfgs[i + 1:]:
+                shared = _shared_points(a["recommended_workloads"],
+                                        b["recommended_workloads"])
+                if shared:
+                    errs.append(f"{tag} recommended_workloads of {a['id']} "
+                                f"and {b['id']} share {shared}")
     return [f"{path.name}: {e}" for e in errs]
+
+
+def _group(front: dict, cfg: dict) -> tuple:
+    """The model checkpoint, slice and backend a recommendation is for."""
+    sl = cfg.get("slice") or {}
+    return (cfg.get("hf_id", (front.get("model") or {}).get("hf_id")),
+            sl.get("chip_gen"), sl.get("topology"), cfg.get("backend"))
+
+
+def _posint(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool) and x >= 1
+
+
+def _workload_errors(where: str, rw) -> list[str]:
+    """`recommended_workloads`: a list of {isl, osl, concurrency, dataset},
+    each with the concurrencies it is recommended at."""
+    if not isinstance(rw, list) or not rw:
+        return [
+            f"{where}: recommended_workloads is a list of "
+            "{isl, osl, concurrency: [...]}"
+        ]
+    errs = []
+    for w in rw:
+        if not isinstance(w, dict):
+            errs.append(f"{where}: a recommended workload is a mapping")
+            continue
+        extra = set(w) - WORKLOAD_FIELDS
+        if extra:
+            errs.append(f"{where}: a recommended workload takes "
+                        f"{sorted(WORKLOAD_FIELDS)}, not {sorted(extra)}")
+        conc = w.get("concurrency")
+        if not (isinstance(conc, list) and conc
+                and all(_posint(x)
+                        for x in conc) and len(set(conc)) == len(conc)):
+            errs.append(f"{where}: a recommended workload lists its "
+                        "concurrency values, whole numbers from 1, each once")
+        for k in ("isl", "osl"):
+            if k in w and not _posint(w[k]):
+                errs.append(f"{where}: a recommended workload's {k} is a "
+                            "whole number")
+    return errs
+
+
+def _shared_points(a: list[dict], b: list[dict]) -> list[str]:
+    """Points two configs' recommended workloads both claim. An absent ISL
+    or OSL matches any."""
+    out = []
+    for wa in a:
+        for wb in b:
+            if any(k in wa and k in wb and wa[k] != wb[k]
+                   for k in ("isl", "osl")):
+                continue
+            for c in sorted(set(wa["concurrency"]) & set(wb["concurrency"])):
+                lens = "/".join(
+                    str(wa.get(k, wb.get(k, "any"))) for k in ("isl", "osl"))
+                out.append(f"{lens} concurrency {c}")
+    return out
 
 
 def _describe(arch: dict) -> tuple[str, str, str, str]:
@@ -540,7 +631,6 @@ image and caveats on the model page, and measure on your own deployment.
 
 
 def check_all() -> list[str]:
-    import json
     errs = []
     pages = sorted(PAGE_DIR.glob(MODEL_PAGE_GLOB))
     for path in pages:
@@ -565,13 +655,443 @@ def check_all() -> list[str]:
     return errs
 
 
+# --- select ---------------------------------------------------------------
+
+# Onboarding's engine names, to the page backend each deploys.
+ENGINE_BACKENDS = {"vllm": "vllm-torchtpu"}
+# Env and engine args the deployment owns -- where weights, caches and logs
+# go, and how the hosts find each other -- which a page's Run-it sets for a
+# bare host but a deployment sets for itself.
+DEPLOYMENT_ENV = re.compile(
+    r"^(HF_HOME|TMPDIR|VLLM_CACHE_ROOT|TPU_MULTIHOST_BACKEND|TPU_PROCESS_\w+|"
+    r"TPU_ACCELERATOR_TYPE|TPU_SKIP_MDS_QUERY|PJRT_DEVICE|VLLM_TARGET_DEVICE|"
+    r"PYTHONUNBUFFERED|RAY_\w+|VLLM_TORCH_COMPILE_CACHE_DIR|VLLM_XLA_CACHE_PATH|"
+    r"XLA_CACHE_DIR|\w+_CACHE_(DIR|PATH|ROOT))$")
+DEPLOYMENT_ARGS = {
+    "host", "port", "download_dir", "served_model_name", "tokenizer"
+}
+# `tunable` keys whose engine argument has another name.
+ENGINE_ARG = {
+    "tp": "tensor_parallel_size",
+    "dp": "data_parallel_size",
+    "ep": "enable_expert_parallel",
+    "prefix_caching": "enable_prefix_caching"
+}
+# With no recommendation on the page, the strongest evidence first.
+EVIDENCE = {
+    "suite-measurement": 0,
+    "ci-baseline": 1,
+    "published-recipe": 2,
+    "third-party-benchmark": 3
+}
+
+# Accelerator spellings to the generation the pages use, as
+# framework/compute/drivers/probe.py's `_ALIASES` has them (GKE machine types,
+# marketing names), plus `ironwood`. Matched after dropping `-` and `_`.
+_GENERATION_ALIASES = {
+    "v4": ("v4", "ct4p"),
+    "v5e": ("v5e", "v5lite", "ct5lp", "ct5e"),
+    "v5p": ("v5p", "ct5p"),
+    "v6e": ("v6e", "v6", "ct6e", "trillium"),
+    "tpu7x": ("tpu7x", "tpu7", "v7", "7x", "ironwood"),
+}
+
+
+def normalize_accelerator(name: str) -> str:
+    """`v7x`, `tpu7x`, `tpu7x-standard-4t`, `ironwood` -> `tpu7x`; `v6e-8`,
+    `ct6e-standard-4t`, `trillium` -> `v6e`; `v5litepod-8`, `ct5lp-*` -> `v5e`;
+    `ct5p-*` -> `v5p`; `ct4p-*` -> `v4`. Another name is returned lowercased,
+    and matches no page."""
+    low = name.strip().lower()
+    squashed = low.replace("-", "").replace("_", "")
+    for gen, aliases in _GENERATION_ALIASES.items():
+        if any(a in squashed for a in aliases):
+            return gen
+    return low
+
+
+def _flag(token: str) -> tuple[str | None, object]:
+    """`--max-logprobs=0` -> ("max_logprobs", "0"); `--no-x` -> ("x", False).
+
+    A value stays the string the page gives, as the command line would pass
+    it, except a JSON object or array (`--speculative-config={...}`), which
+    is parsed so the manifest holds it as an object."""
+    token = str(token)
+    if not token.startswith("--"):
+        return None, None
+    name, eq, value = token[2:].partition("=")
+    if not eq and " " in name:  # tolerate "--flag value" in one item
+        name, _, value = name.partition(" ")
+        eq = "="
+    key = name.replace("-", "_")
+    if not eq:
+        return (key[3:], False) if key.startswith("no_") else (key, True)
+    if value.lstrip()[:1] in ("{", "["):
+        try:
+            return key, json.loads(value)
+        except ValueError:
+            pass
+    return key, value
+
+
+def engine_args(cfg: dict) -> dict:
+    """A config's engine arguments, keyed by vLLM's argument names."""
+    required = cfg.get("required") or {}
+    tunable = cfg.get("tunable") or {}
+    out: dict = {}
+    if required.get("quantization"):
+        out["quantization"] = required["quantization"]
+    for key, value in tunable.items():
+        if key != "args":
+            out[ENGINE_ARG.get(key, key)] = value
+    typed = set(out)
+    for token in list(required.get("args") or []) + list(
+            tunable.get("args") or []):
+        key, value = _flag(token)
+        # An args token that repeats a `tunable` key (a source command that
+        # passes a flag twice) keeps `tunable`'s typed value.
+        if key and key not in DEPLOYMENT_ARGS and key not in typed:
+            out[key] = value
+    if cfg.get("completeness") == "full":
+        out.setdefault("tensor_parallel_size", 1)  # vLLM's default
+    return out
+
+
+def deployment_env(cfg: dict) -> dict:
+    """A config's env, less what the deployment sets for itself."""
+    env = (cfg.get("required") or {}).get("env") or {}
+    return {k: str(v) for k, v in env.items() if not DEPLOYMENT_ENV.match(k)}
+
+
+def _points(spec: str) -> tuple[int | None, tuple[int, int, int] | None]:
+    """`ISL:OSL:C,...` -> (longest ISL + OSL, the highest-concurrency point)."""
+    points = []
+    for p in (spec or "").split(","):
+        parts = p.strip().split(":")
+        if len(parts) == 3 and all(x.strip().isdigit() for x in parts):
+            point = tuple(int(x) for x in parts)
+            if min(point) >= 1:  # as the engine check requires
+                points.append(point)
+    if not points:
+        return None, None
+    return (max(i + o for i, o, _ in points), max(points, key=lambda p: p[2]))
+
+
+# The distance `_fit` gives a recommended workload with no ISL or OSL.
+UNKNOWN_LENGTHS = 1000.0
+
+
+def _fit(cfg: dict, peak: tuple[int, int, int] | None):
+    """How close the request's peak point is to a config's recommended
+    workloads: (key, workload, concurrency), smaller key closer. ISL, OSL and
+    concurrency are compared on a log scale (8 is as near 4 as 16); the
+    workload's lengths count before concurrency, and on a tie the higher
+    concurrency wins. A config without recommended workloads comes after
+    every config that has them."""
+    rw = cfg.get("recommended_workloads")
+    if peak is None:
+        return (0.0, 0.0, 0), None, None
+    if not rw or _workload_errors("", rw):
+        # Says nothing about the request's workload: after every config whose
+        # workloads can be compared, near or not.
+        return (2 * UNKNOWN_LENGTHS, 0.0, 0), None, None
+    isl, osl, c = peak
+    best = None
+    for w in rw:
+        # A workload that gives no lengths (a trace set) cannot be compared
+        # with the request's: it comes after every workload that can.
+        wd = sum(
+            abs(math.log2(v / w[k])) for k, v in (("isl", isl), ("osl", osl))
+            if k in w) if "isl" in w or "osl" in w else UNKNOWN_LENGTHS
+        for x in w["concurrency"]:
+            key = (round(wd, 6), round(abs(math.log2(c / x)), 6), -x)
+            if best is None or key < best[0]:
+                best = (key, w, x)
+    return best
+
+
+def _pick(cands: list[dict], objective: str | None,
+          peak: tuple[int, int, int] | None) -> tuple[dict, str]:
+    """The candidate the page recommends for the request, and why."""
+
+    def rec(c):
+        return c["config"].get("recommended_for") or []
+
+    def nearest(cs, why):
+        fits = [(_fit(c["config"], peak), c) for c in cs]
+        (key, w, x), best = min(fits,
+                                key=lambda f: (f[0][0], f[1]["config"]["id"]))
+        if w is not None:
+            lens = ("/".join(str(w.get(k, "any"))
+                             for k in ("isl", "osl")) if "isl" in w
+                    or "osl" in w else w.get("dataset", "any workload"))
+            why += f" at {lens}, concurrency {x}"
+            if key[0] == UNKNOWN_LENGTHS:
+                why += (f" (the workload gives no lengths to compare with the "
+                        f"request's {peak[0]}/{peak[1]}; concurrency "
+                        f"{'matches' if key[1] == 0 else 'is the nearest'})")
+            elif key[0] == 0 and key[1] == 0:
+                why += " (exact)"
+            else:
+                why += (f" (nearest to the request's {peak[0]}/{peak[1]}, "
+                        f"concurrency {peak[2]})")
+        return best, why
+
+    if objective:
+        tagged = [c for c in cands if objective in rec(c)]
+        if tagged:
+            return nearest(tagged, f"recommended for {objective}")
+    default = [c for c in cands if "default" in rec(c)]
+    if default:
+        why = "recommended default"
+        if objective:
+            why += f" (no config is recommended for {objective})"
+        return nearest(default, why)
+    tagged = [c for c in cands if rec(c)]
+    if tagged:
+        best, why = nearest(tagged, "recommended")
+        return best, why.replace("recommended",
+                                 f"recommended for {', '.join(rec(best))}", 1)
+    best = min(cands,
+               key=lambda c:
+               (c["config"].get("verification_state") != "reproduced",
+                EVIDENCE.get((c["config"].get("source") or {}).get("kind"), 9),
+                c["config"]["id"]))
+    return best, ("no config is recommended; picked by evidence "
+                  "(reproduced, then measured, CI baseline, published recipe)")
+
+
+def _select_page_dir() -> pathlib.Path:
+    """$TPU_AGENT_SUITE_KNOWLEDGE_BASE_HOME/pages when it holds model pages
+    (the same override preflight_check.py reads for the knowledge base's
+    pages), else the package's."""
+    home = os.environ.get("TPU_AGENT_SUITE_KNOWLEDGE_BASE_HOME", "")
+    if home and any((pathlib.Path(home) / "pages").glob(MODEL_PAGE_GLOB)):
+        return pathlib.Path(home) / "pages"
+    return PAGE_DIR
+
+
+def load_configs() -> list[dict]:
+    out = []
+    for path in sorted(_select_page_dir().glob(MODEL_PAGE_GLOB)):
+        front, configs = parse_page(path.read_text())
+        for item in configs:
+            out.append({
+                "page": path.stem,
+                "front": front,
+                "config": item["config"]
+            })
+    return out
+
+
+def select(model: str,
+           accelerator: str,
+           devices: int,
+           hosts: int,
+           engine: str,
+           points: str = "",
+           objective: str | None = None,
+           image: str | None = None,
+           configs: list[dict] | None = None) -> dict:
+    """The golden config a deployment of `model` on this slice starts from.
+
+    Configs of the engine's backend, for this exact checkpoint and chip
+    generation, take part. A full one on this slice's devices and hosts
+    whose max_model_len holds the request's points is an `exact` match
+    (`different_image` when `image` is another image: its env is then left
+    out, being tuned for its own image). Otherwise a config whose TP is
+    known and divides the devices, and whose layout does not rely on expert
+    parallelism, gives only that TP (`compatible`).
+    """
+    max_len, peak = _points(points)
+    result = {"match": "none", "model": model, "skipped": []}
+    backend = ENGINE_BACKENDS.get(engine)
+    if backend is None:
+        result["reason"] = f"no golden configs for engine {engine}"
+        return result
+    acc = normalize_accelerator(accelerator)
+    exact, compatible = [], []
+    for c in configs if configs is not None else load_configs():
+        cfg = c["config"]
+        ckpt = cfg.get("hf_id") or (c["front"].get("model") or {}).get("hf_id")
+        if str(ckpt).lower() != model.strip().lower():
+            continue
+        sl = cfg.get("slice") or {}
+        if cfg.get("backend") != backend or sl.get("chip_gen") != acc:
+            continue
+        args = engine_args(cfg)
+        mml = args.get("max_model_len")
+        # What keeps a config from being deployed as it stands; it can still
+        # lend its TP (`compatible`), which is all that carries over.
+        unusable = None
+        if cfg.get("completeness") != "full":
+            unusable = "not a full config"
+        elif max_len and isinstance(mml, int) and mml < max_len:
+            unusable = f"max_model_len {mml} < ISL + OSL {max_len}"
+        on_slice = (sl.get("devices") == devices
+                    and sl.get("hosts", 1) == hosts)
+        if on_slice and unusable is None:
+            exact.append(c)
+            continue
+        why_not_exact = (unusable
+                         or f"for {sl.get('topology')} ({sl.get('devices')} "
+                         "devices)")
+        # `skipped` holds only configs that take no part; one that lends its
+        # TP says why it is not exact in the result's `reason`.
+        tp = (cfg.get("tunable") or {}).get("tp")
+        if tp is None and cfg.get("completeness") == "full":
+            tp = 1  # vLLM's default
+        if not isinstance(tp, int) or isinstance(tp, bool):
+            why_out = "no TP to lend"
+        elif args.get("enable_expert_parallel"):
+            # Only the TP carries over to another slice, and with EP the TP
+            # alone may not hold the experts (TP1 x DP8 + EP keeps 1/8 of
+            # them per device; TP1 without EP would keep all of them).
+            why_out = ("its layout relies on expert parallelism, which does "
+                       "not carry over to another slice")
+        elif 0 < tp <= devices and devices % tp == 0:
+            compatible.append(dict(c, why_not_exact=why_not_exact, tp=tp))
+            continue
+        else:
+            why_out = (f"slice {sl.get('topology')} and TP {tp} do not fit "
+                       f"{devices} devices")
+        result["skipped"].append(f"{cfg['id']}: " +
+                                 (f"{unusable}; " if unusable else "") +
+                                 why_out)
+    if not exact and not compatible:
+        result["reason"] = (f"no full {backend} config for {model} on {acc} "
+                            f"with {devices} devices" +
+                            ("; see skipped" if result["skipped"] else ""))
+        return result
+    chosen, why = _pick(exact or compatible, objective, peak)
+    cfg = chosen["config"]
+    args = engine_args(cfg)
+    result.update({
+        "config_id":
+        cfg["id"],
+        "page":
+        chosen["page"],
+        "picked_by":
+        why,
+        "recommended_for":
+        cfg.get("recommended_for") or [],
+        "basis":
+        cfg.get("basis"),
+        "basis_detail":
+        cfg.get("basis_detail"),
+        "candidates": [c["config"]["id"] for c in exact or compatible],
+    })
+    if not exact:
+        result["match"] = "compatible"
+        result["reason"] = (f"{cfg['id']} is {chosen['why_not_exact']}; only "
+                            "its TP carries over")
+        result["deployment"] = {
+            "engine_args": {
+                "tensor_parallel_size": chosen["tp"]
+            }
+        }
+        return result
+    other = bool(image) and not same_image(image, cfg)
+    result["match"] = "different_image" if other else "exact"
+    result["deployment"] = {
+        # The caller's image when given (a mirror of the same digest stays the
+        # image the cluster can pull), else the page's.
+        "image":
+        image or cfg.get("image"),
+        "image_digest":
+        None if other else cfg.get("image_digest"),
+        "image_ref":
+        (image if other and "@sha256:" in image else None if other else
+         _pinned(image or cfg.get("image"), cfg.get("image_digest"))),
+        "engine_args":
+        args,
+        "env": {} if other else deployment_env(cfg),
+    }
+    result["caveats"] = list(cfg.get("measurement_caveats") or [])
+    result["runnable_as_written"] = cfg.get("runnable_as_written")
+    return result
+
+
+def _image_parts(ref: str) -> tuple[str, str | None, str | None]:
+    """An image reference as (repository, tag, digest), with Docker Hub's
+    registry and `library/` spelled one way."""
+    ref = ref.strip()
+    digest = None
+    if "@" in ref:
+        ref, digest = ref.split("@", 1)
+    repo, tag = ref, None
+    head, _, last = ref.rpartition("/")
+    if ":" in last:
+        name, _, tag = last.rpartition(":")
+        repo = f"{head}/{name}" if head else name
+    for registry in ("docker.io/", "index.docker.io/",
+                     "registry-1.docker.io/"):
+        if repo.startswith(registry):
+            repo = repo[len(registry):]
+    if "/" not in repo:
+        repo = f"library/{repo}"
+    return repo, tag, digest
+
+
+def same_image(image: str, cfg: dict) -> bool:
+    """Whether `image` names the config's image: by digest when it has one,
+    else by repository and tag, however the registry is written."""
+    given = _image_parts(image)
+    own = _image_parts(cfg.get("image") or "")
+    if given[2]:
+        return given[2] in (cfg.get("image_digest"), own[2])
+    return given[0] == own[0] and (given[1] or "latest") == (own[1]
+                                                             or "latest")
+
+
+def _pinned(image: str | None, digest: str | None) -> str | None:
+    """`repo:tag` and `sha256:...` -> `repo@sha256:...`; None without a
+    digest."""
+    if not image or not digest:
+        return None
+    if "@" in image:
+        return image
+    repo, _, tag = image.rpartition(":")
+    if not repo or "/" in tag:  # no tag: the colon was a registry port
+        repo = image
+    return f"{repo}@{digest}"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=("check", "render-index"))
+    sub = ap.add_subparsers(dest="command", required=True)
+    sub.add_parser("check", help="check every model page and the index")
+    sub.add_parser("render-index", help="rewrite pages/golden-configs.md")
+    sp = sub.add_parser("select", help="pick the config a deployment uses")
+    sp.add_argument("--model", required=True, help="Hugging Face model id")
+    sp.add_argument("--accelerator",
+                    required=True,
+                    help="e.g. tpu7x, v7x, v6e")
+    sp.add_argument("--devices", type=int, required=True)
+    sp.add_argument("--hosts", type=int, default=1)
+    sp.add_argument("--engine", required=True, help="vllm or sglang")
+    sp.add_argument("--points", default="", help="ISL:OSL:C,...")
+    sp.add_argument("--objective", choices=sorted(OBJECTIVES))
+    sp.add_argument("--image",
+                    help="the image the deployment runs on, when "
+                    "it cannot use the config's")
+    sp.add_argument("--out", help="write the JSON here instead of stdout")
     args = ap.parse_args(argv)
     if args.command == "render-index":
         INDEX_PAGE.write_text(render_index())
         print(f"wrote {INDEX_PAGE}")
+        return 0
+    if args.command == "select":
+        res = select(args.model, args.accelerator, args.devices, args.hosts,
+                     args.engine, args.points, args.objective, args.image)
+        text = json.dumps(res, indent=2) + "\n"
+        if args.out:
+            out = pathlib.Path(args.out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text)
+            print(f"{res['match']}: {res.get('config_id', res.get('reason'))}")
+        else:
+            sys.stdout.write(text)
         return 0
     errs = check_all()
     for e in errs:

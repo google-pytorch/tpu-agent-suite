@@ -99,7 +99,9 @@ bandwidth downloading the model weights or compiling XLA graphs.
    patch until the user confirms.
    Add `--tp <N>` only when the user stated a tensor parallel size; a stated
    TP always wins, and the script records what it costs rather than
-   overriding it. Without `--tp`, the script recommends one. When deploying
+   overriding it. A golden config's TP (preflight's Step 2b) goes in the same
+   way with `--tp-source golden`, so the plan's `source` says `golden`.
+   Without `--tp`, the script recommends one. When deploying
    with SGLang (`engine: "sglang"`), pass `--engine sglang` (and
    `--trust-remote-code` only when the user or model requires custom Hub code)
    so the check validates `ServerArgs.resolve_once()`, `ModelConfig.from_server_args()`,
@@ -178,6 +180,22 @@ bandwidth downloading the model weights or compiling XLA graphs.
    change it, and cite it when you explain the plan.
    - If `ok` is false, the model cannot be deployed as planned on this
    hardware; report `reason` to the user.
+   - **A golden TP** (`source: "golden"`). From an `exact` or
+   `different_image` match (preflight's Step 2b), a plan whose `reason` warns
+   only about the fit (`expect OOM`) or whose `kv_warnings` are not empty keeps
+   the golden layout: the fit estimate leaves out what a golden config relies
+   on (decode context parallelism, an fp8 KV cache, a fixed KV cache size).
+   Tell the user the check's objection; only if the golden server then fails
+   to start does torch-inference-coder's Step 3e run the check without `--tp`
+   and fall back to its plan. A `compatible` match carried only the TP, none of
+   what the estimate leaves out, so its `expect OOM` stands: rerun the check
+   without `--tp` and use that plan. With `ok` false -- heads that do not
+   divide, a TP above the devices, or one the engine or torch_tpu refuses --
+   the golden layout cannot run on this image: rerun the check without `--tp`,
+   use that plan, and say why the golden config was not used. The new plan's
+   `source` is then not `golden`, and torch-inference-coder takes none of the
+   golden config's engine arguments or env; after an `exact` match the golden
+   image stays, since the preflight checks ran on it.
 
 ## Artifact Deliverable
 After a successful execution, summarize the model's TPU physical readiness to

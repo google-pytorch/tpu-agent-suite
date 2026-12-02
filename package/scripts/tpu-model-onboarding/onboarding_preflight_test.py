@@ -138,6 +138,36 @@ class OnboardingPreflightTest(unittest.TestCase):
         # The steps' scripts are told the Python this ran on.
         self.assertEqual(calls["vllm_flags"]["python"], sys.executable)
 
+    def test_a_golden_tp_reaches_the_engine_check_with_its_source(self):
+        _, calls = self._run("--model", "org/m", "--mode", "inference",
+                             "--devices", "16", "--hbm-gb-per-device", "94",
+                             "--hosts", "2", "--tp", "16", "--tp-source",
+                             "golden")
+        argv = calls["engine_compatibility_check"]["argv"]
+        i = argv.index("--tp")
+        self.assertEqual(argv[i:i + 4],
+                         ["--tp", "16", "--tp-source", "golden"])
+
+    def test_a_user_tp_is_passed_without_a_source(self):
+        _, calls = self._run("--model", "org/m", "--mode", "inference",
+                             "--devices", "4", "--hbm-gb-per-device", "32",
+                             "--tp", "2")
+        self.assertNotIn("--tp-source",
+                         calls["engine_compatibility_check"]["argv"])
+
+    def test_a_golden_source_without_a_tp_is_refused(self):
+        proc = subprocess.run([
+            sys.executable,
+            os.path.join(HERE, "onboarding_preflight.py"), "--model", "org/m",
+            "--mode", "inference", "--tp-source", "golden"
+        ],
+                              cwd=self.work,
+                              capture_output=True,
+                              text=True,
+                              check=False)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--tp-source golden needs --tp", proc.stderr)
+
     def test_points_reach_the_engine_check(self):
         _, calls = self._run("--model", "org/m", "--mode", "inference",
                              "--devices", "8", "--hbm-gb-per-device", "94",

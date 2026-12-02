@@ -210,7 +210,10 @@ next.
         unique to the request and the attempt (`onboard-bench-1`,
         `onboard-serve-1`; the next attempt after a `handback.failure`
         uses `-2`);
-    -   one `baseline: true` arm on the deployment's image by digest,
+    -   one `baseline: true` arm on the deployment's image by digest (the
+        golden config's `deployment.image_ref` when preflight matched one
+        `exact`; with no `image_ref`, the golden image is named by tag only,
+        and Step 3 applies),
         with `patches` the registry patches the recipe applies (each
         file `apply_vllm_patch.sh` is given), and the recipe's own
         `apply_vllm_patch.sh` lines removed, since serve_vllm.sh applies

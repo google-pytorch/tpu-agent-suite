@@ -103,6 +103,7 @@ required:
     VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP: '1'
     TPU_PREMAPPED_BUFFER_SIZE: '4294967296'
     TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES: '4294967296'
+    TPU_MULTIHOST_BACKEND: ray
   args:
   - --decode-context-parallel-size=8
   - --cp-kv-cache-interleave-size=4
@@ -134,9 +135,12 @@ verification_state: reproduced
 recommended_for:
 - default
 - latency
+recommended_workloads:
+- {dataset: semianalysis_cc_traces_weka_062126, concurrency: [1, 4, 8]}
 basis: same-commit-ranking
 basis_detail: 'Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x
-  its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s.'
+  its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP
+  (the CI layout has no MTP).'
 source:
   kind: suite-measurement
   repo: vllm-project/vllm-torchtpu
@@ -148,7 +152,8 @@ measurement_caveats:
 - Benchmarked with synthetic MTP acceptance (rejection_sample_method synthetic, synthetic_acceptance_length
   2.99), the InferenceX AgentX convention. Real acceptance depends on traffic; the config above uses real
   rejection sampling.
-- max-num-seqs was 16 at concurrency 16 and 8 at the other points.
+- max-num-seqs was 8 at concurrency 1-8, as set here, and 16 at concurrency 16, so recommended_workloads
+  lists concurrency 1-8 only; serve concurrency 16 with max-num-seqs 16.
 - The env is what the benchmark harness exported; nothing beyond it was tuned. Startup-only precompile
   flags are left out.
 - KV cache fixed at 30 GB (--kv-cache-memory-bytes), the harness default with MTP.
@@ -180,6 +185,7 @@ export VLLM_TPU_FAST_TOKEN_SUBSTITUTION=1
 export VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP=1
 export TPU_PREMAPPED_BUFFER_SIZE=4294967296
 export TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES=4294967296
+export TPU_MULTIHOST_BACKEND=ray
 vllm serve zai-org/GLM-5.2-FP8 \
   --tensor-parallel-size=16 \
   --data-parallel-size=1 \
@@ -206,7 +212,7 @@ vllm serve zai-org/GLM-5.2-FP8 \
 ```
 
 ```yaml
-workload: {tool: InferenceX AgentX trace replay (aiperf), dataset: agentic_traces, isl: trace, osl: trace,
+workload: {tool: InferenceX AgentX trace replay (aiperf), dataset: semianalysis_cc_traces_weka_062126, isl: trace, osl: trace,
   concurrency: [1, 4, 8, 16], duration_s: 3600, warmup: 10 requests per lane, spec_decode: synthetic acceptance
     2.99}
 ```
@@ -227,46 +233,131 @@ prefix-cached input, which is typical of AgentX; output tok/s is the generation 
 id: glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx
 slice: {chip_gen: tpu7x, topology: 2x2x2, chips: 8, devices: 16, hosts: 2}
 backend: vllm-torchtpu
-completeness: partial
+completeness: full
 image: vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0
-missing:
-- the full serve command for this run (only the CI config and the raised max-model-len are recorded)
+image_digest: sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047
+required:
+  env:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: '1'
+    VLLM_DCP_Q_REPLICATE: '0'
+    USE_MOE_SPARSE_CORE: '1'
+    ONEHOT_MOE_PERMUTE_THRESHOLD: '2048'
+    FUSED_MOE_DECODE_KERNEL: '1'
+    USE_MOE_FUSED_EP_KERNEL: '0'
+    TPU_MOE_SKIP_PADDED_TOKENS: '1'
+    TPU_DCP_LSE_MERGE_A2A: '1'
+    TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS: '64'
+    TPU_DCP_INDEXER_A2A_MERGE: '0'
+    TPU_DCP_MLA_TOPK_CAP: '512'
+    TPU_DCP_MLA_TOPK_CAP_CHUNK: '256'
+    TPU_SPARSE_MLA_CHUNK_TOKENS: '256'
+    TPU_STREAMIDX_CHUNK_TOKENS: '1024'
+    TPU_ROPE_CACHE_TRUNCATE: '1'
+    VLLM_TPU_FUSED_DRAFT_LOOP: '1'
+    VLLM_TPU_FAST_TOKEN_SUBSTITUTION: '1'
+    VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP: '1'
+    TPU_PREMAPPED_BUFFER_SIZE: '4294967296'
+    TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES: '4294967296'
+    TPU_TOKEN_BUCKET_EXTRA: 4,8
+    TPU_MULTIHOST_BACKEND: ray
+  args:
+  - --block-size=256
+  - --tool-call-parser=glm47
+  - --enable-auto-tool-choice
+  - --reasoning-parser=glm45
+  - --safetensors-load-strategy=prefetch
+  - --enable-ep-weight-filter
 tunable:
   tp: 1
   dp: 16
   ep: true
+  kv_cache_dtype: fp8
   max_model_len: 202752
   max_num_batched_tokens: 1024
   max_num_seqs: 64
+  gpu_memory_utilization: 0.9
+  async_scheduling: true
+  prefix_caching: true
 runnable_as_written: partial
-reason: This is the CI config below with max-model-len raised to 202752 so AgentX contexts fit; any other
-  launch differences were not recorded.
+reason: 'Two hosts: the server runs across both hosts of the slice in a Ray cluster, not as one docker
+  run. The engine args and env are complete.'
 verification_state: reproduced
+recommended_for: []
 source:
   kind: suite-measurement
   repo: vllm-project/vllm-torchtpu
   sha: ec99d51
   config: scripts/vllm/benchmarking/configs/glm-5.2-fp8-dp16-ep.sh
+  measured_on: public image above, GKE, tpu7x 2x2x2
   measured_date: 2026-11-24/25
 measurement_caveats:
-- No MTP. Same image, slice and workload as the TP16 x DCP8 config above.
+- No MTP. Same image, slice and workload as the TP16 x DCP8 config above, and the same harness env
+  except VLLM_DCP_Q_REPLICATE 0 (no DCP here) and TPU_TOKEN_BUCKET_EXTRA 4,8 (the harness's default for
+  a TP below 16).
+- 'Differs from the CI config below in more than max-model-len (raised to 202752 so AgentX contexts fit):
+  prefix caching on (CI: off), no --attention-backend CUSTOM (CI sets it; its harness notes about 12%
+  without it on single-turn traffic) and no --api-server-count=1.'
 - DP16 spreads a conversation's turns across 16 separate prefix caches (prefix-cache hit 0.33-0.48 vs
   0.94-0.97 above).
 ```
 
+```bash
+# 2 hosts: start a Ray cluster across the slice's hosts, all running vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0; then on the head host:
+export VLLM_ALLOW_LONG_MAX_MODEL_LEN=1
+export VLLM_DCP_Q_REPLICATE=0
+export USE_MOE_SPARSE_CORE=1
+export ONEHOT_MOE_PERMUTE_THRESHOLD=2048
+export FUSED_MOE_DECODE_KERNEL=1
+export USE_MOE_FUSED_EP_KERNEL=0
+export TPU_MOE_SKIP_PADDED_TOKENS=1
+export TPU_DCP_LSE_MERGE_A2A=1
+export TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS=64
+export TPU_DCP_INDEXER_A2A_MERGE=0
+export TPU_DCP_MLA_TOPK_CAP=512
+export TPU_DCP_MLA_TOPK_CAP_CHUNK=256
+export TPU_SPARSE_MLA_CHUNK_TOKENS=256
+export TPU_STREAMIDX_CHUNK_TOKENS=1024
+export TPU_ROPE_CACHE_TRUNCATE=1
+export VLLM_TPU_FUSED_DRAFT_LOOP=1
+export VLLM_TPU_FAST_TOKEN_SUBSTITUTION=1
+export VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP=1
+export TPU_PREMAPPED_BUFFER_SIZE=4294967296
+export TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES=4294967296
+export TPU_TOKEN_BUCKET_EXTRA=4,8
+export TPU_MULTIHOST_BACKEND=ray
+vllm serve zai-org/GLM-5.2-FP8 \
+  --tensor-parallel-size=1 \
+  --data-parallel-size=16 \
+  --enable-expert-parallel \
+  --kv-cache-dtype=fp8 \
+  --max-model-len=202752 \
+  --max-num-batched-tokens=1024 \
+  --max-num-seqs=64 \
+  --gpu-memory-utilization=0.9 \
+  --async-scheduling \
+  --enable-prefix-caching \
+  --block-size=256 \
+  --tool-call-parser=glm47 \
+  --enable-auto-tool-choice \
+  --reasoning-parser=glm45 \
+  --safetensors-load-strategy=prefetch \
+  --enable-ep-weight-filter \
+  --port 8000
+```
+
 ```yaml
-workload: {tool: InferenceX AgentX trace replay (aiperf), dataset: agentic_traces, isl: trace, osl: trace,
+workload: {tool: InferenceX AgentX trace replay (aiperf), dataset: semianalysis_cc_traces_weka_062126, isl: trace, osl: trace,
   concurrency: [1, 4, 8, 16], duration_s: 3600}
 ```
 
-| Concurrency | p90 interactivity (tok/s/user) | p90 E2E (s) | p90 TTFT (s) | Total tok/s per chip | Prefix-cache hit |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 27.7 | 108.8 | 61.7 | 225 | 0.33 |
-| 4 | 5.8 | 139.8 | 37.4 | 417 | 0.40 |
-| 8 | 3.0 | 301.7 | 53.6 | 598 | 0.42 |
-| 16 | 1.9 | 333.4 | 54.7 | 941 | 0.48 |
+| Concurrency | p90 interactivity (tok/s/user) | p90 E2E (s) | p90 TTFT (s) | Output tok/s (8 chips) | Per chip | Total tok/s per chip | Prefix-cache hit |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 27.7 | 108.8 | 61.7 | 24.7 | 3.09 | 225 | 0.33 |
+| 4 | 5.8 | 139.8 | 37.4 | 31.3 | 3.91 | 417 | 0.40 |
+| 8 | 3.0 | 301.7 | 53.6 | 37.0 | 4.62 | 598 | 0.42 |
+| 16 | 1.9 | 333.4 | 54.7 | 48.2 | 6.02 | 941 | 0.48 |
 
-Measured for this page on the public nightly, 2026-11-24/25; one run per point. Output tok/s was not recorded.
+Measured for this page on the public nightly, 2026-11-24/25; one run per point.
 
 ### TPU7x 2x2x2 (8 chips, 16 devices, 2 hosts): vllm-torchtpu, TP1 x DP16 + EP (CI baseline, single-turn 8k/1k)
 
