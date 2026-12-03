@@ -51,6 +51,7 @@ Path = pathlib.Path
 JOBS_DIR_ENV = "TPU_AGENT_SUITE_JOBS_DIR"
 # The write-once copy of a sealed job's outputs, under its directory.
 SEALED_ARTIFACTS_DIRNAME = "sealed"
+SEAL_LOCK_FILENAME = ".seal.lock"
 
 
 def default_jobs_dir() -> Path:
@@ -340,17 +341,31 @@ class JobRecord:
         """Record a terminal (or updated) status and persist it.
 
         `error` and `extra` go in `extra`: once the Job is deleted, the record
-        is the only place left to say why it ended.
+        is the only place left to say why it ended. Reloads under the job's
+        `.seal.lock` so a stale status refresh cannot clobber concurrent writes
+        to `extra` (such as `artifacts_sealed` or renewed GCS token fields) or
+        downgrade a terminal status. Unsaved in-memory mutations are discarded
+        by the reload, so pass updates via `**extra` (or `save()` before
+        sharing the record).
         """
-        self.status = status
-        if exit_code is not None:
-            self.exit_code = exit_code
-        if error:
-            self.extra["error"] = error
-        self.extra.update(extra)
-        if status in TERMINAL_STATUSES:
-            self.end_time = self.end_time or utc_now()
-        self.save()
+        with utils.path_lock(self.directory / SEAL_LOCK_FILENAME):
+            on_disk = jsonio.load_json_or_empty(self.directory / "job.json")
+            if on_disk and on_disk.get("job_id") == self.job_id:
+                latest = type(self)._from_dict(on_disk)
+                for field in dataclasses.fields(self):
+                    setattr(self, field.name, getattr(latest, field.name))
+                if (latest.status in TERMINAL_STATUSES
+                        and status not in TERMINAL_STATUSES):
+                    return self
+            self.status = status
+            if exit_code is not None:
+                self.exit_code = exit_code
+            if error:
+                self.extra["error"] = error
+            self.extra.update(extra)
+            if status in TERMINAL_STATUSES:
+                self.end_time = self.end_time or utc_now()
+            self.save()
         return self
 
 
@@ -419,39 +434,53 @@ def seal_artifacts(driver: Any, record: JobRecord,
     dest_dir.mkdir(parents=True, exist_ok=True)
     sealed_dir = record.directory / SEALED_ARTIFACTS_DIRNAME
     if not record.extra.get("artifacts_sealed"):
-        live = driver.get_status(record.job_id).status
-        if live not in TERMINAL_STATUSES:
-            return driver.fetch_artifacts(record.job_id, dest_dir)
-        _reject_symlinks(record.directory, record.job_id)
-        if sealed_dir.exists():
-            shutil.rmtree(sealed_dir)
-        sealed_dir.mkdir(parents=True, exist_ok=True)
-        driver.fetch_artifacts(record.job_id, sealed_dir)
-        try:
+        lock_path = record.directory / SEAL_LOCK_FILENAME
+        if record.directory.is_symlink() or lock_path.is_symlink():
             _reject_symlinks(record.directory, record.job_id)
-        except utils.TpuAgentSuiteError:
-            shutil.rmtree(sealed_dir, ignore_errors=True)
-            raise
-        log_file = sealed_dir / f"{record.job_id}.log"
-        if not log_file.is_file():
-            try:
-                log_file.write_text(driver.fetch_logs(record.job_id),
-                                    encoding="utf-8")
-            except Exception as exc:  # noqa: BLE001 - the outputs still seal
-                print(
-                    f"compute: could not seal the log of {record.job_id}: "
-                    f"{exc}",
-                    file=sys.stderr)
-        # Reload after `driver.get_status` above settled status/exit_code/extra
-        # on disk; saving the caller's pre-status copy would revert job.json.
-        record = JobRecord.load(record.job_id) or record
-        declared = record.extra.get("outputs") or []
-        record.extra["sealed_artifacts"] = {
-            spec["remote"]: utils.compute_digest(sealed_dir / spec["remote"])
-            for spec in declared if (sealed_dir / spec["remote"]).is_file()
-        }
-        record.extra["artifacts_sealed"] = True
-        record.save()
+        fetch_unsealed = False
+        with utils.path_lock(lock_path):
+            record = JobRecord.load(record.job_id) or record
+            sealed_dir = record.directory / SEALED_ARTIFACTS_DIRNAME
+            if not record.extra.get("artifacts_sealed"):
+                live = driver.get_status(record.job_id).status
+                if live not in TERMINAL_STATUSES:
+                    fetch_unsealed = True
+                else:
+                    _reject_symlinks(record.directory, record.job_id)
+                    if sealed_dir.exists():
+                        shutil.rmtree(sealed_dir)
+                    sealed_dir.mkdir(parents=True, exist_ok=True)
+                    driver.fetch_artifacts(record.job_id, sealed_dir)
+                    try:
+                        _reject_symlinks(record.directory, record.job_id)
+                    except utils.TpuAgentSuiteError:
+                        shutil.rmtree(sealed_dir, ignore_errors=True)
+                        raise
+                    log_file = sealed_dir / f"{record.job_id}.log"
+                    if not log_file.is_file():
+                        try:
+                            log_file.write_text(driver.fetch_logs(
+                                record.job_id),
+                                                encoding="utf-8")
+                        except Exception as exc:  # noqa: BLE001 - the outputs still seal
+                            print(
+                                f"compute: could not seal the log of {record.job_id}: "
+                                f"{exc}",
+                                file=sys.stderr)
+                    # Reload after `driver.get_status` above settled status/exit_code/extra
+                    # on disk; saving the caller's pre-status copy would revert job.json.
+                    record = JobRecord.load(record.job_id) or record
+                    declared = record.extra.get("outputs") or []
+                    record.extra["sealed_artifacts"] = {
+                        spec["remote"]:
+                        utils.compute_digest(sealed_dir / spec["remote"])
+                        for spec in declared
+                        if (sealed_dir / spec["remote"]).is_file()
+                    }
+                    record.extra["artifacts_sealed"] = True
+                    record.save()
+        if fetch_unsealed:
+            return driver.fetch_artifacts(record.job_id, dest_dir)
     return _copy_tree(sealed_dir, dest_dir)
 
 

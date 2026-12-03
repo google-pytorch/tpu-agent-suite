@@ -425,6 +425,7 @@ class RemoteShellDriver(base.ComputeDriver):
         record.log_path = f"{remote_dir}/output.log"
         if outputs:
             record.extra["outputs"] = base.StagedFile.as_records(outputs)
+        record.save()
 
         self._sh(f"mkdir -p {shlex.quote(remote_dir)}/artifacts", timeout=60)
 
@@ -518,9 +519,8 @@ class RemoteShellDriver(base.ComputeDriver):
                 end_time=record.end_time,
             )
         if record and status != "UNKNOWN":
-            if failed_worker:
-                record.extra["failed_worker"] = failed_worker
-            record.mark(status, exit_code)
+            extra = {"failed_worker": failed_worker} if failed_worker else {}
+            record.mark(status, exit_code, **extra)
         return base.AsynchronousExecutionResult(
             job_id=job_id,
             status=status,

@@ -22,6 +22,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import uuid
 from typing import Any, Mapping, Sequence
 
 from framework import jsonio, utils
@@ -408,55 +409,94 @@ def _emit_decisions_for_settled_trial(
                 )
 
 
-def _parse_and_validate_group_jobs(
+def _list_succeeded_group_job_ids(
     conn: Any,
     *,
-    campaign_id: int,
+    trial: str | None,
     candidate_id: int,
+    protocol_id: int,
+    kind: str,
+) -> list[str]:
+    if trial is None:
+        return []
+    rows = db.exec_query(
+        conn,
+        "list_succeeded_group_jobs",
+        trial=trial,
+        candidate_id=candidate_id,
+        protocol_id=protocol_id,
+        kind=kind,
+        status=constants.JobStatus.SUCCEEDED.value,
+    ).fetchall()
+    return [str(r["job_id"]) for r in rows]
+
+
+def _parse_and_pool_jobs(
+    *,
+    campaign_id: int,
+    job_ids: Sequence[str],
     protocol_row: Mapping[str, Any],
     protocol_cells: Sequence[Mapping[str, Any]],
+    flags: Mapping[str, Any],
     trial: str | None,
-    kind: str,
-    new_job_id: str,
+    cache: dict[str, metrics.ParsedBenchmarkJob],
 ) -> list[metrics.ParsedBenchmarkJob] | None:
-    """Parse `new_job_id` (plus prior Succeeded jobs in `trial`) and verify pooling."""
-    cand_row = candidate_ops.get_campaign_candidate(conn, campaign_id,
-                                                    candidate_id)
-    flags = git_ops.read_flags_from_commit(campaign_id, str(cand_row["sha"]))
-    protocol_id = int(protocol_row["id"])
-
-    prior_ids: list[str] = []
-    if trial is not None:
-        prior_rows = db.exec_query(
-            conn,
-            "list_succeeded_group_jobs",
-            trial=trial,
-            candidate_id=candidate_id,
-            protocol_id=protocol_id,
-            kind=kind,
-            status=constants.JobStatus.SUCCEEDED.value,
-        ).fetchall()
-        prior_ids = [str(r["job_id"]) for r in prior_rows]
-
+    """Parse any uncached jobs in `job_ids` and verify group pooling invariants."""
     parsed_jobs: list[metrics.ParsedBenchmarkJob] = []
     try:
-        for jid in (*prior_ids, new_job_id):
-            sum_path = sealed_summary_path_for_job(campaign_id, jid)
-            if sum_path is None:
-                return None
-            parsed_jobs.append(
-                metrics.parse_benchmark_summary(
+        for jid in job_ids:
+            parsed = cache.get(jid)
+            if parsed is None:
+                sum_path = sealed_summary_path_for_job(campaign_id, jid)
+                if sum_path is None:
+                    return None
+                parsed = metrics.parse_benchmark_summary(
                     job_id=jid,
                     summary_path=sum_path,
                     protocol_row=protocol_row,
                     protocol_cells=protocol_cells,
                     flags=flags,
-                ))
+                )
+                cache[jid] = parsed
+            parsed_jobs.append(parsed)
         if trial is not None:
             metrics.pool_parsed_jobs(parsed_jobs, protocol_row, protocol_cells)
     except constants.HcError:
         return None
     return parsed_jobs
+
+
+def _emit_job_settled_bookkeeping(
+    *,
+    campaign_id: int,
+    round_id: int | None,
+    job_id: str,
+    kind: str,
+    to_status: str,
+    protocol_id: int,
+    trial: str | None,
+    elapsed_s: float | None,
+    telem: telemetry.TelemetryBuffer,
+    settled_job_ids: list[str],
+    affected_trials: list[tuple[str, int, str]],
+    extra_telem: Mapping[str, Any] | None = None,
+) -> None:
+    telem.record(
+        "job.settled",
+        campaign_id=campaign_id,
+        round_id=round_id,
+        job_id=job_id,
+        kind=kind,
+        from_status=constants.JobStatus.DISPATCHED.value,
+        to_status=to_status,
+        elapsed_s=elapsed_s,
+        **(dict(extra_telem) if extra_telem else {}),
+    )
+    settled_job_ids.append(job_id)
+    if trial is not None:
+        key = (trial, protocol_id, kind)
+        if key not in affected_trials:
+            affected_trials.append(key)
 
 
 def _record_job_settled(
@@ -476,26 +516,26 @@ def _record_job_settled(
     extra_telem: Mapping[str, Any] | None = None,
 ) -> None:
     with db.transaction(conn):
-        db.exec_query(conn,
-                      "update_job_status",
-                      status=to_status,
-                      job_id=job_id)
-    telem.record(
-        "job.settled",
+        cur = db.exec_query(conn,
+                            "update_job_status",
+                            status=to_status,
+                            job_id=job_id)
+        if cur.rowcount != 1:
+            return
+    _emit_job_settled_bookkeeping(
         campaign_id=campaign_id,
         round_id=round_id,
         job_id=job_id,
         kind=kind,
-        from_status=constants.JobStatus.DISPATCHED.value,
         to_status=to_status,
+        protocol_id=protocol_id,
+        trial=trial,
         elapsed_s=elapsed_s,
-        **(dict(extra_telem) if extra_telem else {}),
+        telem=telem,
+        settled_job_ids=settled_job_ids,
+        affected_trials=affected_trials,
+        extra_telem=extra_telem,
     )
-    settled_job_ids.append(job_id)
-    if trial is not None:
-        key = (trial, protocol_id, kind)
-        if key not in affected_trials:
-            affected_trials.append(key)
 
 
 def _finish_benchmark_settlement(
@@ -517,20 +557,83 @@ def _finish_benchmark_settlement(
     extra_telem: Mapping[str, Any] | None = None,
 ) -> None:
     protocol_id = int(protocol_row["id"])
-    parsed_jobs = (_parse_and_validate_group_jobs(
-        conn,
-        campaign_id=campaign_id,
-        candidate_id=candidate_id,
-        protocol_row=protocol_row,
-        protocol_cells=protocol_cells,
-        trial=trial,
-        kind=kind,
-        new_job_id=job_id,
-    ) if allow_summary else None)
-    to_status = (constants.JobStatus.SUCCEEDED.value if parsed_jobs is not None
-                 else constants.JobStatus.FAILED.value)
-    _record_job_settled(
-        conn,
+    parsed_cache: dict[str, metrics.ParsedBenchmarkJob] = {}
+    flags: dict[str, Any] = {}
+    initial_prior_ids: list[str] = []
+    parsed_jobs: list[metrics.ParsedBenchmarkJob] | None = None
+
+    if allow_summary:
+        cand_row = candidate_ops.get_campaign_candidate(
+            conn, campaign_id, candidate_id)
+        flags = git_ops.read_flags_from_commit(campaign_id,
+                                               str(cand_row["sha"]))
+        initial_prior_ids = _list_succeeded_group_job_ids(
+            conn,
+            trial=trial,
+            candidate_id=candidate_id,
+            protocol_id=protocol_id,
+            kind=kind,
+        )
+        parsed_jobs = _parse_and_pool_jobs(
+            campaign_id=campaign_id,
+            job_ids=(*initial_prior_ids, job_id),
+            protocol_row=protocol_row,
+            protocol_cells=protocol_cells,
+            flags=flags,
+            trial=trial,
+            cache=parsed_cache,
+        )
+
+    with db.transaction(conn):
+        fresh = db.exec_query(conn,
+                              "get_campaign_job",
+                              job_id=job_id,
+                              campaign_id=campaign_id).fetchone()
+        if (fresh is None
+                or fresh["status"] != constants.JobStatus.DISPATCHED.value):
+            return
+        if parsed_jobs is not None and trial is not None:
+            current_prior_ids = _list_succeeded_group_job_ids(
+                conn,
+                trial=trial,
+                candidate_id=candidate_id,
+                protocol_id=protocol_id,
+                kind=kind,
+            )
+            if current_prior_ids != initial_prior_ids:
+                parsed_jobs = _parse_and_pool_jobs(
+                    campaign_id=campaign_id,
+                    job_ids=(*current_prior_ids, job_id),
+                    protocol_row=protocol_row,
+                    protocol_cells=protocol_cells,
+                    flags=flags,
+                    trial=trial,
+                    cache=parsed_cache,
+                )
+        to_status = (constants.JobStatus.SUCCEEDED.value if parsed_jobs
+                     is not None else constants.JobStatus.FAILED.value)
+        db.exec_query(conn,
+                      "update_job_status",
+                      status=to_status,
+                      job_id=job_id)
+        meas_telem = telemetry.TelemetryBuffer(run_id=telem.run_id,
+                                               campaign_id=campaign_id,
+                                               round_id=round_id)
+        if parsed_jobs is not None and trial is not None:
+            metrics.record_pooled_measurement(
+                conn,
+                campaign_id=campaign_id,
+                round_id=round_id,
+                trial=trial,
+                candidate_id=candidate_id,
+                protocol_row=protocol_row,
+                protocol_cells=protocol_cells,
+                parsed_jobs=parsed_jobs,
+                trigger_job_id=job_id,
+                telem=meas_telem,
+            )
+
+    _emit_job_settled_bookkeeping(
         campaign_id=campaign_id,
         round_id=round_id,
         job_id=job_id,
@@ -544,19 +647,20 @@ def _finish_benchmark_settlement(
         affected_trials=affected_trials,
         extra_telem=extra_telem,
     )
-    if parsed_jobs is not None and trial is not None:
-        metrics.record_pooled_measurement(
-            conn,
-            campaign_id=campaign_id,
-            round_id=round_id,
-            trial=trial,
-            candidate_id=candidate_id,
-            protocol_row=protocol_row,
-            protocol_cells=protocol_cells,
-            parsed_jobs=parsed_jobs,
-            trigger_job_id=job_id,
-            telem=telem,
-        )
+    telem.absorb(meas_telem)
+
+
+def _read_sweep_done(
+    done_path: Path,
+    meta: Mapping[str, Any],
+) -> tuple[bool, list[str], float | None]:
+    done_doc = jsonio.load_json_or_empty(done_path)
+    clean_exit = done_doc.get("exit_code") == 0
+    runtime_ids = list(done_doc.get("runtime_job_ids") or [])
+    raw_el = done_doc.get("elapsed_s")
+    elapsed_s = (float(raw_el) if isinstance(raw_el, (int, float)) else
+                 _parse_iso_elapsed_s(meta.get("started_at")))
+    return clean_exit, runtime_ids, elapsed_s
 
 
 def _settle_sweep_job(
@@ -578,41 +682,53 @@ def _settle_sweep_job(
     spec = jsonio.load_json_or_empty(sweep_dir /
                                      sweep_runner.WRAPPER_SPEC_FILE)
 
-    clean_exit = False
-    if done_path.is_file():
-        done_doc = jsonio.load_json_or_empty(done_path)
-        clean_exit = done_doc.get("exit_code") == 0
-        runtime_ids = list(done_doc.get("runtime_job_ids") or [])
-        raw_el = done_doc.get("elapsed_s")
-        elapsed_s = (float(raw_el) if isinstance(raw_el, (int, float)) else
-                     _parse_iso_elapsed_s(meta.get("started_at")))
-    else:
-        alive = sweep_runner.is_wrapper_alive(meta) if meta else False
-        if alive is True or alive is None:
-            return
-        bench_dir = Path(spec.get("bench_dir") or (sweep_dir / "bench"))
-        sweep_runner.run_inference_cleanup(spec, bench_dir)
-        runtime_ids = list(
-            sweep_runner.collect_inference_runtime_jobs(bench_dir))
-        elapsed_s = _parse_iso_elapsed_s(meta.get("started_at"))
+    def _finish(clean_exit: bool, runtime_ids: list[str],
+                elapsed_s: float | None) -> None:
+        _finish_benchmark_settlement(
+            conn,
+            campaign_id=campaign_id,
+            round_id=jrow["round"],
+            job_id=job_id,
+            kind=str(jrow["kind"]),
+            candidate_id=int(jrow["candidate"]),
+            protocol_row=protocol_row,
+            protocol_cells=protocol_cells,
+            trial=str(jrow["trial"]) if jrow["trial"] is not None else None,
+            allow_summary=clean_exit,
+            elapsed_s=elapsed_s,
+            telem=telem,
+            settled_job_ids=settled_job_ids,
+            affected_trials=affected_trials,
+            extra_telem={"runtime_job_ids": runtime_ids},
+        )
 
-    _finish_benchmark_settlement(
-        conn,
-        campaign_id=campaign_id,
-        round_id=jrow["round"],
-        job_id=job_id,
-        kind=str(jrow["kind"]),
-        candidate_id=int(jrow["candidate"]),
-        protocol_row=protocol_row,
-        protocol_cells=protocol_cells,
-        trial=str(jrow["trial"]) if jrow["trial"] is not None else None,
-        allow_summary=clean_exit,
-        elapsed_s=elapsed_s,
-        telem=telem,
-        settled_job_ids=settled_job_ids,
-        affected_trials=affected_trials,
-        extra_telem={"runtime_job_ids": runtime_ids},
-    )
+    if done_path.is_file():
+        _finish(*_read_sweep_done(done_path, meta))
+        return
+
+    alive = sweep_runner.is_wrapper_alive(meta) if meta else False
+    if alive is True or alive is None:
+        return
+
+    with utils.path_lock(sweep_dir / sweep_runner.CLEANUP_LOCK_FILENAME):
+        fresh = db.exec_query(conn,
+                              "get_campaign_job",
+                              job_id=job_id,
+                              campaign_id=campaign_id).fetchone()
+        if (fresh is None
+                or fresh["status"] != constants.JobStatus.DISPATCHED.value):
+            return
+        if done_path.is_file():
+            clean_exit, runtime_ids, elapsed_s = _read_sweep_done(
+                done_path, meta)
+        else:
+            clean_exit = False
+            bench_dir = Path(spec.get("bench_dir") or (sweep_dir / "bench"))
+            sweep_runner.run_inference_cleanup(spec, bench_dir)
+            runtime_ids = list(
+                sweep_runner.collect_inference_runtime_jobs(bench_dir))
+            elapsed_s = _parse_iso_elapsed_s(meta.get("started_at"))
+        _finish(clean_exit, runtime_ids, elapsed_s)
 
 
 def _settle_single_job(
@@ -720,7 +836,7 @@ def _settle_single_job(
                      if succeeded else constants.JobStatus.FAILED.value)
         db_passed = (None if passed_acc is None else (1 if passed_acc else 0))
         with db.transaction(conn):
-            db.exec_query(
+            cur = db.exec_query(
                 conn,
                 "update_accuracy_job_settled",
                 status=to_status,
@@ -728,6 +844,8 @@ def _settle_single_job(
                 passed_accuracy=db_passed,
                 job_id=job_id,
             )
+            if cur.rowcount != 1:
+                return
         telem.record(
             "job.settled",
             campaign_id=campaign_id,
@@ -830,13 +948,39 @@ def settle_campaign_jobs(
     return settled_job_ids
 
 
+def _cancel_live_job(
+    *,
+    campaign_id: int,
+    workspace: Path,
+    run_id: str,
+    profile: str,
+    job_id: str,
+    package: str | None = None,
+) -> str | None:
+    """Cancel one live sweep wrapper or runtime job; return terminal status or None if absent."""
+    if sweep_runner.is_sweep_job_id(job_id):
+        sweep_dir = paths.get_campaign_sweeps_dir(campaign_id) / job_id
+        return sweep_runner.cancel_sweep_wrapper(sweep_dir)
+    if compute_jobs.JobRecord.load(job_id) is None:
+        return None
+    c_proc = _run_runtime_compute(
+        workspace=workspace,
+        run_id=run_id,
+        profile=profile,
+        package=package,
+        subargs=["job", "cancel", "--job-id", job_id, "--json"],
+    )
+    return (constants.JobStatus.CANCELLED.value
+            if c_proc.returncode == 0 else constants.JobStatus.UNKNOWN.value)
+
+
 def cancel_live_jobs(
     conn: Any,
     campaign_id: int,
     workspace: Path,
     run_id: str,
     telem: telemetry.TelemetryBuffer,
-) -> None:
+) -> list[str]:
     """Best-effort live cancellation of `Dispatched` runtime jobs & sweep wrappers."""
     rows = db.exec_query(
         conn,
@@ -844,6 +988,7 @@ def cancel_live_jobs(
         campaign_id=campaign_id,
         status=constants.JobStatus.DISPATCHED.value,
     ).fetchall()
+    cancelled_ids: list[str] = []
 
     for jrow in rows:
         job_id = str(jrow["job_id"])
@@ -851,28 +996,24 @@ def cancel_live_jobs(
             conn, int(jrow["protocol"]))
         profile = str(protocol_row["compute_profile"])
 
-        if sweep_runner.is_sweep_job_id(job_id):
-            sweep_dir = paths.get_campaign_sweeps_dir(campaign_id) / job_id
-            final_status = sweep_runner.cancel_sweep_wrapper(sweep_dir)
-        else:
-            if compute_jobs.JobRecord.load(job_id) is None:
-                continue
-            c_proc = _run_runtime_compute(
-                workspace=workspace,
-                run_id=run_id,
-                profile=profile,
-                package=None,
-                subargs=["job", "cancel", "--job-id", job_id, "--json"],
-            )
-            final_status = (constants.JobStatus.CANCELLED.value
-                            if c_proc.returncode == 0 else
-                            constants.JobStatus.UNKNOWN.value)
+        final_status = _cancel_live_job(
+            campaign_id=campaign_id,
+            workspace=workspace,
+            run_id=run_id,
+            profile=profile,
+            job_id=job_id,
+        )
+        if final_status is None:
+            continue
 
         with db.transaction(conn):
-            db.exec_query(conn,
-                          "update_job_status",
-                          status=final_status,
-                          job_id=job_id)
+            cur = db.exec_query(conn,
+                                "update_job_status",
+                                status=final_status,
+                                job_id=job_id)
+            if cur.rowcount != 1:
+                continue
+        cancelled_ids.append(job_id)
         telem.record(
             "job.settled",
             campaign_id=campaign_id,
@@ -883,6 +1024,12 @@ def cancel_live_jobs(
             to_status=final_status,
             elapsed_s=None,
         )
+    return cancelled_ids
+
+
+def _unique_job_name(prefix: str, candidate_id: int) -> str:
+    """Return a short per-dispatch job name avoiding concurrent `gke_job` collisions."""
+    return f"{prefix}-c{candidate_id}-{uuid.uuid4().hex[:6]}"
 
 
 def _submit_single_runtime_job(
@@ -1005,10 +1152,94 @@ def _stage_and_submit_single_job(
         )
 
 
+def _verify_microbenchmark_group_baseline(
+    conn: Any,
+    *,
+    trial: str | None,
+    candidate_id: int,
+    protocol_id: int,
+    baseline_candidate_id: int | None,
+    baseline_measurement_id: int | None,
+) -> None:
+    """Require exact `(baseline_candidate, baseline_measurement)` match in a trial group."""
+    if trial is None:
+        return
+    prior_jobs = db.exec_query(
+        conn,
+        "list_group_jobs",
+        trial=trial,
+        candidate_id=candidate_id,
+        protocol_id=protocol_id,
+        kind=constants.JobKind.MICROBENCHMARK.value,
+    ).fetchall()
+    requested = (baseline_candidate_id, baseline_measurement_id)
+    for row in prior_jobs:
+        existing = (row["baseline_candidate"], row["baseline_measurement"])
+        if existing != requested:
+            raise constants.InvalidStateError(
+                f"microbenchmark trial {trial!r} for candidate {candidate_id} "
+                f"already binds baseline (candidate={existing[0]}, "
+                f"measurement={existing[1]}); got (candidate={requested[0]}, "
+                f"measurement={requested[1]})")
+
+
+def _verify_single_e2e_round_trial(
+    conn: Any,
+    *,
+    candidate_id: int,
+    round_id: int,
+    trial: str | None,
+) -> None:
+    """Enforce at most one non-failed E2E trial per non-champion candidate per round."""
+    prior_trials = db.exec_query(
+        conn,
+        "list_non_failed_candidate_round_trials",
+        candidate_id=candidate_id,
+        round_id=round_id,
+        kind=constants.JobKind.E2E_BENCHMARK.value,
+        failed_status=constants.JobStatus.FAILED.value,
+    ).fetchall()
+    active_trials = [
+        str(r["trial"]) for r in prior_trials if r["trial"] is not None
+    ]
+    if active_trials and trial != active_trials[0]:
+        allowed = active_trials[0]
+        raise constants.InvalidStateError(
+            f"candidate {candidate_id} already has non-failed E2E trial {allowed!r} "
+            f"in round {round_id}; pass --trial {allowed} to add replicates")
+
+
+def _best_effort_cancel_unrecorded_job(
+    *,
+    campaign_id: int,
+    workspace: Path,
+    run_id: str,
+    profile: str,
+    package: str | None = None,
+    job_id: str,
+) -> None:
+    """Best-effort cancel a just-launched job/sweep when DB recording is rejected."""
+    try:
+        _cancel_live_job(
+            campaign_id=campaign_id,
+            workspace=workspace,
+            run_id=run_id,
+            profile=profile,
+            job_id=job_id,
+            package=package,
+        )
+    except Exception:  # noqa: BLE001 - preserve the original InvalidStateError
+        pass
+
+
 def _record_dispatched_job(
     conn: Any,
     *,
     telem: telemetry.TelemetryBuffer,
+    run_id: str,
+    workspace: Path,
+    profile: str,
+    package: str | None = None,
     campaign_id: int,
     round_id: int | None,
     job_id: str,
@@ -1020,20 +1251,71 @@ def _record_dispatched_job(
     baseline_candidate_id: int | None = None,
     baseline_measurement_id: int | None = None,
 ) -> dict[str, Any]:
-    with db.transaction(conn):
-        db.exec_query(
-            conn,
-            "insert_job",
+    expected_state = (constants.CampaignState.UNANCHORED.value if round_id
+                      is None else constants.CampaignState.ACTIVE.value)
+    try:
+        with db.transaction(conn):
+            fresh_camp = campaign_ops.get_campaign_for_run(conn, run_id)
+            if int(fresh_camp["id"]) != campaign_id:
+                raise constants.InvalidStateError(
+                    f"active campaign for run {run_id!r} changed from {campaign_id} to {fresh_camp['id']}"
+                )
+            if str(fresh_camp["state"]) != expected_state:
+                raise constants.InvalidStateError(
+                    f"campaign {campaign_id} transitioned from {expected_state} "
+                    f"to {fresh_camp['state']} during job dispatch")
+            if round_id is not None:
+                open_rnd = campaign_ops.require_open_round(conn, campaign_id)
+                if int(open_rnd["id"]) != round_id:
+                    raise constants.InvalidStateError(
+                        f"round {round_id} closed during job dispatch "
+                        f"(current open round is {open_rnd['id']})")
+            if kind == constants.JobKind.MICROBENCHMARK.value:
+                cur_micro = fresh_camp["microbenchmark_protocol"]
+                if cur_micro is None or int(cur_micro) != protocol_id:
+                    raise constants.InvalidStateError(
+                        f"microbenchmark_protocol changed during job dispatch "
+                        f"(expected {protocol_id}, got {cur_micro})")
+                _verify_microbenchmark_group_baseline(
+                    conn,
+                    trial=trial,
+                    candidate_id=candidate_id,
+                    protocol_id=protocol_id,
+                    baseline_candidate_id=baseline_candidate_id,
+                    baseline_measurement_id=baseline_measurement_id,
+                )
+            elif (kind == constants.JobKind.E2E_BENCHMARK.value
+                  and round_id is not None
+                  and candidate_id != int(fresh_camp["champion"])):
+                _verify_single_e2e_round_trial(
+                    conn,
+                    candidate_id=candidate_id,
+                    round_id=round_id,
+                    trial=trial,
+                )
+            db.exec_query(
+                conn,
+                "insert_job",
+                job_id=job_id,
+                round=round_id,
+                candidate=candidate_id,
+                protocol=protocol_id,
+                trial=trial,
+                kind=kind,
+                baseline_candidate=baseline_candidate_id,
+                baseline_measurement=baseline_measurement_id,
+                status=constants.JobStatus.DISPATCHED.value,
+            )
+    except BaseException:
+        _best_effort_cancel_unrecorded_job(
+            campaign_id=campaign_id,
+            workspace=workspace,
+            run_id=run_id,
+            profile=profile,
+            package=package,
             job_id=job_id,
-            round=round_id,
-            candidate=candidate_id,
-            protocol=protocol_id,
-            trial=trial,
-            kind=kind,
-            baseline_candidate=baseline_candidate_id,
-            baseline_measurement=baseline_measurement_id,
-            status=constants.JobStatus.DISPATCHED.value,
         )
+        raise
     telem.campaign_id = campaign_id
     telem.round_id = round_id
     telem.record(
@@ -1078,6 +1360,10 @@ def _settle_and_load_campaign(
         telem=telem,
     )
     campaign = campaign_ops.get_campaign_for_run(conn, run_id)
+    if int(campaign["id"]) != campaign_id:
+        raise constants.InvalidStateError(
+            f"active campaign for run {run_id!r} changed from {campaign_id} to {campaign['id']}"
+        )
     state = str(campaign["state"])
     if state == constants.CampaignState.UNANCHORED.value:
         return campaign, campaign_id, state, None
@@ -1142,6 +1428,17 @@ def submit_microbenchmark(
                 f"baseline measurement {baseline_measurement_id} was not recorded under microbenchmark_protocol {protocol_id}"
             )
 
+    requested_trial = trial.strip() if trial and trial.strip() else None
+    if requested_trial is not None:
+        _verify_microbenchmark_group_baseline(
+            conn,
+            trial=requested_trial,
+            candidate_id=candidate_id,
+            protocol_id=protocol_id,
+            baseline_candidate_id=baseline_candidate_id,
+            baseline_measurement_id=baseline_measurement_id,
+        )
+
     protocol_row, protocol_cells = campaign_ops.load_protocol_and_cells(
         conn, protocol_id)
     if protocol_row["workload_kind"] != constants.WorkloadKind.INFERENCE.value:
@@ -1185,7 +1482,7 @@ def submit_microbenchmark(
         candidate_id=candidate_id,
         candidate_sha=str(cand_row["sha"]),
         runner_mode="run-microbenchmark",
-        job_name=f"hc-micro-c{candidate_id}",
+        job_name=_unique_job_name("hc-micro", candidate_id),
         companion_rels=companion_rels,
         extra_context={
             "image": str(protocol_row["exec_image"]),
@@ -1198,11 +1495,14 @@ def submit_microbenchmark(
         topology_label="microbenchmark submit",
     )
 
-    resolved_trial = (trial.strip()
-                      if trial and trial.strip() else f"trial_{job_id}")
+    resolved_trial = requested_trial or f"trial_{job_id}"
     return _record_dispatched_job(
         conn,
         telem=telem,
+        run_id=run_id,
+        workspace=workspace,
+        profile=str(protocol_row["compute_profile"]),
+        package=package,
         campaign_id=campaign_id,
         round_id=round_id,
         job_id=job_id,
@@ -1258,23 +1558,13 @@ def submit_e2e_benchmark(
     requested_trial = trial.strip() if trial and trial.strip() else None
     if (state == constants.CampaignState.ACTIVE.value
             and candidate_id != int(campaign["champion"])):
-        prior_trials = db.exec_query(
+        assert round_id is not None
+        _verify_single_e2e_round_trial(
             conn,
-            "list_non_failed_candidate_round_trials",
             candidate_id=candidate_id,
             round_id=round_id,
-            kind=constants.JobKind.E2E_BENCHMARK.value,
-            failed_status=constants.JobStatus.FAILED.value,
-        ).fetchall()
-        active_trials = [
-            str(r["trial"]) for r in prior_trials if r["trial"] is not None
-        ]
-        if active_trials and requested_trial != active_trials[0]:
-            allowed = active_trials[0]
-            raise constants.InvalidStateError(
-                f"candidate {candidate_id} already has non-failed E2E trial {allowed!r} "
-                f"in round {round_id}; pass --trial {allowed} to add replicates"
-            )
+            trial=requested_trial,
+        )
 
     sweep_runner.verify_host_sweep_script(campaign_id)
 
@@ -1347,7 +1637,7 @@ def submit_e2e_benchmark(
         "recipe_path":
         str(recipe_path),
         "job_name":
-        f"hc-e2e-c{candidate_id}",
+        _unique_job_name("hc-e2e", candidate_id),
         "port":
         sweep_runner.extract_serving_port(
             flags,
@@ -1368,6 +1658,10 @@ def submit_e2e_benchmark(
     res = _record_dispatched_job(
         conn,
         telem=telem,
+        run_id=run_id,
+        workspace=workspace,
+        profile=str(protocol_row["compute_profile"]),
+        package=package,
         campaign_id=campaign_id,
         round_id=round_id,
         job_id=sweep_id,
@@ -1449,7 +1743,7 @@ def submit_accuracy(
         candidate_id=candidate_id,
         candidate_sha=str(cand_row["sha"]),
         runner_mode="eval-vllm",
-        job_name=f"hc-acc-c{candidate_id}",
+        job_name=_unique_job_name("hc-acc", candidate_id),
         companion_rels=[
             ("eval_recipe.sh", "eval_recipe.sh"),
             ("serve_vllm.sh", "serve_vllm.sh"),
@@ -1462,6 +1756,10 @@ def submit_accuracy(
     return _record_dispatched_job(
         conn,
         telem=telem,
+        run_id=run_id,
+        workspace=workspace,
+        profile=str(protocol_row["compute_profile"]),
+        package=package,
         campaign_id=campaign_id,
         round_id=round_id,
         job_id=job_id,

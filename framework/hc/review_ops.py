@@ -28,11 +28,8 @@ def resolve_reviewer_identity() -> tuple[str, bool]:
     raw_human = os.environ.get("HC_HUMAN_AUTHORED", "").strip().lower()
     human_authored = raw_human in ("1", "true", "yes")
 
-    explicit_reviewer = (os.environ.get("HC_REVIEWER")
-                         or os.environ.get("TPU_AGENT_SUITE_AGENT")
-                         or os.environ.get("AGENT_NAME")
-                         or os.environ.get("TPU_AGENT_SUITE_HARNESS")
-                         or "").strip()
+    explicit_reviewer = (telemetry.resolve_actor() or os.environ.get(
+        "TPU_AGENT_SUITE_HARNESS", "").strip())
     if explicit_reviewer:
         return explicit_reviewer, human_authored
     if human_authored:

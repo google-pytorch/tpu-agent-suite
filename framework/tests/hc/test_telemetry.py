@@ -29,8 +29,12 @@ class TestTelemetryLogger(unittest.TestCase):
 
     def test_buffering_rejection_reserved_keys_and_fallback(self):
         run_id = "20261110T070000Z-abcdef012345"
+        clean_actor_env = {k: "" for k in telemetry.ACTOR_ENV_VARS}
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(
-                os.environ, {"TPU_AGENT_SUITE_HOME": home}):
+                os.environ, {
+                    "TPU_AGENT_SUITE_HOME": home,
+                    **clean_actor_env
+                }):
             buf = telemetry.TelemetryBuffer(run_id=run_id,
                                             campaign_id=3,
                                             round_id=2)
@@ -56,6 +60,28 @@ class TestTelemetryLogger(unittest.TestCase):
                 (run_id, 2, "decision.recorded", "Win", 11),
             )
             self.assertNotIn("event_fields", row)
+            self.assertNotIn("actor", row)
+
+            with mock.patch.dict(os.environ, {
+                    "AGENT_NAME": "worker-2",
+                    "TPU_AGENT_SUITE_AGENT": "  "
+            }):
+                telemetry.append_event(campaign_id=3,
+                                       run_id=run_id,
+                                       round_id=2,
+                                       event_name="candidate.prepared")
+            with mock.patch.dict(os.environ, {
+                    "HC_REVIEWER": "critic-1",
+                    "AGENT_NAME": "worker-2"
+            }):
+                telemetry.append_event(campaign_id=3,
+                                       run_id=run_id,
+                                       round_id=2,
+                                       event_name="review.added")
+            self.assertEqual(
+                [r.get("actor") for r in jsonio.read_jsonl(log_path)],
+                [None, "worker-2", "critic-1"],
+            )
 
             rej = telemetry.TelemetryBuffer(run_id=run_id,
                                             campaign_id=5,
@@ -85,6 +111,22 @@ class TestTelemetryLogger(unittest.TestCase):
                 r["event_name"]
                 for r in jsonio.read_jsonl(paths.get_campaign_events_log(9))
             ], ["hypothesis.search"])
+
+            staged = telemetry.TelemetryBuffer(run_id=run_id,
+                                               campaign_id=10,
+                                               round_id=1)
+            staged.record("measurement.recorded", measurement_id=7)
+            outer = telemetry.TelemetryBuffer(run_id=run_id,
+                                              campaign_id=10,
+                                              round_id=1)
+            outer.record("job.settled", job_id="j1")
+            outer.absorb(staged)
+            self.assertEqual(staged.flush(), 0)
+            self.assertEqual(outer.flush(), 2)
+            self.assertEqual([
+                r["event_name"]
+                for r in jsonio.read_jsonl(paths.get_campaign_events_log(10))
+            ], ["job.settled", "measurement.recorded"])
 
 
 if __name__ == "__main__":

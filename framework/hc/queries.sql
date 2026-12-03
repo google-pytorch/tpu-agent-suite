@@ -31,7 +31,7 @@ ORDER BY j.rowid ASC;
 -- name: update_job_status
 UPDATE Jobs
 SET status = :status
-WHERE job_id = :job_id;
+WHERE job_id = :job_id AND status = 'Dispatched';
 
 -- name: insert_protocol
 INSERT INTO Protocols (
@@ -109,7 +109,7 @@ WHERE id = :id;
 -- name: close_campaign
 UPDATE Campaigns
 SET state = :state, close_reason = :close_reason, closed_at = :closed_at, block_reason = NULL
-WHERE id = :id;
+WHERE id = :id AND state != 'Closed';
 
 -- name: get_open_round
 SELECT *
@@ -374,7 +374,7 @@ UPDATE Jobs
 SET status = :status,
     accuracy_value = :accuracy_value,
     passed_accuracy = :passed_accuracy
-WHERE job_id = :job_id;
+WHERE job_id = :job_id AND status = 'Dispatched';
 
 -- name: insert_job
 INSERT INTO Jobs (
@@ -464,12 +464,12 @@ SET champion = :champion,
     entry_baseline = :entry_baseline,
     current_baseline = :current_baseline,
     state = :state
-WHERE id = :id;
+WHERE id = :id AND state = 'Unanchored';
 
 -- name: update_round_state
 UPDATE Rounds
 SET state = :state
-WHERE id = :id;
+WHERE id = :id AND state = 'Open';
 
 -- name: update_campaign_after_round
 UPDATE Campaigns

@@ -51,8 +51,8 @@ def cancel_dispatched_jobs(
     ).fetchall()
     if not rows:
         return []
-    handled_ids = [str(r["job_id"]) for r in rows]
-    jobs_ops.cancel_live_jobs(conn, campaign_id, workspace, run_id, telem)
+    handled_ids = jobs_ops.cancel_live_jobs(conn, campaign_id, workspace,
+                                            run_id, telem)
     rows = db.exec_query(
         conn,
         "list_dispatched_jobs",
@@ -62,12 +62,15 @@ def cancel_dispatched_jobs(
     if rows:
         with db.transaction(conn):
             for row in rows:
-                db.exec_query(
+                cur = db.exec_query(
                     conn,
                     "update_job_status",
                     status=constants.JobStatus.CANCELLED.value,
                     job_id=row["job_id"],
                 )
+                if cur.rowcount != 1:
+                    continue
+                handled_ids.append(str(row["job_id"]))
                 telem.record(
                     "job.settled",
                     round_id=row["round"],
@@ -533,123 +536,125 @@ def open_campaign(
     telem: telemetry.TelemetryBuffer,
 ) -> dict[str, Any]:
     """Implement `runtime.py hc campaign open`."""
-    existing_cid = paths.get_active_campaign_id(run_id)
-    if existing_cid is not None:
-        existing_row = db.exec_query(conn,
-                                     "get_campaign_by_id",
-                                     id=existing_cid).fetchone()
-        if (existing_row is not None and existing_row["state"]
-                != constants.CampaignState.CLOSED.value):
-            raise constants.InvalidStateError(
-                f"campaign {existing_cid} is already open in run {run_id!r} "
-                f"(state={existing_row['state']})")
+    open_lock = paths.get_campaign_run_dir(run_id) / ".open.lock"
+    with utils.path_lock(open_lock):
+        existing_cid = paths.get_active_campaign_id(run_id)
+        if existing_cid is not None:
+            existing_row = db.exec_query(conn,
+                                         "get_campaign_by_id",
+                                         id=existing_cid).fetchone()
+            if (existing_row is not None and existing_row["state"]
+                    != constants.CampaignState.CLOSED.value):
+                raise constants.InvalidStateError(
+                    f"campaign {existing_cid} is already open in run {run_id!r} "
+                    f"(state={existing_row['state']})")
 
-    campaign_cfg = schemas.validate_campaign_config(
-        schemas.load_json_object(campaign_config_path, "Campaign Config"))
-    protocol_cfg = schemas.validate_protocol_config(
-        schemas.load_json_object(protocol_config_path, "Protocol Config"),
-        is_microbenchmark=False,
-    )
-    _require_inference_workload(protocol_cfg, "Protocol Config")
-    micro_cfg = (schemas.validate_protocol_config(
-        schemas.load_json_object(microbenchmark_protocol_path,
-                                 "Microbenchmark Protocol Config"),
-        is_microbenchmark=True,
-    ) if microbenchmark_protocol_path is not None else None)
+        campaign_cfg = schemas.validate_campaign_config(
+            schemas.load_json_object(campaign_config_path, "Campaign Config"))
+        protocol_cfg = schemas.validate_protocol_config(
+            schemas.load_json_object(protocol_config_path, "Protocol Config"),
+            is_microbenchmark=False,
+        )
+        _require_inference_workload(protocol_cfg, "Protocol Config")
+        micro_cfg = (schemas.validate_protocol_config(
+            schemas.load_json_object(microbenchmark_protocol_path,
+                                     "Microbenchmark Protocol Config"),
+            is_microbenchmark=True,
+        ) if microbenchmark_protocol_path is not None else None)
 
-    to_copy, sweep_src, companions = _resolve_campaign_scripts(
-        engine=campaign_cfg["engine"],
-        has_accuracy_gate=protocol_cfg["accuracy_gate"] is not None,
-        run_id=run_id,
-        package=package,
-    )
-    micro_resolved = (_resolve_microbenchmark_scripts(
-        micro_cfg,
-        workspace=workspace,
-        run_id=run_id,
-        package=package,
-        prefix="Microbenchmark Protocol Config.execution_spec",
-    ) if micro_cfg is not None else None)
-    git_ops.verify_init_worktree_inputs(code_dir, workspace)
+        to_copy, sweep_src, companions = _resolve_campaign_scripts(
+            engine=campaign_cfg["engine"],
+            has_accuracy_gate=protocol_cfg["accuracy_gate"] is not None,
+            run_id=run_id,
+            package=package,
+        )
+        micro_resolved = (_resolve_microbenchmark_scripts(
+            micro_cfg,
+            workspace=workspace,
+            run_id=run_id,
+            package=package,
+            prefix="Microbenchmark Protocol Config.execution_spec",
+        ) if micro_cfg is not None else None)
+        git_ops.verify_init_worktree_inputs(code_dir, workspace)
 
-    created_at = utils.utc_now_iso()
-    created_campaign_root: Path | None = None
-    script_digests: dict[str, str] = {}
-    try:
-        with db.transaction(conn):
-            protocol_id = insert_protocol(conn, protocol_cfg)
-            micro_id = (insert_protocol(conn, micro_cfg)
-                        if micro_cfg is not None else None)
+        created_at = utils.utc_now_iso()
+        created_campaign_root: Path | None = None
+        script_digests: dict[str, str] = {}
+        try:
+            with db.transaction(conn):
+                protocol_id = insert_protocol(conn, protocol_cfg)
+                micro_id = (insert_protocol(conn, micro_cfg)
+                            if micro_cfg is not None else None)
 
-            # Deferred FK on initial_version lets us allocate campaign_id first,
-            # initialize `campaigns/<campaign_id>/git/` and `scripts/`, insert
-            # `initial_version`, and bind `Campaigns.initial_version` before COMMIT.
-            cur_camp = db.exec_query(
-                conn,
-                "insert_campaign",
-                name=campaign_cfg["name"],
-                owner=campaign_cfg["owner"],
-                target_model=campaign_cfg["target_model"],
-                engine=campaign_cfg["engine"],
-                accelerator=campaign_cfg["accelerator"],
-                created_at=created_at,
-                protocol=protocol_id,
-                microbenchmark_protocol=micro_id,
-                state=constants.CampaignState.UNANCHORED.value,
-            )
-            campaign_id = int(cur_camp.lastrowid)
-            created_campaign_root = paths.get_campaign_root(campaign_id)
+                # Deferred FK on initial_version lets us allocate campaign_id first,
+                # initialize `campaigns/<campaign_id>/git/` and `scripts/`, insert
+                # `initial_version`, and bind `Campaigns.initial_version` before COMMIT.
+                cur_camp = db.exec_query(
+                    conn,
+                    "insert_campaign",
+                    name=campaign_cfg["name"],
+                    owner=campaign_cfg["owner"],
+                    target_model=campaign_cfg["target_model"],
+                    engine=campaign_cfg["engine"],
+                    accelerator=campaign_cfg["accelerator"],
+                    created_at=created_at,
+                    protocol=protocol_id,
+                    microbenchmark_protocol=micro_id,
+                    state=constants.CampaignState.UNANCHORED.value,
+                )
+                campaign_id = int(cur_camp.lastrowid)
+                created_campaign_root = paths.get_campaign_root(campaign_id)
 
-            script_digests.update(
-                _seal_campaign_scripts(
-                    campaign_id,
-                    to_copy=to_copy,
-                    sweep_src=sweep_src,
-                    companions=companions,
-                ))
-            if micro_id is not None and micro_resolved is not None:
-                target_rel, target_src, runner_src = micro_resolved
                 script_digests.update(
-                    _seal_microbenchmark_scripts(
-                        conn,
-                        campaign_id=campaign_id,
-                        protocol_id=micro_id,
-                        target_rel=target_rel,
-                        target_src=target_src,
-                        runner_src=runner_src,
+                    _seal_campaign_scripts(
+                        campaign_id,
+                        to_copy=to_copy,
+                        sweep_src=sweep_src,
+                        companions=companions,
                     ))
+                if micro_id is not None and micro_resolved is not None:
+                    target_rel, target_src, runner_src = micro_resolved
+                    script_digests.update(
+                        _seal_microbenchmark_scripts(
+                            conn,
+                            campaign_id=campaign_id,
+                            protocol_id=micro_id,
+                            target_rel=target_rel,
+                            target_src=target_src,
+                            runner_src=runner_src,
+                        ))
 
-            git_info = git_ops.init_campaign_repo(campaign_id, code_dir,
-                                                  workspace)
+                git_info = git_ops.init_campaign_repo(campaign_id, code_dir,
+                                                      workspace)
 
-            initial_cand_id = insert_candidate(
-                conn,
-                campaign_id=campaign_id,
-                round_id=None,
-                sha=git_info["sha"],
-                tree_sha=git_info["tree_sha"],
-                patch_sha=git_info["patch_sha"],
-                short_innovation="Initial baseline model version",
-                innovation="Initial baseline model version",
-            )
-            db.exec_query(
-                conn,
-                "set_campaign_initial_version",
-                initial_version=initial_cand_id,
-                id=campaign_id,
-            )
-            git_ops.pin_candidate_ref(
-                campaign_id,
-                initial_cand_id,
-                git_info["sha"],
-            )
-    except BaseException:
-        if created_campaign_root is not None and created_campaign_root.exists(
-        ):
-            shutil.rmtree(created_campaign_root, ignore_errors=True)
-        raise
+                initial_cand_id = insert_candidate(
+                    conn,
+                    campaign_id=campaign_id,
+                    round_id=None,
+                    sha=git_info["sha"],
+                    tree_sha=git_info["tree_sha"],
+                    patch_sha=git_info["patch_sha"],
+                    short_innovation="Initial baseline model version",
+                    innovation="Initial baseline model version",
+                )
+                db.exec_query(
+                    conn,
+                    "set_campaign_initial_version",
+                    initial_version=initial_cand_id,
+                    id=campaign_id,
+                )
+                git_ops.pin_candidate_ref(
+                    campaign_id,
+                    initial_cand_id,
+                    git_info["sha"],
+                )
+        except BaseException:
+            if created_campaign_root is not None and created_campaign_root.exists(
+            ):
+                shutil.rmtree(created_campaign_root, ignore_errors=True)
+            raise
 
-    paths.record_active_campaign(run_id, campaign_id)
+        paths.record_active_campaign(run_id, campaign_id)
     telem.campaign_id = campaign_id
     telem.round_id = None
     telem.record(
@@ -828,6 +833,28 @@ def unblock_campaign(
     }
 
 
+def mark_campaign_closed(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: int,
+    close_reason: str,
+) -> str:
+    """CAS-transition `Campaigns.state` to `Closed` (must be called inside a transaction)."""
+    closed_at = utils.utc_now_iso()
+    cur = db.exec_query(
+        conn,
+        "close_campaign",
+        state=constants.CampaignState.CLOSED.value,
+        close_reason=close_reason,
+        closed_at=closed_at,
+        id=campaign_id,
+    )
+    if cur.rowcount != 1:
+        raise constants.InvalidStateError(
+            f"campaign {campaign_id} is already Closed")
+    return closed_at
+
+
 def finalize_campaign_close(
     conn: sqlite3.Connection,
     *,
@@ -837,20 +864,14 @@ def finalize_campaign_close(
     close_reason: str,
     telem: telemetry.TelemetryBuffer,
     round_id: int | None = None,
+    closed_at: str | None = None,
 ) -> tuple[str, list[str]]:
-    """Cancel remaining `Dispatched` jobs, mark `Campaigns` Closed, and emit `campaign.closed`."""
-    cancelled_jobs = cancel_dispatched_jobs(conn, campaign_id, workspace,
-                                            run_id, telem)
-    closed_at = utils.utc_now_iso()
-    with db.transaction(conn):
-        db.exec_query(
-            conn,
-            "close_campaign",
-            state=constants.CampaignState.CLOSED.value,
-            close_reason=close_reason,
-            closed_at=closed_at,
-            id=campaign_id,
-        )
+    """Mark `Campaigns` Closed first (unless already closed), cancel live jobs, and emit telemetry."""
+    if closed_at is None:
+        with db.transaction(conn):
+            closed_at = mark_campaign_closed(conn,
+                                             campaign_id=campaign_id,
+                                             close_reason=close_reason)
     extra = {"round_id": round_id} if round_id is not None else {}
     telem.record(
         "campaign.closed",
@@ -858,6 +879,11 @@ def finalize_campaign_close(
         close_reason=close_reason,
         **extra,
     )
+    # Flush committed close (and any prior round.closed / hypothesis.promoted)
+    # before live cancellation so a cancellation failure cannot discard them.
+    telem.flush()
+    cancelled_jobs = cancel_dispatched_jobs(conn, campaign_id, workspace,
+                                            run_id, telem)
     return closed_at, cancelled_jobs
 
 
@@ -928,75 +954,82 @@ def set_campaign_baseline(
         telem=telem,
     )
 
-    in_flight = db.exec_query(
-        conn,
-        "list_candidate_in_flight_e2e_or_accuracy_jobs",
-        candidate_id=initial_id,
-        e2e_kind=constants.JobKind.E2E_BENCHMARK.value,
-        accuracy_kind=constants.JobKind.ACCURACY.value,
-        status=constants.JobStatus.DISPATCHED.value,
-    ).fetchall()
-    if in_flight:
-        ids = ", ".join(str(r["job_id"]) for r in in_flight)
-        raise constants.InvalidStateError(
-            f"cannot set-baseline while jobs remain Dispatched: {ids}")
-
-    protocol_id = int(campaign["protocol"])
-    protocol_row, protocol_cells = load_protocol_and_cells(conn, protocol_id)
-    assert int(protocol_row["has_accuracy_gate"]) == 1
-
-    base_meas = db.exec_query(
-        conn,
-        "get_latest_subject_protocol_measurement",
-        subject_id=initial_id,
-        protocol_id=protocol_id,
-    ).fetchone()
-    if base_meas is None:
-        raise constants.InvalidStateError(
-            f"initial_version ({initial_id}) has no Succeeded E2E_Benchmark Measurement"
-        )
-    baseline_mid = int(base_meas["id"])
-    if not decisions.measurement_meets_min_replicates(
-            conn, baseline_mid, protocol_row, protocol_cells):
-        raise constants.InvalidStateError(
-            f"initial_version E2E Measurement {baseline_mid} does not meet "
-            f"min_replicates={protocol_row['min_replicates']} on every protocol cell"
-        )
-
-    acc_jobs = db.exec_query(
-        conn,
-        "list_candidate_succeeded_accuracy_jobs",
-        candidate_id=initial_id,
-        protocol_id=protocol_id,
-        kind=constants.JobKind.ACCURACY.value,
-        status=constants.JobStatus.SUCCEEDED.value,
-    ).fetchall()
-    if not acc_jobs or acc_jobs[0]["accuracy_value"] is None:
-        raise constants.InvalidStateError(
-            f"initial_version ({initial_id}) has no Succeeded Accuracy job")
-
-    latest_acc_val = float(acc_jobs[0]["accuracy_value"])
-    relative_to_val = protocol_row["accuracy_gate_relative_to"]
-    anchoring_relative = (bool(protocol_row["accuracy_gate_is_relative"])
-                          and relative_to_val is None)
-
-    effective_protocol = dict(protocol_row)
-    if anchoring_relative:
-        relative_to_val = latest_acc_val
-        effective_protocol["accuracy_gate_relative_to"] = relative_to_val
-
-    if decisions.evaluate_accuracy_gate(effective_protocol,
-                                        latest_acc_val) is not True:
-        raise constants.InvalidStateError(
-            f"initial_version accuracy ({latest_acc_val}) did not satisfy protocol.accuracy_gate"
-        )
-
     with db.transaction(conn):
         fresh = get_campaign_for_run(conn, run_id)
+        if int(fresh["id"]) != campaign_id:
+            raise constants.InvalidStateError(
+                f"active campaign for run {run_id!r} changed from {campaign_id} to {fresh['id']}"
+            )
         if fresh["state"] != constants.CampaignState.UNANCHORED.value:
             raise constants.InvalidStateError(
                 f"campaign set-baseline is only allowed while Unanchored, got {fresh['state']}"
             )
+
+        in_flight = db.exec_query(
+            conn,
+            "list_candidate_in_flight_e2e_or_accuracy_jobs",
+            candidate_id=initial_id,
+            e2e_kind=constants.JobKind.E2E_BENCHMARK.value,
+            accuracy_kind=constants.JobKind.ACCURACY.value,
+            status=constants.JobStatus.DISPATCHED.value,
+        ).fetchall()
+        if in_flight:
+            ids = ", ".join(str(r["job_id"]) for r in in_flight)
+            raise constants.InvalidStateError(
+                f"cannot set-baseline while jobs remain Dispatched: {ids}")
+
+        protocol_id = int(fresh["protocol"])
+        protocol_row, protocol_cells = load_protocol_and_cells(
+            conn, protocol_id)
+        assert int(protocol_row["has_accuracy_gate"]) == 1
+
+        base_meas = db.exec_query(
+            conn,
+            "get_latest_subject_protocol_measurement",
+            subject_id=initial_id,
+            protocol_id=protocol_id,
+        ).fetchone()
+        if base_meas is None:
+            raise constants.InvalidStateError(
+                f"initial_version ({initial_id}) has no Succeeded E2E_Benchmark Measurement"
+            )
+        baseline_mid = int(base_meas["id"])
+        if not decisions.measurement_meets_min_replicates(
+                conn, baseline_mid, protocol_row, protocol_cells):
+            raise constants.InvalidStateError(
+                f"initial_version E2E Measurement {baseline_mid} does not meet "
+                f"min_replicates={protocol_row['min_replicates']} on every protocol cell"
+            )
+
+        acc_jobs = db.exec_query(
+            conn,
+            "list_candidate_succeeded_accuracy_jobs",
+            candidate_id=initial_id,
+            protocol_id=protocol_id,
+            kind=constants.JobKind.ACCURACY.value,
+            status=constants.JobStatus.SUCCEEDED.value,
+        ).fetchall()
+        if not acc_jobs or acc_jobs[0]["accuracy_value"] is None:
+            raise constants.InvalidStateError(
+                f"initial_version ({initial_id}) has no Succeeded Accuracy job"
+            )
+
+        latest_acc_val = float(acc_jobs[0]["accuracy_value"])
+        relative_to_val = protocol_row["accuracy_gate_relative_to"]
+        anchoring_relative = (bool(protocol_row["accuracy_gate_is_relative"])
+                              and relative_to_val is None)
+
+        effective_protocol = dict(protocol_row)
+        if anchoring_relative:
+            relative_to_val = latest_acc_val
+            effective_protocol["accuracy_gate_relative_to"] = relative_to_val
+
+        if decisions.evaluate_accuracy_gate(effective_protocol,
+                                            latest_acc_val) is not True:
+            raise constants.InvalidStateError(
+                f"initial_version accuracy ({latest_acc_val}) did not satisfy protocol.accuracy_gate"
+            )
+
         if anchoring_relative:
             db.exec_query(
                 conn,
@@ -1015,7 +1048,7 @@ def set_campaign_baseline(
                         job_id=str(aj["job_id"]),
                     )
 
-        db.exec_query(
+        cur = db.exec_query(
             conn,
             "anchor_campaign_baseline",
             champion=initial_id,
@@ -1024,6 +1057,9 @@ def set_campaign_baseline(
             state=constants.CampaignState.ACTIVE.value,
             id=campaign_id,
         )
+        if cur.rowcount != 1:
+            raise constants.InvalidStateError(
+                f"campaign {campaign_id} is no longer Unanchored")
 
     telem.campaign_id = campaign_id
     telem.round_id = None

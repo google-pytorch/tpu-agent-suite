@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import io
 import os
@@ -22,6 +23,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -340,6 +342,109 @@ class TestSealedJobs(unittest.TestCase):
         self.assertEqual(
             (self.home_dir / "gke_done" / f"{gke_id}.log").read_text(),
             "complete\n")
+
+    def test_concurrent_seal_fetches_once_and_stale_mark_preserves_seal(self):
+        """Concurrent seals fetch once; stale marks preserve concurrent extra keys and terminal status."""
+        jid = "job-20261110070000-990055"
+        declared = [{"remote": "summary.json"}]
+        self._create_sealed(jid,
+                            backend="local",
+                            status="COMPLETED",
+                            extra={"outputs": declared})
+        stale_a = jobs.JobRecord.load(jid)
+        stale_b = jobs.JobRecord.load(jid)
+        stale_mark = jobs.JobRecord.load(jid)
+        assert stale_a and stale_b and stale_mark
+
+        fetches = 0
+        entered = threading.Event()
+        second_waiting = threading.Event()
+        release = threading.Event()
+
+        class _OneShotDriver:
+
+            def get_status(self, _jid):
+                return stale_a
+
+            def fetch_artifacts(self, _jid, dest):
+                nonlocal fetches
+                fetches += 1
+                if fetches > 1:
+                    raise RuntimeError("remote prefix already deleted")
+                entered.set()
+                release.wait(timeout=5)
+                (Path(dest) / "summary.json").write_text('{"ok":true}\n',
+                                                         encoding="utf-8")
+                return [Path(dest) / "summary.json"]
+
+            def fetch_logs(self, _jid):
+                return "done\n"
+
+        drv = _OneShotDriver()
+        out_a, out_b = self.home_dir / "out_a", self.home_dir / "out_b"
+        real_path_lock = jobs.utils.path_lock
+        lock_attempts = 0
+        lock_mu = threading.Lock()
+
+        def tracked_lock(lock_path):
+            nonlocal lock_attempts
+            if Path(lock_path).name == jobs.SEAL_LOCK_FILENAME:
+                with lock_mu:
+                    lock_attempts += 1
+                    if lock_attempts == 2:
+                        second_waiting.set()
+            return real_path_lock(lock_path)
+
+        with mock.patch.object(jobs.utils,
+                               "path_lock",
+                               side_effect=tracked_lock):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                fa = pool.submit(jobs.seal_artifacts, drv, stale_a, out_a)
+                self.assertTrue(entered.wait(timeout=5))
+                fb = pool.submit(jobs.seal_artifacts, drv, stale_b, out_b)
+                self.assertTrue(second_waiting.wait(timeout=5))
+                self.assertFalse(fb.done())
+                release.set()
+                fa.result()
+                fb.result()
+
+        self.assertEqual(fetches, 1)
+        self.assertEqual((out_a / "summary.json").read_text(), '{"ok":true}\n')
+        self.assertEqual((out_b / "summary.json").read_text(), '{"ok":true}\n')
+
+        # Simulate a concurrent GCS token renewal written to `job.json` before stale `mark()`.
+        renewed = jobs.JobRecord.load(jid)
+        assert renewed is not None
+        renewed.extra["token_expires"] = 999999.0
+        renewed.save()
+
+        # Stale terminal/non-terminal marks must preserve all on-disk extra fields and terminal status.
+        stale_mark.mark("COMPLETED", exit_code=0)
+        self.assertEqual(stale_mark.extra.get("token_expires"), 999999.0)
+        stale_running = jobs.JobRecord.load(jid)
+        assert stale_running is not None
+        stale_running.status = "RUNNING"
+        stale_running.mark("RUNNING")
+        self.assertEqual(stale_running.status, "COMPLETED")
+        reloaded = jobs.JobRecord.load(jid)
+        assert reloaded is not None
+        self.assertEqual(reloaded.status, "COMPLETED")
+        self.assertEqual(reloaded.extra.get("token_expires"), 999999.0)
+        self.assertTrue(reloaded.extra.get("artifacts_sealed"))
+        self.assertIn("summary.json", reloaded.extra.get("sealed_artifacts"))
+
+        # A symlinked `.seal.lock` must be rejected before opening the target.
+        sym_jid = "job-20261110070000-990056"
+        sym_rec = self._create_sealed(sym_jid,
+                                      backend="local",
+                                      status="COMPLETED",
+                                      extra={"outputs": declared})
+        outside_target = self.home_dir / "outside_lock_target"
+        (sym_rec.directory /
+         jobs.SEAL_LOCK_FILENAME).symlink_to(outside_target)
+        with self.assertRaises(jobs.utils.TpuAgentSuiteError):
+            jobs.seal_artifacts(drv, sym_rec, self.home_dir / "out_sym")
+        self.assertFalse(outside_target.exists())
 
 
 if __name__ == "__main__":

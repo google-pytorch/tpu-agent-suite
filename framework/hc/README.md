@@ -37,7 +37,7 @@ Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`
 
 ```text
 ~/.tpu-agent-suite/campaigns/
-├── campaign.db                        # Normalized STRICT SQLite coordination store
+├── campaign.db                        # Normalized STRICT SQLite coordination store (+ campaign.init.lock on cold start)
 ├── logs/events_unscoped.jsonl         # Rejections before a campaign ID is resolved
 ├── <campaign_id>/
 │   ├── git/                           # Detached bare Git repo + .worktrees.lock + hc-worktrees/wt-<N>/{index,worktree_state.json}
@@ -50,11 +50,11 @@ Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`
 │   │   ├── serving_sweep.py           # Audit copy of host E2E sweep driver
 │   │   ├── forward_run.py             # Sealed when microbenchmark_target is .json
 │   │   └── microbenchmark_p<pid>/     # Sealed workspace microbenchmark target
-│   ├── sweeps/                        # Sweep working directories
+│   ├── sweeps/                        # Sweep working directories (per-sweep .cleanup.lock)
 │   └── logs/events.jsonl              # Campaign-scoped JSONL telemetry
 ├── sealed_jobs/<job_id>/
-│   └── sealed/                        # Write-once job outputs and logs (from compute)
-└── runs/<run_id>/active_campaign_id   # Protected run -> campaign pointer
+│   └── sealed/                        # Write-once job outputs and logs (per-job .seal.lock)
+└── runs/<run_id>/active_campaign_id   # Protected run -> campaign pointer (+ .open.lock)
 ```
 
 ---
@@ -74,7 +74,7 @@ Shipped benchmark and serving scripts are declared once in `package/package.rele
   - Open in `Unanchored` with `initial_version` imported read-only from `--code-dir` via a transient staging copy into `campaigns/<id>/git/` (including canonical `__flags.json`, with `.git` stripped; no editable worktree is created until `candidate prepare`).
   - Transition to `Active` once baseline measurements anchor `champion` and `entry_baseline`.
   - `campaign block <reason>` transitions `Unanchored` or `Active` -> `Blocked`; `campaign unblock` restores `Active` (if `entry_baseline` is set) or `Unanchored`.
-  - `campaign close [--abort]` cancels remaining `Dispatched` jobs and transitions to terminal `Closed` (`Manual` or `Aborted`).
+  - `campaign close [--abort]` transitions to terminal `Closed` (`Manual` or `Aborted`) and flushes `campaign.closed` first, then cancels remaining `Dispatched` jobs.
 - **Rounds (`RoundState`):**
   - Require an `Active` campaign with a `champion`, and enforce at most one `Open` round per campaign (`Open` -> `Progressed` | `Barren`).
 - **Hypotheses (`HypothesisState`):**
@@ -90,7 +90,7 @@ Shipped benchmark and serving scripts are declared once in `package/package.rele
   - `Measurements` are stateless snapshots pooling raw per-replicate samples across all verified `Succeeded` jobs for `(trial, subject, protocol)` with identical 10-field `environment` metadata.
   - `Decisions` evaluate `min_replicates` and `max_cell_regression_percentage` across every protocol cell (`Invalid` on violation), then classify the weighted geometric mean speedup delta `(prod_i (r_i ** w_i) - 1) * 100` against inclusive `[-noise_floor_percentage, +noise_floor_percentage]` (`Neutral`), `-noise_floor_percentage` (`Loss`), and `min_win_percentage` (`Win` vs. `Viable`).
 - **Telemetry:**
-  - Queued in `TelemetryBuffer` and flushed strictly after SQLite `COMMIT`. Failed CLI invocations emit `cmd.rejected` with `[error_code]` and exit code (`2` for `INVALID_ARGS`, `1` for domain errors).
+  - Queued in `TelemetryBuffer` and flushed strictly after SQLite `COMMIT`, attaching an optional `actor` field when `HC_REVIEWER`, `TPU_AGENT_SUITE_AGENT`, or `AGENT_NAME` is set. Failed CLI invocations emit `cmd.rejected` with `[error_code]` and exit code (`2` for `INVALID_ARGS`, `1` for domain errors).
 
 ---
 

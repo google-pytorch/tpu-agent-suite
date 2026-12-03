@@ -270,6 +270,8 @@ CREATE TABLE IF NOT EXISTS Decisions (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_rounds_campaign ON Rounds(campaign);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rounds_one_open
+    ON Rounds(campaign) WHERE state = 'Open';
 CREATE INDEX IF NOT EXISTS idx_hypotheses_round ON Hypotheses(round_created);
 CREATE INDEX IF NOT EXISTS idx_candidates_campaign ON Candidates(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_candidates_round ON Candidates(round);
@@ -280,3 +282,5 @@ CREATE INDEX IF NOT EXISTS idx_measurements_trial ON Measurements(trial, subject
 CREATE INDEX IF NOT EXISTS idx_reviews_candidate ON Reviews(candidate);
 CREATE INDEX IF NOT EXISTS idx_reviews_hypothesis ON Reviews(hypothesis);
 CREATE INDEX IF NOT EXISTS idx_decisions_subject ON Decisions(subject_measurement);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_decisions_unique_pair
+    ON Decisions(is_e2e, subject_measurement, reference_measurement);

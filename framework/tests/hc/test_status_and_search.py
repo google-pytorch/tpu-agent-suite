@@ -313,6 +313,54 @@ class TestStatusAndSearchCommands(_helpers.HcCliTestCase):
             with self.subTest(bad_fk=bad_fk):
                 self.assertNotEqual(self._run_hc(*bad_fk)[0], 0)
 
+        # `status` reloads campaign after settlement and stays pinned to one WAL snapshot.
+        settled = False
+        mutated = False
+        saw_in_tx = False
+
+        def mutate_during_settle(conn, **_kw):
+            nonlocal settled
+            settled = True
+            with db.open_db() as wconn, db.transaction(wconn):
+                wconn.execute(
+                    "UPDATE Campaigns SET num_consecutive_barren_rounds = 1 WHERE id = 1"
+                )
+            return []
+
+        real_get_open = campaign_ops.get_open_round
+
+        def close_round_mid_snapshot(conn, cid):
+            nonlocal mutated, saw_in_tx
+            if settled and not mutated:
+                mutated = True
+                saw_in_tx = conn.in_transaction
+                with db.open_db() as wconn, db.transaction(wconn):
+                    wconn.execute(
+                        "UPDATE Rounds SET state = 'Barren' WHERE id = 1")
+                    wconn.execute(
+                        "UPDATE Campaigns SET num_consecutive_barren_rounds = 2 WHERE id = 1"
+                    )
+            return real_get_open(conn, cid)
+
+        with mock.patch.object(
+                jobs_ops,
+                "settle_campaign_jobs",
+                side_effect=mutate_during_settle,
+        ), mock.patch.object(
+                campaign_ops,
+                "get_open_round",
+                side_effect=close_round_mid_snapshot,
+        ):
+            rc_snap, out_snap = self._run_hc("status")
+        self.assertEqual(rc_snap, 0)
+        self.assertEqual((mutated, saw_in_tx), (True, True))
+        snap = json.loads(out_snap)
+        self.assertEqual(
+            (snap["stopping_rule_progress"]["num_consecutive_barren_rounds"],
+             snap["open_round_id"]),
+            (1, 1),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,6 +42,7 @@ WRAPPER_SPEC_FILE = "wrapper_spec.json"
 WRAPPER_META_FILE = "wrapper_meta.json"
 WRAPPER_DONE_FILE = "wrapper_done.json"
 WRAPPER_LOG_FILE = "wrapper.log"
+CLEANUP_LOCK_FILENAME = ".cleanup.lock"
 
 
 def new_sweep_job_id() -> str:
@@ -306,7 +307,13 @@ def cancel_sweep_wrapper(sweep_dir: Path) -> str:
         return "Unknown"
 
     bench_dir = Path(spec.get("bench_dir") or (sweep_dir / "bench"))
-    if not run_inference_cleanup(spec, bench_dir):
+    # Avoid letting `path_lock` create an empty directory for a missing sweep.
+    if sweep_dir.is_dir():
+        with utils.path_lock(sweep_dir / CLEANUP_LOCK_FILENAME):
+            cleaned = run_inference_cleanup(spec, bench_dir)
+    else:
+        cleaned = run_inference_cleanup(spec, bench_dir)
+    if not cleaned:
         return "Unknown"
     return "Cancelled"
 

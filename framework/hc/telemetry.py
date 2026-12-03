@@ -30,6 +30,20 @@ RESERVED_KEYS: frozenset[str] = frozenset({
     "round_id",
     "event_name",
 })
+ACTOR_ENV_VARS: tuple[str, ...] = (
+    "HC_REVIEWER",
+    "TPU_AGENT_SUITE_AGENT",
+    "AGENT_NAME",
+)
+
+
+def resolve_actor() -> str | None:
+    """Return optional actor identity from harness env vars, or None when unset."""
+    for name in ACTOR_ENV_VARS:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return None
 
 
 def _check_reserved_keys(fields: Mapping[str, Any]) -> None:
@@ -66,6 +80,10 @@ def append_event(
         "event_name": event_name,
         **fields,
     }
+    if "actor" not in record:
+        actor = resolve_actor()
+        if actor is not None:
+            record["actor"] = actor
     target = event_log_path(campaign_id)
     jsonio.append_jsonl(target, record)
     return target
@@ -104,6 +122,11 @@ class TelemetryBuffer:
             self.round_id if round_id is None else round_id,
             self.campaign_id if campaign_id is None else campaign_id,
         ))
+
+    def absorb(self, other: TelemetryBuffer) -> None:
+        """Move queued events from `other` into this buffer after commit."""
+        self._pending.extend(other._pending)
+        other._pending.clear()
 
     def discard_pending(self) -> None:
         """Drop queued events if a database transaction rolled back."""

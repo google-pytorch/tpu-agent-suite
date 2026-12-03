@@ -423,13 +423,15 @@ def renew_token_secret(kube: Kubectl, config: GkeJobConfig,
             or now < (record.extra.get("token_retry_at") or 0)):
         return
     renewed = put_token_secret(kube, config, job_id)
-    if renewed is None:
-        # Back off so `job wait` doesn't retry and warn on every poll.
-        record.extra["token_retry_at"] = now + TOKEN_RENEW_RETRY_SEC
-    else:
-        record.extra["token_expires"] = renewed
-        record.extra.pop("token_retry_at", None)
-    record.save()
+    with utils.path_lock(record.directory / jobs.SEAL_LOCK_FILENAME):
+        latest = jobs.JobRecord.load(job_id) or record
+        if renewed is None:
+            # Back off so `job wait` doesn't retry and warn on every poll.
+            latest.extra["token_retry_at"] = now + TOKEN_RENEW_RETRY_SEC
+        else:
+            latest.extra["token_expires"] = renewed
+            latest.extra.pop("token_retry_at", None)
+        latest.save()
 
 
 def job_manifest(

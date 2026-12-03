@@ -15,9 +15,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import pathlib
 import sqlite3
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from framework.hc import (campaign_ops, candidate_ops, constants, db,
                           decisions, jobs_ops, telemetry)
@@ -25,15 +26,16 @@ from framework.hc import (campaign_ops, candidate_ops, constants, db,
 Path = pathlib.Path
 
 
-def prepare_read_campaign(
+@contextlib.contextmanager
+def read_campaign_snapshot(
     conn: sqlite3.Connection,
     *,
     run_id: str,
     workspace: Path,
     package: str | None,
     telem: telemetry.TelemetryBuffer,
-) -> sqlite3.Row:
-    """Fetch the run's campaign (allowing Closed), settle Dispatched jobs, and bind telemetry."""
+) -> Iterator[sqlite3.Row]:
+    """Settle jobs, then yield a reloaded campaign row inside a `BEGIN DEFERRED` WAL snapshot."""
     campaign = campaign_ops.get_campaign_for_run(conn,
                                                  run_id,
                                                  allow_closed=True)
@@ -48,7 +50,20 @@ def prepare_read_campaign(
             package=package,
             telem=telem,
         )
-    return campaign
+    started = not conn.in_transaction
+    if started:
+        conn.execute("BEGIN DEFERRED")
+    try:
+        # First SELECT inside BEGIN DEFERRED pins the WAL read snapshot;
+        # query by `campaign_id` directly so the snapshot matches the settled campaign and `telem`.
+        row = db.exec_query(conn, "get_campaign_by_id",
+                            id=campaign_id).fetchone()
+        if row is None:
+            raise constants.NotFoundError(f"campaign {campaign_id} not found")
+        yield row
+    finally:
+        if started and conn.in_transaction:
+            conn.execute("ROLLBACK")
 
 
 def _serialize_protocol_summary(
@@ -105,59 +120,59 @@ def get_status(
     telem: telemetry.TelemetryBuffer,
 ) -> dict[str, Any]:
     """Implement `runtime.py hc status`."""
-    campaign = prepare_read_campaign(
-        conn,
-        run_id=run_id,
-        workspace=workspace,
-        package=package,
-        telem=telem,
-    )
-    campaign_id = int(campaign["id"])
-    open_rnd = campaign_ops.get_open_round(conn, campaign_id)
-    open_round_id = int(open_rnd["id"]) if open_rnd is not None else None
-
-    champion_info: dict[str, Any] | None = None
-    if campaign["champion"] is not None:
-        crow = candidate_ops.get_campaign_candidate(conn, campaign_id,
-                                                    int(campaign["champion"]))
-        champion_info = {
-            "id": int(crow["id"]),
-            "sha": crow["sha"],
-            "short_innovation": crow["short_innovation"],
-            "innovation": crow["innovation"],
-        }
-
-    protocol_row, protocol_cells = campaign_ops.load_protocol_and_cells(
-        conn, int(campaign["protocol"]))
-    closed_rounds_cnt = int(
-        db.exec_query(
+    with read_campaign_snapshot(
             conn,
-            "count_closed_rounds",
-            campaign_id=campaign_id,
-            open_state=constants.RoundState.OPEN.value,
-        ).fetchone()["cnt"])
+            run_id=run_id,
+            workspace=workspace,
+            package=package,
+            telem=telem,
+    ) as campaign:
+        campaign_id = int(campaign["id"])
+        open_rnd = campaign_ops.get_open_round(conn, campaign_id)
+        open_round_id = int(open_rnd["id"]) if open_rnd is not None else None
 
-    imp_pct: float | None = None
-    if (campaign["entry_baseline"] is not None
-            and campaign["current_baseline"] is not None):
-        if int(campaign["current_baseline"]) == int(
-                campaign["entry_baseline"]):
-            imp_pct = 0.0
-        else:
-            imp_pct = decisions.compute_improvement_pct(
+        champion_info: dict[str, Any] | None = None
+        if campaign["champion"] is not None:
+            crow = candidate_ops.get_campaign_candidate(
+                conn, campaign_id, int(campaign["champion"]))
+            champion_info = {
+                "id": int(crow["id"]),
+                "sha": crow["sha"],
+                "short_innovation": crow["short_innovation"],
+                "innovation": crow["innovation"],
+            }
+
+        protocol_row, protocol_cells = campaign_ops.load_protocol_and_cells(
+            conn, int(campaign["protocol"]))
+        closed_rounds_cnt = int(
+            db.exec_query(
                 conn,
-                protocol_row,
-                protocol_cells,
-                int(campaign["current_baseline"]),
-                int(campaign["entry_baseline"]),
-            )
+                "count_closed_rounds",
+                campaign_id=campaign_id,
+                open_state=constants.RoundState.OPEN.value,
+            ).fetchone()["cnt"])
 
-    open_hyps = db.exec_query(
-        conn,
-        "list_open_hypotheses",
-        campaign_id=campaign_id,
-        open_state=constants.HypothesisState.OPEN.value,
-    ).fetchall()
+        imp_pct: float | None = None
+        if (campaign["entry_baseline"] is not None
+                and campaign["current_baseline"] is not None):
+            if int(campaign["current_baseline"]) == int(
+                    campaign["entry_baseline"]):
+                imp_pct = 0.0
+            else:
+                imp_pct = decisions.compute_improvement_pct(
+                    conn,
+                    protocol_row,
+                    protocol_cells,
+                    int(campaign["current_baseline"]),
+                    int(campaign["entry_baseline"]),
+                )
+
+        open_hyps = db.exec_query(
+            conn,
+            "list_open_hypotheses",
+            campaign_id=campaign_id,
+            open_state=constants.HypothesisState.OPEN.value,
+        ).fetchall()
 
     return {
         "campaign_id":

@@ -15,18 +15,20 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import pathlib
 import subprocess
+import threading
 import time
 import unittest
 from unittest import mock
 
-from framework import jsonio, run_state
+from framework import jsonio, run_state, utils
 from framework.compute.drivers import jobs as compute_jobs
-from framework.hc import (constants, db, jobs_ops, paths, sweep_runner,
-                          telemetry)
+from framework.hc import (campaign_ops, constants, db, jobs_ops, paths,
+                          sweep_runner, telemetry)
 from framework.tests.hc import _helpers
 
 Path = pathlib.Path
@@ -233,6 +235,16 @@ class TestJobsOps(LocalHcJobsTestCase):
 
         b_sweep, b_acc_jid = self._open_anchored_round_with_c2(micro=True)
         self.assertIsNone(os.environ.get(compute_jobs.JOBS_DIR_ENV))
+        acc_rec = compute_jobs.JobRecord.load(b_acc_jid)
+        assert acc_rec is not None
+        self.assertRegex(acc_rec.job_name, r"^hc-acc-c1-[0-9a-f]{6}$")
+        sweep_spec = jsonio.load_json(
+            paths.get_campaign_sweeps_dir(1) / b_sweep["job_id"] /
+            sweep_runner.WRAPPER_SPEC_FILE)
+        self.assertRegex(sweep_spec["job_name"], r"^hc-e2e-c1-[0-9a-f]{6}$")
+        self.assertEqual(
+            len({jobs_ops._unique_job_name("hc-micro", 1)
+                 for _ in range(4)}), 4)
         self.assertEqual(self._run_hc("job", "logs", b_acc_jid)[0], 0)
         self.assertEqual(self._run_hc("job", "logs", b_sweep["job_id"])[0], 0)
         child_id = jsonio.load_json(
@@ -250,11 +262,92 @@ class TestJobsOps(LocalHcJobsTestCase):
         self.assertEqual(
             self._run_hc("microbenchmark", "submit", "--candidate", "2",
                          "--trial", "tm", "--baseline-candidate", "1")[0], 0)
+        # Strict group baseline matching: one CLI mismatch + `_record_dispatched_job`
+        # cancel check, plus direct matrix checks on `_verify_microbenchmark_group_baseline`.
+        self.assertNotEqual(
+            self._run_hc("microbenchmark", "submit", "--candidate", "2",
+                         "--trial", "tm")[0], 0)
+        self.assertIn("already binds baseline", self._last_stderr)
+        cancelled: list[str] = []
+        with db.open_db() as conn, mock.patch.object(
+                jobs_ops,
+                "_best_effort_cancel_unrecorded_job",
+                side_effect=lambda **kw: cancelled.append(kw["job_id"])):
+            with self.assertRaisesRegex(constants.InvalidStateError,
+                                        "already binds baseline"):
+                jobs_ops._record_dispatched_job(
+                    conn,
+                    telem=telemetry.TelemetryBuffer(run_id=self.run_id,
+                                                    campaign_id=1,
+                                                    round_id=1),
+                    run_id=self.run_id,
+                    workspace=self.workspace,
+                    profile="tpu-v6e-8",
+                    campaign_id=1,
+                    round_id=1,
+                    job_id="job-20261118000099-eeeeee",
+                    kind="Microbenchmark",
+                    candidate_id=2,
+                    protocol_id=2,
+                    trial="tm",
+                    patch_sha="p",
+                    baseline_candidate_id=None,
+                    baseline_measurement_id=None,
+                )
+        self.assertEqual(cancelled, ["job-20261118000099-eeeeee"])
+        self.assertEqual(
+            self._run_hc("microbenchmark", "submit", "--candidate", "2",
+                         "--trial", "tm", "--baseline-candidate", "1")[0], 0)
         self._wait_all_settled()
         with db.open_db() as conn:
             dec = conn.execute(
                 "SELECT is_e2e, verdict FROM Decisions").fetchone()
             self.assertEqual((int(dec["is_e2e"]), dec["verdict"]), (0, "Win"))
+            c1_mid = int(
+                conn.execute(
+                    "SELECT id FROM Measurements WHERE subject = 1 AND protocol = 2"
+                ).fetchone()["id"])
+            with db.transaction(conn):
+                db.exec_query(conn,
+                              "insert_job",
+                              job_id="job-20261118000098-ffffff",
+                              round=1,
+                              candidate=2,
+                              protocol=2,
+                              trial="tm_m",
+                              kind="Microbenchmark",
+                              baseline_candidate=None,
+                              baseline_measurement=c1_mid,
+                              status="Dispatched")
+            # Exact matches pass; omitted or differing bindings fail.
+            for tr, cid, b_cid, b_mid in (("tm", 1, None, None),
+                                          ("tm", 2, 1, None), ("tm_m", 2, None,
+                                                               c1_mid)):
+                jobs_ops._verify_microbenchmark_group_baseline(
+                    conn,
+                    trial=tr,
+                    candidate_id=cid,
+                    protocol_id=2,
+                    baseline_candidate_id=b_cid,
+                    baseline_measurement_id=b_mid,
+                )
+            for tr, cid, b_cid, b_mid in (("tm", 1, 2, None), ("tm", 2, None,
+                                                               None),
+                                          ("tm", 2, 2, None), ("tm", 2, None,
+                                                               c1_mid),
+                                          ("tm_m", 2, None, None), ("tm_m", 2,
+                                                                    1, None),
+                                          ("tm_m", 2, None, c1_mid + 1)):
+                with self.assertRaisesRegex(constants.InvalidStateError,
+                                            "already binds baseline"):
+                    jobs_ops._verify_microbenchmark_group_baseline(
+                        conn,
+                        trial=tr,
+                        candidate_id=cid,
+                        protocol_id=2,
+                        baseline_candidate_id=b_cid,
+                        baseline_measurement_id=b_mid,
+                    )
 
     def test_e2e_replicate_pooling_env_mismatch_and_accuracy_gate(
             self) -> None:
@@ -389,6 +482,225 @@ class TestJobsOps(LocalHcJobsTestCase):
             "# tampered\n", encoding="utf-8")
         with self.assertRaises(constants.ValidationError):
             sweep_runner.verify_host_sweep_script(1)
+
+    def test_cas_settlement_and_atomic_replicate_pooling(self) -> None:
+        self.assertEqual(
+            self._run_hc("campaign", "open", str(self.camp_json),
+                         str(self.proto_json), "--code-dir",
+                         str(self.code_dir))[0], 0)
+        j1, j2 = "job-20261118000001-aaaaaa", "job-20261118000002-bbbbbb"
+        j_acc = "job-20261118000003-cccccc"
+
+        def _write_summary(jid: str, tok_s: float) -> None:
+            sealed = paths.get_sealed_job_artifacts_dir(jid)
+            jsonio.write_json(
+                sealed / "summary.json",
+                {
+                    "status":
+                    "ok",
+                    "environment": {},
+                    "cells": [{
+                        "cell_index": 0,
+                        "prefill": 1024,
+                        "decode": 1024,
+                        "concurrency": 16,
+                        "status": "ok",
+                        "replicates": [{
+                            "output_tokens_per_s": tok_s
+                        }],
+                    }],
+                },
+            )
+
+        _write_summary(j1, 1000.0)
+        _write_summary(j2, 1200.0)
+        with db.open_db() as conn:
+            with db.transaction(conn):
+                for jid, kind, tr in (
+                    (j1, "E2E_Benchmark", "t_pool"),
+                    (j2, "E2E_Benchmark", "t_pool"),
+                    (j_acc, "Accuracy", None),
+                ):
+                    db.exec_query(conn,
+                                  "insert_job",
+                                  job_id=jid,
+                                  round=None,
+                                  candidate=1,
+                                  protocol=1,
+                                  trial=tr,
+                                  kind=kind,
+                                  baseline_candidate=None,
+                                  baseline_measurement=None,
+                                  status="Dispatched")
+            p_row, p_cells = campaign_ops.load_protocol_and_cells(conn, 1)
+
+            def _finish(c, jid: str, buf: telemetry.TelemetryBuffer,
+                        out: list[str]) -> None:
+                jobs_ops._finish_benchmark_settlement(
+                    c,
+                    campaign_id=1,
+                    round_id=None,
+                    job_id=jid,
+                    kind="E2E_Benchmark",
+                    candidate_id=1,
+                    protocol_row=p_row,
+                    protocol_cells=p_cells,
+                    trial="t_pool",
+                    allow_summary=True,
+                    elapsed_s=1.0,
+                    telem=buf,
+                    settled_job_ids=out,
+                    affected_trials=[],
+                )
+
+            # Simulate j1 settling after j2's unlocked parse observed prior_ids=[].
+            real_parse = jobs_ops._parse_and_pool_jobs
+            settled_j1 = False
+
+            def settle_j1_mid_parse(**kw):
+                nonlocal settled_j1
+                res = real_parse(**kw)
+                if not settled_j1 and tuple(kw["job_ids"]) == (j2, ):
+                    settled_j1 = True
+                    with db.open_db() as c2:
+                        _finish(
+                            c2,
+                            j1,
+                            telemetry.TelemetryBuffer(run_id=self.run_id,
+                                                      campaign_id=1),
+                            [],
+                        )
+                return res
+
+            telem = telemetry.TelemetryBuffer(run_id=self.run_id,
+                                              campaign_id=1)
+            settled_ids: list[str] = []
+            with mock.patch.object(jobs_ops,
+                                   "_parse_and_pool_jobs",
+                                   side_effect=settle_j1_mid_parse):
+                _finish(conn, j2, telem, settled_ids)
+            self.assertEqual(settled_ids, [j2])
+            telem.flush()
+            ev_names = [
+                e["event_name"]
+                for e in jsonio.read_jsonl(paths.get_campaign_events_log(1))
+            ]
+            self.assertEqual(ev_names[-2:],
+                             ["job.settled", "measurement.recorded"])
+            latest_m = conn.execute(
+                "SELECT id FROM Measurements ORDER BY id DESC LIMIT 1"
+            ).fetchone()["id"]
+            pooled = conn.execute(
+                "SELECT n, value FROM Measurement_Metrics WHERE measurement_id = ?",
+                (latest_m, )).fetchone()
+            self.assertEqual((pooled["n"], pooled["value"]), (2, 1100.0))
+
+            # Duplicate CAS update & cancel must be no-ops on already-settled jobs.
+            dup_ids: list[str] = []
+            _finish(conn, j1, telem, dup_ids)
+            self.assertEqual(dup_ids, [])
+            with db.transaction(conn):
+                self.assertEqual(
+                    db.exec_query(conn,
+                                  "update_job_status",
+                                  status="Cancelled",
+                                  job_id=j1).rowcount, 0)
+                self.assertEqual(
+                    db.exec_query(conn,
+                                  "update_accuracy_job_settled",
+                                  status="Succeeded",
+                                  accuracy_value=0.9,
+                                  passed_accuracy=1,
+                                  job_id=j_acc).rowcount, 1)
+                self.assertEqual(
+                    db.exec_query(conn,
+                                  "update_accuracy_job_settled",
+                                  status="Failed",
+                                  accuracy_value=None,
+                                  passed_accuracy=None,
+                                  job_id=j_acc).rowcount, 0)
+
+    def test_dead_wrapper_cleanup_lock_runs_once(self) -> None:
+        self.assertEqual(
+            self._run_hc("campaign", "open", str(self.camp_json),
+                         str(self.proto_json), "--code-dir",
+                         str(self.code_dir))[0], 0)
+        sw_id = "sweep_20261118000004_dddddd"
+        with db.open_db() as conn:
+            with db.transaction(conn):
+                db.exec_query(conn,
+                              "insert_job",
+                              job_id=sw_id,
+                              round=None,
+                              candidate=1,
+                              protocol=1,
+                              trial="t_dead",
+                              kind="E2E_Benchmark",
+                              baseline_candidate=None,
+                              baseline_measurement=None,
+                              status="Dispatched")
+            p_row, p_cells = campaign_ops.load_protocol_and_cells(conn, 1)
+            jrow = dict(
+                db.exec_query(conn,
+                              "get_campaign_job",
+                              job_id=sw_id,
+                              campaign_id=1).fetchone())
+
+        sw_dir = paths.get_campaign_sweeps_dir(1) / sw_id
+        sw_dir.mkdir(parents=True)
+        cleanups = 0
+        entered = threading.Event()
+        second_waiting = threading.Event()
+        release = threading.Event()
+        real_path_lock = utils.path_lock
+        lock_attempts = 0
+        lock_mu = threading.Lock()
+
+        def tracked_lock(lock_path):
+            nonlocal lock_attempts
+            if Path(lock_path).name == sweep_runner.CLEANUP_LOCK_FILENAME:
+                with lock_mu:
+                    lock_attempts += 1
+                    if lock_attempts == 2:
+                        second_waiting.set()
+            return real_path_lock(lock_path)
+
+        def slow_cleanup(_spec, _bench):
+            nonlocal cleanups
+            cleanups += 1
+            entered.set()
+            release.wait(timeout=5)
+
+        def poll_dead() -> list[str]:
+            out: list[str] = []
+            with db.open_db() as c_poll:
+                jobs_ops._settle_sweep_job(
+                    c_poll,
+                    jrow=jrow,
+                    campaign_id=1,
+                    protocol_row=p_row,
+                    protocol_cells=p_cells,
+                    telem=telemetry.TelemetryBuffer(run_id=self.run_id,
+                                                    campaign_id=1),
+                    settled_job_ids=out,
+                    affected_trials=[],
+                )
+            return out
+
+        with mock.patch.object(
+                sweep_runner,
+                "run_inference_cleanup",
+                side_effect=slow_cleanup,
+        ), mock.patch.object(utils, "path_lock", side_effect=tracked_lock):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(poll_dead)
+                self.assertTrue(entered.wait(timeout=5))
+                f2 = pool.submit(poll_dead)
+                self.assertTrue(second_waiting.wait(timeout=5))
+                self.assertFalse(f2.done())
+                release.set()
+                self.assertEqual(sorted(f1.result() + f2.result()), [sw_id])
+        self.assertEqual(cleanups, 1)
 
 
 if __name__ == "__main__":

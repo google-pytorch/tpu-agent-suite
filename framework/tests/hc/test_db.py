@@ -15,7 +15,9 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
+import pathlib
 import sqlite3
 import tempfile
 import unittest
@@ -94,7 +96,7 @@ class TestCoordinationDatabase(unittest.TestCase):
                         with db.transaction(conn):
                             conn.execute(
                                 "INSERT INTO Rounds (campaign, round_number, current_champion, state) "
-                                "VALUES (?, 2, ?, 'Open')",
+                                "VALUES (?, 2, ?, 'Barren')",
                                 (camp_id, cand_id),
                             )
                             raise RuntimeError("abort inner savepoint")
@@ -123,6 +125,18 @@ class TestCoordinationDatabase(unittest.TestCase):
                         )
                 self.assertFalse(conn.in_transaction)
 
+                with db.transaction(conn):
+                    meas_id = conn.execute(
+                        "INSERT INTO Measurements (trial, subject, protocol, env_image) "
+                        "VALUES ('t_uniq', ?, ?, 'img')",
+                        (cand_id, proto_id),
+                    ).lastrowid
+                    conn.execute(
+                        "INSERT INTO Decisions (round, is_e2e, subject_measurement, "
+                        "reference_measurement, verdict, reason) "
+                        "VALUES (NULL, 1, ?, ?, 'Win', 'ok')",
+                        (meas_id, meas_id),
+                    )
                 rev_sql = (
                     "INSERT INTO Reviews (candidate, hypothesis, human_authored, reviewer, "
                     "approval, short_comments, comments) VALUES (?,?,0,'bot','Pass','s','c')"
@@ -138,6 +152,12 @@ class TestCoordinationDatabase(unittest.TestCase):
                     ("INSERT INTO Hypothesis_Relayout_Edges (hypothesis_id, edge_index, "
                      "producer_layer_kind, producer_operator) VALUES (?,0,NULL,'qkv')",
                      (hyp_id, )),
+                    ("INSERT INTO Rounds (campaign, round_number, current_champion, state) "
+                     "VALUES (?, 2, ?, 'Open')", (camp_id, cand_id)),
+                    ("INSERT INTO Decisions (round, is_e2e, subject_measurement, "
+                     "reference_measurement, verdict, reason) "
+                     "VALUES (NULL, 1, ?, ?, 'Win', 'dup')", (meas_id,
+                                                              meas_id)),
                 ]
                 for sql, params in bad_stmts:
                     with self.subTest(params=params), self.assertRaises(
@@ -151,6 +171,30 @@ class TestCoordinationDatabase(unittest.TestCase):
                 raw.execute("PRAGMA user_version = 99")
             with self.assertRaises(constants.InvalidStateError):
                 db.connect()
+
+            # Concurrent cold-start connections initialize cleanly once; subsequent opens skip DDL.
+            fresh_db = pathlib.Path(home) / "cold" / "campaign.db"
+
+            def _open_and_check(_idx: int) -> int:
+                with db.open_db(fresh_db) as c:
+                    return int(c.execute("PRAGMA user_version").fetchone()[0])
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                self.assertEqual(list(pool.map(_open_and_check, range(6))),
+                                 [db.SCHEMA_VERSION] * 6)
+
+            with mock.patch.object(db, "SCHEMA_SQL", "INVALID SQL"):
+                with db.open_db(fresh_db) as c:
+                    self.assertEqual(
+                        c.execute("PRAGMA user_version").fetchone()[0],
+                        db.SCHEMA_VERSION)
+
+            legacy_db = pathlib.Path(home) / "legacy" / "campaign.db"
+            legacy_db.parent.mkdir(parents=True)
+            with sqlite3.connect(str(legacy_db)) as raw:
+                raw.execute("CREATE TABLE stray (x INTEGER)")
+            with self.assertRaises(constants.InvalidStateError):
+                db.connect(legacy_db)
 
 
 if __name__ == "__main__":

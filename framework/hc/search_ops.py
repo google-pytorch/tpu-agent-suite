@@ -174,60 +174,64 @@ def search_hypotheses(
         roofline_path, profile_path) if roofline_path is not None
                        and profile_path is not None else None)
 
-    campaign = status_ops.prepare_read_campaign(
-        conn,
-        run_id=run_id,
-        workspace=workspace,
-        package=package,
-        telem=telem,
-    )
-    campaign_id = int(campaign["id"])
+    with status_ops.read_campaign_snapshot(
+            conn,
+            run_id=run_id,
+            workspace=workspace,
+            package=package,
+            telem=telem,
+    ) as campaign:
+        campaign_id = int(campaign["id"])
+        main_rows = db.exec_query(
+            conn,
+            "search_hypotheses",
+            campaign_id=campaign_id,
+            hypothesis_id=hypothesis_id,
+            round_created=round_created,
+            lever_kind=lever_val,
+            target_scope=scope_val,
+            state=state_val,
+            op_layer_kind=op_filter[0] if op_filter is not None else None,
+            op_operator=op_filter[1] if op_filter is not None else None,
+            has_edge_filter=1 if edge_filter is not None else 0,
+            edge_prod_lk=edge_filter[0][0]
+            if edge_filter is not None else None,
+            edge_prod_op=edge_filter[0][1]
+            if edge_filter is not None else None,
+            edge_cons_lk=edge_filter[1][0]
+            if edge_filter is not None else None,
+            edge_cons_op=edge_filter[1][1]
+            if edge_filter is not None else None,
+        ).fetchall()
+        if not main_rows:
+            if hypothesis_id is not None:
+                hypothesis_ops.get_campaign_hypothesis(conn, campaign_id,
+                                                       hypothesis_id)
+            if round_created is not None:
+                _require_campaign_row(conn,
+                                      "get_campaign_round",
+                                      "round",
+                                      round_created,
+                                      campaign_id,
+                                      round_id=round_created)
+            return []
 
-    main_rows = db.exec_query(
-        conn,
-        "search_hypotheses",
-        campaign_id=campaign_id,
-        hypothesis_id=hypothesis_id,
-        round_created=round_created,
-        lever_kind=lever_val,
-        target_scope=scope_val,
-        state=state_val,
-        op_layer_kind=op_filter[0] if op_filter is not None else None,
-        op_operator=op_filter[1] if op_filter is not None else None,
-        has_edge_filter=1 if edge_filter is not None else 0,
-        edge_prod_lk=edge_filter[0][0] if edge_filter is not None else None,
-        edge_prod_op=edge_filter[0][1] if edge_filter is not None else None,
-        edge_cons_lk=edge_filter[1][0] if edge_filter is not None else None,
-        edge_cons_op=edge_filter[1][1] if edge_filter is not None else None,
-    ).fetchall()
-    if not main_rows:
-        if hypothesis_id is not None:
-            hypothesis_ops.get_campaign_hypothesis(conn, campaign_id,
-                                                   hypothesis_id)
-        if round_created is not None:
-            _require_campaign_row(conn,
-                                  "get_campaign_round",
-                                  "round",
-                                  round_created,
-                                  campaign_id,
-                                  round_id=round_created)
-        return []
-
-    broad = len(main_rows) > 1
-    ids_json = json.dumps([int(r["id"]) for r in main_rows])
-    ops_by_hid = _group_rows(conn, "list_hypothesis_canonical_ops_for_ids",
-                             ids_json, "hypothesis_id")
-    edges_by_hid = _group_rows(conn, "list_hypothesis_relayout_edges_for_ids",
-                               ids_json, "hypothesis_id")
-    ev_by_hid = _group_rows(conn, "list_hypothesis_evidence_for_ids", ids_json,
-                            "hypothesis_id")
-    refs_by_hid = _group_rows(conn, "list_hypothesis_code_refs_for_ids",
-                              ids_json, "hypothesis_id")
-    impls_by_hid = _group_rows(conn,
-                               "list_hypothesis_candidates_for_hypotheses",
-                               ids_json, "hypothesis_id")
-    revs_by_hid = _group_rows(conn, "list_reviews_for_hypotheses", ids_json,
-                              "hypothesis")
+        broad = len(main_rows) > 1
+        ids_json = json.dumps([int(r["id"]) for r in main_rows])
+        ops_by_hid = _group_rows(conn, "list_hypothesis_canonical_ops_for_ids",
+                                 ids_json, "hypothesis_id")
+        edges_by_hid = _group_rows(conn,
+                                   "list_hypothesis_relayout_edges_for_ids",
+                                   ids_json, "hypothesis_id")
+        ev_by_hid = _group_rows(conn, "list_hypothesis_evidence_for_ids",
+                                ids_json, "hypothesis_id")
+        refs_by_hid = _group_rows(conn, "list_hypothesis_code_refs_for_ids",
+                                  ids_json, "hypothesis_id")
+        impls_by_hid = _group_rows(
+            conn, "list_hypothesis_candidates_for_hypotheses", ids_json,
+            "hypothesis_id")
+        revs_by_hid = _group_rows(conn, "list_reviews_for_hypotheses",
+                                  ids_json, "hypothesis")
 
     results: list[dict[str, Any]] = []
     for hrow in main_rows:
@@ -314,75 +318,75 @@ def search_candidates(
         raise constants.ValidationError(
             "--diff-base is only valid with --id <candidate_id>")
 
-    campaign = status_ops.prepare_read_campaign(
-        conn,
-        run_id=run_id,
-        workspace=workspace,
-        package=package,
-        telem=telem,
-    )
-    campaign_id = int(campaign["id"])
-
-    if (candidate_id is not None
-            and diff_base_enum == constants.DiffBase.CHAMPION
-            and campaign["champion"] is None):
-        raise constants.InvalidStateError(
-            "--diff-base champion requires an anchored champion")
-
-    rows = db.exec_query(
-        conn,
-        "search_candidates",
-        campaign_id=campaign_id,
-        candidate_id=candidate_id,
-        round_created=round_created,
-    ).fetchall()
-    if not rows:
-        if candidate_id is not None:
-            candidate_ops.get_campaign_candidate(conn, campaign_id,
-                                                 candidate_id)
-        if round_created is not None:
-            _require_campaign_row(conn,
-                                  "get_campaign_round",
-                                  "round",
-                                  round_created,
-                                  campaign_id,
-                                  round_id=round_created)
-        if baseline_measurement is not None:
-            candidate_state.resolve_reference_baseline(conn, campaign,
-                                                       baseline_measurement)
-        return []
-
-    matched: list[tuple[sqlite3.Row, constants.CandidateState, int]] = []
-    for row in rows:
-        c_state, prior_cnt = candidate_state.compute_candidate_state_and_prior_decisions(
+    with status_ops.read_campaign_snapshot(
             conn,
-            campaign_row=campaign,
-            candidate_row=row,
-            baseline_measurement_override=baseline_measurement,
-        )
-        if state_filter is not None and c_state != state_filter:
-            continue
-        matched.append((row, c_state, prior_cnt))
+            run_id=run_id,
+            workspace=workspace,
+            package=package,
+            telem=telem,
+    ) as campaign:
+        campaign_id = int(campaign["id"])
 
-    if not matched:
-        return []
+        if (candidate_id is not None
+                and diff_base_enum == constants.DiffBase.CHAMPION
+                and campaign["champion"] is None):
+            raise constants.InvalidStateError(
+                "--diff-base champion requires an anchored champion")
 
-    broad = len(matched) > 1
-    ids_json = json.dumps([int(r["id"]) for r, _, _ in matched])
-    parents_by_cid = _group_rows(conn, "list_candidate_parents_for_ids",
-                                 ids_json, "candidate_id")
-    hyps_by_cid = _group_rows(conn,
-                              "list_hypothesis_candidates_for_candidates",
-                              ids_json, "candidate_id")
+        rows = db.exec_query(
+            conn,
+            "search_candidates",
+            campaign_id=campaign_id,
+            candidate_id=candidate_id,
+            round_created=round_created,
+        ).fetchall()
+        if not rows:
+            if candidate_id is not None:
+                candidate_ops.get_campaign_candidate(conn, campaign_id,
+                                                     candidate_id)
+            if round_created is not None:
+                _require_campaign_row(conn,
+                                      "get_campaign_round",
+                                      "round",
+                                      round_created,
+                                      campaign_id,
+                                      round_id=round_created)
+            if baseline_measurement is not None:
+                candidate_state.resolve_reference_baseline(
+                    conn, campaign, baseline_measurement)
+            return []
 
-    diff_base_sha: str | None = None
-    if candidate_id is not None:
-        base_cid = (int(campaign["champion"])
-                    if diff_base_enum == constants.DiffBase.CHAMPION else int(
-                        campaign["initial_version"]))
-        diff_base_sha = str(
-            candidate_ops.get_campaign_candidate(conn, campaign_id,
-                                                 base_cid)["sha"])
+        matched: list[tuple[sqlite3.Row, constants.CandidateState, int]] = []
+        for row in rows:
+            c_state, prior_cnt = candidate_state.compute_candidate_state_and_prior_decisions(
+                conn,
+                campaign_row=campaign,
+                candidate_row=row,
+                baseline_measurement_override=baseline_measurement,
+            )
+            if state_filter is not None and c_state != state_filter:
+                continue
+            matched.append((row, c_state, prior_cnt))
+
+        if not matched:
+            return []
+
+        broad = len(matched) > 1
+        ids_json = json.dumps([int(r["id"]) for r, _, _ in matched])
+        parents_by_cid = _group_rows(conn, "list_candidate_parents_for_ids",
+                                     ids_json, "candidate_id")
+        hyps_by_cid = _group_rows(conn,
+                                  "list_hypothesis_candidates_for_candidates",
+                                  ids_json, "candidate_id")
+
+        diff_base_sha: str | None = None
+        if candidate_id is not None:
+            base_cid = (int(campaign["champion"])
+                        if diff_base_enum == constants.DiffBase.CHAMPION else
+                        int(campaign["initial_version"]))
+            diff_base_sha = str(
+                candidate_ops.get_campaign_candidate(conn, campaign_id,
+                                                     base_cid)["sha"])
 
     results: list[dict[str, Any]] = []
     for row, c_state, prior_cnt in matched:
@@ -437,43 +441,44 @@ def search_measurements(
     """Implement `runtime.py hc measurement search`."""
     trial_clean = _clean_non_empty(trial, "--trial")
 
-    campaign = status_ops.prepare_read_campaign(
-        conn,
-        run_id=run_id,
-        workspace=workspace,
-        package=package,
-        telem=telem,
-    )
-    campaign_id = int(campaign["id"])
+    with status_ops.read_campaign_snapshot(
+            conn,
+            run_id=run_id,
+            workspace=workspace,
+            package=package,
+            telem=telem,
+    ) as campaign:
+        campaign_id = int(campaign["id"])
 
-    rows = db.exec_query(
-        conn,
-        "search_measurements",
-        campaign_id=campaign_id,
-        measurement_id=measurement_id,
-        candidate_id=candidate_id,
-        trial=trial_clean,
-    ).fetchall()
-    if not rows:
-        if measurement_id is not None:
-            _require_campaign_row(conn,
-                                  "get_campaign_measurement",
-                                  "measurement",
-                                  measurement_id,
-                                  campaign_id,
-                                  measurement_id=measurement_id)
-        if candidate_id is not None:
-            candidate_ops.get_campaign_candidate(conn, campaign_id,
-                                                 candidate_id)
-        return []
+        rows = db.exec_query(
+            conn,
+            "search_measurements",
+            campaign_id=campaign_id,
+            measurement_id=measurement_id,
+            candidate_id=candidate_id,
+            trial=trial_clean,
+        ).fetchall()
+        if not rows:
+            if measurement_id is not None:
+                _require_campaign_row(conn,
+                                      "get_campaign_measurement",
+                                      "measurement",
+                                      measurement_id,
+                                      campaign_id,
+                                      measurement_id=measurement_id)
+            if candidate_id is not None:
+                candidate_ops.get_campaign_candidate(conn, campaign_id,
+                                                     candidate_id)
+            return []
 
-    ids_json = json.dumps([int(r["id"]) for r in rows])
-    artifacts_by_mid = _group_rows(conn, "list_measurement_artifacts_for_ids",
-                                   ids_json, "measurement_id")
-    jobs_by_mid = _group_rows(conn, "list_measurement_jobs_for_ids", ids_json,
-                              "measurement_id")
-    metrics_by_mid = _group_rows(conn, "list_measurement_metrics_for_ids",
-                                 ids_json, "measurement_id")
+        ids_json = json.dumps([int(r["id"]) for r in rows])
+        artifacts_by_mid = _group_rows(conn,
+                                       "list_measurement_artifacts_for_ids",
+                                       ids_json, "measurement_id")
+        jobs_by_mid = _group_rows(conn, "list_measurement_jobs_for_ids",
+                                  ids_json, "measurement_id")
+        metrics_by_mid = _group_rows(conn, "list_measurement_metrics_for_ids",
+                                     ids_json, "measurement_id")
 
     results: list[dict[str, Any]] = []
     for mrow in rows:
@@ -522,44 +527,44 @@ def search_decisions(
     telem: telemetry.TelemetryBuffer,
 ) -> list[dict[str, Any]]:
     """Implement `runtime.py hc decision search`."""
-    campaign = status_ops.prepare_read_campaign(
-        conn,
-        run_id=run_id,
-        workspace=workspace,
-        package=package,
-        telem=telem,
-    )
-    campaign_id = int(campaign["id"])
+    with status_ops.read_campaign_snapshot(
+            conn,
+            run_id=run_id,
+            workspace=workspace,
+            package=package,
+            telem=telem,
+    ) as campaign:
+        campaign_id = int(campaign["id"])
 
-    rows = db.exec_query(
-        conn,
-        "search_decisions",
-        campaign_id=campaign_id,
-        decision_id=decision_id,
-        candidate_id=candidate_id,
-        round_id=round_id,
-    ).fetchall()
-    if not rows:
-        if decision_id is not None:
-            _require_campaign_row(conn,
-                                  "search_decisions",
-                                  "decision",
-                                  decision_id,
-                                  campaign_id,
-                                  decision_id=decision_id,
-                                  candidate_id=None,
-                                  round_id=None)
-        if candidate_id is not None:
-            candidate_ops.get_campaign_candidate(conn, campaign_id,
-                                                 candidate_id)
-        if round_id is not None:
-            _require_campaign_row(conn,
-                                  "get_campaign_round",
-                                  "round",
-                                  round_id,
-                                  campaign_id,
-                                  round_id=round_id)
-        return []
+        rows = db.exec_query(
+            conn,
+            "search_decisions",
+            campaign_id=campaign_id,
+            decision_id=decision_id,
+            candidate_id=candidate_id,
+            round_id=round_id,
+        ).fetchall()
+        if not rows:
+            if decision_id is not None:
+                _require_campaign_row(conn,
+                                      "search_decisions",
+                                      "decision",
+                                      decision_id,
+                                      campaign_id,
+                                      decision_id=decision_id,
+                                      candidate_id=None,
+                                      round_id=None)
+            if candidate_id is not None:
+                candidate_ops.get_campaign_candidate(conn, campaign_id,
+                                                     candidate_id)
+            if round_id is not None:
+                _require_campaign_row(conn,
+                                      "get_campaign_round",
+                                      "round",
+                                      round_id,
+                                      campaign_id,
+                                      round_id=round_id)
+            return []
     return [{
         "id": int(r["id"]),
         "round": r["round"],
@@ -590,37 +595,37 @@ def search_jobs(
     kind_val = _parse_opt_enum(constants.JobKind, kind, "kind")
     status_val = _parse_opt_enum(constants.JobStatus, status, "status")
 
-    campaign = status_ops.prepare_read_campaign(
-        conn,
-        run_id=run_id,
-        workspace=workspace,
-        package=package,
-        telem=telem,
-    )
-    campaign_id = int(campaign["id"])
+    with status_ops.read_campaign_snapshot(
+            conn,
+            run_id=run_id,
+            workspace=workspace,
+            package=package,
+            telem=telem,
+    ) as campaign:
+        campaign_id = int(campaign["id"])
 
-    rows = db.exec_query(
-        conn,
-        "search_jobs",
-        campaign_id=campaign_id,
-        job_id=job_id_clean,
-        candidate_id=candidate_id,
-        trial=trial_clean,
-        kind=kind_val,
-        status=status_val,
-    ).fetchall()
-    if not rows:
-        if job_id_clean is not None:
-            _require_campaign_row(conn,
-                                  "get_campaign_job",
-                                  "job",
-                                  job_id_clean,
-                                  campaign_id,
-                                  job_id=job_id_clean)
-        if candidate_id is not None:
-            candidate_ops.get_campaign_candidate(conn, campaign_id,
-                                                 candidate_id)
-        return []
+        rows = db.exec_query(
+            conn,
+            "search_jobs",
+            campaign_id=campaign_id,
+            job_id=job_id_clean,
+            candidate_id=candidate_id,
+            trial=trial_clean,
+            kind=kind_val,
+            status=status_val,
+        ).fetchall()
+        if not rows:
+            if job_id_clean is not None:
+                _require_campaign_row(conn,
+                                      "get_campaign_job",
+                                      "job",
+                                      job_id_clean,
+                                      campaign_id,
+                                      job_id=job_id_clean)
+            if candidate_id is not None:
+                candidate_ops.get_campaign_candidate(conn, campaign_id,
+                                                     candidate_id)
+            return []
     return [{
         "job_id":
         r["job_id"],
@@ -666,39 +671,39 @@ def search_reviews(
             "--candidate and --hypothesis cannot both be passed to review search"
         )
 
-    campaign = status_ops.prepare_read_campaign(
-        conn,
-        run_id=run_id,
-        workspace=workspace,
-        package=package,
-        telem=telem,
-    )
-    campaign_id = int(campaign["id"])
+    with status_ops.read_campaign_snapshot(
+            conn,
+            run_id=run_id,
+            workspace=workspace,
+            package=package,
+            telem=telem,
+    ) as campaign:
+        campaign_id = int(campaign["id"])
 
-    rows = db.exec_query(
-        conn,
-        "search_reviews",
-        campaign_id=campaign_id,
-        review_id=review_id,
-        candidate_id=candidate_id,
-        hypothesis_id=hypothesis_id,
-    ).fetchall()
-    if not rows:
-        if review_id is not None:
-            _require_campaign_row(conn,
-                                  "search_reviews",
-                                  "review",
-                                  review_id,
-                                  campaign_id,
-                                  review_id=review_id,
-                                  candidate_id=None,
-                                  hypothesis_id=None)
-        if candidate_id is not None:
-            candidate_ops.get_campaign_candidate(conn, campaign_id,
-                                                 candidate_id)
-        if hypothesis_id is not None:
-            hypothesis_ops.get_campaign_hypothesis(conn, campaign_id,
-                                                   hypothesis_id)
-        return []
+        rows = db.exec_query(
+            conn,
+            "search_reviews",
+            campaign_id=campaign_id,
+            review_id=review_id,
+            candidate_id=candidate_id,
+            hypothesis_id=hypothesis_id,
+        ).fetchall()
+        if not rows:
+            if review_id is not None:
+                _require_campaign_row(conn,
+                                      "search_reviews",
+                                      "review",
+                                      review_id,
+                                      campaign_id,
+                                      review_id=review_id,
+                                      candidate_id=None,
+                                      hypothesis_id=None)
+            if candidate_id is not None:
+                candidate_ops.get_campaign_candidate(conn, campaign_id,
+                                                     candidate_id)
+            if hypothesis_id is not None:
+                hypothesis_ops.get_campaign_hypothesis(conn, campaign_id,
+                                                       hypothesis_id)
+            return []
     broad = len(rows) > 1
     return [_serialize_review(r, broad=broad) for r in rows]

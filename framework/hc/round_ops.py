@@ -140,117 +140,135 @@ def close_round(
         package=package,
         telem=telem,
     )
-    campaign = campaign_ops.require_active_campaign(conn, run_id)
-
-    champion_before = int(open_rnd["current_champion"])
-    champ_before_row = candidate_ops.get_campaign_candidate(
-        conn, campaign_id, champion_before)
-    champ_before_sha = str(champ_before_row["sha"])
-
-    protocol_id = int(campaign["protocol"])
-    protocol_row, protocol_cells = campaign_ops.load_protocol_and_cells(
-        conn, protocol_id)
-
-    progressed = False
-    champion_after = champion_before
-    new_current_baseline = int(campaign["current_baseline"])
-    promoted_hypotheses: list[int] = []
-
-    if candidate_id is not None:
-        cand_row = candidate_ops.get_campaign_candidate(
-            conn, campaign_id, candidate_id)
-        if cand_row["abandoned_reason"] is not None:
+    promoted_events: list[tuple[int, str, int]] = []
+    closed_at: str | None = None
+    tx_telem = telemetry.TelemetryBuffer(run_id=telem.run_id,
+                                         campaign_id=campaign_id,
+                                         round_id=round_id)
+    with db.transaction(conn):
+        campaign = campaign_ops.require_active_campaign(conn, run_id)
+        if int(campaign["id"]) != campaign_id:
             raise constants.InvalidStateError(
-                f"cannot close round on Abandoned candidate {candidate_id}")
-        if cand_row["superseded_by"] is not None:
+                f"active campaign for run {run_id!r} changed from {campaign_id} to {campaign['id']}"
+            )
+        fresh_rnd = campaign_ops.require_open_round(conn, campaign_id)
+        if int(fresh_rnd["id"]) != round_id:
             raise constants.InvalidStateError(
-                f"cannot close round on Superseded candidate {candidate_id}")
-        cand_sha = str(cand_row["sha"])
-        if not git_ops.is_ancestor(campaign_id, champ_before_sha, cand_sha):
-            raise constants.InvalidStateError(
-                f"candidate {candidate_id} is not a git descendant of round champion {champion_before}"
+                f"round {round_id} is no longer Open (current open round is {fresh_rnd['id']})"
             )
 
-        if candidate_state.has_e2e_or_accuracy_in_flight(
-                conn,
-                candidate_id=candidate_id,
-                champion_candidate_id=champion_before,
-        ):
-            raise constants.InvalidStateError(
-                f"cannot close round on candidate {candidate_id} while E2E_Benchmark or Accuracy jobs remain Dispatched"
-            )
+        champion_before = int(fresh_rnd["current_champion"])
+        champ_before_row = candidate_ops.get_campaign_candidate(
+            conn, campaign_id, champion_before)
+        champ_before_sha = str(champ_before_row["sha"])
 
-        cur_base_row = db.exec_query(
-            conn,
-            "get_measurement_by_id",
-            id=new_current_baseline,
-        ).fetchone()
-        if cur_base_row is None:
-            raise constants.NotFoundError(
-                f"current_baseline measurement {new_current_baseline} not found"
-            )
+        protocol_id = int(campaign["protocol"])
+        protocol_row, protocol_cells = campaign_ops.load_protocol_and_cells(
+            conn, protocol_id)
 
-        # Decisions are emitted on lazy job settlement; the sole exception on
-        # `round close` is finalizing an under-replicated E2E measurement as `Invalid`.
-        latest_cand_e2e_m = db.exec_query(
-            conn,
-            "get_latest_subject_protocol_measurement",
-            subject_id=candidate_id,
-            protocol_id=protocol_id,
-        ).fetchone()
-        if latest_cand_e2e_m is not None and candidate_id != champion_before:
-            ref_mid = jobs_ops.resolve_e2e_trial_reference(
-                conn,
-                trial=str(latest_cand_e2e_m["trial"]),
-                champion_id=champion_before,
-                current_baseline_id=new_current_baseline,
-                protocol_row=protocol_row,
-                protocol_cells=protocol_cells,
-                require_champion_replicates=False,
-            )
-            if ref_mid is not None:
-                decisions.record_under_replicated_decision_if_needed(
-                    conn,
-                    campaign_id=campaign_id,
-                    round_id=round_id,
-                    is_e2e=True,
-                    subject_measurement_id=int(latest_cand_e2e_m["id"]),
-                    reference_measurement_id=ref_mid,
-                    protocol_row=protocol_row,
-                    protocol_cells=protocol_cells,
-                    telem=telem,
+        progressed = False
+        champion_after = champion_before
+        new_current_baseline = int(campaign["current_baseline"])
+
+        if candidate_id is not None:
+            cand_row = candidate_ops.get_campaign_candidate(
+                conn, campaign_id, candidate_id)
+            if cand_row["abandoned_reason"] is not None:
+                raise constants.InvalidStateError(
+                    f"cannot close round on Abandoned candidate {candidate_id}"
+                )
+            if cand_row["superseded_by"] is not None:
+                raise constants.InvalidStateError(
+                    f"cannot close round on Superseded candidate {candidate_id}"
+                )
+            cand_sha = str(cand_row["sha"])
+            if not git_ops.is_ancestor(campaign_id, champ_before_sha,
+                                       cand_sha):
+                raise constants.InvalidStateError(
+                    f"candidate {candidate_id} is not a git descendant of round champion {champion_before}"
                 )
 
-        e2e_dec = candidate_state.get_latest_qualifying_e2e_decision(
-            conn,
-            candidate_id=candidate_id,
-            main_protocol_id=protocol_id,
-            baseline_measurement_row=cur_base_row,
-            explicit_override=False,
-        )
-        latest_acc = candidate_state.get_latest_settled_accuracy(
-            conn, candidate_id)
+            if candidate_state.has_e2e_or_accuracy_in_flight(
+                    conn,
+                    candidate_id=candidate_id,
+                    champion_candidate_id=champion_before,
+            ):
+                raise constants.InvalidStateError(
+                    f"cannot close round on candidate {candidate_id} while E2E_Benchmark or Accuracy jobs remain Dispatched"
+                )
 
-        if (e2e_dec is not None
-                and e2e_dec["verdict"] == constants.DecisionVerdict.WIN.value
-                and latest_acc is True):
-            progressed = True
-            champion_after = candidate_id
-            new_current_baseline = int(e2e_dec["subject_measurement"])
+            cur_base_row = db.exec_query(
+                conn,
+                "get_measurement_by_id",
+                id=new_current_baseline,
+            ).fetchone()
+            if cur_base_row is None:
+                raise constants.NotFoundError(
+                    f"current_baseline measurement {new_current_baseline} not found"
+                )
 
-    outcome = (constants.RoundState.PROGRESSED
-               if progressed else constants.RoundState.BARREN)
-    barren_streak = (0 if progressed else
-                     int(campaign["num_consecutive_barren_rounds"]) + 1)
+            # Decisions are emitted on lazy job settlement; the sole exception on
+            # `round close` is finalizing an under-replicated E2E measurement as `Invalid`.
+            latest_cand_e2e_m = db.exec_query(
+                conn,
+                "get_latest_subject_protocol_measurement",
+                subject_id=candidate_id,
+                protocol_id=protocol_id,
+            ).fetchone()
+            if latest_cand_e2e_m is not None and candidate_id != champion_before:
+                ref_mid = jobs_ops.resolve_e2e_trial_reference(
+                    conn,
+                    trial=str(latest_cand_e2e_m["trial"]),
+                    champion_id=champion_before,
+                    current_baseline_id=new_current_baseline,
+                    protocol_row=protocol_row,
+                    protocol_cells=protocol_cells,
+                    require_champion_replicates=False,
+                )
+                if ref_mid is not None:
+                    decisions.record_under_replicated_decision_if_needed(
+                        conn,
+                        campaign_id=campaign_id,
+                        round_id=round_id,
+                        is_e2e=True,
+                        subject_measurement_id=int(latest_cand_e2e_m["id"]),
+                        reference_measurement_id=ref_mid,
+                        protocol_row=protocol_row,
+                        protocol_cells=protocol_cells,
+                        telem=tx_telem,
+                    )
 
-    promoted_events: list[tuple[int, str, int]] = []
-    with db.transaction(conn):
-        db.exec_query(
+            e2e_dec = candidate_state.get_latest_qualifying_e2e_decision(
+                conn,
+                candidate_id=candidate_id,
+                main_protocol_id=protocol_id,
+                baseline_measurement_row=cur_base_row,
+                explicit_override=False,
+            )
+            latest_acc = candidate_state.get_latest_settled_accuracy(
+                conn, candidate_id)
+
+            if (e2e_dec is not None and e2e_dec["verdict"]
+                    == constants.DecisionVerdict.WIN.value
+                    and latest_acc is True):
+                progressed = True
+                champion_after = candidate_id
+                new_current_baseline = int(e2e_dec["subject_measurement"])
+
+        outcome = (constants.RoundState.PROGRESSED
+                   if progressed else constants.RoundState.BARREN)
+        barren_streak = (0 if progressed else
+                         int(campaign["num_consecutive_barren_rounds"]) + 1)
+
+        cur = db.exec_query(
             conn,
             "update_round_state",
             state=outcome.value,
             id=round_id,
         )
+        if cur.rowcount != 1:
+            raise constants.InvalidStateError(
+                f"round {round_id} is no longer Open")
         db.exec_query(
             conn,
             "update_campaign_after_round",
@@ -286,11 +304,28 @@ def close_round(
                         state=constants.HypothesisState.PROMOTED.value,
                         id=hid,
                     )
-                    promoted_hypotheses.append(hid)
                     promoted_events.append((hid, old_state, impl_cid))
 
+        stopping_rule = _evaluate_stopping_rule(
+            conn,
+            protocol_row=protocol_row,
+            protocol_cells=protocol_cells,
+            entry_baseline_id=int(campaign["entry_baseline"]),
+            current_baseline_id=new_current_baseline,
+            closed_round_number=round_number,
+            barren_streak=barren_streak,
+        )
+        if stopping_rule is not None:
+            closed_at = campaign_ops.mark_campaign_closed(
+                conn,
+                campaign_id=campaign_id,
+                close_reason=stopping_rule.value,
+            )
+
+    promoted_hypotheses = [hid for hid, _, _ in promoted_events]
     telem.campaign_id = campaign_id
     telem.round_id = round_id
+    telem.absorb(tx_telem)
     for hid, old_state, impl_cid in promoted_events:
         telem.record(
             "hypothesis.promoted",
@@ -300,16 +335,6 @@ def close_round(
             from_state=old_state,
             candidate_id=impl_cid,
         )
-
-    stopping_rule = _evaluate_stopping_rule(
-        conn,
-        protocol_row=protocol_row,
-        protocol_cells=protocol_cells,
-        entry_baseline_id=int(campaign["entry_baseline"]),
-        current_baseline_id=new_current_baseline,
-        closed_round_number=round_number,
-        barren_streak=barren_streak,
-    )
 
     telem.record(
         "round.closed",
@@ -335,6 +360,7 @@ def close_round(
             close_reason=stopping_rule.value,
             telem=telem,
             round_id=round_id,
+            closed_at=closed_at,
         )
         campaign_state_out = constants.CampaignState.CLOSED.value
 

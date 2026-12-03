@@ -23,6 +23,7 @@ import re
 import sqlite3
 from typing import Any, Iterator
 
+from framework import utils
 from framework.hc import constants, paths
 
 Path = pathlib.Path
@@ -106,19 +107,35 @@ def connect(db_path: Path | None = None,
                            isolation_level=None)
     try:
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL")
         conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA foreign_keys = ON")
+        init_lock = target.with_suffix(".init.lock")
         ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        has_tables = exec_query(conn, "has_user_tables").fetchone() is not None
-        if ver not in (0, SCHEMA_VERSION) or (ver == 0 and has_tables):
+        if ver == SCHEMA_VERSION:
+            mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0])
+            if mode.lower() != "wal":
+                with utils.path_lock(init_lock):
+                    conn.execute("PRAGMA journal_mode = WAL")
+            return conn
+        if ver != 0:
             raise constants.InvalidStateError(
                 f"incompatible campaign.db schema version {ver} "
                 f"(expected {SCHEMA_VERSION}): {target}")
-        if init_schema:
-            conn.executescript(SCHEMA_SQL)
-            if ver == 0:
-                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        with utils.path_lock(init_lock):
+            ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if ver == SCHEMA_VERSION:
+                return conn
+            has_tables = exec_query(conn,
+                                    "has_user_tables").fetchone() is not None
+            if ver != 0 or has_tables:
+                raise constants.InvalidStateError(
+                    f"incompatible campaign.db schema version {ver} "
+                    f"(expected {SCHEMA_VERSION}): {target}")
+            if init_schema:
+                conn.execute("PRAGMA journal_mode = WAL")
+                conn.executescript(
+                    f"BEGIN IMMEDIATE;\n{SCHEMA_SQL}\n"
+                    f"PRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;\n")
     except BaseException:
         conn.close()
         raise

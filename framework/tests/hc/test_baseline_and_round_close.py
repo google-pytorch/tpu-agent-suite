@@ -15,13 +15,16 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
+import sqlite3
 import unittest
 from unittest import mock
 
 from framework import jsonio
-from framework.hc import constants, db, round_ops
+from framework.hc import (campaign_ops, constants, db, jobs_ops, round_ops,
+                          telemetry)
 from framework.tests.hc import _helpers, test_jobs_ops
 
 
@@ -180,6 +183,195 @@ class TestBaselineAndRoundClose(test_jobs_ops.LocalHcJobsTestCase):
                 ),
                 constants.CloseReason.MAX_ROUNDS,
             )
+
+    def test_concurrent_open_and_set_baseline_in_flight_guard(self) -> None:
+        # Concurrent `campaign open` on the same run_id creates exactly one campaign
+        # (call `campaign_ops.open_campaign` directly so threads don't race `redirect_stdout`).
+        def try_open(_idx: int) -> str:
+            with db.open_db() as c_open:
+                try:
+                    campaign_ops.open_campaign(
+                        c_open,
+                        run_id=self.run_id,
+                        workspace=self.workspace,
+                        campaign_config_path=self.camp_json,
+                        protocol_config_path=self.proto_json,
+                        code_dir=self.code_dir,
+                        microbenchmark_protocol_path=self.micro_json,
+                        telem=telemetry.TelemetryBuffer(run_id=self.run_id),
+                    )
+                    return "ok"
+                except constants.InvalidStateError:
+                    return "rejected"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = sorted(pool.map(try_open, range(2)))
+        self.assertEqual(outcomes, ["ok", "rejected"])
+        with db.open_db() as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM Campaigns").fetchone()[0],
+                1)
+
+        # Seed a baseline Measurement + Accuracy job so `set-baseline` would not
+        # fail early on missing baseline artifacts, and verify the in-flight check
+        # executes while holding SQLite's `BEGIN IMMEDIATE` write lock.
+        with db.open_db() as conn, db.transaction(conn):
+            conn.execute(
+                "INSERT INTO Measurements (trial, subject, protocol, env_image) "
+                "VALUES ('t_base', 1, 1, 'img')")
+            db.exec_query(conn,
+                          "insert_job",
+                          job_id="job-20261118000010-111111",
+                          round=None,
+                          candidate=1,
+                          protocol=1,
+                          trial="t_race",
+                          kind="E2E_Benchmark",
+                          baseline_candidate=None,
+                          baseline_measurement=None,
+                          status="Dispatched")
+
+        saw_in_tx = False
+        blocked_concurrent_writer = False
+        real_exec_query = db.exec_query
+        db_file = str(db.paths.get_campaign_db_path())
+
+        def spy_exec_query(conn, name, /, **params):
+            nonlocal saw_in_tx, blocked_concurrent_writer
+            if name == "list_candidate_in_flight_e2e_or_accuracy_jobs":
+                saw_in_tx = conn.in_transaction
+                probe = sqlite3.connect(db_file,
+                                        timeout=0.05,
+                                        isolation_level=None)
+                try:
+                    probe.execute("PRAGMA busy_timeout = 50")
+                    try:
+                        probe.execute("BEGIN IMMEDIATE")
+                        probe.execute("ROLLBACK")
+                    except sqlite3.OperationalError:
+                        blocked_concurrent_writer = True
+                finally:
+                    probe.close()
+            return real_exec_query(conn, name, **params)
+
+        with mock.patch.object(jobs_ops,
+                               "settle_campaign_jobs",
+                               return_value=[]), mock.patch.object(
+                                   db,
+                                   "exec_query",
+                                   side_effect=spy_exec_query):
+            rc = self._run_hc("campaign", "set-baseline", "1")[0]
+        self.assertEqual(rc, 1)
+        self.assertIn("while jobs remain Dispatched", self._last_stderr)
+        self.assertEqual((saw_in_tx, blocked_concurrent_writer), (True, True))
+
+    def test_submit_toctou_and_close_cas_guards(self) -> None:
+        self.assertEqual(
+            self._run_hc("campaign", "open", str(self.camp_json),
+                         str(self.proto_json), "--code-dir",
+                         str(self.code_dir), "--microbenchmark-protocol",
+                         str(self.micro_json))[0], 0)
+        self._anchor_campaign()
+        self.assertEqual(self._run_hc("round", "open")[0], 0)
+        wid, wt_dir = self._prepare_wt("1")
+        (wt_dir / "model.py").write_text("X = 2\n", encoding="utf-8")
+        self.assertEqual(
+            self._run_hc("candidate", "propose", "--worktree", wid,
+                         "--innovation", "c2", "--short-innovation", "c2")[0],
+            0)
+
+        # `_record_dispatched_job` cancels and rejects on E2E trial conflict,
+        # replaced microbenchmark protocol, or closed round/campaign.
+        cancelled: list[str] = []
+        with db.open_db() as conn, mock.patch.object(
+                jobs_ops,
+                "_best_effort_cancel_unrecorded_job",
+                side_effect=lambda **kw: cancelled.append(kw["job_id"])):
+            telem = telemetry.TelemetryBuffer(run_id=self.run_id,
+                                              campaign_id=1,
+                                              round_id=1)
+
+            def _record(jid: str, kind: str, pid: int, tr: str) -> None:
+                jobs_ops._record_dispatched_job(
+                    conn,
+                    telem=telem,
+                    run_id=self.run_id,
+                    workspace=self.workspace,
+                    profile="tpu-v6e-8",
+                    campaign_id=1,
+                    round_id=1,
+                    job_id=jid,
+                    kind=kind,
+                    candidate_id=2,
+                    protocol_id=pid,
+                    trial=tr,
+                    patch_sha="p",
+                )
+
+            _record("sweep_20261118000011_aaaaaa", "E2E_Benchmark", 1, "t1")
+            for jid, kind, pid, tr in (
+                ("sweep_20261118000012_bbbbbb", "E2E_Benchmark", 1, "t2"),
+                ("job-20261118000013-cccccc", "Microbenchmark", 999, "tm"),
+            ):
+                with self.assertRaises(constants.InvalidStateError):
+                    _record(jid, kind, pid, tr)
+
+            # Concurrent `round close` caught via re-check inside BEGIN IMMEDIATE.
+            def close_mid_settle(c, **_kw):
+                with db.transaction(c):
+                    c.execute(
+                        "UPDATE Rounds SET state = 'Barren' WHERE id = 1")
+                return []
+
+            with mock.patch.object(jobs_ops,
+                                   "settle_campaign_jobs",
+                                   side_effect=close_mid_settle):
+                self.assertEqual(self._run_hc("round", "close")[0], 1)
+
+            # Submitting into the now-closed round cancels and raises.
+            with self.assertRaises(constants.InvalidStateError):
+                _record("job-20261118000014-dddddd", "Microbenchmark", 2,
+                        "tm2")
+            self.assertEqual(
+                cancelled,
+                [
+                    "sweep_20261118000012_bbbbbb",
+                    "job-20261118000013-cccccc",
+                    "job-20261118000014-dddddd",
+                ],
+            )
+
+            # `campaign close` marks state='Closed' BEFORE cancelling live jobs, and rejects duplicate close.
+            seen_states: list[str] = []
+
+            def spy_cancel(c, cid, *_a, **_kw):
+                seen_states.append(
+                    str(
+                        c.execute("SELECT state FROM Campaigns WHERE id = ?",
+                                  (cid, )).fetchone()["state"]))
+                return []
+
+            with mock.patch.object(campaign_ops,
+                                   "cancel_dispatched_jobs",
+                                   side_effect=spy_cancel):
+                campaign_ops.finalize_campaign_close(
+                    conn,
+                    campaign_id=1,
+                    workspace=self.workspace,
+                    run_id=self.run_id,
+                    close_reason="Manual",
+                    telem=telem,
+                )
+            self.assertEqual(seen_states, ["Closed"])
+            with self.assertRaises(constants.InvalidStateError):
+                campaign_ops.finalize_campaign_close(
+                    conn,
+                    campaign_id=1,
+                    workspace=self.workspace,
+                    run_id=self.run_id,
+                    close_reason="Aborted",
+                    telem=telem,
+                )
 
 
 if __name__ == "__main__":
