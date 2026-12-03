@@ -388,35 +388,65 @@ def wait(
     its own `timeout` budget. Each poll goes to `on_poll` as a `LastPoll`.
     """
     submitted = time.monotonic()
-    started: float | None = None
+    running_since: float | None = None
+    wait_since = submitted
+    ran_sec = 0.0
+    queued_sec = 0.0
+    ever_ran = False
     status = get_status(job_id)
     while status.status in ("PENDING", "RUNNING"):
         now = time.monotonic()
-        if started is None and status.status == "RUNNING":
-            started = now
-        on_poll((status, round(now - submitted), started is not None))
-        # Once started, the run clock keeps going through preemptions.
-        elapsed = now - (submitted if started is None else started)
+        if status.status == "RUNNING":
+            if running_since is None:
+                queued_sec += now - wait_since
+                running_since = now
+                ever_ran = True
+            elapsed = ran_sec + (now - running_since)
+        else:
+            if running_since is not None and status.details.get("suspended"):
+                # Kueue preempted and requeued a running Job: bank its run
+                # time and start a fresh queue-wait budget until re-admitted.
+                ran_sec += now - running_since
+                running_since = None
+                wait_since = now
+            elapsed = (ran_sec + (now - running_since)
+                       if running_since is not None else now - wait_since)
+        on_poll((status, round(now - submitted), ever_ran))
         if elapsed >= timeout:
-            queued = (now if started is None else started) - submitted
-            return _timed_out(job_id, status, timeout, queued, started
-                              is not None)
+            total_queued = (queued_sec if running_since is not None else
+                            queued_sec + (now - wait_since))
+            return _timed_out(job_id,
+                              status,
+                              timeout,
+                              total_queued,
+                              ever_ran,
+                              is_running=(running_since is not None),
+                              ran_sec=ran_sec)
         time.sleep(POLL_INTERVAL_SEC)
         status = get_status(job_id)
     return status
 
 
-def _timed_out(job_id: str, status: base.AsynchronousExecutionResult,
-               timeout: int, queued: float,
-               started: bool) -> base.AsynchronousExecutionResult:
+def _timed_out(job_id: str,
+               status: base.AsynchronousExecutionResult,
+               timeout: int,
+               queued: float,
+               started: bool,
+               *,
+               is_running: bool = True,
+               ran_sec: float = 0.0) -> base.AsynchronousExecutionResult:
     """Mark `status` timed out, noting queue time and whether it ran."""
     status.details["timed_out_after_sec"] = timeout
     status.details["queued_sec"] = round(queued)
-    if started:
+    if started and is_running:
         message = (f"Job {job_id} was still {status.status} after "
                    f"running for {timeout}s. It had also waited "
                    f"{round(queued)}s in the queue, which does not count "
                    "toward --timeout.")
+    elif started:
+        message = (f"Job {job_id} was still {status.status} after "
+                   f"waiting {timeout}s in the queue (it had previously run "
+                   f"for {round(ran_sec)}s; total queued {round(queued)}s).")
     else:
         # No container ran: `run` and `read_logs` skip the pod.
         status.details["never_started"] = True

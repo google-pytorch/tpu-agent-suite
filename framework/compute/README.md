@@ -444,6 +444,14 @@ file, or writes one the caller needs, declares them:
   and `eviction_reason`, and kept so `job logs` still works. If the Workloads
   cannot be read -- no Kueue CRD, no right to list
   them -- the Job stays `PENDING` and the wait runs its course.
+- On `gke_job`, `compute run` automatically retries spot node shutdowns /
+  preemptions (exit 143, `NodeShutdown`, `Preempted`, or `imminent node
+  shutdown`) up to 3 times with backoff (`10s`, `20s`, `40s`) inside the same
+  foreground call (recording `details.preempt_retries`). Time-limit evictions
+  (`eviction_reason`), local resource-pressure evictions (e.g. disk full), and
+  normal failures are not retried. When Kueue preempts and requeues a running
+  Job, `wait()` rides out the `PENDING` (`suspended`) period with the run
+  `--timeout` clock paused rather than counting requeue time as run time.
 
 > **_NOTE:_**
 > **The `--` Delimiter**: Always separate `runtime` flags from the script's arguments with `--`. Any arguments following `--` are forwarded verbatim to the target script.

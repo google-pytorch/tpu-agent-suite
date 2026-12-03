@@ -608,22 +608,28 @@ class TestGkeJobRun(unittest.TestCase):
         # Whatever handler the runner had is put back.
         self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
-    def _wait_through(self, timeout: int, *phases: tuple[float, str]):
+    def _wait_through(self, timeout: int, *phases: tuple):
         """Run `_wait` on a fake clock against a Job moving through `phases`.
 
-        Each phase is (seconds, status); the last one never ends.
+        Each phase is (seconds, status) or (seconds, status, details); the last
+        one never ends.
         """
         clock = [0.0]
 
         def status(job_id: str) -> base.AsynchronousExecutionResult:
-            at, state = clock[0], phases[-1][1]
-            for seconds, phase in phases:
+            at = clock[0]
+            last = phases[-1]
+            state, details = last[1], (last[2] if len(last) > 2 else {})
+            for phase in phases:
+                seconds = phase[0]
                 if at < seconds:
-                    state = phase
+                    state = phase[1]
+                    details = phase[2] if len(phase) > 2 else {}
                     break
                 at -= seconds
             return base.AsynchronousExecutionResult(job_id=job_id,
-                                                    status=state)
+                                                    status=state,
+                                                    details=dict(details))
 
         def sleep(seconds: float) -> None:
             clock[0] += seconds
@@ -648,6 +654,108 @@ class TestGkeJobRun(unittest.TestCase):
         result = self._wait_through(300, (1, "PENDING"))
         self.assertEqual(result.status, "PENDING")
         self.assertIn("never ran", result.error)
+
+    def test_kueue_suspended_requeue_pauses_run_clock_without_losing_ever_ran(
+            self):
+        # Queued 600s, ran 3000s, Kueue-suspended 2000s, resumed 500s -> completes
+        # within a 3600s timeout (total run time 3500s < 3600s).
+        result = self._wait_through(
+            3600,
+            (600, "PENDING"),
+            (3000, "RUNNING"),
+            (2000, "PENDING", {
+                "suspended": True
+            }),
+            (500, "RUNNING"),
+            (1, "COMPLETED"),
+        )
+        self.assertEqual(result.status, "COMPLETED")
+        # If it runs 3000s, gets suspended 2000s, then runs 700s more (3700s
+        # total > 3600s), it times out without falsely claiming never_started.
+        result = self._wait_through(
+            3600,
+            (600, "PENDING"),
+            (3000, "RUNNING"),
+            (2000, "PENDING", {
+                "suspended": True
+            }),
+            (1, "RUNNING"),
+        )
+        self.assertEqual(result.status, "RUNNING")
+        self.assertNotIn("never_started", result.details)
+        self.assertEqual(result.details["queued_sec"], 2600)
+        # Timed out while suspended after running: reports queue timeout, keeps
+        # never_started unset so logs from the earlier run are still read.
+        result = self._wait_through(
+            3600,
+            (600, "PENDING"),
+            (500, "RUNNING"),
+            (1, "PENDING", {
+                "suspended": True
+            }),
+        )
+        self.assertEqual(result.status, "PENDING")
+        self.assertNotIn("never_started", result.details)
+        self.assertIn("waiting 3600s in the queue", result.error)
+        self.assertIn("previously run for 500s", result.error)
+
+    def test_run_retries_spot_preemption_and_skips_other_failures(self):
+        from framework.compute.drivers.gke_job import driver as gke_driver
+
+        driver = make_driver(queue="lq")
+
+        def _res(code: int, stderr: str = "", **details):
+            return base.SynchronousExecutionResult(exit_code=code,
+                                                   stdout="",
+                                                   stderr=stderr,
+                                                   details=details)
+
+        def _run(*, timeout: int | None = None, **patch_kw):
+            sleeps: list[float] = []
+            with contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(driver, "_run_once", **patch_kw) as run_once, \
+                    patch.object(gke_driver.time, "sleep",
+                                 side_effect=sleeps.append):
+                return (driver.run("train.py", timeout=timeout),
+                        run_once.call_count, sleeps)
+
+        preempted = _res(143, job_id="j1", job_status="FAILED")
+        shutdown = _res(137,
+                        stderr="imminent node shutdown",
+                        job_id="j2",
+                        pod_reason="Terminated")
+        evicted_preempt = _res(1, job_id="j3", pod_reason="Preempted")
+        ok = _res(0, job_id="j4", job_status="COMPLETED")
+
+        res, calls, sleeps = _run(
+            side_effect=[preempted, shutdown, evicted_preempt, ok])
+        self.assertEqual(
+            (res.exit_code, res.details["preempt_retries"], calls, sleeps),
+            (0, 3, 4, [10, 20, 40]))
+
+        # Always-preempted stops at the retry cap (3 retries = 4 calls).
+        res, calls, sleeps = _run(return_value=preempted)
+        self.assertEqual(
+            (res.exit_code, res.details["preempt_retries"], calls, sleeps),
+            (143, 3, 4, [10, 20, 40]))
+
+        # Tight timeout shorter than backoff does not sleep past deadline.
+        res, calls, sleeps = _run(timeout=5, return_value=preempted)
+        self.assertEqual((res.exit_code, calls, sleeps), (143, 1, []))
+
+        # Non-preemptions and non-spot evictions must not retry.
+        for failure in (
+                _res(1, job_id="j1"),
+                _res(143, job_id="j2", eviction_reason="MaximumExecutionTime"),
+                _res(143,
+                     stderr="The node was low on resource: ephemeral-storage",
+                     job_id="j3"),
+                _res(143, job_id="j4", pod_reason="Evicted"),
+                _res(143, job_id="j5", never_started=True),
+        ):
+            res, calls, sleeps = _run(return_value=failure)
+            self.assertEqual((res.exit_code, calls, sleeps),
+                             (failure.exit_code, 1, []))
 
 
 if __name__ == "__main__":

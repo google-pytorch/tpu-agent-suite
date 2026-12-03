@@ -439,6 +439,7 @@ def count_run_tpu_jobs(run_id: str,
         tpu_records = [
             r for r in compute_jobs.list_jobs(run_id=run_id)
             if r.job_id and not (r.extra or {}).get("cpu_only")
+            and not (r.extra or {}).get("preempted_retry")
         ]
     records = {r.job_id for r in tpu_records}
     unlinked_records = [r for r in tpu_records if r.job_id not in linked]

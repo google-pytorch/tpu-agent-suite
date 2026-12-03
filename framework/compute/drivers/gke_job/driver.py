@@ -23,6 +23,7 @@ import json
 import re
 import shutil
 import sys
+import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -50,6 +51,37 @@ if TYPE_CHECKING:
 
 # Suffixed names tried when a job outside this run holds the requested one.
 NAME_SUFFIX_ATTEMPTS = 3
+
+# Spot TPU node shutdowns exit 143 (SIGTERM) or report NodeShutdown/Preempted
+# (or SIGKILL with "imminent node shutdown"). Retrying inside a single
+# foreground `run()` avoids waking the LLM agent to poll/resubmit and thrashing
+# the 5-minute prompt cache.
+PREEMPT_EXIT_CODE = 143
+PREEMPT_REASONS = frozenset({"Preempted", "NodeShutdown"})
+_LOCAL_RESOURCE_EVICTION_MARKERS = (
+    "The node was low on resource",
+    "Pod ephemeral local storage usage",
+)
+PREEMPT_BACKOFF_SECS = (10, 20, 40)
+
+
+def _is_preemption_failure(result: base.SynchronousExecutionResult) -> bool:
+    """Whether `result` failed due to spot node shutdown / preemption."""
+    if result.exit_code == 0 or result.details.get("never_started"):
+        return False
+    if result.details.get("eviction_reason"):
+        # Kueue time-limit eviction won't succeed on a blind retry.
+        return False
+    stderr = result.stderr or ""
+    imminent_shutdown = "imminent node shutdown" in stderr.lower()
+    if result.details.get("pod_reason") == "Evicted" and not imminent_shutdown:
+        return False
+    if any(marker in stderr for marker in _LOCAL_RESOURCE_EVICTION_MARKERS):
+        # Deterministic disk/resource-pressure kubelet eviction won't self-heal.
+        return False
+    return (result.exit_code == PREEMPT_EXIT_CODE
+            or result.details.get("pod_reason") in PREEMPT_REASONS
+            or imminent_shutdown)
 
 
 @registry.register_driver("gke_job")
@@ -299,7 +331,7 @@ class GkeJobDriver(base.ComputeDriver):
                       inputs=inputs,
                       outputs=outputs,
                       job_name=job_name)
-        result = self._run_once(**kwargs)
+        result = self._run_with_preempt_retry(**kwargs)
         if not self.config.cpu_requests:
             return result
         if result.details.get("never_started"):
@@ -316,11 +348,56 @@ class GkeJobDriver(base.ComputeDriver):
             flush=True)
         cpu_requests, self.config.cpu_requests = self.config.cpu_requests, {}
         try:
-            result = self._run_once(**kwargs)
+            result = self._run_with_preempt_retry(**kwargs)
         finally:
             self.config.cpu_requests = cpu_requests
         result.details["cpu_fallback"] = why
         return result
+
+    def _run_with_preempt_retry(
+        self,
+        *,
+        backoff_secs: tuple[int, ...] = PREEMPT_BACKOFF_SECS,
+        **kwargs: Any,
+    ) -> base.SynchronousExecutionResult:
+        """Run once, auto-retrying with backoff on spot preemptions."""
+        orig_timeout = kwargs.get("timeout")
+        deadline = (time.monotonic() + orig_timeout
+                    if orig_timeout and orig_timeout > 0 else None)
+        retries = 0
+        while True:
+            attempt_kwargs = dict(kwargs)
+            if deadline is not None:
+                attempt_kwargs["timeout"] = max(
+                    1, int(deadline - time.monotonic()))
+            result = self._run_once(**attempt_kwargs)
+            if retries >= len(
+                    backoff_secs) or not _is_preemption_failure(result):
+                if retries:
+                    result.details["preempt_retries"] = retries
+                return result
+            delay = backoff_secs[retries]
+            if deadline is not None and deadline - time.monotonic() <= delay:
+                if retries:
+                    result.details["preempt_retries"] = retries
+                return result
+            # Exclude superseded preempted attempts from max_tpu_jobs counting.
+            prev_job_id = result.details.get("job_id")
+            if prev_job_id:
+                rec = jobs.JobRecord.load(prev_job_id)
+                if rec is not None:
+                    rec.extra["preempted_retry"] = True
+                    rec.save()
+            retries += 1
+            reason = (result.details.get("pod_reason")
+                      or f"exit {result.exit_code}")
+            print(
+                f"gke_job: Job {prev_job_id} was preempted "
+                f"({reason}); retrying ({retries}/{len(backoff_secs)}) "
+                f"in {delay}s.",
+                file=sys.stderr,
+                flush=True)
+            time.sleep(delay)
 
     def _run_once(
         self,
@@ -342,7 +419,8 @@ class GkeJobDriver(base.ComputeDriver):
 
         # A requested name gets a random suffix so parallel runs don't collide.
         job_name = self._job_name(job_name, unique=True)
-        # URLs must outlive the wait: queue plus run, up to twice timeout.
+        # URLs must outlive queue + run (plus extra room for Kueue requeue).
+        url_mult = 4 if self.config.queue else 2
         job_id = self.submit(
             code_path,
             job_name=job_name,
@@ -353,7 +431,7 @@ class GkeJobDriver(base.ComputeDriver):
             run_id=self.run_id,
             inputs=inputs,
             outputs=outputs,
-            url_exp_sec=min(2 * (timeout or DEFAULT_WAIT_SEC),
+            url_exp_sec=min(url_mult * (timeout or DEFAULT_WAIT_SEC),
                             SUBMIT_URL_EXP_SEC),
         )
         # `is None`, not falsy: `--timeout 0` means don't wait.
