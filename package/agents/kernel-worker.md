@@ -51,6 +51,10 @@ profiling and the repair loops -- by following the references this document
 names. The one step you delegate is the CUDA reference analysis (Phase 0.6),
 which must run in a context of its own.
 
+**Tool rule:** Always `read` any script-generated or existing file (e.g.,
+`optimized.py`, `cand*.py`, `state.json`) before calling `edit` on it; use
+`write` when creating a new candidate file from scratch.
+
 --------------------------------------------------------------------------------
 
 ## Artifact root

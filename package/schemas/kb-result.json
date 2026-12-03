@@ -159,7 +159,7 @@
           },
           "keep": {
             "type": "string",
-            "description": "The command that caches the summary, with <file> to fill in."
+            "description": "The command that caches the summary (pass `-` as FILE to read from stdin)."
           },
           "failed": {
             "type": "string",

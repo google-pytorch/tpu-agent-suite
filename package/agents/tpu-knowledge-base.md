@@ -5,7 +5,6 @@ description: Looks keywords up in the TPU knowledge catalog and returns the page
   with a `query` field holding the keys to look up.
 tools:
 - read
-- write
 - shell
 - web_fetch
 accepts: schemas/kb-request.json
@@ -37,8 +36,9 @@ sources could not be summarised for you, and the result lists them in
 `to_read`. Before you read anything else or answer, for each item:
 
 - read its `file`, the page already downloaded as text, and summarise it
-  yourself, following its `instructions`; write the summary to a file and
-  run its `keep` command with that file;
+  yourself, following its `instructions`; pipe the summary via stdin into
+  its `keep` command (`<<'EOF' ... EOF`) — do not write temporary summary
+  files to disk;
 - if `file` is null, `fetch_error` says why. A GitHub url that failed may
   be a repo that is not public yet: read it with your own GitHub access
   (`gh api`) if you have it, and summarise and keep it the same way. A

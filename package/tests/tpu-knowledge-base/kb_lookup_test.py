@@ -23,6 +23,7 @@ import importlib.util
 import io
 import json
 import pathlib
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -489,8 +490,17 @@ class FallbackTest(Isolated):
         self.assertEqual(item["fetch_error"], "")
         self.assertIn(lookup.summarize.AS_DATA.strip(), item["instructions"])
         self.assertNotIn("{keyword}", item["instructions"])
-        self.assertIn("--keep fetched fetched-thing <file>", item["keep"])
+        self.assertIn("--keep fetched fetched-thing -", item["keep"])
         self.assertIn("--run run-1", item["keep"])
+
+    def test_keep_reads_stdin_when_file_is_dash(self):
+        with mock.patch.object(sys, "stdin",
+                               io.StringIO("What the page says.")):
+            code, res = self.keep("fetched", "fetched-thing", "-")
+        self.assertEqual(code, 0)
+        self.assertEqual(res["status"], "kept")
+        self.assertIn("What the page says.",
+                      pathlib.Path(res["path"]).read_text())
 
     def test_a_github_file_is_downloaded_from_its_raw_twin(self):
         self.lookup_failing([ON_GITHUB], ["gh-models"])

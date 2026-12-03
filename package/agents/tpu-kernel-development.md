@@ -57,6 +57,9 @@ one slot per kernel, referred to throughout as `<work>`:
 `<artifacts>` already exists — `start-run` created it. `<work>` is created
 implicitly the first time you write `<work>/state.json`.
 
+**Tool rule:** Do not `read` `profile_summary.md` before `tpu-diagnostics` has
+run for that iteration and produced it.
+
 ### One slot per kernel
 
 The `run_id` belongs to the whole session, and one session can call you more

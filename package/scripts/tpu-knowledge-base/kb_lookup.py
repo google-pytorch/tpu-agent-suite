@@ -24,7 +24,7 @@ A url the harness CLI could not summarise is downloaded to a local file and
 comes back as a `to_read` item: the tpu-knowledge-base subagent summarises that
 file with the instructions given, and keeps the summary with
 
-    kb_lookup.py --keep ENTRY KEYWORD FILE [--run RUN_ID]
+    kb_lookup.py --keep ENTRY KEYWORD FILE [--run RUN_ID]  # FILE='-' reads stdin
 
 With `--no-crawl` (the request's `allow_crawl: false`) nothing is read now:
 only pages on disk and current kept pages are served, and a url with
@@ -286,7 +286,7 @@ def to_read(row: dict,
     keep = [
         "python3",
         str(pathlib.Path(__file__).resolve()), "--keep",
-        row.get("id", ""), keyword, "<file>"
+        row.get("id", ""), keyword, "-"
     ]
     if run_id:
         keep += ["--run", run_id]
@@ -300,9 +300,9 @@ def to_read(row: dict,
         "entry": row.get("id", ""),
         "keyword": keyword,
         "instructions": instructions,
-        # `<file>` is where the caller saved its summary; the rest is
-        # quoted so the line can be pasted once that is filled in.
-        "keep": " ".join(shlex.quote(a) if a != "<file>" else a for a in keep),
+        # Pipe the summary on stdin (`-`) so subagents don't need to write a
+        # temp file to disk.
+        "keep": " ".join(shlex.quote(a) for a in keep),
         "failed": failed,
     }
 
@@ -602,7 +602,8 @@ def keep_cli(entry: str, keyword: str, path: str, run_id: str) -> dict:
     if row is None:
         raise ValueError(f"no catalog entry {entry!r}")
     template = catalog.instructions_template(row.get("prompt"))
-    body = pathlib.Path(path).read_text("utf-8")
+    body = sys.stdin.read() if path == "-" else pathlib.Path(path).read_text(
+        "utf-8")
     kept = summarize.keep(row, keyword, body, template, run_id)
     # Read and summarised: the download has done its job.
     summarize.fetched_file(row, keyword).unlink(missing_ok=True)
@@ -640,9 +641,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep",
                         nargs=3,
                         metavar=("ENTRY", "KEYWORD", "FILE"),
-                        help="Cache the summary in FILE that you wrote from "
-                        "a `to_read` item, under that item's entry and "
-                        "keyword")
+                        help="Cache the summary in FILE (or '-' to read from "
+                        "stdin) that you wrote from a `to_read` item, under "
+                        "that item's entry and keyword")
     args = parser.parse_args(argv)
     if args.keep:
         if args.keys:
