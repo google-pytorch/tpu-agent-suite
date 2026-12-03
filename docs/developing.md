@@ -117,8 +117,9 @@ All `make` targets run from the repository root. `make help` lists them.
 ```bash
 make verify   # gate: manifest schema, delegation graph, referenced files, knowledge base index/log
 make test     # framework, package (translation parity), and tpu-knowledge-base unit tests
-make lint     # content lint checks on instruction prose and scripts (enforced in CI + PR annotations)
-make build    # compile dist/<harness>/tpu-agent-suite for all four harnesses
+make lint           # content lint checks on instruction prose and scripts (enforced in CI + PR annotations)
+make build          # compile dist/<harness>/tpu-agent-suite for all four harnesses
+make install-plugin # compile and install native user-level plugin (optional HARNESS=claude-code|antigravity|codex)
 ```
 
 What each one catches:
@@ -146,16 +147,16 @@ package scripts; those need the host requirements installed and are local
 only. `make coverage` enforces the framework coverage floor;
 `make coverage-diff DIFF_BASE=origin/main` checks only your changed lines.
 
-To try a change end to end, build and install into a scratch workspace, then
-open your harness there:
+To try a change end to end as a native user-level plugin (zero files written to
+your test workspace), run `make install-plugin` and open a new session in a
+scratch directory:
 
 ```bash
-make build
-python3 framework/installer.py install dist/claude-code/tpu-agent-suite \
-    --destination /tmp/scratch-workspace --non-interactive
+make install-plugin
+mkdir -p /tmp/scratch-workspace && cd /tmp/scratch-workspace && git init
 ```
 
-The first session there sets compute up, or see
+*(For a pinned workspace install instead, run `make build && python3 framework/installer.py install dist/claude-code/tpu-agent-suite --destination /tmp/scratch-workspace --non-interactive`.)* The first session sets compute up, or see
 [Headless installs](install.md#headless-installs-ci-containers) to create a
 profile from the command line.
 
@@ -177,7 +178,7 @@ If you also want to package that single distribution into an archive (`.tar.gz`)
 python3 framework/compiler.py archive --dist-dir dist --output dist/archives --harness <harness>
 ```
 
-To install the result, follow [install.md](install.md#2-install-the-distribution).
+To install the result, follow [install.md](install.md#2-install-upgrade-and-uninstall).
 
 #### The experimental package (`tpu-agent-suite-experimental`)
 
@@ -187,7 +188,7 @@ It is a complete package, not an add-on. It has its own runtime, compute environ
 
 ```bash
 make build-experimental
-python3 dist/<harness>/tpu-agent-suite-experimental/framework/installer.py install --destination /path/to/project
+python3 dist/<harness>/tpu-agent-suite-experimental/framework/installer.py install-plugin
 ```
 
 Both packages are built from the same files in `package/`. `--manifest` selects the manifest file, and works with `compose`, `verify`, `lint` and `translate`. It defaults to `package.release.json`.

@@ -102,9 +102,19 @@ has a shell: how to record hypotheses, experiments and results with
 
 ## Installer
 
-`installer.py` runs on the user's machine, once per workspace or once per user.
+Packages can be installed either as **zero-repo native plugins**
+(`installer.py install-plugin` or a harness marketplace, writing nothing into
+the user's Git repository and automatically provisioning a managed Python
+`>=3.12` host environment via `plugin_env.py`) or via pinned workspace/user
+installs (`installer.py install`):
 
-- **Two scopes.** `project` installs into a single workspace. `user` installs
+- **Native plugin mode (`install-plugin` / marketplace).** Skills, agents,
+  marketplace metadata, and `${CLAUDE_PLUGIN_ROOT}` / `${PLUGIN_ROOT}` hooks
+  stay self-contained inside the plugin bundle; on first
+  hook entry (`plugin_env.ensure_plugin_seeded`), the runtime links
+  `~/.tpu-agent-suite/packages/<name>@<version>` to the plugin root and seeds
+  `~/.tpu-agent-suite/environment.json`.
+- **Two `installer.py install` scopes.** `project` installs into a single workspace. `user` installs
   into the harness's home directory, so the agents are available in every
   project.
 - **Three locations.** Skills, agents and hooks go into the harness's

@@ -52,11 +52,12 @@ Prose units:
   the runtime checks both against the agent's schemas.
 - **Reference.** A document that a skill or agent loads into its own context
   window when its instructions tell it to.
-- **Memory.** A block of text that the installer adds to the harness's memory
-  file (`CLAUDE.md` or `AGENTS.md`). Because the harness loads that file into
-  every session, a memory block reaches every conversation, not only the ones
-  that start a skill. The compiler therefore opens each block by saying that
-  it applies only to the package's skills and their agents.
+- **Memory.** A block of text loaded into every session so package-wide rules
+  reach conversations before a skill is invoked: shipped in `rules/AGENTS.md` on
+  Antigravity plugins, injected via `SessionStart` `additionalContext` on
+  Claude Code and Codex native plugins, or merged into `CLAUDE.md` / `AGENTS.md`
+  by `installer.py install`. The compiler opens each block by saying that it
+  applies only to the package's skills and their agents.
 
 Resources:
 

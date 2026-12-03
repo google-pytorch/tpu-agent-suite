@@ -24,8 +24,8 @@ import pathlib
 from typing import Any
 
 from framework import jsonio
-from framework.builder import (harness_rules, hook_config, package_loader,
-                               prompt_contracts)
+from framework.builder import (dist_assets, harness_rules, hook_config,
+                               package_loader, prompt_contracts)
 from framework.harnesses import base
 
 Path = pathlib.Path
@@ -173,14 +173,43 @@ class AntigravityBuild(base.HarnessBuild):
         jsonio.write_json(
             output / "plugin.json",
             {
-                "name": manifest["name"],
-                "version": manifest["version"],
-                "description": manifest["description"],
+                "name":
+                manifest["name"],
+                "displayName":
+                manifest.get("display_name", manifest["name"]),
+                "version":
+                manifest["version"],
+                "description":
+                manifest["description"],
+                "author":
+                harness_rules.package_author(manifest),
+                "suggestedPrompts": [
+                    str(p)[:128]
+                    for p in (manifest.get("suggested_prompts")
+                              or [harness_rules.default_prompt(package_dir)])
+                ],
             },
         )
 
         prompt_contracts.write_skill_documents(output / "skills", package_dir,
                                                manifest, target)
+
+        memory_blocks = dist_assets.workspace_memory_merges(
+            package_dir, manifest, "rules/AGENTS.md")
+        sandbox_note = (
+            f"{dist_assets.memory_scope_preamble(manifest)}\n\n"
+            "Always execute `framework/runtime.py` and bundled `scripts/` commands "
+            "outside the terminal sandbox (unsandboxed): they read and write "
+            "`~/.tpu-agent-suite` and access `gcloud`/`kubectl` credentials and "
+            "cluster endpoints that macOS Seatbelt and terminal sandboxes block."
+        )
+        rules_file = output / "rules" / "AGENTS.md"
+        rules_file.parent.mkdir(parents=True, exist_ok=True)
+        rules_file.write_text(
+            "\n\n".join([*(b["content"]
+                           for b in memory_blocks), sandbox_note]) + "\n",
+            encoding="utf-8",
+        )
 
         for agent in manifest["agents"]:
             resolved_tools = harness_rules.resolve_agent_tools(
@@ -202,6 +231,10 @@ class AntigravityBuild(base.HarnessBuild):
                                        include_internal)
 
         hooks_config = hook_config.build_harness_hooks_config(
-            manifest["name"], manifest, self.harness.name, include_internal)
+            manifest["name"],
+            manifest,
+            self.harness.name,
+            include_internal,
+            plugin_mode=True)
         if hooks_config:
             jsonio.write_json(output / "hooks.json", hooks_config)

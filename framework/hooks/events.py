@@ -66,14 +66,23 @@ def resolve_workspace_root(
 
     # 2. Fallback to process cwd and parent directory marker search
     cur = Path.cwd().resolve()
+    if paths.find_bundle_root(cur) is not None:
+        return Path.home().resolve()
     if cur.name in harnesses.HARNESS_CONFIG_DIRS.values():
         return cur.parent
     # Find the nearest ancestor with an active-run marker.
     for p in [cur, *cur.parents]:
-        if (p / paths.TPU_AGENT_SUITE_DIRNAME /
-                paths.ACTIVE_RUN_FILE).is_file():
+        if paths.safe_is_file(p / paths.TPU_AGENT_SUITE_DIRNAME /
+                              paths.ACTIVE_RUN_FILE):
             return p
     return cur
+
+
+def strip_package_prefix(name: str, package: str) -> str:
+    """Strip a `<package>:` plugin namespace prefix from an agent/skill name."""
+    base = utils.parse_package_tag(package)[0] if package else ""
+    return name.split(":",
+                      1)[1] if base and name.startswith(f"{base}:") else name
 
 
 def _build_event_context(
@@ -149,6 +158,7 @@ def _normalize_subagent_stop_event(
             subagent_output,
             session_id=session_id_val,
             transcript_path=tpath)
+    subagent = strip_package_prefix(subagent, package)
 
     normalized_args: dict[str, Any] = {"subagent": subagent}
     if isinstance(raw_payload.get("args"), dict):
@@ -265,8 +275,12 @@ def _normalize_handback_event(
 ) -> dict[str, Any]:
     """Normalize a hand-back tool call into a canonical SubagentStop event with `args.handback = True`."""
     fields = handback_mapping.get("fields", {})
-    subagent = str(
-        extract_canonical_field(raw_payload, fields.get("subagent", [])) or "")
+    subagent = strip_package_prefix(
+        str(
+            extract_canonical_field(raw_payload, fields.get("subagent", []))
+            or ""),
+        package,
+    )
     output = extract_canonical_field(raw_payload, fields.get("output", []))
     session_id = str(
         extract_canonical_field(raw_payload, fields.get("session_id", []))
@@ -344,9 +358,9 @@ def _normalize_tool_event(
             if val is not None:
                 if isinstance(val, str) and not val.strip():
                     continue
-                normalized_args[canonical_k] = (str(val) if canonical_k
-                                                in ("subagent",
-                                                    "prompt") else val)
+                normalized_args[canonical_k] = (strip_package_prefix(
+                    str(val), package) if canonical_k == "subagent" else (
+                        str(val) if canonical_k == "prompt" else val))
         adaptor = harnesses.get(harness)
         if adaptor is not None:
             adaptor.normalize_tool_args(normalized_tool, normalized_args,
@@ -490,8 +504,9 @@ def _normalize_session_start_event(
     session_id_val = str(normalized_args.get("session_id") or "")
     trans_path = str(normalized_args.get("transcript_path") or "")
     adaptor = harnesses.get(harness)
-    subagent = (adaptor.resolve_subagent(session_id_val, trans_path)
-                if adaptor is not None else None)
+    raw_sub = (adaptor.resolve_subagent(session_id_val, trans_path)
+               if adaptor is not None else None)
+    subagent = strip_package_prefix(raw_sub, package) if raw_sub else None
 
     ctx = _build_event_context(workspace,
                                package,

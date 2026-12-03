@@ -133,11 +133,37 @@ def hook_allowed_skill_tools(manifest: dict[str, Any],
     }
 
 
+_PLUGIN_ROOT_PROBES = {
+    "codex": ("${PLUGIN_ROOT:-}", ".codex-plugin/plugin.json"),
+    "antigravity": ("${PLUGIN_ROOT:-}", "plugin.json"),
+}
+
+
+def _runtime_invocation_prefix(harness: str, pkg_tag: str,
+                               plugin_mode: bool) -> str:
+    """Return the shell prefix invoking `framework/runtime.py` for `harness`."""
+    if plugin_mode:
+        fallback = f"$HOME/{paths.CENTRAL_PACKAGES_PREFIX}/{pkg_tag}"
+        if harness == "claude-code":
+            return (
+                f'python3 "${{CLAUDE_PLUGIN_ROOT:-{fallback}}}/framework/runtime.py"'
+            )
+        if (probe := _PLUGIN_ROOT_PROBES.get(harness)) is not None:
+            env_expr, manifest_rel = probe
+            return (
+                f'_tas_r="{env_expr}"; '
+                f'[ -z "$_tas_r" ] && [ -f {manifest_rel} ] && [ -f framework/runtime.py ] && _tas_r="."; '
+                f'python3 "${{_tas_r:-{fallback}}}/framework/runtime.py"')
+    return f"python3 {paths.TPU_AGENT_SUITE_HOME_SPELLING}/packages/{pkg_tag}/framework/runtime.py"
+
+
 def build_harness_hooks_config(
     package_name: str,
     manifest: dict[str, Any],
     harness: str,
     include_internal: bool = False,
+    *,
+    plugin_mode: bool = False,
 ) -> dict[str, Any]:
     """Generate harness-specific hook definitions for lifecycle events and tool interception."""
     adaptor = harnesses.require(harness)
@@ -158,10 +184,6 @@ def build_harness_hooks_config(
 
         pkg_version = manifest.get("version", "")
         pkg_tag = utils.format_package_tag(package_name, pkg_version)
-        # The payload lives only in the central store, so hook commands are
-        # home-anchored: correct from any cwd, expanded by the shell at run
-        # time on the target machine.
-        runtime_prefix = paths.TPU_AGENT_SUITE_HOME_SPELLING
 
         # Map event name to harness-specific lifecycle event identifier
         harness_event = harnesses.to_harness_event(event, harness)
@@ -195,8 +217,9 @@ def build_harness_hooks_config(
             harness_timeout = min(harness_timeout, max_timeout)
             timeout = min(timeout, max(1, max_timeout - 1))
 
+        runtime_cmd = _runtime_invocation_prefix(harness, pkg_tag, plugin_mode)
         base_cmd = (
-            f"python3 {runtime_prefix}/packages/{pkg_tag}/framework/runtime.py hook-dispatch "
+            f"{runtime_cmd} hook-dispatch "
             f"--harness {harness} --package {pkg_tag} --hook {hook_name} "
             f"--event {event} --timeout {timeout}{on_failure_args}")
 

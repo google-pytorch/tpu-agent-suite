@@ -561,7 +561,7 @@ class TestComputeCheckPerSession(unittest.TestCase):
                 "setup apply --profile default --answers '<json>'"
             ]),
             ("unverified", json.dumps(profile_env("local")),
-             ["setup verify`.", "!--smoke"]),
+             ["setup verify --hello-world`.", "!--smoke"]),
             ("unverified, schedules Jobs", json.dumps(gke),
              ["add `--smoke-test` only if they agree"]),
         ]

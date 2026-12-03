@@ -1,8 +1,9 @@
 # Using TPU agent suite
 
-Once the package is [installed](install.md) and your
-[virtual environment](install.md#1-host-prerequisites) is activated, inside the
-session you talk to one agent: **`tpu-agent`**. It is activated by its
+Once the package is [installed](install.md) (no manual virtualenv activation is
+required for native plugins; for `installer.py install` workspace installs, keep
+your [virtual environment](install.md#1-host-prerequisites) activated), inside
+the session you talk to one agent: **`tpu-agent`**. It is activated by its
 description, so any natural-language request in the TPU domain reaches it
 without an explicit invocation. It reads the request and hands it to the
 specialist that owns the workflow; the specialist delegates further as needed.

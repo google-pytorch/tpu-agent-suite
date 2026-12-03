@@ -28,13 +28,11 @@ private repository/PR references.
 
 ## Install
 
-Download the archive for your harness (`claude-code` or `antigravity`) below, activate a Python 3.12+ virtual environment, then:
+Ensure [`uv`](https://docs.astral.sh/uv/) or Python 3.12+ is installed, download the archive for your harness (`claude-code` or `antigravity`) below, and install as a zero-repo native plugin:
 
 ```bash
 tar -xzf tpu-agent-suite-<harness>-vX.Y.Z.tar.gz
-cd tpu-agent-suite-<harness>-vX.Y.Z
-python3 -m pip install -r requirements-client.txt
-python3 framework/installer.py install --destination /path/to/project
+python3 tpu-agent-suite-<harness>-vX.Y.Z/framework/installer.py install-plugin
 ```
 
-Pass `--scope user` instead of `--destination` for a user-wide install; see `docs/install.md` inside the archive for backend setup and upgrades. Verify downloads against `SHA256SUMS`: `sha256sum -c SHA256SUMS --ignore-missing`
+Open a new session in your project directory—the first session walks you through TPU compute setup and runs a quick TPU verification check (for workspace-pinned `installer.py install` setups, see `docs/install.md` inside the archive). Verify downloads against `SHA256SUMS`: `sha256sum -c SHA256SUMS --ignore-missing`

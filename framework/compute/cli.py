@@ -443,10 +443,11 @@ def _setup_guide() -> Path:
     return installed if installed.is_file() else SETUP_GUIDE
 
 
-# Verify can submit a smoke-test Job on backends that schedule one (gke_job).
+# Verify can submit a smoke-test or hello-world Job on backends that schedule one (gke_job).
 SMOKE_TEST_ASK = (
-    "can also run a smoke-test Job, which takes minutes: ask the "
-    "user first, and add `--smoke-test` only if they agree.")
+    "accepts `--hello-world` for a quick (<90s) PyTorch TPU vs CPU matmul "
+    "parity check, or can run an extended smoke-test Job, which takes "
+    "minutes: ask the user first, and add `--smoke-test` only if they agree.")
 
 
 def _setup_note(body: str) -> str:
@@ -472,7 +473,7 @@ def _setup_message(package: str | None, lead: str, profile: str | None) -> str:
         f"setup plan{f' --profile {profile}' if profile else ''} --json")
     replan = run(f"setup plan --profile {target} --backend <backend> --json")
     apply = run(f"setup apply --profile {target} --answers '<json>'")
-    verify = run(f"setup verify --profile {target}")
+    verify = run(f"setup verify --profile {target} --hello-world")
     name = ("" if profile else " `<name>` names the new profile; pick it "
             "yourself: the backend's name, or `default` for the first one.")
     return _setup_note(
@@ -560,7 +561,8 @@ def _compute_state_note(package: str | None, workspace: Path | str | None,
         name, source = config.resolve_profile_name(env, None, run_id)
     except ComputeConfigError as exc:
         return _setup_note(exc.message)
-    verify = config.runtime_command(package, "compute", "setup verify")
+    verify = config.runtime_command(package, "compute",
+                                    "setup verify --hello-world")
     if name not in profiles:
         lead = (
             f"{config.unknown_profile_error(name, source, profiles).message}"
@@ -1557,10 +1559,13 @@ def handle_compute_cli(
                                       fields=args.fields,
                                       run_id=_resolve_run_id(args))
         elif args.setup_action == "verify":
-            result = setup.verify_setup(**where,
-                                        profile=args.profile,
-                                        run_id=_resolve_run_id(args),
-                                        smoke_test=args.smoke_test)
+            result = setup.verify_setup(
+                **where,
+                profile=args.profile,
+                run_id=_resolve_run_id(args),
+                smoke_test=args.smoke_test,
+                hello_world=getattr(args, "hello_world", False),
+            )
         else:
             result = setup.apply_setup(**where,
                                        profile=args.profile,

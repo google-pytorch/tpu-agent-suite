@@ -216,9 +216,12 @@ in `probe_warnings`. With `--fields` (asked again after a failed verify), the
 current value is shown but not suggested.
 `compute setup apply` then saves the answers.
 
-`compute setup verify [--profile NAME] [--smoke-test]` runs these checks on
-a saved profile. The smoke test runs only with `--smoke-test`: verify never
-prompts, since the agent that runs it would answer for the user. Skipping it
+`compute setup verify [--profile NAME] [--hello-world] [--smoke-test]` runs
+these checks on a saved profile. `--hello-world` dispatches a bounded (`90s`)
+`64x64` PyTorch TPU vs. CPU matmul parity check (degrading to a warning if a
+scheduled Job stays `PENDING`), while `--smoke-test` waits up to 15 minutes for
+scheduled capacity: verify never prompts, since the agent that runs it would
+answer for the user. Skipping it
 still counts as a pass, recorded with
 `smoke_test: false`. It prints progress on stderr and returns the
 checks, plus the `fields` to ask about again (each failed check's

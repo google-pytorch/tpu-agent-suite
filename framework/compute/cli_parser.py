@@ -343,6 +343,12 @@ def register_compute_parser(sub: Any) -> None:
         help="On backends that schedule Jobs (gke_job), also submit a "
         "smoke-test Job that checks the image and its software; it can take "
         "several minutes")
+    p_setup_verify.add_argument(
+        "--hello-world",
+        action="store_true",
+        help="Run a bounded (<90s) first-boot TPU matmul parity check alongside "
+        "target verification; degrades cleanly to a warning if scheduled "
+        "capacity is still queued after 90s")
 
 
 def register_config_parser(sub: Any) -> None:

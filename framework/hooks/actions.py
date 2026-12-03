@@ -34,7 +34,8 @@ import threading
 from typing import Any, Callable
 
 from framework import (agent_contracts, bg_ledger, compute, guardrails,
-                       harnesses, jsonio, paths, run_state, study, utils)
+                       harnesses, jsonio, paths, plugin_env, run_state, study,
+                       utils)
 from framework.hooks import events
 
 Path = pathlib.Path
@@ -112,9 +113,15 @@ def hook_failure(
 _HOOK_OUTPUT_SHOWN_CHARS = 500
 
 
-def _run_hook_process(args: str | list[str], *, shell: bool, stdin_text: str,
-                      cwd: Path,
-                      timeout: float) -> subprocess.CompletedProcess[str]:
+def _run_hook_process(
+    args: str | list[str],
+    *,
+    shell: bool,
+    stdin_text: str,
+    cwd: Path,
+    timeout: float,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     """Run a hook subprocess in its own process group, killing the group on timeout."""
     with subprocess.Popen(args,
                           shell=shell,
@@ -123,6 +130,7 @@ def _run_hook_process(args: str | list[str], *, shell: bool, stdin_text: str,
                           stderr=subprocess.PIPE,
                           text=True,
                           cwd=str(cwd),
+                          env=env,
                           start_new_session=True) as proc:
         try:
             stdout, stderr = proc.communicate(stdin_text, timeout=timeout)
@@ -182,12 +190,18 @@ def execute_single_hook_action(
                     f"Hook '{hook_name}' script not found at {script_rel}",
                     **failure)
 
-            cmd_args = [sys.executable, str(script_path), *(script_args or [])]
-            p = _run_hook_process(cmd_args,
-                                  shell=False,
-                                  stdin_text=json.dumps(event_payload),
-                                  cwd=workspace,
-                                  timeout=timeout)
+            python_bin = plugin_env.resolve_host_python(
+                package_dir / utils.HOST_REQUIREMENTS, provision=False)
+            p = _run_hook_process(
+                [str(python_bin),
+                 str(script_path), *(script_args or [])],
+                shell=False,
+                stdin_text=json.dumps(event_payload),
+                cwd=workspace,
+                timeout=timeout,
+                env={
+                    **os.environ, plugin_env.SKIP_ENV_VAR: "1"
+                })
     except subprocess.TimeoutExpired:
         return hook_failure(
             "timeout", f"Hook '{hook_name}' timed out after {timeout} seconds",
@@ -357,6 +371,46 @@ def run_hook_action_per_subagent(sub_events: list[dict[str, Any]],
         return [future.result() for future in futures]
 
 
+def _missing_workspace_memory_context(package: str, workspace: Path,
+                                      harness: str) -> str:
+    """Return rendered workspace_memory blocks absent from workspace/user files."""
+    if not package or harness == "antigravity":
+        return ""
+    try:
+        plan = jsonio.load_json_or_empty(
+            paths.get_installed_package_root(package) /
+            "tpu-agent-suite-install.json")
+    except TpuAgentSuiteError:
+        return ""
+    adaptor = harnesses.get(harness or str(plan.get("harness") or ""))
+    blocks = plan.get("markdown_merges")
+    if (adaptor is None or adaptor.name == "antigravity"
+            or not isinstance(blocks, list)):
+        return ""
+    cfg_dir, home = adaptor.config_dir, Path.home()
+
+    def _has_marker(candidate: Path, marker: str) -> bool:
+        if not marker or not paths.safe_is_file(candidate):
+            return False
+        try:
+            return marker in candidate.read_text(encoding="utf-8",
+                                                 errors="ignore")
+        except OSError:
+            return False
+
+    missing = []
+    for b in (x for x in blocks if isinstance(x, dict)):
+        name = Path(str(b.get("path") or "AGENTS.md")).name
+        marker, content = str(b.get("marker")
+                              or ""), str(b.get("content") or "").strip()
+        if content and not any(
+                _has_marker(c, marker)
+                for c in (workspace / name, home / cfg_dir / name,
+                          home / name)):
+            missing.append(content)
+    return "\n\n".join(missing)
+
+
 def _builtin_start_run(
     package: str,
     workspace: Path,
@@ -367,8 +421,9 @@ def _builtin_start_run(
     """Builtin hook handler to allocate a new run namespace and emit its run_id."""
     session_id = events.event_session_id(
         event_payload) if event_payload else ""
-    harness = str(((event_payload or {}).get("context") or {}).get("harness")
-                  or "")
+    harness = str(
+        (event_payload or {}).get("harness")
+        or ((event_payload or {}).get("context") or {}).get("harness") or "")
     transcript_path = guardrails.extract_event_transcript_path(event_payload)
     session_lock = (utils.path_lock(
         run_state.get_session_file(session_id).with_suffix(".lock"))
@@ -403,26 +458,79 @@ def _builtin_start_run(
                 guardrails.load_run_guardrails(run_id)):
             message = f"{message} ({guard_line})"
     _lease_run(package, workspace, run_id)
-    return _allow_run(package, workspace, run_id, message, timeout)
+    return _allow_run(package,
+                      workspace,
+                      run_id,
+                      message,
+                      timeout,
+                      harness=harness)
 
 
-def _allow_run(package: str, workspace: Path, run_id: str, message: str,
-               timeout: float) -> dict[str, Any]:
+def _legacy_workspace_install_note(workspace: Path) -> str:
+    """Warn if the workspace still has a legacy repo-scoped ownership.json install."""
+    ledger = paths.tpu_agent_suite_dir_for(workspace) / paths.OWNERSHIP_FILE
+    if not paths.safe_is_file(ledger):
+        return ""
+    if workspace.resolve() == Path.home().resolve():
+        return ""
+    return (
+        f"Legacy repo install detected at {ledger}. To avoid duplicate skills "
+        "or agents alongside the native plugin, remove it with:\n"
+        f"  python3 framework/installer.py uninstall --destination {workspace}"
+    )
+
+
+def _host_venv_status_note(package: str) -> str:
+    """Return a SessionStart note when the managed host venv is installing or blocked."""
+    bundle_root = paths.find_bundle_root(__file__)
+    if bundle_root is None:
+        with contextlib.suppress(TpuAgentSuiteError, ValueError, OSError):
+            pkg_base, pkg_version = utils.parse_package_tag(package)
+            if pkg_version:
+                bundle_root = paths.get_package_storage_root(
+                    pkg_base, pkg_version)
+    if bundle_root is None:
+        return ""
+    req_file = bundle_root / utils.HOST_REQUIREMENTS
+    if not paths.safe_is_file(req_file):
+        return ""
+    return plugin_env.venv_status_note(req_file)
+
+
+def _allow_run(package: str,
+               workspace: Path,
+               run_id: str,
+               message: str,
+               timeout: float,
+               *,
+               harness: str = "") -> dict[str, Any]:
     """Allow the session, adding the compute check to the run context."""
     result = {"decision": "allow", "run_id": run_id, "message": message}
-    try:
-        note = compute.cli.check_target_at_session_start(
-            package, workspace, run_id, timeout)
-    except Exception as exc:  # noqa: BLE001 - must never fail session start
-        print(f"warning: compute check at session start failed: {exc}",
-              file=sys.stderr)
-        note = None
-    if note:
+
+    def _safe_note(label: str, fn: Callable[[], str | None]) -> str:
+        try:
+            return fn() or ""
+        except Exception as exc:  # noqa: BLE001 - must never fail session start
+            print(f"warning: {label} at session start failed: {exc}",
+                  file=sys.stderr)
+            return ""
+
+    note = _safe_note(
+        "compute check", lambda: compute.cli.check_target_at_session_start(
+            package, workspace, run_id, timeout))
+    mem_note = _safe_note(
+        "workspace memory check",
+        lambda: _missing_workspace_memory_context(package, workspace, harness))
+    venv_note = _safe_note("host venv check",
+                           lambda: _host_venv_status_note(package))
+    legacy_note = _safe_note("legacy install check",
+                             lambda: _legacy_workspace_install_note(workspace))
+    extras = [x for x in (venv_note, legacy_note, note) if x]
+    if extras or mem_note:
         run_context = run_state.format_run_context(run_id)
-        result["context"] = f"{run_context}\n\n{note}"
-        # Later turns replay only the run context, since the check result can
-        # go stale.
-        result["replay_context"] = run_context
+        base = f"{run_context}\n\n{mem_note}" if mem_note else run_context
+        result["context"] = "\n\n".join([base, *extras])
+        result["replay_context"] = base
     return result
 
 

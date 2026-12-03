@@ -36,42 +36,26 @@ and the suite are built.
 
 ### 1. Prerequisites
 
-Create and activate a **Python 3.12+** virtual environment and install the host-side packages (includes `pyyaml` for building plus `xprof` and the host runtime dependencies; see [`docs/install.md`](docs/install.md#1-host-prerequisites)):
+- [`uv`](https://docs.astral.sh/uv/) (recommended on macOS and Linux: `brew install uv` or `curl -LsSf https://astral.sh/uv/install.sh | sh`) or Python 3.12+. When installed as a native plugin (`install-plugin`), host-side Python dependencies (`requirements-client.txt`, including XProf) are provisioned automatically into a private environment on first run (even when macOS system `/usr/bin/python3` is 3.9); for manual workspace installs, see [`docs/install.md`](docs/install.md#1-host-prerequisites).
+- Standalone CLI tools (backend-dependent; checked during your first session — see [`docs/install.md`](docs/install.md#check-the-setup)):
+  - **`gcloud`** ([Google Cloud CLI](https://cloud.google.com/sdk/docs/install)) for Cloud TPU VMs, GCS staging, and GCP credentials (`gcloud auth login && gcloud auth application-default login`)
+  - **`kubectl`** ([Kubernetes CLI](https://kubernetes.io/docs/tasks/tools/)) and **`gke-gcloud-auth-plugin`** (`gcloud components install gke-gcloud-auth-plugin`) for GKE Pod and Job workloads (`gcloud container clusters get-credentials <CLUSTER_NAME> --region=<REGION>`)
+
+### 2. Build & Install
+
+From a local `git clone`, build and install the native user-level plugin in one command (auto-detects installed harnesses, or pass `HARNESS=claude-code`, `antigravity`, or `codex`):
 
 ```bash
-python3.12 -m venv ~/.venv/tpu-agent-suite   # or: uv venv ~/.venv/tpu-agent-suite --python 3.12
-source ~/.venv/tpu-agent-suite/bin/activate
-python3 -m pip install -r package/requirements-client.txt   # or: uv pip install -r package/requirements-client.txt
+make install-plugin
 ```
 
-Standalone CLI tools (backend-dependent; checked during your first session — see [`docs/install.md`](docs/install.md#check-the-setup)):
+*(Or ask Claude Code, Antigravity, or Codex directly inside this cloned repository: *"Install this plugin for me."*)*
 
-- **`gcloud`** ([Google Cloud CLI](https://cloud.google.com/sdk/docs/install)) for Cloud TPU VMs, GCS staging, and GCP credentials (`gcloud auth login && gcloud auth application-default login`)
-- **`kubectl`** ([Kubernetes CLI](https://kubernetes.io/docs/tasks/tools/)) and **`gke-gcloud-auth-plugin`** (`gcloud components install gke-gcloud-auth-plugin`) for GKE Pod and Job workloads (`gcloud container clusters get-credentials <CLUSTER_NAME> --region=<REGION>`)
+To compile distributions without installing (`dist/<harness>/tpu-agent-suite/` for `claude-code`, `codex`, `antigravity`, and `cursor`), run `make build`. For pre-compiled release archives or workspace-pinned installs, see [`docs/install.md`](docs/install.md) ([headless / CI](docs/install.md#headless-installs-ci-containers)).
 
-### 2. Build
+### 3. Use
 
-Compile the canonical agent package into native distributions for every supported harness (`claude-code`, `codex`, `antigravity`, and `cursor`):
-
-```bash
-make build
-```
-
-This writes `dist/<harness>/tpu-agent-suite/` (run `make archives` if you also want standalone `dist/archives/tpu-agent-suite-<harness>-v<version>.tar.gz` archives).
-
-### 3. Install
-
-With `~/.venv/tpu-agent-suite` activated, install the compiled distribution for your harness into a project workspace (or omit `--destination` and pass `--scope user` to install globally):
-
-```bash
-python3 dist/<harness>/tpu-agent-suite/framework/installer.py install --destination /path/to/project
-```
-
-For TPU target setup, upgrades, uninstalling, and [headless / CI](docs/install.md#headless-installs-ci-containers) installs, see [`docs/install.md`](docs/install.md).
-
-### 4. Use
-
-Ensure your [virtual environment](docs/install.md#1-host-prerequisites) is activated whenever you use this agentic suite. Once inside the session, the `tpu-agent` skill is activated by any relevant natural language request, so no explicit invocation is needed. For example:
+Once installed (`make install-plugin` or `installer.py install-plugin`), open a **new session** in your project directory—no manual virtualenv activation is required for native plugins (for `installer.py install` workspace installs, keep your [virtual environment](docs/install.md#1-host-prerequisites) activated). Inside the session, the `tpu-agent` skill activates automatically on any relevant natural language request:
 
 - **Onboarding & Benchmarking**:
   > *"Onboard Qwen/Qwen3.8-27B to run as a vLLM inference server on Cloud TPU using the torch_tpu backend. Send it a test completion request, then benchmark it and report TTFT, ITL and throughput in a table."*

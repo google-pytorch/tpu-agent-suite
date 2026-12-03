@@ -154,6 +154,7 @@ class LocalDriver(base.ComputeDriver):
         # here: a workload that spawns its own children -- an autotune sweep
         # runs one subprocess per trial -- leaves them alive and holding the
         # accelerator, and the next run then collides with its own orphans.
+        target_env = {**os.environ, "TPU_AGENT_SUITE_SKIP_AUTO_VENV": "1"}
         try:
             with subprocess.Popen(
                     cmd,
@@ -161,7 +162,7 @@ class LocalDriver(base.ComputeDriver):
                     stderr=subprocess.PIPE,
                     text=True,
                     cwd=cwd,
-                    env=dict(os.environ),
+                    env=target_env,
                     start_new_session=True,
             ) as proc:
                 try:
@@ -230,6 +231,10 @@ class LocalDriver(base.ComputeDriver):
 
         proc = subprocess.Popen(
             ["sh", "-c", wrapped],
+            env={
+                **os.environ,
+                "TPU_AGENT_SUITE_SKIP_AUTO_VENV": "1",
+            },
             start_new_session=True,
             cwd=str(record.directory),
         )

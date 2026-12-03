@@ -131,6 +131,9 @@ The central directory, shared by every workspace:
 │   ├── sealed_jobs/<job_id>/      jobs hc.py submitted: their record, log, and write-once sealed/ outputs
 │   └── runs/<run_id>/             per-run active_campaign_id pointers
 ├── sessions/<session_id>.json     which run each session used, and the context its hooks cached
+├── sessions/workspaces/<hash>/    each workspace's `current_run_id` when installed as a zero-repo native plugin
+├── plugins/<harness>/<name>/      installed native plugin bundles (Antigravity uses `~/.gemini/config/plugins/`)
+├── venvs/py312-<hash>/            managed Python >=3.12 host virtual environments (`plugin_env.py`)
 ├── logs/hook_failures.jsonl       every hook failure, from every workspace
 └── tpu-knowledge-base/cache/      pages tpu-knowledge-base has fetched; a package's own cache
 ```
@@ -153,11 +156,15 @@ A workspace, for a project install:
 A workspace holds one package, and so does the user scope, which is why
 `environment.json` and `ownership.json` need no package directory around them.
 
-A user install puts the skills and agents in the harness's directory under the
-home directory instead, so they are available in every project, and keeps its
-`environment.json` and `ownership.json` in the central directory. The
-`.tpu-agent-suite/` directory with the active run is still created in each
-workspace where a session runs.
+A **native plugin** install (`installer.py install-plugin` or a harness
+marketplace) keeps skills, agents, and hooks self-contained inside the harness's
+plugin directory (`~/.gemini/config/plugins/<name>/` or
+`~/.tpu-agent-suite/plugins/<harness>/<name>/`), links
+`~/.tpu-agent-suite/packages/<name>@<version>/` to the plugin bundle, stores
+`environment.json` and `sessions/workspaces/<hash>/current_run_id` centrally,
+and writes **nothing** into the user's Git workspace. Legacy `--scope user`
+installs (`installer.py install --scope user`) likewise keep `environment.json`
+and `ownership.json` in `~/.tpu-agent-suite/`.
 
 [Package](package.md#where-everything-lives) shows how each kind of prose unit
 and resource gets from the repository to these places, and

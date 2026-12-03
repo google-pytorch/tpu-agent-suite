@@ -210,3 +210,47 @@ def default_prompt(package_dir: pathlib.Path) -> str:
         return "Run this workflow."
     text = " ".join(path.read_text(encoding="utf-8").split())
     return text or "Run this workflow."
+
+
+def package_author(manifest: dict[str, Any]) -> str:
+    """Return the manifest's author display name with a consistent fallback."""
+    return str(manifest.get("author", "TPU agent suite framework"))
+
+
+def write_event_hooks(path: pathlib.Path,
+                      desc: str,
+                      hooks_config: dict[str, Any],
+                      *,
+                      omit_wildcard_matcher: bool = False) -> None:
+    """Write `{description, hooks: {event: [groups]}}` flattened hook manifest."""
+    events: dict[str, list[dict[str, Any]]] = {}
+    for hook_name in sorted(hooks_config):
+        for event, groups in sorted(hooks_config[hook_name].items()):
+            for group in groups:
+                events.setdefault(event, []).append({
+                    k: v
+                    for k, v in group.items() if not (
+                        omit_wildcard_matcher and k == "matcher" and v == "*")
+                })
+    jsonio.write_json(path, {"description": desc, "hooks": events})
+
+
+def marketplace_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Build a single-plugin marketplace manifest document for `manifest`."""
+    desc = manifest["description"]
+    return {
+        "name":
+        f"{manifest['name']}-marketplace",
+        "metadata": {
+            "description": desc
+        },
+        "owner": {
+            "name": package_author(manifest)
+        },
+        "plugins": [{
+            "name": manifest["name"],
+            "source": "./",
+            "description": desc,
+            "version": manifest["version"]
+        }],
+    }

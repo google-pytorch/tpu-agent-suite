@@ -1,4 +1,4 @@
-.PHONY: help build build-experimental build-train verify-experimental verify-train dist archives verify validate-kb lint coverage coverage-html coverage-diff test test-all test-framework test-package test-knowledge-base test-scripts test-e2e clean
+.PHONY: help build build-experimental build-train install-plugin verify-experimental verify-train dist archives verify validate-kb lint coverage coverage-html coverage-diff test test-all test-framework test-package test-knowledge-base test-scripts test-e2e clean
 
 PYTHON ?= python3
 COVERAGE_RC := .coveragerc
@@ -18,6 +18,7 @@ help:
 	@echo ""
 	@echo "Primary targets:"
 	@echo "  build           Build distributions for all target harnesses (dist/)"
+	@echo "  install-plugin  Build and install native plugin (optional HARNESS=claude-code|antigravity|codex)"
 	@echo "  build-experimental  Build $(EXPERIMENTAL_NAME) from $(EXPERIMENTAL_MANIFEST) (dist/)"
 	@echo "  build-train         Build $(TRAIN_NAME) from $(TRAIN_MANIFEST) (dist/)"
 	@echo "  archives        Create standalone .tar.gz release archives (dist/archives/)"
@@ -73,6 +74,17 @@ build-train:
 	$(PYTHON) framework/compiler.py translate package --manifest $(TRAIN_MANIFEST) --harness cursor --output dist/cursor/$(TRAIN_NAME)
 
 dist: build
+
+install-plugin:
+	@$(PYTHON) -c '\
+import importlib.util, subprocess, sys; \
+from framework import installer, plugin_env; \
+req = "$(HARNESS)".strip(); \
+uv = plugin_env.find_tool("uv"); \
+compile_cmd = ([sys.executable] if importlib.util.find_spec("yaml") or not uv else [uv, "run", "--python", ">=3.12", "--with", "pyyaml", "python3"]); \
+for h in ([req] if req else (installer.detect_installed_plugin_harnesses() or ["claude-code", "antigravity", "codex"])): \
+    subprocess.check_call([*compile_cmd, "framework/compiler.py", "translate", "package", "--harness", h, "--output", f"dist/{h}/tpu-agent-suite"]); \
+    subprocess.check_call([sys.executable, f"dist/{h}/tpu-agent-suite/framework/installer.py", "install-plugin"])'
 
 archives: build
 	@rm -rf dist/archives

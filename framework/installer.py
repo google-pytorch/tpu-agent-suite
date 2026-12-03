@@ -21,6 +21,7 @@ in destination workspaces with atomic ownership tracking and rollback support.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import pathlib
 import re
@@ -37,7 +38,7 @@ _PACKAGE_ROOT = str(pathlib.Path(__file__).resolve().parents[1])
 if _PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, _PACKAGE_ROOT)
 
-from framework import harnesses, jsonio, paths, utils  # noqa: E402
+from framework import harnesses, jsonio, paths, plugin_env, utils  # noqa: E402
 
 Path = pathlib.Path
 
@@ -1243,6 +1244,8 @@ def uninstall(
     destination: Path | None = None,
     package: str = "",
     scope: str | None = None,
+    *,
+    preserve_environment: bool = False,
 ) -> list[str]:
     """Uninstall the package installed in destination, preserving user-modified files.
 
@@ -1259,8 +1262,9 @@ def uninstall(
     # The runtime's files, not in the ledger: environment.json (`compute
     # setup`, `config`) and its verify results. Left behind, an
     # environment.json without a ledger would serve any package.
-    for runtime_file in (paths.ENVIRONMENT_FILE, paths.VERIFICATION_FILE):
-        ownership_path.with_name(runtime_file).unlink(missing_ok=True)
+    if not preserve_environment:
+        for runtime_file in (paths.ENVIRONMENT_FILE, paths.VERIFICATION_FILE):
+            ownership_path.with_name(runtime_file).unlink(missing_ok=True)
 
     # Release this workspace's claim on the shared central payload; the
     # version directory is garbage-collected once nothing references it.
@@ -1276,6 +1280,157 @@ def uninstall(
     except OSError:
         pass
     return modified
+
+
+def _cli_has_plugin_subcommand(cli_bin: str | None) -> bool:
+    if not cli_bin:
+        return False
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        return subprocess.run([cli_bin, "plugin", "--help"],
+                              shell=False,
+                              capture_output=True,
+                              text=True,
+                              timeout=5,
+                              check=False).returncode == 0
+    return False
+
+
+def _ensure_codex_plugin_config(plugin_dest: Path) -> None:
+    cfg_path = Path(
+        os.environ.get("CODEX_HOME", "").strip() or
+        (Path.home() / ".codex")).expanduser() / "config.toml"
+    plan_sets = jsonio.load_json_or_empty(
+        plugin_dest / "tpu-agent-suite-install.json").get("toml_sets") or []
+    with contextlib.suppress(OSError):
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        for s in (x for x in plan_sets if isinstance(x, dict)):
+            try:
+                TomlConfigManager.apply_set(cfg_path, s["section"], s["key"],
+                                            s["value"])
+            except (TpuAgentSuiteError, KeyError) as exc:
+                print(
+                    f"warning: could not update {cfg_path} ({exc})",
+                    file=sys.stderr,
+                )
+
+
+def _register_plugin_cli(harness: str, pkg_name: str, dist: Path,
+                         plugin_dest: Path) -> None:
+    cmds: list[list[str]] = []
+    cli_specs = {
+        "claude-code": ("claude", "install"),
+        "codex": ("codex", "add")
+    }
+    if harness in cli_specs:
+        bin_name, verb = cli_specs[harness]
+        if _cli_has_plugin_subcommand(cli := plugin_env.find_tool(bin_name)):
+            cmds = [[cli, "plugin", "marketplace", "add",
+                     str(plugin_dest)],
+                    [
+                        cli, "plugin", verb,
+                        f"{pkg_name}@{pkg_name}-marketplace"
+                    ]]
+    elif harness == "antigravity" and dist != plugin_dest.resolve():
+        if _cli_has_plugin_subcommand(ab := plugin_env.find_tool("agy")):
+            cmds = [[ab, "plugin", "install", str(dist)]]
+    for cmd in cmds:
+        res = subprocess.run(cmd,
+                             shell=False,
+                             capture_output=True,
+                             text=True,
+                             check=False)
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or "").strip()
+            print(
+                f"warning: plugin registration command failed "
+                f"({' '.join(cmd)}): {detail or f'exit {res.returncode}'}",
+                file=sys.stderr,
+            )
+
+
+def detect_installed_plugin_harnesses() -> list[str]:
+    """Return plugin-capable harnesses detected on this host."""
+    found: list[str] = []
+    if _cli_has_plugin_subcommand(plugin_env.find_tool("claude")):
+        found.append("claude-code")
+    if (_cli_has_plugin_subcommand(plugin_env.find_tool("agy"))
+            or Path("/Applications/Antigravity.app").exists()
+            or (Path.home() / ".gemini").is_dir()):
+        found.append("antigravity")
+    if _cli_has_plugin_subcommand(plugin_env.find_tool("codex")):
+        found.append("codex")
+    return found
+
+
+def _cleanup_legacy_user_install(pkg_name: str, harness: str) -> bool:
+    """Remove a legacy user-scope ownership.json install for the same harness, preserving environment.json."""
+    home = Path.home().resolve()
+    ledger = paths.tpu_agent_suite_dir_for(home) / paths.OWNERSHIP_FILE
+    if not paths.safe_is_file(ledger):
+        return False
+    with contextlib.suppress(TpuAgentSuiteError, OSError):
+        ownership = jsonio.load_json(ledger)
+        if (ownership.get("scope") == "user"
+                and ownership.get("package") == pkg_name
+                and ownership.get("harness") == harness):
+            uninstall(package=pkg_name,
+                      scope="user",
+                      preserve_environment=True)
+            return True
+    return False
+
+
+def install_plugin(distribution: Path,
+                   *,
+                   provision_python: bool = True,
+                   skip_harness_cli: bool = False) -> Path:
+    """Install `distribution` as a zero-repo native plugin for its target harness."""
+    dist = Path(distribution).resolve()
+    build_info = jsonio.load_json(dist / "tpu-agent-suite-build.json")
+    pkg_name, version, harness = str(build_info["source"]), str(
+        build_info["version"]), str(build_info["harness"])
+    validate_package_name(pkg_name)
+    if harness not in ("claude-code", "antigravity", "codex"):
+        raise TpuAgentSuiteError(
+            f"native plugin install is not supported for harness '{harness}' "
+            "(supported: claude-code, antigravity, codex)")
+    _cleanup_legacy_user_install(pkg_name, harness)
+    plugin_dest = ((Path.home() / ".gemini" / "config" / "plugins" /
+                    pkg_name) if harness == "antigravity" else
+                   (paths.get_tpu_agent_suite_home() / "plugins" / harness /
+                    pkg_name))
+
+    plugin_dest.parent.mkdir(parents=True, exist_ok=True)
+    staging = plugin_dest.parent / f".staging-{pkg_name}-{os.getpid()}"
+    shutil.rmtree(staging, ignore_errors=True)
+    shutil.copytree(dist, staging)
+    if plugin_dest.is_symlink() or plugin_dest.is_file():
+        plugin_dest.unlink()
+    elif plugin_dest.is_dir():
+        shutil.rmtree(plugin_dest)
+    os.replace(staging, plugin_dest)
+
+    if harness == "codex":
+        _ensure_codex_plugin_config(plugin_dest)
+    plugin_env.ensure_plugin_seeded(
+        utils.format_package_tag(pkg_name, version),
+        runtime_file=plugin_dest / "framework" / "runtime.py",
+        harness=harness,
+        provision_background=False,
+    )
+    req_file = plugin_dest / utils.HOST_REQUIREMENTS
+    if provision_python and req_file.is_file():
+        try:
+            plugin_env.ensure_venv(req_file)
+        except TpuAgentSuiteError as exc:
+            print(
+                f"warning: could not pre-provision host Python venv ({exc}); "
+                "continuing plugin install",
+                file=sys.stderr,
+            )
+    if not skip_harness_cli:
+        _register_plugin_cli(harness, pkg_name, dist, plugin_dest)
+    return plugin_dest
 
 
 def build_installer_parser() -> argparse.ArgumentParser:
@@ -1384,6 +1539,12 @@ def build_installer_parser() -> argparse.ArgumentParser:
         "Target workspace destination directory (required when scope is 'project')",
     )
 
+    p_plugin = sub.add_parser("install-plugin",
+                              help="Install zero-repo native plugin")
+    p_plugin.add_argument("distribution", nargs="?", type=Path, default=None)
+    p_plugin.add_argument("--skip-python-provision", action="store_true")
+    p_plugin.add_argument("--skip-harness-cli", action="store_true")
+
     return parser
 
 
@@ -1462,6 +1623,17 @@ def main(argv: list[str] | None = None) -> int:
                     "\n".join(modified),
                     file=sys.stderr,
                 )
+
+        elif args.command == "install-plugin":
+            dist = args.distribution or paths.find_bundle_root(__file__)
+            if dist is None:
+                raise TpuAgentSuiteError(
+                    "distribution path required outside a compiled bundle.")
+            dest = install_plugin(
+                dist,
+                provision_python=not args.skip_python_provision,
+                skip_harness_cli=args.skip_harness_cli)
+            print(f"Installed native plugin at {dest}")
 
         return 0
     except TpuAgentSuiteError as exc:

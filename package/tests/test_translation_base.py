@@ -91,6 +91,10 @@ class TranslationParityBase:
     # Top-level directories this harness emits beyond `FRAMEWORK_TOP_DIRS` --
     # plugin metadata dirs and, for Claude, the `project/` mirror.
     EXTRA_TOP_DIRS: frozenset[str] = frozenset()
+    # Exact distribution-relative files intentionally emitted by the translator
+    # whose directory name would otherwise match `FORBIDDEN_NAME_PATTERNS`
+    # (e.g. Codex's `.agents/plugins/marketplace.json`).
+    ALLOWED_GENERATED_PATHS: frozenset[str] = frozenset()
 
     @classmethod
     def setUpClass(cls):
@@ -147,10 +151,15 @@ class TranslationParityBase:
                 if Path(rel).parts:
                     dirs.add(Path(rel).parts[0])
         if cls.manifest.get("hooks"):
-            if cls.HARNESS == "codex":
-                dirs.add(".codex")
-            elif cls.HARNESS == "cursor":
-                dirs.add(".cursor")
+            hook_dir = {
+                "claude-code": "hooks",
+                "codex": ".codex",
+                "cursor": ".cursor"
+            }.get(cls.HARNESS)
+            if hook_dir:
+                dirs.add(hook_dir)
+        if cls.HARNESS == "antigravity":
+            dirs.add("rules")
         return dirs
 
     def agent_files(self, agent_name: str) -> list[Path]:
@@ -407,6 +416,8 @@ class TranslationParityBase:
             if not path.is_file():
                 continue
             rel = path.relative_to(self.dist_dir)
+            if rel.as_posix() in self.ALLOWED_GENERATED_PATHS:
+                continue
             for part in rel.parts:
                 for pattern in FORBIDDEN_NAME_PATTERNS:
                     self.assertFalse(

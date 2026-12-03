@@ -60,6 +60,7 @@ import glob
 import importlib.metadata
 import importlib.util
 import json
+import math
 import os
 import re
 import sys
@@ -198,9 +199,48 @@ def check_requirement(requirement: str,
     return name, "ok", f"{version} {spec}".strip(), ""
 
 
+# TPU MXU accumulates default float32 matmuls in bfloat16 (~0.05-0.15 abs diff vs IEEE fp32).
+HELLO_WORLD_TPU_ATOL = 0.5
+
+
+def _run_hello_world_matmul(image: bool = False) -> tuple[str, str, str, str]:
+    """Dispatch a 64x64 float32 matmul onto TPU and verify parity against CPU."""
+    fix = (f"use an image with working TPU runtime; see {IMAGE_DOC}"
+           if image else f"verify TPU runtime; see {TARGET_DOC}")
+    try:
+        import torch  # noqa: PLC0415
+        import torch_tpu  # noqa: F401, PLC0415
+        gen = torch.Generator(device="cpu").manual_seed(0)
+        a = torch.randn((64, 64), dtype=torch.float32, generator=gen)
+        b = torch.randn((64, 64), dtype=torch.float32, generator=gen)
+        dev = torch.device("tpu:0")
+        err = float(
+            ((a.to(dev) @ b.to(dev)).to("cpu") - (a @ b)).abs().max().item())
+        if not math.isfinite(err) or err > HELLO_WORLD_TPU_ATOL:
+            return (
+                "hello_world_tpu", "fail",
+                f"TPU vs CPU matmul max_abs_err={err:.3e} (> {HELLO_WORLD_TPU_ATOL})",
+                fix)
+        chip = os.environ.get("TPU_ACCELERATOR_TYPE", "").strip()
+        if not chip and callable(getter := getattr(getattr(torch, "tpu", None),
+                                                   "get_device_name", None)):
+            try:
+                chip = str(getter(0)).strip()
+            except Exception:  # noqa: BLE001
+                chip = ""
+        return (
+            "hello_world_tpu", "ok",
+            f"PyTorch TPU matmul verified vs CPU ({chip or 'TPU'}, max_abs_err={err:.3e} <= {HELLO_WORLD_TPU_ATOL})",
+            "")
+    except Exception as exc:  # noqa: BLE001
+        return ("hello_world_tpu", "fail",
+                f"PyTorch TPU matmul failed: {type(exc).__name__}: {exc}", fix)
+
+
 def run_checks(requirements: list[str],
                host: bool = False,
-               image: bool = False) -> list[tuple[str, str, str, str]]:
+               image: bool = False,
+               hello_world: bool = False) -> list[tuple[str, str, str, str]]:
     """(name, status, detail, fix) for each check of this machine.
 
     The checks are Python, torch_tpu, each of `requirements`, a warning if
@@ -241,6 +281,8 @@ def run_checks(requirements: list[str],
                    "") if devices else (
                        "tpu_devices", "fail", "no /dev/accel* or /dev/vfio/N",
                        "run on a TPU VM, or in a pod that requests TPU chips"))
+    if hello_world and devices:
+        checks.append(_run_hello_world_matmul(image=image))
     return checks
 
 
@@ -351,6 +393,10 @@ def main(argv: list[str] | None = None) -> int:
                         action="store_true",
                         help="the target is a container image, so a fix "
                         "names the image instead of a pip install")
+    parser.add_argument("--hello-world",
+                        action="store_true",
+                        help="also dispatch a 64x64 TPU matmul and verify "
+                        "numerical parity against CPU")
     args = parser.parse_args(argv)
     if args.versions:
         print(json.dumps(tracked_versions(), sort_keys=True))
@@ -362,7 +408,10 @@ def main(argv: list[str] | None = None) -> int:
     requirements = list(args.require)
     if args.requirements:
         requirements += read_requirements(args.requirements)
-    checks = run_checks(requirements, args.host, args.image)
+    checks = run_checks(requirements,
+                        args.host,
+                        args.image,
+                        hello_world=args.hello_world)
     width = max(len(name) for name, *_ in checks)
     marks = {"ok": "ok", "warn": "WARN", "fail": "FAIL"}
     for name, status, detail, fix in checks:

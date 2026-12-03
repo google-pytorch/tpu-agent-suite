@@ -44,6 +44,7 @@ the same path in the repository and in a build, and its imports have one form,
 | `framework/trajectory/` | The trajectory export. |
 | `framework/utils.py` | Shared helpers: schema validation and safe path handling. |
 | `framework/paths.py` | Locating the central store, runs, sessions, studies, protected campaigns, and installed packages. |
+| `framework/plugin_env.py` | Seeding the central store for native plugins and provisioning the managed host Python `>=3.12` virtual environment. |
 | `framework/schemas/` | The schemas the runtime checks hooks, studies and contracts against. |
 | `framework/harnesses/` | One adaptor package per harness: `__init__.py`, `hooks.py`, `install.py`, and `transcripts.py` ship; `build.py` is build-only and left out. |
 | `framework/installer.py` | Installs and uninstalls the build. See [Framework: Installer](framework.md#installer). |
@@ -83,8 +84,10 @@ frontmatter. The compiler adds them to every build.
 | Hillclimber | `hc campaign`, `status`, `round`, `hypothesis`, `candidate`, `review`, `measurement`, `decision`, `accuracy`, `microbenchmark`, `e2e-benchmark`, `job` | agents |
 | Trajectory export | `trajectory export` | the user, through a skill |
 
-`items` has no `--run-id`: it always addresses the workspace's active run,
-from `.tpu-agent-suite/current_run_id`. The run has to exist: an id no session
+`items` has no `--run-id`: it always addresses the workspace's active run
+(`.tpu-agent-suite/current_run_id` in workspace installs, or
+`~/.tpu-agent-suite/sessions/workspaces/<hash>/current_run_id` in zero-repo
+native plugin installs). The run has to exist: an id no session
 started is refused rather than quietly given a store of its own.
 
 ### Hooks

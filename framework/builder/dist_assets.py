@@ -20,13 +20,14 @@ requirements files, and the install plan that `installer.py` follows.
 
 from __future__ import annotations
 
+import ast
 import os
 import pathlib
 import re
 import shutil
 from typing import Any, Callable
 
-from framework import compute, frontmatter, harnesses, paths, utils
+from framework import compute, frontmatter, harnesses, paths, plugin_env, utils
 from framework.builder import (harness_rules, hook_config, package_discovery,
                                package_loader, tokens)
 
@@ -55,6 +56,69 @@ def dist_ignore(source: Path) -> Callable[[str, list[str]], set[str]]:
         return skipped
 
     return ignore
+
+
+_HOST_SCRIPT_BOOTSTRAP = (
+    "if __name__ == '__main__':\n"
+    "    import contextlib as _c, os as _o, pathlib as _p, sys as _s\n"
+    f"    if _o.environ.get({plugin_env.ACTIVE_ENV_VAR!r}) != '1' "
+    f"and _o.environ.get({plugin_env.SKIP_ENV_VAR!r}) != '1':\n"
+    "        with _c.suppress(OSError):\n"
+    "            for _d in _p.Path(__file__).resolve().parents:\n"
+    "                if (_d / 'tpu-agent-suite-build.json').is_file() and (_d / 'framework' / 'plugin_env.py').is_file():\n"
+    "                    _s.path[:0] = [] if str(_d) in _s.path else [str(_d)]\n"
+    "                    from framework import plugin_env as _p_env; _p_env.maybe_reexec_in_host_venv(__file__); break\n"
+)
+
+
+def inject_host_venv_bootstrap(source_text: str) -> str:
+    """Insert `_HOST_SCRIPT_BOOTSTRAP` into standalone `__main__` CLI entrypoints."""
+    if "maybe_reexec_in_host_venv" in source_text:
+        return source_text
+    try:
+        body = ast.parse(source_text).body
+    except SyntaxError:
+        return source_text
+    if not any(
+            isinstance(n, ast.If) and "__main__" in ast.unparse(n.test)
+            for n in body):
+        return source_text
+
+    pos, idx = 0, 0
+    if (body and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)):
+        pos, idx = body[0].end_lineno or 0, 1
+    while (idx < len(body) and isinstance(body[idx], ast.ImportFrom)
+           and body[idx].module == "__future__"):
+        pos, idx = body[idx].end_lineno or pos, idx + 1
+
+    lines = source_text.splitlines(keepends=True)
+    if pos == 0:
+        for i, ln in enumerate(lines[:2]):
+            s = ln.lstrip()
+            if s.startswith("#!") or (s.startswith("#") and "coding" in s):
+                pos = i + 1
+            elif i == 0:
+                break
+    pre = "".join(lines[:pos])
+    return (pre + ("\n" if pre and not pre.endswith("\n") else "") +
+            _HOST_SCRIPT_BOOTSTRAP + "".join(lines[pos:]))
+
+
+def copy_script_asset(source: Path, destination: Path) -> None:
+    """Copy a script file or directory, adding host-venv bootstrap to CLI entrypoints."""
+    copy_asset(source, destination)
+    targets = destination.rglob("*.py") if destination.is_dir() else (
+        [destination] if destination.suffix == ".py" else [])
+    for py_file in targets:
+        if (py_file.name != "__init__.py"
+                and not py_file.name.endswith("_test.py") and "tests"
+                not in py_file.relative_to(destination if destination.is_dir(
+                ) else destination.parent).parts):
+            py_file.write_text(inject_host_venv_bootstrap(
+                py_file.read_text(encoding="utf-8")),
+                               encoding="utf-8")
 
 
 def copy_asset(source: Path, destination: Path) -> None:
@@ -193,7 +257,7 @@ def copy_runtime_assets(package_dir: Path, output: Path,
             shipped.add(script_file)
             rel = utils.safe_relative(script_file, "script path")
             source = utils.rooted(package_dir, str(rel), "script path")
-            copy_asset(source, output / rel)
+            copy_script_asset(source, output / rel)
 
     for agent in package_loader.get_manifest_agent_map(manifest).values():
         for s_key in ("accepts", "produces"):
@@ -209,13 +273,13 @@ def copy_runtime_assets(package_dir: Path, output: Path,
         if script_rel is not None:
             rel = utils.safe_relative(script_rel, "hook script path")
             source = utils.rooted(package_dir, str(rel), "hook script path")
-            copy_asset(source, output / rel)
+            copy_script_asset(source, output / rel)
 
     for script in manifest.get("script_tools", []):
         if "path" in script:
             rel = utils.safe_relative(script["path"], "script tool path")
             source = utils.rooted(package_dir, str(rel), "script tool path")
-            copy_asset(source, output / rel)
+            copy_script_asset(source, output / rel)
 
     for hc_rel in package_loader.hillclimber_scripts(manifest):
         if hc_rel in shipped:

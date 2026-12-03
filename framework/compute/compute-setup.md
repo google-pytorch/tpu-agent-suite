@@ -85,12 +85,15 @@ values.
      `missing`, `newly_applicable` (fields an earlier answer made relevant)
      and `invalid` (with its `reason`), then apply again. Repeat until it
      returns ok.
-4. Run `{{runtime}} compute --package {{package_tag}} setup verify`, with `--profile <name>` if it
-   isn't the profile this run uses. It checks the tools, credentials and
-   target, and on some backends the software on the target.
-   - On `gke_job` and other backends that schedule Jobs, verify can also
-     submit a smoke-test Job, which can take several minutes. Ask the user
-     first, and add `--smoke-test` only if they agree.
+4. Run `{{runtime}} compute --package {{package_tag}} setup verify --hello-world`, with `--profile <name>` if it
+   isn't the profile this run uses. It checks the tools, credentials, target
+   software, and runs a quick (<90s) hello-world TPU matmul parity check
+   (degrading to a warning if scheduled capacity is queued so setup finishes in
+   under 5 minutes).
+   - For a full 15-minute image/queue wait on `gke_job` and other backends that
+     schedule Jobs, verify can also submit an extended smoke-test Job, which can
+     take several minutes. Ask the user first, and add `--smoke-test` only if
+     they agree.
    - On `gke_job` and `gke_pod`, a `kube_context` warning means kubectl's
      current context is not the one the profile pins. Compute commands still
      use the profile's context, so tell the user and don't run

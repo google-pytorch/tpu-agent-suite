@@ -20,6 +20,7 @@ the harness expects. It always answers, even when it fails itself.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import pathlib
@@ -27,7 +28,7 @@ import re
 import sys
 from typing import Any
 
-from framework import bg_ledger, harnesses, run_state, utils
+from framework import bg_ledger, harnesses, plugin_env, run_state, utils
 from framework.hooks import actions, events
 
 Path = pathlib.Path
@@ -258,6 +259,13 @@ def _dispatch_hook_body(
         raw_payload = {"_raw": raw_input_text, "error": str(exc)}
 
     resolved_workspace = events.resolve_workspace_root(workspace, raw_payload)
+    with contextlib.suppress(utils.TpuAgentSuiteError, OSError, ValueError):
+        plugin_env.ensure_plugin_seeded(
+            package,
+            harness=harness,
+            event=event,
+            workspace=resolved_workspace,
+        )
 
     # 2. Inbound normalization
     normalized_event = events.normalize_inbound_event(
@@ -438,7 +446,8 @@ def _dispatch_hook_body(
                     break
 
             if matched_sub_k:
-                subagent_name = str(sub_entry[matched_sub_k])
+                subagent_name = events.strip_package_prefix(
+                    str(sub_entry[matched_sub_k]), package)
                 # Set both the canonical event envelope metadata and the tool
                 # call arg bag.
                 sub_event["subagent"] = subagent_name

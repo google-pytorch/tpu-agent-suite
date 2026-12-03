@@ -34,6 +34,7 @@ The framework is organized into distinct, specialized tools and modules:
 13. **`utils.py`** *(Shared)*: Common semver, JSON schema validation, safe path resolution, and configuration merging.
 14. **`jsonio.py`** *(Shared)*: Reading JSON and JSONL files, and atomic file writes.
 15. **`paths.py`** *(Shared)*: Locating the enclosing git repository and the `~/.tpu-agent-suite` store (runs, sessions, studies, protected campaigns and sealed jobs, packages, `environment.json`), including the installed version of a package.
+16. **`plugin_env.py`** *(Shared)*: Zero-repo native plugin seeding (`~/.tpu-agent-suite/packages/<pkg>@<ver>`, `environment.json`, `$CLAUDE_ENV_FILE`) and automatic `uv`/`venv` host Python `>=3.12` provisioning (`~/.tpu-agent-suite/venvs/`).
 
 ---
 
@@ -350,11 +351,14 @@ and after install: [Package](../docs/design/package.md).
 
 ### 4. Installation & Uninstallation (`installer.py`)
 
-For full end-user install, upgrade, headless CI, workspace memory (`CLAUDE.md` / `AGENTS.md`), and uninstall instructions, see **[`docs/install.md`](../docs/install.md)** and **[`docs/design/framework.md#installer`](../docs/design/framework.md#installer)**.
+For full end-user install (`install-plugin` native user-level plugins and legacy `install` workspace installs), upgrade, headless CI, workspace memory (`CLAUDE.md` / `AGENTS.md`), and uninstall instructions, see **[`docs/install.md`](../docs/install.md)** and **[`docs/design/framework.md#installer`](../docs/design/framework.md#installer)**.
 
 CLI reference summary:
 
 ```bash
+# Zero-repo native plugin install (Claude Code, Antigravity, or Codex)
+python3 dist/claude-code/<pkg>/framework/installer.py install-plugin
+
 # Install into project scope (requires --destination) or user scope (~/.<harness>/)
 python3 framework/installer.py install dist/<harness>/<pkg> --destination /path/to/project
 python3 framework/installer.py install dist/<harness>/<pkg> --scope user

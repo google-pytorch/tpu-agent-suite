@@ -19,6 +19,7 @@ packages installed in it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -106,6 +107,45 @@ def tpu_agent_suite_dir_for(workspace: "Path | str") -> Path:
     return ws / TPU_AGENT_SUITE_DIRNAME
 
 
+def safe_is_file(path: Path) -> bool:
+    """Return `path.is_file()`, treating OS permission errors as False."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def safe_is_dir(path: Path) -> bool:
+    """Return `path.is_dir()`, treating OS permission errors as False."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def find_bundle_root(start: Path | str) -> Path | None:
+    """Return the enclosing compiled distribution/plugin root, or None."""
+    p = Path(start).resolve()
+    candidates = [p, *p.parents] if safe_is_dir(p) else list(p.parents)
+    return next((c for c in candidates
+                 if safe_is_file(c / "tpu-agent-suite-build.json")), None)
+
+
+def _installed_package_dir(pkg_base: str,
+                           pkg_version: str = "") -> Path | None:
+    """Return in-bundle or central directory for `pkg_base` (and optional `pkg_version`)."""
+    bundle = find_bundle_root(__file__)
+    info = (jsonio.load_json_or_empty(bundle / "tpu-agent-suite-build.json")
+            if bundle else {})
+    if (bundle and info.get("source") == pkg_base and
+        (not pkg_version or str(info.get("version") or "") == pkg_version)):
+        return bundle
+    central_pkg = get_package_storage_root(pkg_base, pkg_version)
+    if safe_is_dir(central_pkg):
+        return central_pkg
+    return latest_installed_package(pkg_base) if not pkg_version else None
+
+
 def resolve_environment(
         package: str,
         workspace: "Path | str | None" = None) -> "tuple[dict, Path | None]":
@@ -118,19 +158,23 @@ def resolve_environment(
     if not package:
         raise utils.TpuAgentSuiteError(
             "a package is required to resolve environment config")
-    base, _ = utils.parse_package_tag(package)
+    base, version = utils.parse_package_tag(package)
 
+    home = get_tpu_agent_suite_home()
     levels = [tpu_agent_suite_dir_for(workspace)
               ] if workspace is not None else []
-    levels.append(get_tpu_agent_suite_home())
+    levels.append(home)
     for tpu_agent_suite_dir in dict.fromkeys(levels):
         env_file = tpu_agent_suite_dir / ENVIRONMENT_FILE
         ledger_file = tpu_agent_suite_dir / OWNERSHIP_FILE
-        owner = jsonio.load_json_or_empty(
-            ledger_file) if ledger_file.is_file() else None
+        owner = jsonio.load_json_or_empty(ledger_file) if safe_is_file(
+            ledger_file) else None
         if owner is not None and owner.get("package") != base:
-            continue
-        if env_file.is_file():
+            if not (tpu_agent_suite_dir == home
+                    and _installed_package_dir(base, version) is not None):
+                continue
+            owner = None
+        if safe_is_file(env_file):
             return json.loads(env_file.read_text(encoding="utf-8")), env_file
         if owner is not None:
             raise utils.TpuAgentSuiteError(
@@ -243,47 +287,46 @@ def central_home_spelling_for(package: str, version: str = "") -> str:
     return f"~/{central_prefix_for(package, version)}"
 
 
+def _central_workspace_active_run_file(workspace: Path) -> Path:
+    """Return central active-run pointer path for zero-repo native plugin workspaces."""
+    digest = hashlib.sha256(str(
+        workspace.resolve()).encode("utf-8")).hexdigest()[:16]
+    return get_sessions_root() / "workspaces" / digest / ACTIVE_RUN_FILE
+
+
 def record_active_run(run_id: str, workspace: Path | str) -> None:
-    """Record `run_id` as the workspace's active run in `.tpu-agent-suite/current_run_id`."""
+    """Record `run_id` in `.tpu-agent-suite/current_run_id` if present, else centrally."""
     utils.validate_run_id(run_id)
-    target = Path(workspace) / TPU_AGENT_SUITE_DIRNAME
-    target.mkdir(parents=True, exist_ok=True)
-    (target / ACTIVE_RUN_FILE).write_text(run_id, encoding="utf-8")
+    local_dir = Path(workspace) / TPU_AGENT_SUITE_DIRNAME
+    marker = (local_dir / ACTIVE_RUN_FILE if safe_is_dir(local_dir) else
+              _central_workspace_active_run_file(Path(workspace)))
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(run_id, encoding="utf-8")
 
 
 def get_active_run_id(workspace: Path | str | None = None) -> str | None:
     """Return the active run ID for `workspace` (or cwd), searching parent directories."""
     start = Path(workspace) if workspace else Path.cwd()
     for candidate in (start, *start.parents):
-        marker = candidate / TPU_AGENT_SUITE_DIRNAME / ACTIVE_RUN_FILE
-        if not marker.is_file():
-            continue
-        try:
-            run_id = marker.read_text(encoding="utf-8").strip()
-            utils.validate_run_id(run_id)
-            return run_id
-        except (OSError, utils.TpuAgentSuiteError):
-            return None
+        for marker in (candidate / TPU_AGENT_SUITE_DIRNAME / ACTIVE_RUN_FILE,
+                       _central_workspace_active_run_file(candidate)):
+            try:
+                if marker.is_file():
+                    run_id = marker.read_text(encoding="utf-8").strip()
+                    utils.validate_run_id(run_id)
+                    return run_id
+            except (OSError, utils.TpuAgentSuiteError):
+                continue
     return None
 
 
 def get_installed_package_root(package: str = "") -> Path:
-    """Return the installed package directory under ~/.tpu-agent-suite/packages/.
-
-    If `package` is unversioned, resolves to the highest installed version.
-    Without `package`, returns the TPU agent suite home directory.
-    """
+    """Return the installed package directory (or suite home when `package` is empty)."""
     if not package:
         return get_tpu_agent_suite_home()
-
-    pkg_base, pkg_version = utils.parse_package_tag(package)
-    central_pkg = get_package_storage_root(pkg_base, pkg_version)
-    if central_pkg.is_dir():
-        return central_pkg
-    if not pkg_version:
-        installed = latest_installed_package(pkg_base)
-        if installed is not None:
-            return installed
+    installed = _installed_package_dir(*utils.parse_package_tag(package))
+    if installed is not None:
+        return installed
     raise utils.TpuAgentSuiteError(
         f"package {package} is not installed in"
         f" {get_tpu_agent_suite_home() / PACKAGES_DIRNAME} --"
@@ -306,7 +349,7 @@ def latest_installed_package(package: str) -> Path | None:
     if not package:
         return None
     packages_root = get_tpu_agent_suite_home() / PACKAGES_DIRNAME
-    if not packages_root.is_dir():
+    if not safe_is_dir(packages_root):
         return None
 
     candidates: list[tuple[utils.SemVer, Path]] = []

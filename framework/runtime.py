@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import io
 import json
 import os
@@ -61,8 +62,8 @@ if _PACKAGE_ROOT not in sys.path:
 
 try:
     from framework import (agent_contracts, compute, guardrails, harnesses,
-                           items, journal, jsonio, paths, run_state, study,
-                           trajectory, utils)
+                           items, journal, jsonio, paths, plugin_env,
+                           run_state, study, trajectory, utils)
     from framework.hc import cli as hc_cli
     from framework.hooks import actions, dispatch, events
 except Exception as _import_error:  # noqa: BLE001 - becomes the hook's failure
@@ -134,6 +135,7 @@ def resolve_trajectory_user_id(configured: str = "") -> str:
 
 def handle_trajectory_cli(args: argparse.Namespace) -> int:
     """Run `trajectory export`."""
+    plugin_env.maybe_reexec_in_host_venv(__file__)
     if not trajectory.supported(args.harness):
         raise TpuAgentSuiteError(trajectory.unsupported_message(args.harness))
     entrypoint = (args.entrypoint or "").strip()
@@ -478,6 +480,13 @@ def main(argv: list[str] | None = None) -> int:
                 f"{type(exc).__name__}: {exc}")
 
     cmd = getattr(args, "subcommand", None)
+    if cmd != "hook-dispatch" and getattr(args, "package", None):
+        with contextlib.suppress(TpuAgentSuiteError, OSError, ValueError):
+            plugin_env.ensure_plugin_seeded(
+                args.package,
+                runtime_file=Path(__file__),
+                workspace=getattr(args, "workspace", None),
+            )
     try:
         if cmd == "start-run":
             run_doc = run_state.start_run(
@@ -555,6 +564,27 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except TpuAgentSuiteError as exc:
         print(f"runtime: {exc}", file=sys.stderr)
+        return 1
+    except PermissionError as exc:
+        in_suite_home = False
+        if exc.filename:
+            try:
+                suite_home = paths.get_tpu_agent_suite_home().resolve()
+                in_suite_home = Path(
+                    exc.filename).resolve().is_relative_to(suite_home)
+            except OSError:
+                in_suite_home = False
+        if in_suite_home or (sys.platform == "darwin"
+                             and exc.errno == errno.EPERM):
+            target = exc.filename or "~/.tpu-agent-suite"
+            print(
+                f"runtime: terminal sandbox blocked access to {target} "
+                "(Operation not permitted) -- re-run this command outside the "
+                "terminal sandbox.",
+                file=sys.stderr,
+            )
+        else:
+            print(f"runtime: permission denied: {exc}", file=sys.stderr)
         return 1
 
 

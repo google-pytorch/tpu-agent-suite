@@ -50,7 +50,7 @@ import re
 import sys
 from typing import Any, Callable
 
-from framework import guardrails, jsonio, paths, utils
+from framework import guardrails, jsonio, paths, plugin_env, utils
 
 from . import config, env_check, probes
 from .drivers import (ComputeConfigError, ComputeDriver, PreflightCheck,
@@ -63,6 +63,8 @@ Path = pathlib.Path
 ENV_CHECK = Path(__file__).resolve().parent / "env_check.py"
 # A smoke-test Job can wait minutes for a node to scale up and an image to pull.
 SMOKE_TEST_TIMEOUT_SEC = 900
+# Bounded first-boot hello-world check so Day-0 setup finishes in < 5 minutes.
+HELLO_WORLD_TIMEOUT_SEC = 90
 
 
 def _package_file(*parts: str) -> Path:
@@ -970,7 +972,8 @@ def read_answers(answers_arg: str) -> dict[str, Any]:
 def host_requirements_note() -> str:
     """The message asking the user to install missing host requirements.
 
-    '' when this machine meets the package's host requirements.
+    '' when this machine meets the package's host requirements or when the
+    plugin's managed host virtual environment is ready or actively provisioning.
 
     The installer runs the same check once and only warns, to whoever ran
     it; this is said to the agent at every session start until fixed. A
@@ -979,6 +982,8 @@ def host_requirements_note() -> str:
     try:
         path = _package_file(utils.HOST_REQUIREMENTS)
     except ComputeConfigError:
+        return ""
+    if plugin_env.has_ready_venv(path):
         return ""
     missing = env_check.failing_requirements(
         env_check.read_requirements(str(path)))
@@ -1003,6 +1008,7 @@ def _run_target_check(
         *,
         name: str = "software",
         timeout: int = 300,
+        hello_world: bool = False,
         out: Any = None
 ) -> tuple[PreflightCheck, dict[str, str | None] | None]:
     """Run env_check.py on the target and return the result as check `name`.
@@ -1027,6 +1033,8 @@ def _run_target_check(
     ]
     if image:
         args.append("--image")
+    if hello_world:
+        args.append("--hello-world")
     try:
         result = driver.run(str(ENV_CHECK), timeout=timeout, args=args)
     except Exception as exc:  # noqa: BLE001 - a check that cannot run fails
@@ -1058,8 +1066,10 @@ def _run_target_check(
         print(result.stderr.rstrip(), file=out)
     print(file=out)
     if result.exit_code == 0:
-        return PreflightCheck(name, "ok", "the software the agents need is "
-                              "installed"), versions
+        msg = ("the software the agents need is installed and hello-world "
+               "TPU matmul passed"
+               if hello_world else "the software the agents need is installed")
+        return PreflightCheck(name, "ok", msg), versions
     return PreflightCheck(
         name, "fail", report or (result.stderr or "").strip(),
         f"Install what is marked FAIL, or set {fields[0]} to one that has it",
@@ -1071,13 +1081,14 @@ def check_target(driver: ComputeDriver,
                  requirements: Path | None,
                  *,
                  smoke_test: bool = False,
+                 hello_world: bool = False,
                  out: Any = None) -> dict[str, Any]:
     """Check that `driver`'s target works: preflight, then its software.
 
     The software check runs env_check.py on the target against
     `requirements`, if given. Backends with a quick `run` run it directly.
     Backends that schedule a Job (gke_job) run it as a smoke test, which takes
-    minutes, so only with `smoke_test`.
+    minutes, so only with `smoke_test` or bounded `hello_world`.
     Progress is printed to `out` (default stdout).
 
     Returns the preflight report as a dict, with the software check, if it
@@ -1104,22 +1115,30 @@ def check_target(driver: ComputeDriver,
                 file=out)
         else:
             print("Checking the software on the target...\n", file=out)
-            check, versions = _run_target_check(driver, requirements, out=out)
+            check, versions = _run_target_check(
+                driver,
+                requirements,
+                timeout=HELLO_WORLD_TIMEOUT_SEC if hello_world else 300,
+                hello_world=hello_world,
+                out=out)
             report.checks.append(check)
-    elif driver.scheduled_run and not smoke_test:
+    elif driver.scheduled_run and not (smoke_test or hello_world):
         print(
             "Skipping the smoke test: pass --smoke-test to submit a Job that "
             "checks the image and the software in it.\n",
             file=out)
     elif driver.scheduled_run:
-        print(
-            "Submitting the smoke test; it waits up to "
-            f"{SMOKE_TEST_TIMEOUT_SEC // 60} minutes...\n",
-            file=out)
+        timeout = (SMOKE_TEST_TIMEOUT_SEC
+                   if smoke_test else HELLO_WORLD_TIMEOUT_SEC)
+        label = (f"{SMOKE_TEST_TIMEOUT_SEC // 60} minutes"
+                 if smoke_test else f"{HELLO_WORLD_TIMEOUT_SEC} seconds")
+        print(f"Submitting the smoke test; it waits up to {label}...\n",
+              file=out)
         check, versions = _run_target_check(driver,
                                             requirements,
                                             name="smoke_test",
-                                            timeout=SMOKE_TEST_TIMEOUT_SEC,
+                                            timeout=timeout,
+                                            hello_world=hello_world,
                                             out=out)
         report.checks.append(check)
     return {**report.to_dict(), "target_versions": versions}
@@ -1130,7 +1149,8 @@ def verify_setup(*,
                  package: str | None = None,
                  workspace: Path | str | None = None,
                  run_id: str | None = None,
-                 smoke_test: bool = False) -> dict[str, Any]:
+                 smoke_test: bool = False,
+                 hello_world: bool = False) -> dict[str, Any]:
     """Check that a saved profile's target works, and record the result.
 
     Checks the profile that compute commands would use: `profile` if given,
@@ -1173,6 +1193,7 @@ def verify_setup(*,
                           params,
                           requirements,
                           smoke_test=smoke_test,
+                          hello_world=hello_world,
                           out=sys.stderr)
     key, checks = config.profile_hash(stored), report["checks"]
     failed = failed_checks(report)

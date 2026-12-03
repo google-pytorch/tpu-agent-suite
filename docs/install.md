@@ -11,8 +11,26 @@ You can install either from a pre-compiled
 
 ## Quickstart (< 5 minutes)
 
-Pick **Option A** (release archive) or **Option B** (repository clone) to set
-`DIST_DIR`, then run steps 2–3:
+### Option A: One-command native plugin install (Recommended)
+
+Native plugin installs work on **macOS and Linux**, require **no manual virtualenv activation**, and write **zero files into your Git repository**. Ensure [`uv`](https://docs.astral.sh/uv/) (`brew install uv` on macOS, or `curl -LsSf https://astral.sh/uv/install.sh | sh`) or Python 3.12+ (`brew install python@3.12`) is installed—even if macOS's default `/usr/bin/python3` is 3.9, the plugin automatically discovers `uv` / Homebrew Python and provisions a private Python 3.12+ host environment (`~/.tpu-agent-suite/venvs/`), then walks you through a guided `< 5 minute` TPU compute setup and hello-world TPU matmul check:
+
+```bash
+# From a pre-compiled release archive (claude-code, antigravity, or codex):
+tar -xzf tpu-agent-suite-<harness>-v<version>.tar.gz
+python3 tpu-agent-suite-<harness>-v<version>/framework/installer.py install-plugin
+
+# Or directly from a local git clone (auto-detects installed harnesses, or pass HARNESS=claude-code|antigravity|codex):
+make install-plugin
+```
+
+*(Or directly via your harness's native plugin CLI: `agy plugin install <plugin-dir>`, `claude plugin marketplace add <plugin-dir> && claude plugin install tpu-agent-suite@tpu-agent-suite-marketplace`, or `codex plugin marketplace add <plugin-dir> && codex plugin add tpu-agent-suite@tpu-agent-suite-marketplace` — for direct `codex plugin add`, also set `[features] hooks = true`, `[agents] enabled = true`, and `[sandbox_workspace_write] writable_roots = ["~/.tpu-agent-suite"]` in `~/.codex/config.toml`, which `install-plugin` configures automatically.)*
+
+Open a new session in your harness — it will detect that compute is not configured yet, ask which TPU target to use (pre-filling defaults from `gcloud` / `kubectl`), and run a quick TPU verification check. On Antigravity or native Claude Code plugins, grant permanent read access to `~/.tpu-agent-suite` once if prompted.
+
+### Option B: Pinned workspace install (`installer.py install`)
+
+To pin skills, agents, and settings directly inside a specific project workspace with an explicit virtualenv, set `DIST_DIR` (from a release archive or source build) and run steps 2–3:
 
 ```bash
 # 1a. Option A — Pre-compiled release archive (claude-code or antigravity):
@@ -47,27 +65,29 @@ for framework internals, see
 ## 1. Host prerequisites
 
 The host is the machine your harness (Claude Code, Codex, Antigravity, or
-Cursor) runs on: a workstation or the TPU VM itself.
+Cursor) runs on: a workstation (macOS or Linux) or the TPU VM itself.
 
-1. **Python 3.12+**: `python3 --version` (plus `pyyaml` if building from source
-   with `make build`).
-2. **Host-side agent dependencies**: create and activate a Python 3.12+
-   [virtual environment](https://docs.python.org/3/library/venv.html), then
-   install the distribution's `requirements-client.txt` (where `DIST_DIR` is
-   `tpu-agent-suite-<harness>-v<version>` from a release archive or
-   `dist/<harness>/tpu-agent-suite` from `make build`):
+1. **Python 3.12+ or `uv`**:
+   - **Native plugin (`install-plugin` / `make install-plugin`):** Install
+     [`uv`](https://docs.astral.sh/uv/) (`brew install uv` on macOS, or
+     `curl -LsSf https://astral.sh/uv/install.sh | sh`) or Python 3.12+
+     (`brew install python@3.12`). No manual virtualenv activation is needed:
+     the plugin automatically provisions and uses a managed host environment
+     under `~/.tpu-agent-suite/venvs/` (set `TPU_AGENT_SUITE_SKIP_AUTO_VENV=1`
+     to opt out and use an existing activated venv, or `PIP_INDEX_URL` for an
+     internal PyPI mirror).
+   - **Pinned workspace install (`installer.py install`):** Create and activate
+     a Python 3.12+ [virtual environment](https://docs.python.org/3/library/venv.html),
+     install the distribution's `requirements-client.txt` into it, and keep it
+     activated during sessions:
 
-   ```bash
-   python3.12 -m venv ~/.venv/tpu-agent-suite   # or: uv venv ~/.venv/tpu-agent-suite --python 3.12
-   source ~/.venv/tpu-agent-suite/bin/activate
-   python3 -m pip install -r "$DIST_DIR/requirements-client.txt"   # or: uv pip install -r "$DIST_DIR/requirements-client.txt"
-   ```
+     ```bash
+     python3.12 -m venv ~/.venv/tpu-agent-suite   # or: uv venv ~/.venv/tpu-agent-suite --python 3.12
+     source ~/.venv/tpu-agent-suite/bin/activate
+     python3 -m pip install -r "$DIST_DIR/requirements-client.txt"   # or: uv pip install -r "$DIST_DIR/requirements-client.txt"
+     ```
 
-   Keep this environment activated (`source .../activate` on `PATH`) whenever
-   you install or run sessions with the suite: both `installer.py`'s host check
-   and the runtime resolve `python3` from `PATH`.
-
-3. **Standalone CLI tools** (backend-dependent):
+2. **Standalone CLI tools** (backend-dependent):
    - **`gcloud`** ([Google Cloud CLI](https://cloud.google.com/sdk/docs/install)):
      Required for `gce_tpu_vm` (to SSH/SCP into TPU VMs), and whenever
      accessing GKE clusters or Google Cloud APIs (Vertex AI, BigQuery). Authenticate with:
@@ -88,7 +108,9 @@ Cursor) runs on: a workstation or the TPU VM itself.
      gcloud container clusters get-credentials <CLUSTER_NAME> --region=<REGION>
      ```
 
-     This makes the cluster kubectl's current context. Setup suggests it as
+     *(Add `--dns-endpoint` when connecting from a workstation outside the
+     cluster's IP allowlist.)* This makes the cluster kubectl's current
+     context. Setup suggests it as
      the profile's `kube_context`, so a later `kubectl config use-context`
      does not move `gke_job` or `gke_pod` work to another cluster.
 
@@ -98,9 +120,22 @@ sets up your backend and checks its tools, credentials and target; see
 
 ---
 
-## 2. Install the distribution
+## 2. Install, upgrade, and uninstall
 
-### Install
+### Native plugin (`install-plugin` / `make install-plugin`)
+
+- **Install or upgrade:** Run `make install-plugin` from a git checkout (or
+  `python3 <dist>/framework/installer.py install-plugin` from an extracted
+  release archive). Re-running upgrades the plugin in place while preserving
+  `~/.tpu-agent-suite/environment.json`, `runs/`, and `studies/`.
+- **Uninstall:** Remove the registered plugin (`claude plugin uninstall
+  tpu-agent-suite@tpu-agent-suite-marketplace`, `codex plugin remove
+  tpu-agent-suite`, or delete `~/.gemini/config/plugins/tpu-agent-suite` and
+  `~/.tpu-agent-suite/plugins/`).
+
+### Pinned workspace install (`installer.py install`)
+
+#### Install
 With your virtual environment activated, run the distribution's self-contained
 installer (`DIST_DIR` set to `tpu-agent-suite-<harness>-v<version>` or
 `dist/<harness>/tpu-agent-suite`):
@@ -113,7 +148,7 @@ python3 "$DIST_DIR/framework/installer.py" install --destination /path/to/projec
 
 The installer will not overwrite unmanaged existing files or files modified locally by the user unless `--force` is specified.
 
-### Upgrade
+#### Upgrade
 Extract the new release archive (or run `git pull && make build`) and run
 `installer.py install` again (`--upgrade` is enabled by default):
 
@@ -137,7 +172,7 @@ A workspace holds one package at a time, and so does the user scope: installing
 a different package where one is already installed fails until you uninstall
 the first.
 
-### Uninstall
+#### Uninstall
 Every install keeps a copy of its installer in the central store, so you do not
 need the distribution to remove it:
 
@@ -324,7 +359,7 @@ block out of `~/AGENTS.md` and leaves the rest of that file alone. Pass
 > rules blocking agent reads/writes under `~/.tpu-agent-suite/campaigns/**` and
 > writes under `~/.tpu-agent-suite/packages/**` (merging by union with any
 > existing `permissions.deny` entries). Codex pre-authorizes
-> `~/.tpu-agent-suite` in `[sandbox] allowed_paths`.
+> `~/.tpu-agent-suite` in `[sandbox_workspace_write] writable_roots`.
 >
 > **Antigravity:** installs skills, agents, `hooks.json`, and `plugin.json`
 > under `.agents/` (project scope) or `~/.gemini/config/` (user scope), but has
@@ -527,12 +562,14 @@ spec:
   with how to fix a failure (a command or the section of this guide that covers
   it). On `local` (when `python_interpreter` is set), `gce_tpu_vm`, and
   `gke_pod`, it runs `framework/compute/env_check.py` against
-  `requirements-tpu.txt`. On `gke_job`, pass `--smoke-test` (prompted during
-  setup) to schedule a Job verifying image pull and `torch_tpu` packages (a Job
-  whose image pulls keep failing for a minute fails early with the registry's
-  reason rather than waiting out the timeout, while a Job still queued at the
-  timeout leaves the image unverified rather than failed), and preflight checks
-  Artifact Registry image existence. If `gke_pod`/`gke_job` returns 403 for your
+  `requirements-tpu.txt`. First-boot setup passes `--hello-world` to run a
+  bounded (`<90s`) `64x64` PyTorch TPU vs. CPU matmul parity check (degrading to
+  a warning if a scheduled `gke_job` remains queued); pass `--smoke-test` (after
+  confirming with the user) for an extended 15-minute `gke_job` wait verifying
+  image pull and `torch_tpu` packages (a Job whose image pulls keep failing for
+  a minute fails early with the registry's reason rather than waiting out the
+  timeout, while a Job still queued at the timeout leaves the image unverified
+  rather than failed), and preflight checks Artifact Registry image existence. If `gke_pod`/`gke_job` returns 403 for your
   `gcloud` login, compute automatically retries with Application Default
   Credentials (`gcloud auth application-default login` via
   `CLOUDSDK_AUTH_ACCESS_TOKEN`).

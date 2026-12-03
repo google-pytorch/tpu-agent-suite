@@ -87,7 +87,8 @@ class TestCodexTranslationParity(TranslationParityBase, unittest.TestCase):
     VERSION_COMMAND = ["codex", "--version"]
     SKILL_INSTALL_DEST = ".agents/skills/tpu-agent"
     AGENTS_INSTALL_DEST = ".codex/agents"
-    EXTRA_TOP_DIRS = frozenset({".codex-plugin"})
+    EXTRA_TOP_DIRS = frozenset({".codex-plugin", ".agents"})
+    ALLOWED_GENERATED_PATHS = frozenset({".agents/plugins/marketplace.json"})
 
     def agent_files(self, agent_name: str) -> list[Path]:
         return [self.dist_dir / "agents" / f"{agent_name}.toml"]

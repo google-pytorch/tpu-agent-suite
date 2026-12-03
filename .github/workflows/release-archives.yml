@@ -119,6 +119,14 @@ jobs:
             "${central[0]}/framework/runtime.py" compute \
             --package "$(basename "${central[0]}")" \
             setup apply --profile default --answers '{"backend": "local"}')
+          mkdir -p "$work/clean_repo" "$work/plugin_home"
+          git init -q "$work/clean_repo"
+          (cd "$work/clean_repo" && HOME="$work/plugin_home" \
+            TPU_AGENT_SUITE_HOME="$work/plugin_home/.tpu-agent-suite" \
+            python3 "$dist/framework/installer.py" install-plugin "$dist" \
+            --skip-python-provision --skip-harness-cli)
+          test -z "$(find "$work/clean_repo" -maxdepth 2 -not -path '*/.git*' -not -path "$work/clean_repo")"
+          test -f "$work/plugin_home/.tpu-agent-suite/environment.json"
 
       - name: Generate SHA256SUMS and VERSION
         env:

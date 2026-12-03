@@ -112,28 +112,30 @@ class CodexBuild(base.HarnessBuild):
         """Write the plugin and agents layouts."""
         declared_tools = package_loader.get_declared_tools(
             package_dir, manifest)
-        hooks_config = hook_config.build_harness_hooks_config(
+        project_hooks = hook_config.build_harness_hooks_config(
             manifest["name"], manifest, self.harness.name, include_internal)
+        plugin_hooks = hook_config.build_harness_hooks_config(
+            manifest["name"],
+            manifest,
+            self.harness.name,
+            include_internal,
+            plugin_mode=True)
         plugin = output / ".codex-plugin"
+        author_name = harness_rules.package_author(manifest)
         plugin_manifest: dict[str, Any] = {
             "name": manifest["name"],
             "version": manifest["version"],
             "description": manifest["description"],
             "author": {
-                "name": manifest.get("author", "TPU agent suite framework")
+                "name": author_name
             },
             "skills": "./skills/",
             "interface": {
-                "displayName":
-                manifest.get("display_name", manifest["name"]),
-                "shortDescription":
-                manifest["description"][:80],
-                "longDescription":
-                manifest["description"],
-                "developerName":
-                manifest.get("author", "TPU agent suite framework"),
-                "category":
-                "Productivity",
+                "displayName": manifest.get("display_name", manifest["name"]),
+                "shortDescription": manifest["description"][:80],
+                "longDescription": manifest["description"],
+                "developerName": author_name,
+                "category": "Productivity",
                 "capabilities": ["Interactive", "Write"],
                 "defaultPrompt":
                 [harness_rules.default_prompt(package_dir)[:128]],
@@ -142,9 +144,11 @@ class CodexBuild(base.HarnessBuild):
         # Codex defaults to `hooks/hooks.json` at the plugin root, which here
         # holds the package's own hook scripts. Declaring the path keeps the
         # generated file beside the rest of the generated plugin config.
-        if hooks_config:
+        if plugin_hooks:
             plugin_manifest["hooks"] = "./.codex-plugin/hooks.json"
         jsonio.write_json(plugin / "plugin.json", plugin_manifest)
+        jsonio.write_json(output / ".agents" / "plugins" / "marketplace.json",
+                          harness_rules.marketplace_manifest(manifest))
 
         prompt_contracts.write_skill_documents(output / "skills", package_dir,
                                                manifest, target)
@@ -168,14 +172,12 @@ class CodexBuild(base.HarnessBuild):
                 encoding="utf-8",
             )
 
-        if hooks_config:
-            events: dict[str, list[dict[str, Any]]] = {}
-            for hook_name in sorted(hooks_config):
-                for event, groups in sorted(hooks_config[hook_name].items()):
-                    events.setdefault(event, []).extend(groups)
-            codex_hooks = {
-                "description": manifest["description"],
-                "hooks": events,
-            }
-            jsonio.write_json(plugin / "hooks.json", codex_hooks)
-            jsonio.write_json(output / ".codex" / "hooks.json", codex_hooks)
+        if project_hooks:
+            harness_rules.write_event_hooks(plugin / "hooks.json",
+                                            manifest["description"],
+                                            plugin_hooks,
+                                            omit_wildcard_matcher=True)
+            harness_rules.write_event_hooks(output / ".codex" / "hooks.json",
+                                            manifest["description"],
+                                            project_hooks,
+                                            omit_wildcard_matcher=True)

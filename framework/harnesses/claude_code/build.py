@@ -128,11 +128,14 @@ class ClaudeCodeBuild(base.HarnessBuild):
                 "displayName": manifest.get("display_name", manifest["name"]),
                 "version": manifest["version"],
                 "description": manifest["description"],
+                "license": manifest.get("license", "Apache-2.0"),
                 "author": {
-                    "name": manifest.get("author", "TPU agent suite framework")
+                    "name": harness_rules.package_author(manifest)
                 },
             },
         )
+        jsonio.write_json(plugin / "marketplace.json",
+                          harness_rules.marketplace_manifest(manifest))
 
         plugin_agent_prefix = f"{manifest['name']}:"
 
@@ -169,9 +172,18 @@ class ClaudeCodeBuild(base.HarnessBuild):
         harness_rules.write_mcp_config(output / ".claude-plugin" / "mcp.json",
                                        manifest, include_internal)
 
-        hooks_config = hook_config.build_harness_hooks_config(
+        project_hooks = hook_config.build_harness_hooks_config(
             manifest["name"], manifest, self.harness.name, include_internal)
-        if hooks_config:
+        plugin_hooks = hook_config.build_harness_hooks_config(
+            manifest["name"],
+            manifest,
+            self.harness.name,
+            include_internal,
+            plugin_mode=True)
+        if project_hooks:
             jsonio.write_json(output / ".claude-plugin" / "hooks.json",
-                              hooks_config)
-            jsonio.write_json(output / "project" / "hooks.json", hooks_config)
+                              project_hooks)
+            jsonio.write_json(output / "project" / "hooks.json", project_hooks)
+            harness_rules.write_event_hooks(output / "hooks" / "hooks.json",
+                                            manifest["description"],
+                                            plugin_hooks)
