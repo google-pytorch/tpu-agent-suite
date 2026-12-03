@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -977,17 +978,24 @@ def publish_github_step_summary(
 
                 if not upload_enabled:
                     f.write(
-                        f"- **Harbor Link**: *(upload disabled; job: `{job_name}`)*\n\n"
+                        f"- **Harbor Link**: *(upload disabled; job: `{job_name}`)*\n"
                     )
                 elif url:
                     if item.get("upload_succeeded", False):
-                        f.write(f"- **Harbor Link**: [{url}]({url})\n\n")
+                        f.write(f"- **Harbor Link**: [{url}]({url})\n")
                     else:
                         f.write(
-                            f"- **Harbor Link**: [{url}]({url}) *(⚠️ upload failed)*\n\n"
+                            f"- **Harbor Link**: [{url}]({url}) *(⚠️ upload failed)*\n"
                         )
                 else:
-                    f.write("- **Harbor Link**: *(no hub url available)*\n\n")
+                    f.write("- **Harbor Link**: *(no hub url available)*\n")
+
+                gcs_uri = item.get("gcs_uri")
+                if gcs_uri:
+                    f.write(f"- **GCS URI**: `{gcs_uri}`\n")
+                elif item.get("stage_requested", False):
+                    f.write("- **GCS URI**: *(⚠️ staging failed)*\n")
+                f.write("\n")
 
                 trials = item.get("trial_summaries", [])
                 if trials:
@@ -1998,18 +2006,21 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help=("Write a JSON run summary (per config: config, job_name, "
-              "hub_url, upload_succeeded, finished, trials, gcs_uri) to this "
-              "path on every exit."),
+              "hub_url, upload_succeeded, finished, trials, gcs_uri, "
+              "stage_succeeded) to this path on every exit."),
     )
     parser.add_argument(
         "--stage-gcs",
         default=None,
         metavar="GS_URI",
-        help=("After each job finishes, copy its local job directory to "
-              "<GS_URI>/<job_name>/ with `gcloud storage cp -r` (e.g. "
-              "gs://csat-datasets/releases/v0.8.0). Off by default. A failed "
-              "copy warns and is recorded in --summary-json; it does not fail "
-              "the run."),
+        help=("After each job finishes, stage its local job directory to "
+              "<GS_URI>/<job_name>/ with manifest-last ordering via "
+              "`gcloud storage rsync` + `cp` (e.g. "
+              "gs://csat-datasets/releases/v0.8.0), independent of Harbor Hub "
+              "upload. Falls back to HARBOR_STAGE_GCS when omitted; pass "
+              "--stage-gcs '' to disable. Off by default. A failed upload "
+              "warns and is recorded in --summary-json; it does not fail the "
+              "run."),
     )
     parser.add_argument(
         "--upload",
@@ -2666,27 +2677,99 @@ def dataset_digest(root: Path) -> str:
     return f"sha256:{h.hexdigest()}"
 
 
+_SAFE_GCS_JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+# `gcloud storage rsync --exclude` uses Python `re.match()` on relative paths
+# and parses the flag with ArgList (so avoid commas and a leading `^`).
+# Phase 1 excludes `.harbor-upload/` scratch dirs and depth-0/depth-1
+# `result.json`; Phase 2 excludes only `.harbor-upload/` and root `result.json`
+# so `<trial>/result.json` files upload in batch while Phase 1 files skip.
+_GCS_SCRATCH_EXCLUDE = r"(?s:.*/)?\.harbor-upload(?:/.*)?"
+_GCS_MANIFEST_EXCLUDE_REGEX = (
+    rf"(?:{_GCS_SCRATCH_EXCLUDE}|(?:[^/]+/)?result\.json)\Z")
+_GCS_ROOT_RESULT_EXCLUDE_REGEX = (
+    rf"(?:{_GCS_SCRATCH_EXCLUDE}|result\.json)\Z")
+
+
 def stage_job_to_gcs(job_dir: Path, prefix: str) -> str | None:
-    """Copy a finished job directory to <prefix>/<job_name>/ in GCS.
+    """Upload a finished job directory to <prefix>/<job_name>/ in GCS.
 
-    The local job directory is the copy staged: it is what `harbor run`
-    wrote and what `harbor upload` sent, so it exists even when the Hub upload
-    is off or failed. A failure only warns, as a failed Hub upload does; the
-    caller records it so a pipeline can tell staged from not.
-
-    Returns the staged URI, or None if the copy failed.
+    Runs in three phases so readers never observe a finalized `result.json`
+    before artifacts land (warn-only; returns the staged URI or None):
+      1. `gcloud storage rsync --recursive --ignore-symlinks` excluding
+         `.harbor-upload/` and depth-0/depth-1 `result.json`.
+      2. Idempotent second `rsync` excluding only `.harbor-upload/` and root
+         `result.json` to batch-upload `<trial>/result.json` markers.
+      3. `gcloud storage cp --ignore-symlinks` for root `result.json` last.
     """
-    dest = f"{prefix}/{job_dir.name}"
-    cmd = ["gcloud", "storage", "cp", "-r", str(job_dir), f"{prefix}/"]
-    print(f"==> staging {job_dir} to {dest}/")
-    try:
-        res = subprocess.run(cmd)
-    except KeyboardInterrupt:
-        res = subprocess.CompletedProcess(cmd, returncode=130)
-    if res.returncode != 0:
-        print(f"Warning: Failed to stage {job_dir} to {dest}/.",
+    if job_dir.is_symlink():
+        print(f"Warning: Refusing to stage symlinked job directory {job_dir}.",
               file=sys.stderr)
-        print(f"  To retry, run:\n    {' '.join(cmd)}", file=sys.stderr)
+        return None
+    if not job_dir.is_dir():
+        print(f"Warning: Skipping GCS staging; {job_dir} is not a directory.",
+              file=sys.stderr)
+        return None
+    if not _SAFE_GCS_JOB_NAME_RE.fullmatch(job_dir.name):
+        print(
+            "Warning: Refusing to stage job directory with unsafe name "
+            f"'{job_dir.name}'.",
+            file=sys.stderr)
+        return None
+
+    dest = f"{prefix.rstrip('/')}/{job_dir.name}"
+    try:
+        with os.scandir(job_dir) as entries:
+            if next(entries, None) is None:
+                print(
+                    "Warning: Skipping GCS staging for empty job directory "
+                    f"{job_dir}.",
+                    file=sys.stderr)
+                return None
+        rsync_base = [
+            "gcloud", "storage", "rsync", "--recursive", "--ignore-symlinks"
+        ]
+        commands = [
+            [
+                *rsync_base,
+                f"--exclude={_GCS_MANIFEST_EXCLUDE_REGEX}",
+                str(job_dir),
+                dest,
+            ],
+            [
+                *rsync_base,
+                f"--exclude={_GCS_ROOT_RESULT_EXCLUDE_REGEX}",
+                str(job_dir),
+                dest,
+            ],
+        ]
+        root_result = job_dir / "result.json"
+        if not root_result.is_symlink() and root_result.is_file():
+            commands.append([
+                "gcloud", "storage", "cp", "--ignore-symlinks",
+                str(root_result), f"{dest}/result.json"
+            ])
+
+        print(f"==> staging {job_dir} to {dest}/")
+        for idx, cmd in enumerate(commands):
+            try:
+                res = subprocess.run(cmd)
+            except KeyboardInterrupt:
+                res = subprocess.CompletedProcess(cmd, returncode=130)
+            if res.returncode != 0:
+                print(f"Warning: Failed to stage {job_dir} to {dest}/.",
+                      file=sys.stderr)
+                print(f"  To retry, run:\n    {shlex.join(cmd)}",
+                      file=sys.stderr)
+                remaining = len(commands) - idx - 1
+                if remaining:
+                    print(
+                        f"  Skipped {remaining} remaining manifest upload(s) "
+                        "so incomplete results are not published.",
+                        file=sys.stderr)
+                return None
+    except OSError as exc:
+        print(f"Warning: Failed to stage {job_dir} to {dest}/: {exc}",
+              file=sys.stderr)
         return None
     print(f"✓ Staged evaluation results to {dest}/")
     return dest
@@ -2807,10 +2890,15 @@ def main() -> None:
         # Checked before any eval runs: finding out after hours of trials
         # that the results cannot be staged is too late.
         stage_prefix = None
-        if args.stage_gcs and not is_preview:
-            stage_prefix = parse_gcs_prefix(args.stage_gcs)
+        raw_stage_gcs = (args.stage_gcs if args.stage_gcs is not None else
+                         os.environ.get("HARBOR_STAGE_GCS", "")).strip()
+        if raw_stage_gcs and not is_preview:
+            stage_flag = ("--stage-gcs" if args.stage_gcs is not None else
+                          "HARBOR_STAGE_GCS")
+            stage_prefix = parse_gcs_prefix(raw_stage_gcs, flag=stage_flag)
             if not shutil.which("gcloud"):
-                raise RuntimeError("--stage-gcs needs the gcloud CLI on PATH")
+                raise RuntimeError(
+                    f"{stage_flag} needs the gcloud CLI on PATH")
         if args.suite:
             target_suite_dir = compile_suite_if_needed(
                 suite_index.resolve_suite(args.suite, SUITES_DIR, REPO_ROOT))
@@ -2900,6 +2988,7 @@ def main() -> None:
             job_dir = jobs_dir / job_name
             eval_passed = False
             upload_succeeded = False
+            gcs_uri: str | None = None
             trial_summaries: list[dict[str, Any]] = []
             v_info = _resolve_and_check_run_verifier(
                 config=config,
@@ -3113,6 +3202,8 @@ def main() -> None:
                                 "preserving Harbor job results without provenance metadata.",
                                 file=sys.stderr,
                             )
+                    if stage_prefix:
+                        gcs_uri = stage_job_to_gcs(job_dir, stage_prefix)
                     if args.upload:
                         has_uploadable_results = (
                             job_dir / "result.json").is_file() or any(
@@ -3204,10 +3295,6 @@ def main() -> None:
             if res.returncode != 0 or not eval_passed:
                 overall_success = False
 
-            gcs_uri = None
-            if stage_prefix and job_dir.is_dir():
-                gcs_uri = stage_job_to_gcs(job_dir, stage_prefix)
-
             hub_url = get_harbor_hub_url(job_dir)
             results_summary.append({
                 "config_path":
@@ -3225,11 +3312,13 @@ def main() -> None:
                 trial_summaries,
                 "gcs_uri":
                 gcs_uri,
+                "stage_requested":
+                bool(stage_prefix),
             })
             if interrupted:
                 break
 
-        # At the end, print out Harbor Hub URLs for each config YAML
+        # At the end, print out Harbor Hub URLs and GCS staging info
         print("\n" + "=" * 60)
         print("Harbor Hub URLs")
         print("=" * 60)
@@ -3251,6 +3340,10 @@ def main() -> None:
                     print(f"{display_path}:\n  {url} (upload failed)")
             else:
                 print(f"{display_path}:\n  (no hub url available)")
+            if item.get("gcs_uri"):
+                print(f"  GCS: {item['gcs_uri']}")
+            elif item.get("stage_requested"):
+                print("  (GCS stage failed)")
         print("=" * 60 + "\n")
 
         publish_github_step_summary(results_summary,

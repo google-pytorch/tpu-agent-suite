@@ -4478,14 +4478,15 @@ class TestGcsDataset(unittest.TestCase):
     def _fake_subprocess(self,
                          jobs_dir: Path | None = None,
                          gcloud_rc: int = 0,
-                         tasks: tuple[str, ...] = ("t1", "t2")):
+                         tasks: tuple[str, ...] = ("t1", "t2"),
+                         upload_rc: int = 0):
         """subprocess.run stand-in for gcloud and harbor.
 
         Every gcloud call returns gcloud_rc; a successful `gcloud storage cp`
         from gs:// also writes `tasks` as the dataset. `harbor run` records
-        its config and writes a finished job under jobs_dir. Returns
-        (fake_run, calls, rendered configs, and whether each harbor run could
-        see its dataset on disk).
+        its config and writes a finished job under jobs_dir; `harbor upload`
+        returns upload_rc. Returns (fake_run, calls, rendered configs, and
+        whether each harbor run could see its dataset on disk).
         """
         calls: list[list[str]] = []
         rendered: list[dict[str, Any]] = []
@@ -4516,11 +4517,14 @@ class TestGcsDataset(unittest.TestCase):
                 job_dir = jobs_dir / cmd[cmd.index("--job-name") + 1]
                 trial = job_dir / "t1"
                 trial.mkdir(parents=True)
-                (job_dir / "result.json").write_text("{}", encoding="utf-8")
+                (job_dir / "result.json").write_text('{"id": "job-uuid-123"}',
+                                                     encoding="utf-8")
                 trial_result = ('{"trial_name": "t1", "verifier_result":'
                                 ' {"rewards": {"reward": 1.0}}}')
                 (trial / "result.json").write_text(trial_result,
                                                    encoding="utf-8")
+            elif tool == "harbor" and cmd[1] == "upload":
+                res.returncode = upload_rc
             return res
 
         return fake_run, calls, rendered, seen_dataset
@@ -4649,12 +4653,21 @@ class TestGcsDataset(unittest.TestCase):
             _RUN_MOD.write_run_summary(blocker / "summary.json", [], "x")
         self.assertIn("Failed to write run summary", err.getvalue())
 
-    def _run_main(self, argv: list[str], fake_run: Any) -> int | None:
+    def _run_main(self,
+                  argv: list[str],
+                  fake_run: Any,
+                  env: dict[str, str] | None = None) -> int | None:
         cfg_file = self.temp_dir / "cfg.yaml"
         cfg_file.write_text("agents:\n  - name: claude-code\n",
                             encoding="utf-8")
+        patched_env = {
+            "GITHUB_STEP_SUMMARY": "",
+            "HARBOR_STAGE_GCS": "",
+        }
+        if env:
+            patched_env.update(env)
         with patch("sys.argv", ["run.py", "-c", str(cfg_file), *argv]), \
-             patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), \
+             patch.dict(os.environ, patched_env), \
              patch.object(_RUN_MOD, "check_dependencies"), \
              patch.object(_RUN_MOD, "setup_host_auth"), \
              patch("subprocess.run", side_effect=fake_run):
@@ -4741,39 +4754,344 @@ class TestGcsDataset(unittest.TestCase):
                 self.assertEqual(code, 0)
                 job = json.loads(
                     summary.read_text(encoding="utf-8"))["jobs"][0]
+                resolved_job = (jobs_dir / job["job_name"]).resolve()
+                dest = f"{prefix}{job['job_name']}"
+                expected_calls = [[
+                    "gcloud", "storage", "rsync", "--recursive",
+                    "--ignore-symlinks",
+                    f"--exclude={_RUN_MOD._GCS_MANIFEST_EXCLUDE_REGEX}",
+                    str(resolved_job), dest
+                ]]
+                if rc == 0:
+                    expected_calls.extend([
+                        [
+                            "gcloud", "storage", "rsync", "--recursive",
+                            "--ignore-symlinks",
+                            f"--exclude={_RUN_MOD._GCS_ROOT_RESULT_EXCLUDE_REGEX}",
+                            str(resolved_job), dest
+                        ],
+                        [
+                            "gcloud", "storage", "cp", "--ignore-symlinks",
+                            str(resolved_job / "result.json"),
+                            f"{dest}/result.json"
+                        ],
+                    ])
                 self.assertEqual(
-                    [c for c in calls if Path(c[0]).name == "gcloud"], [[
-                        "gcloud", "storage", "cp", "-r",
-                        str((jobs_dir / job["job_name"]).resolve()), prefix
-                    ]])
+                    [c for c in calls if Path(c[0]).name == "gcloud"],
+                    expected_calls)
                 self.assertEqual(job["stage_succeeded"], rc == 0)
-                self.assertEqual(
-                    job["gcs_uri"],
-                    f"{prefix}{job['job_name']}" if rc == 0 else "")
+                self.assertEqual(job["gcs_uri"], dest if rc == 0 else "")
                 self.assertEqual("Failed to stage" in err.getvalue(), rc != 0)
+
+    def test_stage_job_to_gcs_manifest_last_ordering(self) -> None:
+        job_dir = self.temp_dir / "smoke_cc_20261201-120000"
+        (job_dir / "t1").mkdir(parents=True)
+        (job_dir / "t1" / "result.json").write_text("{}", encoding="utf-8")
+        (job_dir / "result.json").write_text("{}", encoding="utf-8")
+
+        recorded: list[list[str]] = []
+        with patch(
+                "subprocess.run",
+                side_effect=lambda cmd, *a, **k:
+            (recorded.append([str(c)
+                              for c in cmd]) or MagicMock(returncode=0))):
+            uri = _RUN_MOD.stage_job_to_gcs(job_dir, "gs://my-bucket/jobs/")
+
+        dest = "gs://my-bucket/jobs/smoke_cc_20261201-120000"
+        rsync = [
+            "gcloud", "storage", "rsync", "--recursive", "--ignore-symlinks"
+        ]
+        self.assertEqual(uri, dest)
+        self.assertEqual(recorded, [
+            [
+                *rsync, f"--exclude={_RUN_MOD._GCS_MANIFEST_EXCLUDE_REGEX}",
+                str(job_dir), dest
+            ],
+            [
+                *rsync, f"--exclude={_RUN_MOD._GCS_ROOT_RESULT_EXCLUDE_REGEX}",
+                str(job_dir), dest
+            ],
+            [
+                "gcloud", "storage", "cp", "--ignore-symlinks",
+                str(job_dir / "result.json"), f"{dest}/result.json"
+            ],
+        ])
+        for rx, excluded, included in (
+            (_RUN_MOD._GCS_MANIFEST_EXCLUDE_REGEX,
+             ("result.json", "t1/result.json", ".harbor-upload/job.tar.gz",
+              "t1/.harbor-upload/result.json"),
+             ("config.json", "t1/sub/result.json", "t1/result.json.bak",
+              "result.json\n")),
+            (_RUN_MOD._GCS_ROOT_RESULT_EXCLUDE_REGEX,
+             ("result.json", ".harbor-upload/job.tar.gz",
+              "t1/.harbor-upload/result.json"),
+             ("t1/result.json", "config.json", "result.json.bak")),
+        ):
+            self.assertFalse(rx.startswith("^"))
+            self.assertNotIn(",", rx)
+            pat = re.compile(rx)
+            for rel in excluded:
+                self.assertIsNotNone(pat.match(rel), f"should match {rel!r}")
+            for rel in included:
+                self.assertIsNone(pat.match(rel), f"should not match {rel!r}")
+
+    def test_stage_job_to_gcs_stops_before_manifests_on_failure_and_interrupt(
+            self) -> None:
+        job_dir = self.temp_dir / "job-abort"
+        job_dir.mkdir()
+        (job_dir / "result.json").write_text("{}", encoding="utf-8")
+
+        # Phase 1 rsync failure aborts before Phase 2/3 and quotes retry cmd.
+        recorded: list[list[str]] = []
+        err = io.StringIO()
+        with patch("subprocess.run",
+                   side_effect=lambda cmd, *a, **k: (recorded.append(
+                       [str(c) for c in cmd]) or MagicMock(returncode=1))), \
+             contextlib.redirect_stderr(err):
+            self.assertIsNone(
+                _RUN_MOD.stage_job_to_gcs(job_dir, "gs://my-bucket/jobs"))
+        self.assertEqual(len(recorded), 1)
+        self.assertIn("Skipped 2 remaining manifest upload(s)", err.getvalue())
+        self.assertIn("'--exclude=", err.getvalue())
+
+        # KeyboardInterrupt on Phase 2 aborts before root result.json cp.
+        recorded.clear()
+        err = io.StringIO()
+
+        def interrupt_phase2(cmd, *args, **kwargs):
+            recorded.append([str(c) for c in cmd])
+            if len(recorded) == 2:
+                raise KeyboardInterrupt
+            return MagicMock(returncode=0)
+
+        with patch("subprocess.run", side_effect=interrupt_phase2), \
+             contextlib.redirect_stderr(err):
+            self.assertIsNone(
+                _RUN_MOD.stage_job_to_gcs(job_dir, "gs://my-bucket/jobs"))
+        self.assertEqual(len(recorded), 2)
+        self.assertIn("Skipped 1 remaining manifest upload(s)", err.getvalue())
+        self.assertIn(str(job_dir), err.getvalue())
+
+    def test_stage_job_to_gcs_rejects_symlinks_unsafe_names_and_empty_dirs(
+            self) -> None:
+        outside = self.temp_dir / "outside"
+        outside.mkdir()
+        (outside / "result.json").write_text("{}", encoding="utf-8")
+        symlink_job = self.temp_dir / "symlink-job"
+        symlink_job.symlink_to(outside, target_is_directory=True)
+        dash_job = self.temp_dir / "-dash-job"
+        dash_job.mkdir()
+        empty_job = self.temp_dir / "empty-job"
+        empty_job.mkdir()
+        missing_job = self.temp_dir / "does-not-exist"
+
+        for bad_dir in (symlink_job, dash_job, empty_job, missing_job):
+            with self.subTest(bad_dir=bad_dir.name):
+                recorded: list[list[str]] = []
+                err = io.StringIO()
+                with patch("subprocess.run",
+                           side_effect=lambda cmd, *a, **k: recorded.append(
+                               cmd)), \
+                     contextlib.redirect_stderr(err):
+                    self.assertIsNone(
+                        _RUN_MOD.stage_job_to_gcs(bad_dir, "gs://b/jobs"))
+                self.assertEqual(recorded, [])
+                self.assertIn("Warning:", err.getvalue())
+
+        # Symlinked root result.json skips Phase 3 cp; rsync passes ignore flag.
+        mixed_job = self.temp_dir / "mixed-job"
+        mixed_job.mkdir()
+        (mixed_job / "result.json").symlink_to(outside / "result.json")
+        recorded = []
+        with patch(
+                "subprocess.run",
+                side_effect=lambda cmd, *a, **k:
+            (recorded.append([str(c)
+                              for c in cmd]) or MagicMock(returncode=0))):
+            self.assertEqual(
+                _RUN_MOD.stage_job_to_gcs(mixed_job, "gs://b/jobs"),
+                "gs://b/jobs/mixed-job")
+        self.assertEqual([c[2] for c in recorded], ["rsync", "rsync"])
+
+    def test_main_stage_gcs_env_fallback_and_disable_override(self) -> None:
+        jobs_dir = self.temp_dir / "jobs-env"
+        summary = self.temp_dir / "summary-env.json"
+        fake_run, calls, _, _ = self._fake_subprocess(jobs_dir)
+        out = io.StringIO()
+        with patch.object(_RUN_MOD.shutil, "which", side_effect=self._which), \
+             contextlib.redirect_stdout(out):
+            code = self._run_main(
+                [
+                    "--dataset", "smoke-check", "--min-score", "0",
+                    "--summary-json",
+                    str(summary), "--no-upload", "--no-report", "-o",
+                    str(jobs_dir)
+                ],
+                fake_run,
+                env={
+                    "HARBOR_STAGE_GCS": "gs://csat-datasets/jobs/",
+                },
+            )
+        self.assertEqual(code, 0)
+        job = json.loads(summary.read_text(encoding="utf-8"))["jobs"][0]
+        dest = f"gs://csat-datasets/jobs/{job['job_name']}"
+        self.assertTrue(job["stage_succeeded"])
+        self.assertEqual(job["gcs_uri"], dest)
+        self.assertIn(f"GCS: {dest}", out.getvalue())
+        self.assertTrue(any(Path(c[0]).name == "gcloud" for c in calls))
+
+        # Passing --stage-gcs "" disables staging even if env var is set.
+        jobs_dir_off = self.temp_dir / "jobs-off"
+        summary_off = self.temp_dir / "summary-off.json"
+        fake_run_off, calls_off, _, _ = self._fake_subprocess(jobs_dir_off)
+        with patch.object(_RUN_MOD.shutil, "which", side_effect=self._which):
+            code = self._run_main(
+                [
+                    "--dataset", "smoke-check", "--min-score", "0",
+                    "--summary-json",
+                    str(summary_off), "--no-upload", "--no-report", "-o",
+                    str(jobs_dir_off), "--stage-gcs", ""
+                ],
+                fake_run_off,
+                env={
+                    "HARBOR_STAGE_GCS": "gs://csat-datasets/jobs/",
+                },
+            )
+        self.assertEqual(code, 0)
+        self.assertFalse(any(Path(c[0]).name == "gcloud" for c in calls_off))
+        job_off = json.loads(
+            summary_off.read_text(encoding="utf-8"))["jobs"][0]
+        self.assertFalse(job_off["stage_succeeded"])
+        self.assertEqual(job_off["gcs_uri"], "")
+
+    def test_main_dual_write_hub_and_gcs_are_independent(self) -> None:
+        for hub_rc, gcs_rc in ((0, 0), (1, 0), (0, 1)):
+            with self.subTest(hub_rc=hub_rc, gcs_rc=gcs_rc):
+                jobs_dir = self.temp_dir / f"dual-{hub_rc}-{gcs_rc}"
+                summary = self.temp_dir / f"dual-{hub_rc}-{gcs_rc}.json"
+                fake_run, calls, _, _ = self._fake_subprocess(jobs_dir,
+                                                              gcloud_rc=gcs_rc,
+                                                              upload_rc=hub_rc)
+                out = io.StringIO()
+                err = io.StringIO()
+                with patch.object(_RUN_MOD.shutil, "which",
+                                  side_effect=self._which), \
+                     contextlib.redirect_stdout(out), \
+                     contextlib.redirect_stderr(err):
+                    code = self._run_main(
+                        [
+                            "--dataset", "smoke-check", "--min-score", "0",
+                            "--summary-json",
+                            str(summary), "--upload", "--no-report", "-o",
+                            str(jobs_dir), "--stage-gcs",
+                            "gs://csat-datasets/jobs"
+                        ],
+                        fake_run,
+                        env={
+                            "HARBOR_VIEWER_JOBS_URL":
+                            "https://hub.example.com/jobs"
+                        },
+                    )
+                self.assertEqual(code, 0)
+                if (hub_rc, gcs_rc) == (0, 0):
+                    gcloud_idxs = [
+                        i for i, c in enumerate(calls)
+                        if Path(c[0]).name == "gcloud"
+                    ]
+                    upload_idxs = [
+                        i for i, c in enumerate(calls)
+                        if len(c) >= 2 and c[1] == "upload"
+                    ]
+                    self.assertTrue(gcloud_idxs)
+                    self.assertTrue(upload_idxs)
+                    self.assertLess(max(gcloud_idxs), min(upload_idxs))
+                job = json.loads(
+                    summary.read_text(encoding="utf-8"))["jobs"][0]
+                self.assertEqual(job["upload_succeeded"], hub_rc == 0)
+                self.assertEqual(
+                    job["hub_url"], "https://hub.example.com/jobs/job-uuid-123"
+                    if hub_rc == 0 else "")
+                self.assertEqual(job["stage_succeeded"], gcs_rc == 0)
+                want_gcs = f"gs://csat-datasets/jobs/{job['job_name']}"
+                self.assertEqual(job["gcs_uri"],
+                                 want_gcs if gcs_rc == 0 else "")
+                if gcs_rc == 0:
+                    self.assertIn(f"GCS: {want_gcs}", out.getvalue())
+                else:
+                    self.assertIn("(GCS stage failed)", out.getvalue())
+
+    def test_publish_github_step_summary_includes_gcs_uri(self) -> None:
+        summary_md = self.temp_dir / "step_summary.md"
+        cfg_p = self.temp_dir / "cfg.yaml"
+        publish_github_step_summary(
+            [
+                {
+                    "config_path": cfg_p,
+                    "job_name": "job-ok",
+                    "hub_url": "https://hub.example.com/jobs/uuid-1",
+                    "upload_succeeded": True,
+                    "eval_passed": True,
+                    "gcs_uri": "gs://b/jobs/job-ok",
+                    "stage_requested": True,
+                    "trial_summaries": [],
+                },
+                {
+                    "config_path": cfg_p,
+                    "job_name": "job-fail-stage",
+                    "hub_url": None,
+                    "upload_succeeded": False,
+                    "eval_passed": True,
+                    "gcs_uri": None,
+                    "stage_requested": True,
+                    "trial_summaries": [],
+                },
+                {
+                    "config_path": cfg_p,
+                    "job_name": "job-no-stage",
+                    "hub_url": None,
+                    "upload_succeeded": False,
+                    "eval_passed": True,
+                    "trial_summaries": [],
+                },
+            ],
+            upload_enabled=True,
+            summary_path=summary_md,
+        )
+        text = summary_md.read_text(encoding="utf-8")
+        self.assertIn("- **GCS URI**: `gs://b/jobs/job-ok`\n", text)
+        self.assertIn("- **GCS URI**: *(⚠️ staging failed)*\n", text)
+        self.assertEqual(text.count("- **GCS URI**:"), 2)
 
     def test_main_early_failure_writes_summary_and_runs_nothing(self) -> None:
         cases = (
-            (["--dataset", "gs://"], True, "not a GCS location"),
-            (["--stage-gcs", "csat-datasets/x"], True, "not a GCS location"),
-            (["--stage-gcs", "gs://csat-datasets/x"], False,
+            (["--dataset", "gs://"], True, None, "not a GCS location"),
+            (["--stage-gcs",
+              "csat-datasets/x"], True, None, "not a GCS location"),
+            (["--stage-gcs", "gs://csat-datasets/x"], False, None,
              "--stage-gcs needs the gcloud CLI"),
+            ([], True, {
+                "HARBOR_STAGE_GCS": "not-a-bucket"
+            }, "HARBOR_STAGE_GCS"),
         )
-        for argv, has_gcloud, error in cases:
-            with self.subTest(argv=argv):
+        for argv, has_gcloud, env, error in cases:
+            with self.subTest(argv=argv, env=env):
                 summary = self.temp_dir / "summary.json"
                 fake_run, calls, _, _ = self._fake_subprocess()
                 with patch.object(_RUN_MOD.shutil,
                                   "which",
                                   side_effect=lambda n: None if n == "gcloud"
                                   and not has_gcloud else self._which(n)):
-                    code = self._run_main([
-                        "--dataset", "smoke-check", *argv, "--summary-json",
-                        str(summary)
-                    ], fake_run)
+                    code = self._run_main(
+                        [
+                            "--dataset", "smoke-check", *argv,
+                            "--summary-json",
+                            str(summary)
+                        ],
+                        fake_run,
+                        env=env,
+                    )
                 self.assertEqual(code, 1)
-                self.assertFalse(
-                    [c for c in calls if Path(c[0]).name == "harbor"])
+                self.assertEqual(calls, [])
                 data = json.loads(summary.read_text(encoding="utf-8"))
                 self.assertEqual(data["jobs"], [])
                 self.assertIsNone(data["dataset"])
