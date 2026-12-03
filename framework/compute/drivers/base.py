@@ -520,8 +520,37 @@ def _install_hint(tool: str) -> str:
     return f"`{cmd}` (see {TOOLS_DOC})" if cmd else f"see {TOOLS_DOC}"
 
 
+# Cloud TPU VMs install gcloud and gke-gcloud-auth-plugin via snap in /snap/bin,
+# which non-interactive subagent shells omit from PATH.
+EXTRA_TOOL_DIRS = ("/snap/bin", )
+
+
+def ensure_tool_dirs_on_path() -> None:
+    """Append existing standard tool directories (e.g. /snap/bin) to PATH.
+
+    Mutates `os.environ["PATH"]` so both `shutil.which(...)` and child
+    processes (such as `kubectl` invoking `gke-gcloud-auth-plugin`) find
+    snap-installed GCP tools on Cloud TPU VMs without overriding earlier entries.
+    """
+    current = os.environ.get("PATH")
+    if current is None:
+        current = os.defpath
+    parts = [p for p in current.split(os.pathsep) if p]
+    seen = {os.path.normpath(p) for p in parts}
+    added = False
+    for directory in EXTRA_TOOL_DIRS:
+        norm = os.path.normpath(directory)
+        if norm not in seen and os.path.isdir(directory):
+            parts.append(directory)
+            seen.add(norm)
+            added = True
+    if added:
+        os.environ["PATH"] = os.pathsep.join(parts)
+
+
 def tool_check(tool: str) -> PreflightCheck:
     """Whether `tool` is on PATH, as a preflight check."""
+    ensure_tool_dirs_on_path()
     found = shutil.which(tool)
     if found:
         return PreflightCheck(f"tool:{tool}", "ok", found)
@@ -535,6 +564,7 @@ def require_tools(tools: tuple[str, ...]) -> None:
     Without this, the first subprocess call surfaces as a bare
     FileNotFoundError traceback that names neither the tool nor the fix.
     """
+    ensure_tool_dirs_on_path()
     missing = [tool for tool in tools if not shutil.which(tool)]
     if missing:
         raise ComputeConfigError(
@@ -560,6 +590,7 @@ def probe_run(cmd: list[str],
     probe that could not run or timed out comes back as a failed process
     whose stderr says why.
     """
+    ensure_tool_dirs_on_path()
     try:
         return subprocess.run(cmd,
                               capture_output=True,
@@ -625,6 +656,7 @@ def tpu_nodes(items: list[dict[str, Any]]) -> TpuNodes:
 
 def gke_tools(kubectl: list[str]) -> tuple[str, ...]:
     """GKE_TOOLS, without the plugin when the kubeconfig's user does not call it."""
+    ensure_tool_dirs_on_path()
     if not shutil.which("kubectl"):
         return GKE_TOOLS
     proc = probe_run(kubectl + [

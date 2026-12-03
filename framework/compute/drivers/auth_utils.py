@@ -222,6 +222,7 @@ def run_kubectl(driver: Any,
                 refused: Refused = credential_refused,
                 **kwargs: Any) -> subprocess.CompletedProcess[str]:
     """Run kubectl, retrying with ADC if refused; raise if ADC is refused too."""
+    base.ensure_tool_dirs_on_path()
 
     def run() -> subprocess.CompletedProcess[str]:
         return subprocess.run(cmd,

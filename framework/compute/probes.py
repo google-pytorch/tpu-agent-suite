@@ -59,6 +59,7 @@ def _run(cmd: list[str]) -> tuple[str, str | None]:
     A command that runs but fails (say, `kubectl get localqueues` on a
     cluster without Kueue) isn't reported; it just suggests nothing.
     """
+    base.ensure_tool_dirs_on_path()
     if not shutil.which(cmd[0]):
         return "", _missing_tool_msg(cmd[0])
     proc = base.probe_run(cmd, PROBE_TIMEOUT_SEC)
@@ -196,6 +197,7 @@ def missing_prerequisites(backend: str, known: dict[str, Any],
                     f"run `{creds_cmd}` and re-run `compute setup plan` with "
                     "the same `--profile` and `--backend`."),
         }]
+    base.ensure_tool_dirs_on_path()
     if shutil.which("gke-gcloud-auth-plugin") is None:
         return [{
             "name":
@@ -325,6 +327,7 @@ def suggest(
     }
     runs: dict[str, tuple[str, str | None]] = {}
     if probes:
+        base.ensure_tool_dirs_on_path()
         with concurrent.futures.ThreadPoolExecutor(len(probes)) as pool:
             runs = dict(
                 zip(probes, pool.map(_run, (p[0] for p in probes.values()))))

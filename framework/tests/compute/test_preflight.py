@@ -378,6 +378,57 @@ class TestPreflight(unittest.TestCase):
                 '"status": "fail"' if as_json else "[FAIL] tpu_devices  none",
                 out.getvalue())
 
+    def test_ensure_tool_dirs_on_path_appends_existing_snap_bin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            primary_bin = Path(tmp) / "primary_bin"
+            snap_bin = Path(tmp) / "snap" / "bin"
+            primary_bin.mkdir()
+            snap_bin.mkdir(parents=True)
+            fake_gcloud = snap_bin / "gcloud"
+            fake_gcloud.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_gcloud.chmod(0o755)
+            missing_dir = str(Path(tmp) / "does-not-exist")
+            with patch.dict(os.environ, {"PATH": str(primary_bin)}, clear=False), \
+                    patch.object(base, "EXTRA_TOOL_DIRS",
+                                 (str(snap_bin), missing_dir)):
+                check = base.tool_check("gcloud")
+                self.assertEqual((check.status, check.detail),
+                                 ("ok", str(fake_gcloud)))
+                # Appended after primary_bin, missing dir skipped, idempotent.
+                base.ensure_tool_dirs_on_path()
+                self.assertEqual(
+                    os.environ["PATH"].split(os.pathsep),
+                    [str(primary_bin), str(snap_bin)])
+            # Trailing-slash dedup: already-present dir is not duplicated.
+            with patch.dict(os.environ, {"PATH": f"{snap_bin}/"}, clear=False), \
+                    patch.object(base, "EXTRA_TOOL_DIRS", (str(snap_bin),)):
+                base.ensure_tool_dirs_on_path()
+                self.assertEqual(os.environ["PATH"], f"{snap_bin}/")
+            # Unset PATH falls back to os.defpath; explicit empty PATH does not.
+            with patch.dict(os.environ, {}, clear=False), \
+                    patch.object(base, "EXTRA_TOOL_DIRS", (str(snap_bin),)):
+                os.environ.pop("PATH", None)
+                base.ensure_tool_dirs_on_path()
+                self.assertEqual(os.environ["PATH"],
+                                 os.pathsep.join([os.defpath,
+                                                  str(snap_bin)]))
+            with patch.dict(os.environ, {"PATH": ""}, clear=False), \
+                    patch.object(base, "EXTRA_TOOL_DIRS", (str(snap_bin),)):
+                base.ensure_tool_dirs_on_path()
+                self.assertEqual(os.environ["PATH"], str(snap_bin))
+            # CLI entry point augments PATH before dispatching any action.
+            with patch.dict(os.environ, {"PATH": str(primary_bin)}, clear=False), \
+                    patch.object(base, "EXTRA_TOOL_DIRS", (str(snap_bin),)):
+                from framework.compute import cli as compute_cli
+                ns = argparse.Namespace(compute_action="unknown",
+                                        workspace=None,
+                                        package=None)
+                compute_cli.handle_compute_cli(ns,
+                                               resolve=lambda **_: object())
+                self.assertEqual(
+                    os.environ["PATH"].split(os.pathsep),
+                    [str(primary_bin), str(snap_bin)])
+
 
 class _CountingDriver(MockTestDriver):
     """Mock driver with settable preflight and inspect results.

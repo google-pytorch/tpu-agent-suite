@@ -133,6 +133,7 @@ class TestSetupFieldsAndValidation(unittest.TestCase):
         for field, good, bad in [
             ("zone", "us-central1-a", "not_a_zone"),
             ("zone", "us-central1-ai1a", "us-central1-1a"),
+            ("zone", "us-south1-ai1b", "us-south1-ai1"),
             ("tpu_topology", "2x2x1", "v6e-8"),
             ("tpu_topology", "2x4", "0x4"),
             ("priority", "low", "urgent"),

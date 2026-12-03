@@ -1539,6 +1539,7 @@ def handle_compute_cli(
         resolve: Driver resolver, injectable for tests. Defaults to
             `config.resolve_driver`.
     """
+    base.ensure_tool_dirs_on_path()
     resolve = resolve or config.resolve_driver
     # The session's workspace even after a `cd` out of it: `versions` reads
     # that workspace's environment.json, like every other action.
