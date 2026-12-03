@@ -39,6 +39,7 @@ ONBOARD_CASES = (
     "onboarding-gpt-oss-20b",
     "onboarding-mistral-small-24b",
     "onboarding-qwen3-8-27b",
+    "onboarding-glm-5-2-fp8",
 )
 
 HILLCLIMB_CASES = {
@@ -125,7 +126,7 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls._tmp, ignore_errors=True)
 
-    def test_compiled_suite_contains_all_nine_cases(self) -> None:
+    def test_compiled_suite_contains_all_ten_cases(self) -> None:
         actual = sorted(p.name for p in self.out_dir.iterdir() if p.is_dir())
         expected = sorted((*ONBOARD_CASES, *HILLCLIMB_CASES))
         self.assertEqual(actual, expected)

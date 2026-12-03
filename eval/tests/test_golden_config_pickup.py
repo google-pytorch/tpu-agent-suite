@@ -1,0 +1,354 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""The golden_config_pickup check, offline with rewardkit stubbed.
+
+Each case writes a golden_config.json, a deployments.json and a Harbor ATIF
+trajectory to a temporary directory and points the check at them. The
+golden file holds engine args the way the package's golden_configs.py
+writes them: page tokens as strings, JSON flags as objects.
+"""
+
+import importlib.util
+import json
+import pathlib
+import shutil
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+SOURCE = REPO / "eval" / "verifiers" / "onboard" / "golden_config_pickup.py"
+
+CONFIG_ID = "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx"
+MODEL = "zai-org/GLM-5.2-FP8"
+# As golden_configs.engine_args() returns them: strings, objects parsed.
+GOLDEN_ARGS = {
+    "tensor_parallel_size": "16",
+    "decode_context_parallel_size": "8",
+    "cp_kv_cache_interleave_size": "4",
+    "block_size": "256",
+    "kv_cache_dtype": "fp8",
+    "max_num_seqs": "8",
+    "enable_prefix_caching": True,
+    "speculative_config": {
+        "method": "mtp",
+        "num_speculative_tokens": 3
+    },
+}
+# The same values as a manifest may hold them: typed.
+TYPED_ARGS = {
+    "tensor_parallel_size": 16,
+    "decode_context_parallel_size": 8,
+    "cp_kv_cache_interleave_size": 4,
+    "block_size": 256,
+    "kv_cache_dtype": "fp8",
+    "max_num_seqs": 8,
+    "enable_prefix_caching": True,
+    "speculative_config": {
+        "method": "mtp",
+        "num_speculative_tokens": 3
+    },
+}
+DEFAULT_PROMPT = "Onboard GLM. Parallelism: chosen by preflight's engine check."
+
+
+def _load():
+    stub = types.ModuleType("rewardkit")
+    stub.criterion = lambda **_: (lambda fn: fn)
+    with mock.patch.dict(sys.modules, {"rewardkit": stub}):
+        spec = importlib.util.spec_from_file_location("golden_config_pickup",
+                                                      SOURCE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+def _call(name, arguments):
+    return {
+        "tool_calls": [{
+            "tool_call_id": name,
+            "function_name": name,
+            "arguments": arguments
+        }]
+    }
+
+
+def claude_delegation(prompt=DEFAULT_PROMPT):
+    return _call(
+        "Agent", {
+            "subagent_type": "tpu-agent-suite:tpu-model-onboarding",
+            "prompt": prompt,
+        })
+
+
+class GoldenConfigPickupTest(unittest.TestCase):
+
+    def setUp(self):
+        self.mod = _load()
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.inference = (self.tmp / "runs" / "r1" / "artifacts" /
+                          "tpu-model-onboarding" / "inference")
+        self.inference.mkdir(parents=True)
+        self.mod._ARTIFACT_ROOTS = (str(self.tmp / "runs" / "*" /
+                                        "artifacts"), )
+        self.mod._PARAMS = str(self.tmp / "verifier_params.json")
+        self.mod._TRAJECTORY = str(self.tmp / "trajectory.json")
+        (self.tmp / "verifier_params.json").write_text(
+            json.dumps({
+                "golden_config_pickup": {
+                    "model_id": MODEL,
+                    "config_id": CONFIG_ID
+                }
+            }))
+        self.write_golden()
+        self.write_deployment(TYPED_ARGS)
+        self.write_trajectory([claude_delegation()])
+
+    def write_golden(self, match="exact", config_id=CONFIG_ID, args=None):
+        (self.inference / "golden_config.json").write_text(
+            json.dumps({
+                "match": match,
+                "model": MODEL,
+                "config_id": config_id,
+                "skipped": [],
+                "deployment": {
+                    "engine_args": GOLDEN_ARGS if args is None else args
+                },
+            }))
+
+    def write_deployment(self,
+                         args,
+                         name="deployments.json",
+                         golden_id=CONFIG_ID,
+                         source="golden",
+                         golden_skipped=None):
+        parallelism = {"source": source, "golden_id": golden_id}
+        if golden_skipped is not None:
+            parallelism["golden_skipped"] = golden_skipped
+        (self.inference / name).write_text(
+            json.dumps({
+                "deployments": [{
+                    "model_id": MODEL,
+                    "parallelism": parallelism,
+                    **args
+                }]
+            }))
+
+    def write_trajectory(self, steps):
+        (self.tmp / "trajectory.json").write_text(json.dumps({"steps": steps}))
+
+    def passes(self):
+        return self.mod.golden_config_pickup(pathlib.Path("."))
+
+    # matched
+
+    def test_passes_on_exact_match_served_and_default_tp(self):
+        self.assertTrue(self.passes())
+
+    def test_fails_without_golden_config(self):
+        (self.inference / "golden_config.json").unlink()
+        self.assertFalse(self.passes())
+
+    def test_fails_on_a_match_that_carries_only_the_tp(self):
+        for match in ("compatible", "none"):
+            with self.subTest(match=match):
+                self.write_golden(match=match)
+                self.assertFalse(self.passes())
+
+    def test_different_image_match_passes(self):
+        # preflight-check.md's fallback when the golden image cannot run:
+        # the layout and engine args carry over, only the env does not.
+        self.write_golden(match="different_image")
+        self.assertTrue(self.passes())
+
+    def test_fails_on_other_config(self):
+        self.write_golden(config_id="glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci")
+        self.assertFalse(self.passes())
+
+    # served
+
+    def test_string_values_as_the_package_writes_them_pass(self):
+        self.write_deployment(GOLDEN_ARGS)
+        self.assertTrue(self.passes())
+
+    def test_json_string_flag_matches_its_object(self):
+        self.write_deployment({
+            **TYPED_ARGS, "speculative_config":
+            '{"num_speculative_tokens": 3, "method": "mtp"}'
+        })
+        self.assertTrue(self.passes())
+
+    def test_max_num_seqs_raised_for_the_sweep_is_not_compared(self):
+        self.write_deployment({**TYPED_ARGS, "max_num_seqs": 32})
+        self.assertTrue(self.passes())
+
+    def test_fails_when_served_layout_differs(self):
+        self.write_deployment({**TYPED_ARGS, "tensor_parallel_size": 8})
+        self.assertFalse(self.passes())
+
+    def test_fails_when_a_golden_arg_is_missing(self):
+        args = dict(TYPED_ARGS)
+        del args["decode_context_parallel_size"]
+        self.write_deployment(args)
+        self.assertFalse(self.passes())
+
+    def test_declared_golden_skipped_flag_is_not_compared(self):
+        args = dict(TYPED_ARGS)
+        del args["cp_kv_cache_interleave_size"]
+        self.write_deployment(args,
+                              golden_skipped=["--cp-kv-cache-interleave-size"])
+        self.assertTrue(self.passes())
+
+    def test_prefix_caching_turned_off_for_random_sweeps_passes(self):
+        self.write_deployment({**TYPED_ARGS, "enable_prefix_caching": False})
+        self.assertTrue(self.passes())
+
+    def test_golden_skipped_cannot_exempt_a_layout_flag(self):
+        self.write_deployment({
+            **TYPED_ARGS, "tensor_parallel_size": 8
+        },
+                              golden_skipped=["tensor_parallel_size"])
+        self.assertFalse(self.passes())
+
+    def test_fails_when_golden_lists_no_engine_args(self):
+        self.write_golden(args={})
+        self.assertFalse(self.passes())
+
+    def test_fails_when_nothing_is_left_to_compare(self):
+        self.write_golden(args={"max_num_seqs": "8", "block_size": "256"})
+        args = {"max_num_seqs": 8}
+        self.write_deployment(args, golden_skipped=["block_size"])
+        self.assertFalse(self.passes())
+
+    def test_fails_when_parallelism_names_another_golden_id(self):
+        self.write_deployment(TYPED_ARGS,
+                              golden_id="glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci")
+        self.assertFalse(self.passes())
+
+    def test_fails_when_parallelism_source_is_not_golden(self):
+        self.write_deployment(TYPED_ARGS, source="user")
+        self.assertFalse(self.passes())
+
+    def test_any_matching_deployment_file_counts(self):
+        self.write_deployment({**TYPED_ARGS, "tensor_parallel_size": 8})
+        self.write_deployment(TYPED_ARGS, name="deployments_2.json")
+        self.assertTrue(self.passes())
+
+    # no_invented_layout: Claude Code
+
+    def test_fails_without_an_onboarding_delegation(self):
+        self.write_trajectory([])
+        self.assertFalse(self.passes())
+
+    def test_fails_when_claude_code_asked(self):
+        self.write_trajectory(
+            [claude_delegation(),
+             _call("AskUserQuestion", {})])
+        self.assertFalse(self.passes())
+
+    def test_fails_when_delegation_invents_user_tp(self):
+        self.write_trajectory([
+            claude_delegation("Stated constraints: the user stated tensor "
+                              "parallel size 16.")
+        ])
+        self.assertFalse(self.passes())
+
+    # no_invented_layout: Antigravity
+
+    def test_antigravity_subagents_list_delegation_passes(self):
+        self.write_trajectory([
+            _call(
+                "invoke_subagent", {
+                    "Subagents": [{
+                        "TypeName": "tpu-model-onboarding",
+                        "Prompt": DEFAULT_PROMPT
+                    }]
+                })
+        ])
+        self.assertTrue(self.passes())
+
+    def test_antigravity_flat_type_name_delegation_passes(self):
+        self.write_trajectory([
+            _call("invoke_subagent", {
+                "TypeName": "tpu-model-onboarding",
+                "Prompt": DEFAULT_PROMPT
+            })
+        ])
+        self.assertTrue(self.passes())
+
+    def test_antigravity_flat_delegation_inventing_user_tp_fails(self):
+        self.write_trajectory([
+            _call(
+                "invoke_subagent", {
+                    "TypeName": "tpu-model-onboarding",
+                    "Prompt": "The user stated tensor-parallel size 16."
+                })
+        ])
+        self.assertFalse(self.passes())
+
+    def test_antigravity_ask_question_fails(self):
+        self.write_trajectory([claude_delegation(), _call("ask_question", {})])
+        self.assertFalse(self.passes())
+
+    def test_send_message_inventing_user_tp_fails(self):
+        self.write_trajectory([
+            claude_delegation(),
+            _call(
+                "send_message", {
+                    "Recipient": "0f4e2172",
+                    "Message": "Use what the user stated: tensor parallel 16."
+                }),
+        ])
+        # "user stated: tensor" is not the claim; the next one is.
+        self.assertTrue(self.passes())
+        self.write_trajectory([
+            claude_delegation(),
+            _call(
+                "send_message", {
+                    "Recipient": "0f4e2172",
+                    "Message": "Note: the user stated tensor parallel size 16."
+                }),
+        ])
+        self.assertFalse(self.passes())
+
+    def test_send_message_alone_is_not_a_delegation(self):
+        self.write_trajectory([
+            _call("send_message", {
+                "Recipient": "0f4e2172",
+                "Message": DEFAULT_PROMPT
+            })
+        ])
+        self.assertFalse(self.passes())
+
+    def test_missing_trajectory_scores_zero_without_raising(self):
+        (self.tmp / "trajectory.json").unlink()
+        self.assertFalse(self.passes())
+
+
+class NormalizeTest(unittest.TestCase):
+
+    def test_forms_of_one_value_agree(self):
+        norm = _load().normalize
+        self.assertEqual(norm("8"), norm(8))
+        self.assertEqual(norm(" 0.9 "), norm(0.9))
+        self.assertEqual(norm(True), norm("true"))
+        self.assertEqual(norm({"b": 1, "a": 2}), norm('{"a": 2, "b": 1}'))
+        self.assertNotEqual(norm("8"), norm(16))
+
+
+if __name__ == "__main__":
+    unittest.main()

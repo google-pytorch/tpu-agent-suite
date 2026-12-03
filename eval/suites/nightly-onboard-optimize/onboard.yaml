@@ -92,3 +92,25 @@ evaluation:
         dockerfile: assets/setup/Dockerfile.nexus-tpu-host
         env_vars:
           HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.8-27B"
+
+    # Golden-config pickup: a headless run ("proceed without checking in")
+    # should take the tensor-parallel default, and onboarding should match
+    # and serve the knowledge base's golden config for this model and slice.
+    # Needs a tpu7x 2x2x2 slice (8 chips, 2 hosts).
+    - name: onboarding-glm-5-2-fp8
+      description: "Onboard zai-org/GLM-5.2-FP8 onto a tpu7x 2x2x2 slice with torch_tpu and vLLM, verify HTTP completions, run baseline concurrency sweeps, and check that onboarding matched and served the golden config."
+      prompt_file: assets/prompts/onboarding_template.md
+      prompt_vars:
+        model_name: "zai-org/GLM-5.2-FP8"
+        model_url: "https://huggingface.co/zai-org/GLM-5.2-FP8"
+        job_prefix: "golden-glm52"
+        topology_target: "753B-total / ~40B-active FP8 MoE model"
+      environment:
+        env_vars:
+          HF_MODEL_URL: "https://huggingface.co/zai-org/GLM-5.2-FP8"
+      verifiers:
+        - name: golden_config_pickup
+          files: //eval/verifiers/onboard/golden_config_pickup.py
+          verifier_params:
+            model_id: "zai-org/GLM-5.2-FP8"
+            config_id: "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx"
