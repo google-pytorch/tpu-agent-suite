@@ -55,7 +55,7 @@ To compile distributions without installing (`dist/<harness>/tpu-agent-suite/` f
 
 ### 3. Use
 
-Once installed (`make install-plugin` or `installer.py install-plugin`), open a **new session** in your project directory—no manual virtualenv activation is required for native plugins (for `installer.py install` workspace installs, keep your [virtual environment](docs/install.md#1-host-prerequisites) activated). Inside the session, the `tpu-agent` skill activates automatically on any relevant natural language request:
+Once installed (`make install-plugin` or `installer.py install-plugin`), open a **new session** in your project directory (or continue in place on Antigravity)—no manual virtualenv activation is required for native plugins (for `installer.py install` workspace installs, keep your [virtual environment](docs/install.md#1-host-prerequisites) activated). Inside the session, the `tpu-agent` skill activates automatically on any relevant natural language request:
 
 - **Onboarding & Benchmarking**:
   > *"Onboard Qwen/Qwen3.8-27B to run as a vLLM inference server on Cloud TPU using the torch_tpu backend. Send it a test completion request, then benchmark it and report TTFT, ITL and throughput in a table."*

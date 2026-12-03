@@ -63,8 +63,10 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import sysconfig
+import time
 
 MIN_PYTHON = (3, 12)
 # Packages whose documentation is written per release: what an agent cites
@@ -201,12 +203,30 @@ def check_requirement(requirement: str,
 
 # TPU MXU accumulates default float32 matmuls in bfloat16 (~0.05-0.15 abs diff vs IEEE fp32).
 HELLO_WORLD_TPU_ATOL = 0.5
+HELLO_WORLD_PROBE_BUDGET_SEC = 75.0
 
 
-def _run_hello_world_matmul(image: bool = False) -> tuple[str, str, str, str]:
-    """Dispatch a 64x64 float32 matmul onto TPU and verify parity against CPU."""
-    fix = (f"use an image with working TPU runtime; see {IMAGE_DOC}"
-           if image else f"verify TPU runtime; see {TARGET_DOC}")
+def _hello_world_fix(image: bool) -> str:
+    return (f"use an image with working TPU runtime; see {IMAGE_DOC}"
+            if image else f"verify TPU runtime; see {TARGET_DOC}")
+
+
+def _is_device_busy_error(text: str) -> bool:
+    """Whether `text` indicates a VFIO/TPU device lock held by another process."""
+    low = text.lower()
+    return any(s in low for s in (
+        "device or resource busy",
+        "ebusy",
+        "device is already in use",
+        "tpu is already in use",
+        "chips in use",
+    )) or ("/dev/vfio" in low and "lock" in low)
+
+
+def _matmul_in_current_process(
+        image: bool = False) -> tuple[str, str, str, str]:
+    """Execute the 64x64 float32 TPU vs CPU matmul check in this process."""
+    fix = _hello_world_fix(image)
     try:
         import torch  # noqa: PLC0415
         import torch_tpu  # noqa: F401, PLC0415
@@ -235,6 +255,81 @@ def _run_hello_world_matmul(image: bool = False) -> tuple[str, str, str, str]:
     except Exception as exc:  # noqa: BLE001
         return ("hello_world_tpu", "fail",
                 f"PyTorch TPU matmul failed: {type(exc).__name__}: {exc}", fix)
+
+
+def _probe_chip_subprocess(chip: str | None,
+                           image: bool = False,
+                           timeout: float = 45.0) -> tuple[str, str, str, str]:
+    """Run `_matmul_in_current_process` in an isolated subprocess for `chip`."""
+    fix = _hello_world_fix(image)
+    cmd = [sys.executable, os.path.abspath(__file__), "--hello-world-probe"]
+    if image:
+        cmd.append("--image")
+    env = {
+        **os.environ,
+        **({
+            "TPU_VISIBLE_CHIPS": chip,
+            "TPU_VISIBLE_DEVICES": chip,
+            "ALLOW_MULTIPLE_LIBTPU_LOAD": "1",
+        } if chip is not None else {}),
+    }
+    try:
+        proc = subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=max(1.0, timeout),
+            check=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return ("hello_world_tpu", "fail",
+                f"PyTorch TPU matmul failed: {type(exc).__name__}: {exc}", fix)
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    if proc.returncode == 0 and lines:
+        try:
+            name, status, detail, fix_msg = json.loads(lines[-1])
+            status_str = str(status)
+            detail_str = str(detail)
+            if status_str == "fail" and _is_device_busy_error(detail_str):
+                status_str = "busy"
+            return str(name), status_str, detail_str, str(fix_msg)
+        except ValueError:
+            pass
+    combined = "\n".join(p for p in (proc.stderr, proc.stdout) if p).strip()
+    tail = combined.splitlines()[-1] if combined else f"exit {proc.returncode}"
+    if _is_device_busy_error(combined):
+        return ("hello_world_tpu", "busy", f"device busy: {tail}", fix)
+    label = f" on chip {chip}" if chip is not None else ""
+    return ("hello_world_tpu", "fail",
+            f"PyTorch TPU matmul failed{label}: {tail}", fix)
+
+
+def _run_hello_world_matmul(image: bool = False,
+                            chip_count: int = 1) -> tuple[str, str, str, str]:
+    """Dispatch a 64x64 float32 matmul onto TPU and verify parity against CPU."""
+    pinned = (os.environ.get("TPU_VISIBLE_CHIPS", "").strip()
+              or os.environ.get("TPU_VISIBLE_DEVICES", "").strip())
+    chips = [None] if pinned or chip_count <= 1 else [
+        str(i) for i in range(chip_count)
+    ]
+    deadline = time.monotonic() + HELLO_WORLD_PROBE_BUDGET_SEC
+    for chip in chips:
+        remaining = deadline - time.monotonic()
+        if remaining <= 1.0:
+            return (
+                "hello_world_tpu", "warn",
+                f"hello-world chip scan reached {int(HELLO_WORLD_PROBE_BUDGET_SEC)}s budget; skipped remaining chips",
+                "")
+        res = _probe_chip_subprocess(chip,
+                                     image=image,
+                                     timeout=min(45.0, remaining))
+        if res[1] != "busy":
+            return res
+    return (
+        "hello_world_tpu", "warn",
+        f"all {chip_count} TPU device(s) are in use by running processes; skipped live matmul",
+        "")
 
 
 def run_checks(requirements: list[str],
@@ -282,7 +377,8 @@ def run_checks(requirements: list[str],
                        "tpu_devices", "fail", "no /dev/accel* or /dev/vfio/N",
                        "run on a TPU VM, or in a pod that requests TPU chips"))
     if hello_world and devices:
-        checks.append(_run_hello_world_matmul(image=image))
+        checks.append(
+            _run_hello_world_matmul(image=image, chip_count=len(devices)))
     return checks
 
 
@@ -397,7 +493,13 @@ def main(argv: list[str] | None = None) -> int:
                         action="store_true",
                         help="also dispatch a 64x64 TPU matmul and verify "
                         "numerical parity against CPU")
+    parser.add_argument("--hello-world-probe",
+                        action="store_true",
+                        help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.hello_world_probe:
+        print(json.dumps(_matmul_in_current_process(image=args.image)))
+        return 0
     if args.versions:
         print(json.dumps(tracked_versions(), sort_keys=True))
         return 0

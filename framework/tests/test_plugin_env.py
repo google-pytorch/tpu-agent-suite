@@ -267,13 +267,14 @@ class TestPluginEnv(helpers.CompilerTestCase):
             randn=lambda *_a, **_k: t,
             tpu=types.SimpleNamespace(get_device_name=lambda _i: "v6e-1"),
         )
-        with mock.patch("glob.glob", return_value=["/dev/vfio/0"]), \
-             mock.patch.dict(sys.modules, {"torch": ft, "torch_tpu": types.ModuleType("t")}):
+        with mock.patch.dict(sys.modules, {
+                "torch": ft,
+                "torch_tpu": types.ModuleType("t")
+        }):
             for val, want in ((0.05, "ok"), (float("nan"), "fail")):
                 err_item.return_value = val
-                self.assertEqual(
-                    dict(c[:2] for c in env_check.run_checks(
-                        [], hello_world=True))["hello_world_tpu"], want)
+                self.assertEqual(env_check._matmul_in_current_process()[1],
+                                 want)
         reqs = self.temp_dir / "requirements-tpu.txt"
         reqs.write_text("pyyaml>=6.0\n", encoding="utf-8")
         drv = mock.MagicMock(quick_run=False,
@@ -448,6 +449,131 @@ class TestPluginEnv(helpers.CompilerTestCase):
         )
         with self.assertRaises(utils.TpuAgentSuiteError):
             installer.install_plugin(cur)
+
+    def test_hello_world_busy_chips(self):
+        cp = subprocess.CompletedProcess
+        devs = ["/dev/vfio/14", "/dev/vfio/15", "/dev/vfio/16"]
+        busy = cp([], 134, "",
+                  "RAW: Failed to open /dev/vfio/14: Device or resource busy\n"
+                  "*** Check failure stack trace: ***\n"
+                  "    @ 0x7f1234 absl::log_internal::LogMessageFatal\n")
+        ok = cp([], 0,
+                json.dumps(["hello_world_tpu", "ok", "chip 2", ""]) + "\n", "")
+        fatal = cp([], 1, "", "RuntimeError: symbol undefined in libtpu.so\n")
+        eacces = cp([], 1, "",
+                    "Failed to open /dev/vfio/14: Permission denied\n")
+        for side, want, calls in (([busy] * 3, "warn", 3), ([busy, busy,
+                                                             ok], "ok", 3),
+                                  ([fatal], "fail", 1), ([eacces], "fail", 1)):
+            with mock.patch("glob.glob", return_value=devs), \
+                 mock.patch.dict(os.environ, {"TPU_VISIBLE_CHIPS": "", "TPU_VISIBLE_DEVICES": ""}, clear=False), \
+                 mock.patch("subprocess.run", side_effect=side) as m_run:
+                res = dict(c[:2]
+                           for c in env_check.run_checks([], hello_world=True))
+                self.assertEqual(res["hello_world_tpu"], want)
+                self.assertEqual(m_run.call_count, calls)
+                sub_env = m_run.call_args.kwargs["env"]
+                self.assertEqual(sub_env["TPU_VISIBLE_DEVICES"],
+                                 sub_env["TPU_VISIBLE_CHIPS"])
+                self.assertEqual(sub_env["ALLOW_MULTIPLE_LIBTPU_LOAD"], "1")
+
+        # Renamed script copy (like RemoteShellDriver's /tmp/tpu_agent_suite_run_*.py)
+        # must still run `--hello-world-probe` without importing `env_check` by name.
+        renamed = self.temp_dir / "tpu_agent_suite_run_probe.py"
+        renamed.write_text(Path(
+            env_check.__file__).read_text(encoding="utf-8"),
+                           encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable,
+             str(renamed), "--hello-world-probe"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        parsed = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(parsed[0], "hello_world_tpu")
+        self.assertEqual(len(parsed), 4)
+
+    def test_source_checkout_install_plugin(self):
+        cp = subprocess.CompletedProcess
+        repo = self.temp_dir / "src"
+        (repo / "framework").mkdir(parents=True)
+        (repo / "package").mkdir()
+        (repo / "framework/compiler.py").write_text("", encoding="utf-8")
+
+        def fake_compile(_r: Path,
+                         harness: str,
+                         out: Path,
+                         *,
+                         provision_python: bool = True) -> Path:
+            (out / "framework").mkdir(parents=True, exist_ok=True)
+            (out / "framework/runtime.py").write_text("", encoding="utf-8")
+            (out / "plugin.json").write_text('{"name":"tpu-agent-suite"}',
+                                             encoding="utf-8")
+            (out / "tpu-agent-suite-build.json").write_text(
+                json.dumps({
+                    "source": "tpu-agent-suite",
+                    "version": "0.7.0",
+                    "harness": harness
+                }),
+                encoding="utf-8",
+            )
+            return out
+
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_LS_ADDRESS": "1"}, clear=False), \
+             mock.patch.object(installer, "_compile_source_plugin_bundle", side_effect=fake_compile) as m_comp:
+            self.assertEqual(
+                installer.main([
+                    "install-plugin",
+                    str(repo),
+                    "--skip-python-provision",
+                    "--skip-harness-cli",
+                ]), 0)
+            self.assertEqual(m_comp.call_args.args[1], "antigravity")
+            self.assertTrue(
+                (self.fake_home /
+                 ".gemini/config/plugins/tpu-agent-suite/plugin.json"
+                 ).is_file())
+        # Mismatched --harness on an already-compiled bundle fails cleanly.
+        built = fake_compile(repo, "claude-code", self.temp_dir / "built_cc")
+        with self.assertRaises(utils.TpuAgentSuiteError):
+            installer.install_plugin(built,
+                                     harness="codex",
+                                     provision_python=False,
+                                     skip_harness_cli=True)
+
+        empty = self.temp_dir / "empty"
+        empty.mkdir()
+        clr = {
+            k: ""
+            for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_LS_ADDRESS",
+                      "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_CI",
+                      "CODEX_SANDBOX")
+        }
+        with mock.patch.dict(os.environ, clr, clear=False), \
+             mock.patch("pathlib.Path.home", return_value=empty), \
+             mock.patch.object(installer, "_cli_has_plugin_subcommand", return_value=False), \
+             self.assertRaises(utils.TpuAgentSuiteError):
+            installer.install_plugin(repo,
+                                     provision_python=False,
+                                     skip_harness_cli=True)
+
+        with mock.patch.dict(os.environ, {
+                "ANTIGRAVITY_LS_ADDRESS": "1",
+                "CLAUDECODE": "1"
+        },
+                             clear=False):
+            self.assertEqual(installer._detect_active_harness(), "claude-code")
+
+        with mock.patch.object(plugin_env, "resolve_host_python", return_value=Path(sys.executable)) as m_res, \
+             mock.patch("subprocess.run", return_value=cp([], 0, "", "")) as m_sub:
+            self.assertEqual(
+                installer._compile_source_plugin_bundle(
+                    repo, "claude-code", self.temp_dir / "out"),
+                self.temp_dir / "out")
+            self.assertIn("--harness", m_sub.call_args.args[0])
+            m_res.assert_not_called()
 
 
 if __name__ == "__main__":

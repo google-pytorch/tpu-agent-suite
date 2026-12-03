@@ -24,6 +24,8 @@ python3 tpu-agent-suite-<harness>-v<version>/framework/installer.py install-plug
 make install-plugin
 ```
 
+*(Or run `python3 framework/installer.py install-plugin` directly inside a repository clone to compile and install for the active harness; Antigravity loads the plugin on the next turn, while Claude Code and Codex load it in a new session.)*
+
 *(Or directly via your harness's native plugin CLI: `agy plugin install <plugin-dir>`, `claude plugin marketplace add <plugin-dir> && claude plugin install tpu-agent-suite@tpu-agent-suite-marketplace`, or `codex plugin marketplace add <plugin-dir> && codex plugin add tpu-agent-suite@tpu-agent-suite-marketplace` — for direct `codex plugin add`, also set `[features] hooks = true`, `[agents] enabled = true`, and `[sandbox_workspace_write] writable_roots = ["~/.tpu-agent-suite"]` in `~/.codex/config.toml`, which `install-plugin` configures automatically.)*
 
 Open a new session in your harness — it will detect that compute is not configured yet, ask which TPU target to use (pre-filling defaults from `gcloud` / `kubectl`), and run a quick TPU verification check. On Antigravity or native Claude Code plugins, grant permanent read access to `~/.tpu-agent-suite` once if prompted.

@@ -77,14 +77,11 @@ dist: build
 
 install-plugin:
 	@$(PYTHON) -c '\
-import importlib.util, subprocess, sys; \
-from framework import installer, plugin_env; \
+import subprocess, sys; \
+from framework import installer; \
 req = "$(HARNESS)".strip(); \
-uv = plugin_env.find_tool("uv"); \
-compile_cmd = ([sys.executable] if importlib.util.find_spec("yaml") or not uv else [uv, "run", "--python", ">=3.12", "--with", "pyyaml", "python3"]); \
-for h in ([req] if req else (installer.detect_installed_plugin_harnesses() or ["claude-code", "antigravity", "codex"])): \
-    subprocess.check_call([*compile_cmd, "framework/compiler.py", "translate", "package", "--harness", h, "--output", f"dist/{h}/tpu-agent-suite"]); \
-    subprocess.check_call([sys.executable, f"dist/{h}/tpu-agent-suite/framework/installer.py", "install-plugin"])'
+targets = [req] if req else (installer.detect_installed_plugin_harnesses() or list(installer.PLUGIN_HARNESSES)); \
+[subprocess.check_call([sys.executable, "framework/installer.py", "install-plugin", ".", "--harness", h]) for h in targets]'
 
 archives: build
 	@rm -rf dist/archives

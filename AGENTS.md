@@ -14,13 +14,18 @@ plugin is not active yet:
 1. Build and install the native user-level plugin for the current harness (`claude-code`, `antigravity`, or `codex`):
 
    ```bash
-   make install-plugin HARNESS=<claude-code|antigravity|codex>
+   python3 framework/installer.py install-plugin
    ```
 
-2. Tell the user to reload plugins or start a new session in their target
-   project so the compiled `tpu-agent` skill, subagents, and `SessionStart`
-   hooks take effect (see `docs/install.md` for `uv` / Python 3.12+ and
-   `gcloud` / `kubectl` prerequisites).
+   *(Or `make install-plugin HARNESS=<claude-code|antigravity|codex>`.)*
+
+2. On **Antigravity**, `~/.gemini/config/plugins/tpu-agent-suite` is discovered
+   live on the very next turn, so you can continue fulfilling the user's TPU
+   request in the current session once installed. On **Claude Code** and
+   **Codex**, tell the user to reload plugins or start a new session in their
+   target project so the compiled `tpu-agent` skill, subagents, and
+   `SessionStart` hooks take effect (see `docs/install.md` for `uv` / Python
+   3.12+ and `gcloud` / `kubectl` prerequisites).
 
 ## CRITICAL: CONVERSATION ISOLATION
 

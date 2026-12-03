@@ -8,7 +8,7 @@ See [`AGENTS.md`](AGENTS.md).
   before the plugin is installed, run:
 
   ```bash
-  make install-plugin HARNESS=claude-code
+  python3 framework/installer.py install-plugin
   ```
 
   and ask the user to start a new Claude Code session (or reload plugins) in

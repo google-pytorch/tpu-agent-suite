@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib.util
 import os
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any, Sequence
 
 # Run as a script, this file has its own directory on sys.path, not the one
@@ -1380,20 +1382,105 @@ def _cleanup_legacy_user_install(pkg_name: str, harness: str) -> bool:
     return False
 
 
+PLUGIN_HARNESSES = ("claude-code", "antigravity", "codex")
+
+
+def _detect_active_harness() -> str | None:
+    """Detect the calling or sole installed plugin harness."""
+    # Check CLI harness vars before Antigravity so Claude Code / Codex launched
+    # from an Antigravity integrated terminal aren't misdetected as Antigravity.
+    for name, keys in (
+        ("claude-code", ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")),
+        ("codex", ("CODEX_CI", "CODEX_SANDBOX")),
+        ("antigravity", ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_LS_ADDRESS")),
+    ):
+        if any(os.environ.get(k, "").strip() for k in keys):
+            return name
+    installed = detect_installed_plugin_harnesses()
+    return installed[0] if len(installed) == 1 else None
+
+
+def _compile_source_plugin_bundle(repo_root: Path,
+                                  harness: str,
+                                  out_dir: Path,
+                                  *,
+                                  provision_python: bool = True) -> Path:
+    """Compile `repo_root/package` into `out_dir` for `harness`."""
+    # compiler.py only needs Python >=3.12 and PyYAML; avoid provisioning a
+    # second full host venv from the untrimmed source requirements-client.txt.
+    if (sys.version_info[:2] >= plugin_env.env_check.MIN_PYTHON
+            and importlib.util.find_spec("yaml") is not None):
+        cmd_prefix = [sys.executable]
+    elif uv := plugin_env.find_tool("uv"):
+        cmd_prefix = [
+            uv, "run", "--python", ">=3.12", "--with", "pyyaml", "python3"
+        ]
+    else:
+        cmd_prefix = [
+            str(
+                plugin_env.resolve_host_python(repo_root / "package" /
+                                               utils.HOST_REQUIREMENTS,
+                                               provision=provision_python))
+        ]
+    proc = subprocess.run(
+        [
+            *cmd_prefix,
+            str(repo_root / "framework/compiler.py"), "translate",
+            str(repo_root / "package"), "--harness", harness, "--output",
+            str(out_dir)
+        ],
+        shell=False,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout
+                  or f"exit {proc.returncode}").strip()
+        raise TpuAgentSuiteError(
+            f"failed to compile source package for {harness}: {detail}")
+    return out_dir
+
+
 def install_plugin(distribution: Path,
                    *,
+                   harness: str | None = None,
                    provision_python: bool = True,
                    skip_harness_cli: bool = False) -> Path:
-    """Install `distribution` as a zero-repo native plugin for its target harness."""
+    """Install `distribution` (or a source checkout) as a zero-repo native plugin."""
     dist = Path(distribution).resolve()
+    if not (dist / "tpu-agent-suite-build.json").is_file():
+        if not ((dist / "framework/compiler.py").is_file() and
+                (dist / "package").is_dir()):
+            raise TpuAgentSuiteError(
+                f"no compiled bundle or source package found in {dist}.")
+        target_harness = harness or _detect_active_harness()
+        if target_harness not in PLUGIN_HARNESSES:
+            raise TpuAgentSuiteError(
+                "could not auto-detect active harness from environment; "
+                f"pass --harness ({', '.join(PLUGIN_HARNESSES)}).")
+        with tempfile.TemporaryDirectory(
+                prefix="tpu-agent-suite-plugin-") as tmp:
+            compiled = _compile_source_plugin_bundle(
+                dist,
+                target_harness,
+                Path(tmp) / "bundle",
+                provision_python=provision_python)
+            return install_plugin(compiled,
+                                  provision_python=provision_python,
+                                  skip_harness_cli=skip_harness_cli)
     build_info = jsonio.load_json(dist / "tpu-agent-suite-build.json")
+    requested_harness = harness
     pkg_name, version, harness = str(build_info["source"]), str(
         build_info["version"]), str(build_info["harness"])
     validate_package_name(pkg_name)
-    if harness not in ("claude-code", "antigravity", "codex"):
+    if requested_harness and requested_harness != harness:
+        raise TpuAgentSuiteError(
+            f"compiled bundle is for '{harness}', not '{requested_harness}'")
+    if harness not in PLUGIN_HARNESSES:
         raise TpuAgentSuiteError(
             f"native plugin install is not supported for harness '{harness}' "
-            "(supported: claude-code, antigravity, codex)")
+            f"(supported: {', '.join(PLUGIN_HARNESSES)})")
     _cleanup_legacy_user_install(pkg_name, harness)
     plugin_dest = ((Path.home() / ".gemini" / "config" / "plugins" /
                     pkg_name) if harness == "antigravity" else
@@ -1542,6 +1629,12 @@ def build_installer_parser() -> argparse.ArgumentParser:
     p_plugin = sub.add_parser("install-plugin",
                               help="Install zero-repo native plugin")
     p_plugin.add_argument("distribution", nargs="?", type=Path, default=None)
+    p_plugin.add_argument(
+        "--harness",
+        choices=PLUGIN_HARNESSES,
+        default=None,
+        help="Target harness when installing from a source checkout",
+    )
     p_plugin.add_argument("--skip-python-provision", action="store_true")
     p_plugin.add_argument("--skip-harness-cli", action="store_true")
 
@@ -1625,12 +1718,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
         elif args.command == "install-plugin":
-            dist = args.distribution or paths.find_bundle_root(__file__)
-            if dist is None:
-                raise TpuAgentSuiteError(
-                    "distribution path required outside a compiled bundle.")
+            dist = (args.distribution or paths.find_bundle_root(__file__)
+                    or Path(__file__).resolve().parents[1])
             dest = install_plugin(
                 dist,
+                harness=args.harness,
                 provision_python=not args.skip_python_provision,
                 skip_harness_cli=args.skip_harness_cli)
             print(f"Installed native plugin at {dest}")
