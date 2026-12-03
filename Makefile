@@ -138,6 +138,7 @@ test-eval:
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_unit_eval_checks.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_onboard_hillclimb_tasks.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_onboard_hillclimb_suite.py" -v
+	$(PYTHON) -m unittest discover -s eval/tests -p "test_onboard_sglang_suite.py" -v
 	$(PYTHON) -m unittest discover -s eval/verifiers/onboard_hillclimb -p "*_test.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_job_naming.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests/suite_to_harbor -t . -v
