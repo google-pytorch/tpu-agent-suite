@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import unittest
@@ -43,12 +44,16 @@ class TestCampaignLifecycleCli(_helpers.HcCliTestCase):
         self.assertNotEqual(
             self._run_hc("campaign", "open", c_arg, p_arg, "--code-dir",
                          str(self.base / "missing"))[0], 0)
-        (self.workspace / "src").write_text("regular file", encoding="utf-8")
+        (self.workspace / "worktrees").write_text("regular file",
+                                                  encoding="utf-8")
         self.assertEqual(
             self._run_hc("campaign", "open", c_arg, p_arg, "--code-dir",
                          d_arg)[0], 1)
-        (self.workspace / "src").unlink()
+        (self.workspace / "worktrees").unlink()
 
+        (self.code_dir / ".git").mkdir()
+        (self.code_dir / ".git" / "HEAD").write_text("ref: refs/heads/main\n",
+                                                     encoding="utf-8")
         self.assertEqual(
             self._run_hc("campaign", "open", c_arg, p_arg, "--code-dir",
                          d_arg)[0], 0)
@@ -57,8 +62,11 @@ class TestCampaignLifecycleCli(_helpers.HcCliTestCase):
             paths.get_active_campaign_marker(self.run_id).is_file())
         self.assertFalse((base_paths.get_run_root(self.run_id) /
                           "active_campaign_id").exists())
-        self.assertTrue(
-            (self.workspace / "src" / constants.FLAGS_FILENAME).is_file())
+        # `campaign open` snapshots `--code-dir` read-only and creates no worktree.
+        self.assertTrue((self.code_dir / ".git" / "HEAD").is_file())
+        self.assertFalse((self.code_dir / constants.FLAGS_FILENAME).exists())
+        self.assertFalse((self.workspace / "src").exists())
+        self.assertFalse((self.workspace / "worktrees").exists())
 
         scripts_dir = paths.get_campaign_scripts_dir(1)
         for sealed in ("target_runner.py", "serve_vllm.sh",
@@ -199,6 +207,21 @@ class TestCampaignLifecycleCli(_helpers.HcCliTestCase):
         self.assertIsNone(paths.get_active_campaign_id(self.run_id))
 
         ws_micro.unlink()
+        wt_micro = self.workspace / "worktrees" / "wt-1" / "bench.py"
+        wt_micro.parent.mkdir(parents=True)
+        wt_micro.write_text("x = 1\n", encoding="utf-8")
+        micro_cfg["execution_spec"]["microbenchmark_target"] = (
+            "worktrees/wt-1/bench.py")
+        jsonio.write_json(self.micro_json, micro_cfg)
+        self.assertNotEqual(
+            self._run_hc("campaign", "open", c_arg, p_arg, "--code-dir",
+                         d_arg, "--microbenchmark-protocol",
+                         str(self.micro_json), "--package", "demo-pkg")[0], 0)
+        shutil.rmtree(self.workspace / "worktrees")
+
+        micro_cfg["execution_spec"]["microbenchmark_target"] = (
+            "bench_kernel.py")
+        jsonio.write_json(self.micro_json, micro_cfg)
         ws_micro.write_text("KERNEL_V = 1\n", encoding="utf-8")
         self.assertEqual(
             self._run_hc("campaign", "open", c_arg, p_arg, "--code-dir",

@@ -11,25 +11,32 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Detached bare-repository Git operations and worktree hygiene for `runtime.py hc`."""
+"""Detached bare-repository Git operations and managed worktree pool for `runtime.py hc`."""
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
+import tempfile
 import uuid
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from framework import jsonio, utils
 from framework.hc import constants, paths, schemas
 
 Path = pathlib.Path
 
-WORKTREE_SUBDIR: str = paths.WORKTREE_SUBDIR
+WORKTREES_SUBDIR: str = paths.WORKTREES_SUBDIR
+_WORKTREES_META_SUBDIR = "hc-worktrees"
+_WORKTREE_ID_RE = re.compile(r"^wt-([1-9][0-9]*)$")
+_WORKTREES_LOCK_FILENAME = ".worktrees.lock"
 _GIT_IDENTITY_ENV = {
     "GIT_AUTHOR_NAME": "TPU agent suite",
     "GIT_AUTHOR_EMAIL": "hc@tpu-agent-suite.local",
@@ -41,20 +48,92 @@ _GIT_IDENTITY_ENV = {
 }
 
 
-def get_worktree_dir(workspace: str | Path) -> Path:
-    """Return the detached source worktree directory (`<workspace>/src`)."""
-    return Path(workspace) / WORKTREE_SUBDIR
+def validate_worktree_id(worktree_id: str) -> str:
+    """Validate and normalize a managed worktree slot ID (`wt-<N>`, `N >= 1`)."""
+    if not isinstance(worktree_id, str):
+        raise constants.ValidationError(
+            f"invalid worktree ID {worktree_id!r}: expected 'wt-<N>'")
+    cleaned = worktree_id.strip()
+    if not _WORKTREE_ID_RE.fullmatch(cleaned):
+        raise constants.ValidationError(
+            f"invalid worktree ID {worktree_id!r}: expected 'wt-<N>' "
+            "(positive integer without leading zeros)")
+    return cleaned
 
 
-def get_worktree_state_path(campaign_id: int | str) -> Path:
-    """Return `campaigns/<campaign-id>/git/worktree_state.json`."""
-    return paths.get_campaign_git_dir(
-        campaign_id) / constants.WORKTREE_STATE_FILENAME
+def _worktree_number(worktree_id: str) -> int:
+    return int(worktree_id.split("-", 1)[1])
 
 
-def get_git_index_path(campaign_id: int | str) -> Path:
-    """Return `campaigns/<campaign-id>/git/index`."""
-    return paths.get_campaign_git_dir(campaign_id) / "index"
+def get_worktrees_root(workspace: str | Path) -> Path:
+    """Return the managed worktrees root directory (`<workspace>/worktrees`)."""
+    return Path(workspace) / WORKTREES_SUBDIR
+
+
+def get_worktree_dir(workspace: str | Path, worktree_id: str) -> Path:
+    """Return the detached source worktree directory (`<workspace>/worktrees/<id>`)."""
+    return get_worktrees_root(workspace) / validate_worktree_id(worktree_id)
+
+
+def get_worktrees_meta_root(campaign_id: int | str) -> Path:
+    """Return `campaigns/<campaign-id>/git/hc-worktrees` (outside Git's `worktrees/` dir)."""
+    return paths.get_campaign_git_dir(campaign_id) / _WORKTREES_META_SUBDIR
+
+
+def get_worktree_meta_dir(campaign_id: int | str, worktree_id: str) -> Path:
+    """Return `campaigns/<campaign-id>/git/hc-worktrees/<id>`."""
+    return get_worktrees_meta_root(campaign_id) / validate_worktree_id(
+        worktree_id)
+
+
+def get_worktree_state_path(campaign_id: int | str, worktree_id: str) -> Path:
+    """Return `campaigns/<campaign-id>/git/hc-worktrees/<id>/worktree_state.json`."""
+    return get_worktree_meta_dir(
+        campaign_id, worktree_id) / constants.WORKTREE_STATE_FILENAME
+
+
+def get_git_index_path(campaign_id: int | str, worktree_id: str) -> Path:
+    """Return `campaigns/<campaign-id>/git/hc-worktrees/<id>/index`."""
+    return get_worktree_meta_dir(campaign_id, worktree_id) / "index"
+
+
+def get_worktrees_lock_path(campaign_id: int | str) -> Path:
+    """Return `campaigns/<campaign-id>/git/.worktrees.lock`."""
+    return paths.get_campaign_git_dir(campaign_id) / _WORKTREES_LOCK_FILENAME
+
+
+@contextlib.contextmanager
+def lock_worktrees(campaign_id: int | str) -> Iterator[None]:
+    """Acquire the exclusive per-campaign advisory worktree lock (`git/.worktrees.lock`)."""
+    cid = paths.validate_campaign_id(campaign_id)
+    with utils.path_lock(get_worktrees_lock_path(cid)):
+        yield
+
+
+def _require_dir_or_absent(path: Path, label: str) -> None:
+    if path.is_symlink():
+        raise constants.ValidationError(
+            f"symlink forbidden at {label}: {path}")
+    if path.exists() and not path.is_dir():
+        raise constants.ValidationError(
+            f"{label} must be a directory, got file: {path}")
+
+
+def _validate_worktrees_root(workspace: Path,
+                             *,
+                             require_workspace_dir: bool = True) -> Path:
+    if workspace.is_symlink():
+        raise constants.ValidationError(f"workspace is a symlink: {workspace}")
+    if require_workspace_dir and not workspace.is_dir():
+        raise constants.ValidationError(
+            f"workspace directory not found: {workspace}")
+    wt_root = get_worktrees_root(workspace)
+    _require_dir_or_absent(wt_root, "worktrees root")
+    return wt_root
+
+
+def _worktree_path_matches(state: WorktreeState, wt_dir: Path) -> bool:
+    return state.worktree_path == str(wt_dir.resolve())
 
 
 def _run_git(
@@ -65,19 +144,20 @@ def _run_git(
     index_file: Path | None = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess[bytes]:
-    """Invoke `git` against `git_dir` with an explicit index and optional worktree."""
+    """Invoke `git -c gc.auto=0` against `git_dir` with explicit isolated environment."""
     resolved_git = git_dir.resolve()
     resolved_wt = work_tree.resolve() if work_tree is not None else None
-    resolved_idx = (index_file.resolve() if index_file is not None else
-                    (resolved_git / "index"))
-    cmd = ["git", f"--git-dir={resolved_git}"]
+    cmd = ["git", "-c", "gc.auto=0", f"--git-dir={resolved_git}"]
     if resolved_wt is not None:
         cmd.append(f"--work-tree={resolved_wt}")
     cmd.extend(args)
 
     env = os.environ.copy()
     env.update(_GIT_IDENTITY_ENV)
-    env["GIT_INDEX_FILE"] = str(resolved_idx)
+    if index_file is not None:
+        env["GIT_INDEX_FILE"] = str(index_file.resolve())
+    else:
+        env.pop("GIT_INDEX_FILE", None)
     # Prevent ambient git environment variables from overriding explicit flags.
     env.pop("GIT_DIR", None)
     env.pop("GIT_WORK_TREE", None)
@@ -95,6 +175,16 @@ def _run_git(
             f"git {' '.join(args[:3])} failed (exit {proc.returncode}): {stderr}"
         )
     return proc
+
+
+def _stage_and_write_tree(git_dir: Path, work_tree: Path,
+                          index_file: Path) -> str:
+    """Stage all files (including `.gitignore` matches) into `index_file` and return tree SHA."""
+    _run_git(git_dir, ["add", "--force", "-A"],
+             work_tree=work_tree,
+             index_file=index_file)
+    return _run_git(git_dir, ["write-tree"],
+                    index_file=index_file).stdout.decode("ascii").strip()
 
 
 def validate_and_canonicalize_flags_file(flags_path: Path) -> dict[str, Any]:
@@ -130,37 +220,41 @@ def _file_has_conflict_marker(path: Path) -> int | None:
     return None
 
 
-def verify_worktree_hygiene(
-    src_dir: Path,
-    *,
-    conflicted_paths: Sequence[str] = (),
-    canonicalize_flags: bool = True,
-) -> None:
-    """Verify `<workspace>/src/` has no `.git`, no symlinks, no unresolved conflicts, and valid `__flags.json`."""
-    if src_dir.is_symlink():
-        raise constants.ValidationError(
-            f"symlink forbidden at worktree src: {src_dir}")
-    if not src_dir.is_dir():
-        raise constants.ValidationError(
-            f"worktree src directory not found: {src_dir}")
-    for dirpath, dirnames, filenames in os.walk(src_dir, followlinks=False):
+def _find_worktree_anomaly(wt_dir: Path) -> str | None:
+    """Return an error description if `wt_dir` contains any `.git` entry or symlink."""
+    for dirpath, dirnames, filenames in os.walk(wt_dir, followlinks=False):
         current = Path(dirpath)
         if ".git" in dirnames or ".git" in filenames:
-            raise constants.ValidationError(
-                f"'.git' entry is forbidden inside worktree: {current / '.git'}"
-            )
+            return f"'.git' entry is forbidden inside worktree: {current / '.git'}"
         for name in (*dirnames, *filenames):
             entry = current / name
             if entry.is_symlink():
-                raise constants.ValidationError(
-                    f"symlink forbidden inside worktree src: {entry}")
+                return f"symlink forbidden inside worktree: {entry}"
+    return None
+
+
+def verify_worktree_hygiene(
+        wt_dir: Path,
+        *,
+        conflicted_paths: Sequence[str] = (),
+) -> None:
+    """Verify a worktree has no `.git`, no symlinks, no unresolved conflicts, and valid `__flags.json`."""
+    if wt_dir.is_symlink():
+        raise constants.ValidationError(
+            f"symlink forbidden at worktree path: {wt_dir}")
+    if not wt_dir.is_dir():
+        raise constants.ValidationError(
+            f"worktree directory not found: {wt_dir}")
+    anomaly = _find_worktree_anomaly(wt_dir)
+    if anomaly is not None:
+        raise constants.ValidationError(anomaly)
 
     for rel_str in conflicted_paths:
         try:
             rel = utils.safe_relative(rel_str, "conflicted_paths")
         except utils.TpuAgentSuiteError as exc:
             raise constants.GitOperationError(str(exc)) from exc
-        fpath = src_dir / rel
+        fpath = wt_dir / rel
         if fpath.is_file():
             marker_line = _file_has_conflict_marker(fpath)
             if marker_line is not None:
@@ -168,148 +262,157 @@ def verify_worktree_hygiene(
                     f"unresolved conflict marker in {rel.as_posix()}:{marker_line}"
                 )
 
-    flags_path = src_dir / constants.FLAGS_FILENAME
-    if canonicalize_flags:
-        validate_and_canonicalize_flags_file(flags_path)
-    else:
-        if flags_path.is_symlink() or not flags_path.is_file():
-            raise constants.ValidationError(
-                f"missing required {constants.FLAGS_FILENAME} in worktree root"
-            )
-        try:
-            schemas.validate_flags_dict(
-                json.loads(flags_path.read_text(encoding="utf-8")))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise constants.ValidationError(
-                f"invalid JSON in {constants.FLAGS_FILENAME}: {exc}") from exc
+    validate_and_canonicalize_flags_file(wt_dir / constants.FLAGS_FILENAME)
 
 
-def read_worktree_state(campaign_id: int | str) -> dict[str, Any]:
-    """Load and validate `git/worktree_state.json`."""
-    state_path = get_worktree_state_path(campaign_id)
-    if not state_path.is_file():
-        raise constants.InvalidStateError(
-            f"missing worktree_state.json for campaign {campaign_id}")
-    data = jsonio.load_json(state_path)
-    if not isinstance(data, dict):
-        raise constants.GitOperationError(
-            "worktree_state.json must be a JSON object")
-    parents = data.get("staged_parents")
-    prepared_tree = data.get("prepared_tree_sha")
-    parent_ids = data.get("staged_parent_ids")
-    if (not isinstance(parents, list) or not (1 <= len(parents) <= 2)
-            or not all(isinstance(p, str) and p for p in parents)
-            or not isinstance(prepared_tree, str) or not prepared_tree):
-        raise constants.GitOperationError("corrupt worktree_state.json")
-    if parent_ids is not None:
-        if (not isinstance(parent_ids, list) or len(parent_ids) != len(parents)
-                or not all(
-                    isinstance(pid, int) and not isinstance(pid, bool)
-                    for pid in parent_ids)):
+@dataclasses.dataclass(frozen=True)
+class WorktreeState:
+    """Validated contents of `git/hc-worktrees/<id>/worktree_state.json`."""
+
+    available: bool
+    staged_parents: tuple[str, ...]
+    prepared_tree_sha: str
+    worktree_path: str
+    staged_parent_ids: tuple[int, ...] | None = None
+    conflicted_paths: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: Any) -> WorktreeState:
+        """Validate a decoded JSON object into a `WorktreeState`."""
+        if not isinstance(data, dict):
             raise constants.GitOperationError(
-                "corrupt staged_parent_ids in worktree_state.json")
-    raw_conflicts = data.get("conflicted_paths", [])
-    if not isinstance(raw_conflicts, list) or not all(
-            isinstance(p, str) and bool(p) for p in raw_conflicts):
-        raise constants.GitOperationError(
-            "corrupt conflicted_paths in worktree_state.json")
+                "worktree_state.json must be a JSON object")
+        available = data.get("available")
+        if not isinstance(available, bool):
+            raise constants.GitOperationError(
+                "corrupt available flag in worktree_state.json")
+        parents = data.get("staged_parents")
+        prepared_tree = data.get("prepared_tree_sha")
+        parent_ids = data.get("staged_parent_ids")
+        worktree_path = data.get("worktree_path")
+        if (not isinstance(parents, list) or not (1 <= len(parents) <= 2)
+                or not all(isinstance(p, str) and p for p in parents)
+                or not isinstance(prepared_tree, str) or not prepared_tree
+                or not isinstance(worktree_path, str)
+                or not worktree_path.strip()):
+            raise constants.GitOperationError("corrupt worktree_state.json")
+        parsed_parent_ids: tuple[int, ...] | None = None
+        if parent_ids is not None:
+            if (not isinstance(parent_ids, list)
+                    or len(parent_ids) != len(parents) or not all(
+                        isinstance(pid, int) and not isinstance(pid, bool)
+                        for pid in parent_ids)):
+                raise constants.GitOperationError(
+                    "corrupt staged_parent_ids in worktree_state.json")
+            parsed_parent_ids = tuple(parent_ids)
+        raw_conflicts = data.get("conflicted_paths", [])
+        if not isinstance(raw_conflicts, list) or not all(
+                isinstance(p, str) and bool(p) for p in raw_conflicts):
+            raise constants.GitOperationError(
+                "corrupt conflicted_paths in worktree_state.json")
+        try:
+            conflicted_paths = tuple(
+                utils.safe_relative(p, "conflicted_paths").as_posix()
+                for p in raw_conflicts)
+        except utils.TpuAgentSuiteError as exc:
+            raise constants.GitOperationError(str(exc)) from exc
+        return cls(
+            available=available,
+            staged_parents=tuple(parents),
+            prepared_tree_sha=prepared_tree,
+            worktree_path=worktree_path,
+            staged_parent_ids=parsed_parent_ids,
+            conflicted_paths=conflicted_paths,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this `WorktreeState` to its JSON payload."""
+        payload: dict[str, Any] = {
+            "available": bool(self.available),
+            "staged_parents": list(self.staged_parents),
+            "prepared_tree_sha": self.prepared_tree_sha,
+            "conflicted_paths": list(self.conflicted_paths),
+            "worktree_path": str(Path(self.worktree_path).resolve()),
+        }
+        if self.staged_parent_ids is not None:
+            payload["staged_parent_ids"] = [
+                int(pid) for pid in self.staged_parent_ids
+            ]
+        return payload
+
+
+def read_worktree_state(campaign_id: int | str,
+                        worktree_id: str) -> WorktreeState:
+    """Load and validate `git/hc-worktrees/<id>/worktree_state.json`."""
+    cid = paths.validate_campaign_id(campaign_id)
+    wid = validate_worktree_id(worktree_id)
+    state_path = get_worktree_state_path(cid, wid)
+    if not state_path.is_file():
+        raise constants.NotFoundError(
+            f"worktree {wid!r} not found in campaign {cid}")
     try:
-        conflicted_paths = [
-            utils.safe_relative(p, "conflicted_paths").as_posix()
-            for p in raw_conflicts
-        ]
+        data = jsonio.load_json(state_path)
     except utils.TpuAgentSuiteError as exc:
-        raise constants.GitOperationError(str(exc)) from exc
-    return {
-        "staged_parents": list(parents),
-        "staged_parent_ids":
-        (list(parent_ids) if parent_ids is not None else None),
-        "prepared_tree_sha": prepared_tree,
-        "conflicted_paths": conflicted_paths,
-    }
+        raise constants.GitOperationError(
+            f"corrupt worktree_state.json for {wid}: {exc}") from exc
+    return WorktreeState.from_dict(data)
 
 
 def write_worktree_state(
-        campaign_id: int | str,
-        staged_parents: Sequence[str],
-        prepared_tree_sha: str,
-        *,
-        staged_parent_ids: Sequence[int] | None = None,
-        conflicted_paths: Sequence[str] = (),
+    campaign_id: int | str,
+    worktree_id: str,
+    state: WorktreeState,
 ) -> None:
-    """Atomically persist `git/worktree_state.json`."""
-    payload: dict[str, Any] = {
-        "staged_parents": list(staged_parents),
-        "prepared_tree_sha": prepared_tree_sha,
-        "conflicted_paths": list(conflicted_paths),
-    }
-    if staged_parent_ids is not None:
-        payload["staged_parent_ids"] = [int(pid) for pid in staged_parent_ids]
-    jsonio.write_json(get_worktree_state_path(campaign_id), payload)
+    """Atomically persist `git/hc-worktrees/<id>/worktree_state.json`."""
+    wid = validate_worktree_id(worktree_id)
+    jsonio.write_json(get_worktree_state_path(campaign_id, wid),
+                      state.to_dict())
 
 
-def verify_init_worktree_inputs(code_dir: Path, workspace: Path) -> bool:
-    """Validate `--code-dir` and `<workspace>/src/` before initializing a campaign repo.
+def require_checked_out_worktree(
+    campaign_id: int | str,
+    workspace: str | Path,
+    worktree_id: str,
+) -> tuple[Path, WorktreeState]:
+    """Return `(resolved_wt, state)` if `worktree_id` is checked out for `workspace`."""
+    cid = paths.validate_campaign_id(campaign_id)
+    wid = validate_worktree_id(worktree_id)
+    ws_path = Path(workspace)
+    _validate_worktrees_root(ws_path)
+    wt_dir = get_worktree_dir(ws_path, wid)
+    _require_dir_or_absent(wt_dir, "worktree path")
+    resolved_wt = wt_dir.resolve()
+    state = read_worktree_state(cid, wid)
+    if state.available:
+        raise constants.InvalidStateError(
+            f"worktree {wid} is already available; run `runtime.py hc candidate prepare` "
+            "first (or pass --keep on the prior propose)")
+    if not _worktree_path_matches(state, resolved_wt):
+        raise constants.InvalidStateError(
+            f"worktree {wid} is bound to {state.worktree_path}, "
+            f"not {resolved_wt}")
+    return resolved_wt, state
 
-    Returns True when `<workspace>/src/` does not yet hold user files and should
-    be removed if initialization rolls back, or False for an in-place
-    `--code-dir == <workspace>/src` initialization so rollback never deletes user code.
-    """
-    if workspace.is_symlink():
-        raise constants.ValidationError(f"workspace is a symlink: {workspace}")
+
+def verify_init_worktree_inputs(code_dir: Path, workspace: Path) -> None:
+    """Validate `--code-dir` and `<workspace>/worktrees` before initializing a campaign repo."""
     paths.verify_no_symlinks(code_dir, "--code-dir", ignore_git_dir=True)
-    src_dir = get_worktree_dir(workspace)
-    if src_dir.is_symlink() or src_dir.parent.is_symlink():
-        raise constants.ValidationError(
-            f"worktree path is a symlink: {src_dir}")
-    if src_dir.exists() and not src_dir.is_dir():
-        raise constants.ValidationError(
-            f"worktree path must be a directory, got file: {src_dir}")
+    wt_root = _validate_worktrees_root(workspace, require_workspace_dir=False)
     code_resolved = code_dir.resolve()
-    src_resolved = src_dir.resolve()
-    cleanup_src = False
-    if code_resolved != src_resolved:
-        if src_resolved.is_relative_to(code_resolved):
-            raise constants.ValidationError(
-                f"worktree directory ({src_dir}) cannot be nested inside --code-dir ({code_dir})"
-            )
-        if src_dir.exists() and any(src_dir.iterdir()):
-            raise constants.InvalidStateError(
-                f"worktree directory {src_dir} already exists and is non-empty"
-            )
-        cleanup_src = True
+    wt_root_resolved = wt_root.resolve()
+    if (code_resolved == wt_root_resolved
+            or code_resolved.is_relative_to(wt_root_resolved)
+            or wt_root_resolved.is_relative_to(code_resolved)):
+        raise constants.ValidationError(
+            f"--code-dir ({code_dir}) must not overlap worktrees root ({wt_root})"
+        )
+    if wt_root.exists() and any(wt_root.iterdir()):
+        raise constants.InvalidStateError(
+            f"worktrees root {wt_root} already exists and is non-empty")
     flags_file = code_dir / constants.FLAGS_FILENAME
     if flags_file.exists():
         schemas.validate_flags_dict(
             schemas.load_json_object(flags_file, constants.FLAGS_FILENAME))
-    return cleanup_src
-
-
-def _copy_code_dir_into_worktree(code_dir: Path, workspace: Path) -> Path:
-    """Copy `code_dir` into `<workspace>/src/`, omitting any `.git` entries."""
-    # Re-checked here to guard direct `init_campaign_repo` callers outside `open_campaign`.
-    verify_init_worktree_inputs(code_dir, workspace)
-    src_dir = get_worktree_dir(workspace)
-    if code_dir.resolve() == src_dir.resolve():
-        # Strip any top-level or nested `.git` metadata in place so `<workspace>/src`
-        # functions purely as a detached working tree.
-        for dirpath, dirnames, filenames in os.walk(src_dir,
-                                                    followlinks=False):
-            current = Path(dirpath)
-            if ".git" in dirnames:
-                shutil.rmtree(current / ".git")
-                dirnames.remove(".git")
-            if ".git" in filenames:
-                (current / ".git").unlink()
-        return src_dir
-    shutil.copytree(
-        code_dir,
-        src_dir,
-        symlinks=False,
-        ignore=shutil.ignore_patterns(".git"),
-        dirs_exist_ok=True,
-    )
-    return src_dir
 
 
 def pin_candidate_ref(campaign_id: int | str, candidate_id: int,
@@ -317,6 +420,16 @@ def pin_candidate_ref(campaign_id: int | str, candidate_id: int,
     """Pin `refs/candidates/<candidate_id>` to `sha` so `git gc` never prunes it."""
     git_dir = paths.get_campaign_git_dir(campaign_id)
     _run_git(git_dir, ["update-ref", f"refs/candidates/{candidate_id}", sha])
+
+
+def unpin_candidate_ref(campaign_id: int | str, candidate_id: int) -> None:
+    """Best-effort remove `refs/candidates/<candidate_id>` after a rolled-back insert."""
+    git_dir = paths.get_campaign_git_dir(campaign_id)
+    _run_git(
+        git_dir,
+        ["update-ref", "-d", f"refs/candidates/{candidate_id}"],
+        check=False,
+    )
 
 
 def _git_diff(
@@ -417,7 +530,12 @@ def init_campaign_repo(
     code_dir: str | Path,
     workspace: str | Path,
 ) -> dict[str, str]:
-    """Initialize bare git repo, populate `<workspace>/src/`, and commit `initial_version`."""
+    """Import `code_dir` read-only into a fresh bare git repo as `initial_version`.
+
+    Uses a transient staging copy (omitting `.git` and seeding `__flags.json` if
+    absent) so `code_dir` is never mutated and no editable worktree is created
+    until `candidate prepare` runs.
+    """
     cid = paths.validate_campaign_id(campaign_id)
     git_dir = paths.get_campaign_git_dir(cid)
     if git_dir.exists() and any(git_dir.iterdir()):
@@ -425,25 +543,37 @@ def init_campaign_repo(
             f"bare git repository already exists for campaign {cid}: {git_dir}"
         )
 
-    src_dir = _copy_code_dir_into_worktree(Path(code_dir), Path(workspace))
+    code_path = Path(code_dir)
+    ws_path = Path(workspace)
+    verify_init_worktree_inputs(code_path, ws_path)
 
-    flags_path = src_dir / constants.FLAGS_FILENAME
-    if not flags_path.exists():
-        jsonio.write_text_atomic(flags_path, "{}\n", mkdir=False)
+    campaign_root = paths.get_campaign_root(cid)
+    campaign_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=campaign_root,
+                                     prefix=".init_stage.") as tmp:
+        tmp_path = Path(tmp)
+        stage_dir = tmp_path / "snapshot"
+        shutil.copytree(
+            code_path,
+            stage_dir,
+            symlinks=True,
+            ignore=shutil.ignore_patterns(".git"),
+        )
+        flags_path = stage_dir / constants.FLAGS_FILENAME
+        if not flags_path.exists():
+            jsonio.write_text_atomic(flags_path, "{}\n", mkdir=False)
+        verify_worktree_hygiene(stage_dir)
 
-    verify_worktree_hygiene(src_dir)
-
-    git_dir.mkdir(parents=True, exist_ok=True)
-    _run_git(git_dir, ["init", "--bare", "--quiet"])
-    _run_git(git_dir, ["add", "--force", "-A"], work_tree=src_dir)
-    tree_sha = _run_git(git_dir, ["write-tree"]).stdout.decode("ascii").strip()
-    sha = _run_git(
-        git_dir,
-        ["commit-tree", tree_sha, "-m", "initial_version"],
-    ).stdout.decode("ascii").strip()
+        git_dir.mkdir(parents=True, exist_ok=True)
+        tmp_index = tmp_path / "index"
+        _run_git(git_dir, ["init", "--bare", "--quiet"])
+        tree_sha = _stage_and_write_tree(git_dir, stage_dir, tmp_index)
+        sha = _run_git(
+            git_dir,
+            ["commit-tree", tree_sha, "-m", "initial_version"],
+        ).stdout.decode("ascii").strip()
 
     patch_sha = compute_patch_sha(cid, sha, sha)
-    write_worktree_state(cid, [sha], tree_sha)
     return {
         "sha": sha,
         "tree_sha": tree_sha,
@@ -451,16 +581,13 @@ def init_campaign_repo(
     }
 
 
-def _strip_worktree_anomalies(src_dir: Path) -> None:
-    """Remove any symlinks or `.git` entries inside `src_dir` before tree reset."""
-    if src_dir.is_symlink():
-        src_dir.unlink()
-        src_dir.mkdir(parents=True, exist_ok=True)
+def _strip_worktree_anomalies(wt_dir: Path) -> None:
+    """Remove nested symlinks or `.git` entries inside `wt_dir` before tree reset."""
+    _require_dir_or_absent(wt_dir, "worktree path")
+    if not wt_dir.exists():
+        wt_dir.mkdir(parents=True, exist_ok=True)
         return
-    if not src_dir.exists():
-        src_dir.mkdir(parents=True, exist_ok=True)
-        return
-    for dirpath, dirnames, filenames in os.walk(src_dir, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(wt_dir, followlinks=False):
         current = Path(dirpath)
         for dname in list(dirnames):
             entry = current / dname
@@ -479,36 +606,49 @@ def _strip_worktree_anomalies(src_dir: Path) -> None:
 def worktree_has_uncommitted_changes(
     campaign_id: int | str,
     workspace: str | Path,
+    worktree_id: str,
+    *,
+    state: WorktreeState | None = None,
 ) -> bool:
-    """Return True if `<workspace>/src/` differs from `worktree_state.prepared_tree_sha`."""
+    """Return True if `<workspace>/worktrees/<id>/` differs from `prepared_tree_sha`."""
     cid = paths.validate_campaign_id(campaign_id)
-    state = read_worktree_state(cid)
-    src_dir = get_worktree_dir(workspace)
-    if src_dir.is_symlink() or not src_dir.is_dir():
+    wid = validate_worktree_id(worktree_id)
+    wt_state = read_worktree_state(cid, wid) if state is None else state
+    ws_path = Path(workspace)
+    wt_root = get_worktrees_root(ws_path)
+    wt_dir = get_worktree_dir(ws_path, wid)
+    if (ws_path.is_symlink() or wt_root.is_symlink() or wt_dir.is_symlink()
+            or not wt_dir.is_dir()):
         return True
-    for dirpath, dirnames, filenames in os.walk(src_dir, followlinks=False):
-        if ".git" in dirnames or ".git" in filenames:
-            return True
-        current = Path(dirpath)
-        if any(
-            (current / name).is_symlink() for name in (*dirnames, *filenames)):
-            return True
+    if not _worktree_path_matches(wt_state, wt_dir):
+        return True
+    if _find_worktree_anomaly(wt_dir) is not None:
+        return True
 
     git_dir = paths.get_campaign_git_dir(cid)
-    main_index = get_git_index_path(cid)
-    tmp_index = git_dir / f".check_index.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    meta_dir = get_worktree_meta_dir(cid, wid)
+    main_index = get_git_index_path(cid, wid)
+    tmp_index = meta_dir / f".check_index.{os.getpid()}.{uuid.uuid4().hex[:8]}"
     try:
         if main_index.is_file():
             shutil.copy2(main_index, tmp_index)
-        _run_git(git_dir, ["add", "--force", "-A"],
-                 work_tree=src_dir,
-                 index_file=tmp_index)
-        current_tree = _run_git(
-            git_dir, ["write-tree"],
-            index_file=tmp_index).stdout.decode("ascii").strip()
+        current_tree = _stage_and_write_tree(git_dir, wt_dir, tmp_index)
     finally:
         tmp_index.unlink(missing_ok=True)
-    return current_tree != state["prepared_tree_sha"]
+    return current_tree != wt_state.prepared_tree_sha
+
+
+def _list_allocated_worktree_ids(campaign_id: int) -> list[str]:
+    """Return allocated `wt-<N>` directory names ordered by ascending `N`."""
+    meta_root = get_worktrees_meta_root(campaign_id)
+    if not meta_root.is_dir():
+        return []
+    found = [
+        entry.name for entry in meta_root.iterdir()
+        if entry.is_dir() and _WORKTREE_ID_RE.fullmatch(entry.name)
+    ]
+    found.sort(key=_worktree_number)
+    return found
 
 
 def _merge_trees(
@@ -523,7 +663,7 @@ def _merge_trees(
     conflict-marker payload (`merge-tree` already writes conflict markers into
     `tree_sha` for content and add/add conflicts, while leaving modify/delete
     files unmarked). Binary and file/directory conflicts raise
-    `GitOperationError` before touching the worktree.
+    `GitOperationError` before touching any worktree.
     """
     proc = _run_git(
         git_dir,
@@ -602,15 +742,134 @@ def _merge_trees(
     return tree_sha, sorted(set(conflicted_paths)), markers
 
 
+def _pick_reusable_slot(
+    cid: int,
+    ws_path: Path,
+    git_dir: Path,
+    existing_ids: Sequence[str],
+    p1_sha: str,
+) -> tuple[str, WorktreeState] | None:
+    """Select an eligible clean `available=True` slot (preferring matching `p1`, then smallest `N`)."""
+    fallback: tuple[str, WorktreeState] | None = None
+    p1_tree_sha: str | None = None
+    for cand_wid in existing_ids:
+        try:
+            st = read_worktree_state(cid, cand_wid)
+        except constants.HcError:
+            continue
+        if not st.available or st.conflicted_paths:
+            continue
+        if worktree_has_uncommitted_changes(cid, ws_path, cand_wid, state=st):
+            continue
+        if st.staged_parents == (p1_sha, ):
+            return cand_wid, st
+        if p1_tree_sha is None:
+            p1_tree_sha = _run_git(git_dir,
+                                   ["rev-parse", f"{p1_sha}^{{tree}}"
+                                    ]).stdout.decode("ascii").strip()
+        if st.prepared_tree_sha == p1_tree_sha:
+            return cand_wid, st
+        if fallback is None:
+            fallback = (cand_wid, st)
+    return fallback
+
+
+def _select_worktree_slot(
+    cid: int,
+    ws_path: Path,
+    git_dir: Path,
+    p1_sha: str,
+    explicit_wid: str | None,
+    discard: bool,
+) -> tuple[str, bool, bool, WorktreeState | None]:
+    """Resolve `(worktree_id, reused, created_new, prev_state)` under `lock_worktrees(cid)`."""
+    if explicit_wid is not None:
+        wt_dir = get_worktree_dir(ws_path, explicit_wid)
+        _require_dir_or_absent(wt_dir, "worktree path")
+        try:
+            prev_state: WorktreeState | None = read_worktree_state(
+                cid, explicit_wid)
+        except constants.GitOperationError:
+            if not discard:
+                raise
+            prev_state = None
+        if not discard and prev_state is not None:
+            if not prev_state.available:
+                raise constants.InvalidStateError(
+                    f"worktree {explicit_wid} is currently checked out (available=false); "
+                    "omit --worktree to acquire another slot, or pass --discard to reset it"
+                )
+            if prev_state.conflicted_paths:
+                raise constants.InvalidStateError(
+                    f"worktree {explicit_wid} has unresolved conflict metadata; "
+                    "pass --discard to overwrite")
+            if not _worktree_path_matches(prev_state, wt_dir):
+                raise constants.InvalidStateError(
+                    f"worktree {explicit_wid} is bound to {prev_state.worktree_path}; "
+                    "pass --discard to rebind it to this workspace")
+            if worktree_has_uncommitted_changes(cid,
+                                                ws_path,
+                                                explicit_wid,
+                                                state=prev_state):
+                raise constants.InvalidStateError(
+                    f"uncommitted modifications exist in worktree {explicit_wid}; "
+                    "pass --discard to overwrite")
+        return explicit_wid, True, False, prev_state
+
+    existing_ids = _list_allocated_worktree_ids(cid)
+    picked = _pick_reusable_slot(cid, ws_path, git_dir, existing_ids, p1_sha)
+    if picked is not None:
+        return picked[0], True, False, picked[1]
+
+    next_num = (_worktree_number(existing_ids[-1]) + 1) if existing_ids else 1
+    chosen_wid = f"wt-{next_num}"
+    wt_dir = get_worktree_dir(ws_path, chosen_wid)
+    _require_dir_or_absent(wt_dir, "worktree path")
+    if wt_dir.exists() and any(wt_dir.iterdir()):
+        raise constants.InvalidStateError(
+            f"worktree directory {wt_dir} already exists and is non-empty")
+    get_worktree_meta_dir(cid, chosen_wid).mkdir(parents=True, exist_ok=True)
+    return chosen_wid, False, True, None
+
+
+def _checkout_tree(
+    git_dir: Path,
+    wt_dir: Path,
+    index_path: Path,
+    target_tree: str,
+    md_markers: dict[str, str],
+) -> str:
+    """Populate `wt_dir` from `target_tree`, write modify/delete markers, and return tree SHA."""
+    _strip_worktree_anomalies(wt_dir)
+    # Sync slot index to on-disk state so `read-tree --reset -u` updates only changed files.
+    _run_git(git_dir, ["add", "--force", "-A"],
+             work_tree=wt_dir,
+             index_file=index_path)
+    _run_git(git_dir, ["read-tree", "--reset", "-u", target_tree],
+             work_tree=wt_dir,
+             index_file=index_path)
+    _run_git(git_dir, ["clean", "-fdxq"],
+             work_tree=wt_dir,
+             index_file=index_path)
+    for rel_path, conflict_doc in md_markers.items():
+        dest_file = wt_dir / rel_path
+        dest_file.parent.mkdir(parents=True, exist_ok=True)
+        dest_file.write_text(conflict_doc, encoding="utf-8")
+    # Normalize index to stage-0 snapshot (even with conflict markers) so
+    # `prepared_tree_sha` tracks post-prepare edits accurately.
+    return _stage_and_write_tree(git_dir, wt_dir, index_path)
+
+
 def prepare_worktree(
     campaign_id: int | str,
     workspace: str | Path,
     parent_shas: Sequence[str],
     *,
     parent_ids: Sequence[int] | None = None,
+    worktree_id: str | None = None,
     discard: bool = False,
 ) -> dict[str, Any]:
-    """Populate `<workspace>/src/` from 1 or 2 parent commits; return state + `has_conflicts`."""
+    """Acquire and populate `<workspace>/worktrees/wt-<N>/` from 1 or 2 parent commits."""
     cid = paths.validate_campaign_id(campaign_id)
     parents = list(parent_shas)
     if not (1 <= len(parents) <= 2):
@@ -622,13 +881,13 @@ def prepare_worktree(
     if parent_ids is not None and len(parent_ids) != len(parents):
         raise constants.ValidationError(
             "parent_ids length must match parent_shas length")
+    if discard and worktree_id is None:
+        raise constants.ValidationError("--discard requires --worktree <id>")
 
     ws_path = Path(workspace)
-    src_dir = get_worktree_dir(ws_path)
-    if not discard and worktree_has_uncommitted_changes(cid, ws_path):
-        raise constants.InvalidStateError(
-            "uncommitted modifications exist in <workspace>/src/; pass --discard to overwrite"
-        )
+    _validate_worktrees_root(ws_path)
+    explicit_wid = (validate_worktree_id(worktree_id)
+                    if worktree_id is not None else None)
 
     git_dir = paths.get_campaign_git_dir(cid)
     conflicted_paths: list[str] = []
@@ -638,65 +897,90 @@ def prepare_worktree(
     else:
         target_tree, conflicted_paths, md_markers = _merge_trees(
             git_dir, parents[0], parents[1])
-    has_conflicts = bool(conflicted_paths)
 
-    _strip_worktree_anomalies(src_dir)
-    # Sync index to on-disk state so `read-tree --reset -u` updates only files that differ.
-    _run_git(git_dir, ["add", "--force", "-A"], work_tree=src_dir)
-    _run_git(git_dir, ["read-tree", "--reset", "-u", target_tree],
-             work_tree=src_dir)
-    _run_git(git_dir, ["clean", "-fdxq"], work_tree=src_dir)
-    for rel_path, conflict_doc in md_markers.items():
-        dest_file = src_dir / rel_path
-        dest_file.parent.mkdir(parents=True, exist_ok=True)
-        dest_file.write_text(conflict_doc, encoding="utf-8")
-
-    # Normalize index to stage-0 snapshot of the resulting worktree (even if conflict
-    # markers are present) so `prepared_tree_sha` tracks post-prepare edits accurately.
-    _run_git(git_dir, ["add", "--force", "-A"], work_tree=src_dir)
-    prepared_tree_sha = _run_git(
-        git_dir, ["write-tree"]).stdout.decode("ascii").strip()
-    write_worktree_state(
-        cid,
-        parents,
-        prepared_tree_sha,
-        staged_parent_ids=parent_ids,
-        conflicted_paths=conflicted_paths,
-    )
-    return {
-        "staged_parents": parents,
-        "staged_parent_ids":
-        (list(parent_ids) if parent_ids is not None else None),
-        "prepared_tree_sha": prepared_tree_sha,
-        "conflicted_paths": conflicted_paths,
-        "has_conflicts": has_conflicts,
-    }
+    # Strict lock order: git/.worktrees.lock -> SQLite BEGIN IMMEDIATE (none held here).
+    with lock_worktrees(cid):
+        chosen_wid, reused, created_new, prev_state = _select_worktree_slot(
+            cid, ws_path, git_dir, parents[0], explicit_wid, discard)
+        wt_dir = get_worktree_dir(ws_path, chosen_wid)
+        index_path = get_git_index_path(cid, chosen_wid)
+        try:
+            if prev_state is not None and prev_state.available:
+                write_worktree_state(
+                    cid,
+                    chosen_wid,
+                    dataclasses.replace(prev_state, available=False),
+                )
+            prepared_tree_sha = _checkout_tree(git_dir, wt_dir, index_path,
+                                               target_tree, md_markers)
+            resolved_wt = wt_dir.resolve()
+            write_worktree_state(
+                cid,
+                chosen_wid,
+                WorktreeState(
+                    available=False,
+                    staged_parents=tuple(parents),
+                    prepared_tree_sha=prepared_tree_sha,
+                    worktree_path=str(resolved_wt),
+                    staged_parent_ids=(tuple(int(pid) for pid in parent_ids)
+                                       if parent_ids is not None else None),
+                    conflicted_paths=tuple(conflicted_paths),
+                ),
+            )
+        except BaseException:
+            if created_new:
+                shutil.rmtree(wt_dir, ignore_errors=True)
+                shutil.rmtree(get_worktree_meta_dir(cid, chosen_wid),
+                              ignore_errors=True)
+            raise
+        return {
+            "worktree":
+            chosen_wid,
+            "worktree_path":
+            str(resolved_wt),
+            "reused":
+            reused,
+            "staged_parents":
+            parents,
+            "staged_parent_ids":
+            (list(parent_ids) if parent_ids is not None else None),
+            "prepared_tree_sha":
+            prepared_tree_sha,
+            "conflicted_paths":
+            conflicted_paths,
+            "has_conflicts":
+            bool(conflicted_paths),
+        }
 
 
 def propose_candidate_commit(
     campaign_id: int | str,
     workspace: str | Path,
+    worktree_id: str,
     initial_sha: str,
     *,
     message: str = "candidate",
+    state: WorktreeState | None = None,
+    worktree_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Validate `<workspace>/src/`, write a commit on `staged_parents`, and return commit metadata."""
+    """Validate `<workspace>/worktrees/<id>/`, write a commit on `staged_parents`, and return metadata."""
     cid = paths.validate_campaign_id(campaign_id)
-    state = read_worktree_state(cid)
-    staged_parents = state["staged_parents"]
-    if not (1 <= len(staged_parents) <= 2):
-        raise constants.InvalidStateError(
-            "worktree_state.json must contain 1 or 2 staged parents before propose"
-        )
+    wid = validate_worktree_id(worktree_id)
+    if state is None:
+        resolved_wt, wt_state = require_checked_out_worktree(
+            cid, workspace, wid)
+    else:
+        wt_state = state
+        resolved_wt = (worktree_dir.resolve() if worktree_dir is not None else
+                       get_worktree_dir(workspace, wid).resolve())
+    staged_parents = list(wt_state.staged_parents)
 
-    src_dir = get_worktree_dir(workspace)
-    verify_worktree_hygiene(src_dir,
-                            conflicted_paths=state["conflicted_paths"],
-                            canonicalize_flags=True)
+    verify_worktree_hygiene(resolved_wt,
+                            conflicted_paths=wt_state.conflicted_paths)
 
     git_dir = paths.get_campaign_git_dir(cid)
-    _run_git(git_dir, ["add", "--force", "-A"], work_tree=src_dir)
-    tree_sha = _run_git(git_dir, ["write-tree"]).stdout.decode("ascii").strip()
+    tree_sha = _stage_and_write_tree(git_dir, resolved_wt,
+                                     get_git_index_path(cid, wid))
 
     commit_args = ["commit-tree", tree_sha]
     for parent_sha in staged_parents:
@@ -705,31 +989,48 @@ def propose_candidate_commit(
     sha = _run_git(git_dir, commit_args).stdout.decode("ascii").strip()
     patch_sha = compute_patch_sha(cid, initial_sha, sha)
 
-    # `worktree_state.json` stays untouched until `finalize_candidate_ref` runs
-    # after the `Candidates` row commits in SQLite, so a rolled-back DB insert
-    # never leaves `staged_parents` pointing at an unpinned commit.
+    # `worktree_state.json` stays untouched (`available=False`) until
+    # `finalize_worktree_after_propose` runs strictly after SQLite COMMIT.
     return {
-        "sha": sha,
-        "tree_sha": tree_sha,
-        "patch_sha": patch_sha,
-        "staged_parents": staged_parents,
-        "staged_parent_ids": state["staged_parent_ids"],
+        "worktree":
+        wid,
+        "worktree_path":
+        str(resolved_wt),
+        "sha":
+        sha,
+        "tree_sha":
+        tree_sha,
+        "patch_sha":
+        patch_sha,
+        "staged_parents":
+        staged_parents,
+        "staged_parent_ids":
+        (list(wt_state.staged_parent_ids)
+         if wt_state.staged_parent_ids is not None else None),
     }
 
 
-def finalize_candidate_ref(
+def finalize_worktree_after_propose(
     campaign_id: int | str,
+    worktree_id: str,
     candidate_id: int,
     sha: str,
     tree_sha: str,
+    worktree_path: str | Path,
+    *,
+    keep: bool = False,
 ) -> None:
-    """Pin `refs/candidates/<candidate_id>` and record `[candidate_id]` in `worktree_state.json`."""
-    pin_candidate_ref(campaign_id, candidate_id, sha)
+    """Update the slot's `worktree_state.json` after DB commit, releasing unless `keep=True`."""
     write_worktree_state(
         campaign_id,
-        [sha],
-        tree_sha,
-        staged_parent_ids=[candidate_id],
+        worktree_id,
+        WorktreeState(
+            available=not keep,
+            staged_parents=(sha, ),
+            prepared_tree_sha=tree_sha,
+            worktree_path=str(Path(worktree_path).resolve()),
+            staged_parent_ids=(int(candidate_id), ),
+        ),
     )
 
 

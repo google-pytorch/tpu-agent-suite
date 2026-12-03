@@ -2,7 +2,7 @@
 
 `framework/hc/` implements the protected coordination store, detached Git lineage repository, script sealer, CLI (`{{runtime}} hc ...`), and target-side job runner (`target_runner.py`) for iterative Hillclimber optimization campaigns.
 
-Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`, so agents interact with campaign state, candidate history, and sealed evaluation protocols strictly through the `runtime.py hc` CLI while editing candidate source code in `<workspace>/src/`.
+Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`, so agents interact with campaign state, candidate history, and sealed evaluation protocols strictly through the `runtime.py hc` CLI while editing candidate source code in managed detached worktrees under `<workspace>/worktrees/wt-<N>/`.
 
 ---
 
@@ -15,7 +15,7 @@ Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`
 | `db.py`, `schema.sql`, `queries.sql` | Normalized `STRICT` SQLite schema (`SCHEMA_VERSION = 1`), named `:param` queries, WAL + FK connection setup, and `BEGIN IMMEDIATE` / `SAVEPOINT` transactions. |
 | `schemas.py` | Validators for Campaign, Protocol, Hypothesis, and Profile JSON configs (`framework/schemas/hc-*.json`) and canonical `__flags.json` serialization. |
 | `telemetry.py` | Post-commit JSONL event buffer (`events.jsonl` and `events_unscoped.jsonl`) with `cmd.rejected` and optional `cmd.called` logging. |
-| `git_ops.py` | Detached bare Git repository (`campaigns/<id>/git/`), `<workspace>/src/` working-tree population/3-way merges, `refs/candidates/<id>` pinning, and root-relative `patch_sha` computation. |
+| `git_ops.py` | Detached bare Git repository (`campaigns/<id>/git/`), managed worktree pool (`<workspace>/worktrees/wt-<N>/`) with per-slot index/`worktree_state.json` serialized by `git/.worktrees.lock`, 3-way merges, `refs/candidates/<id>` pinning, and root-relative `patch_sha` computation. |
 | `campaign_ops.py` | Campaign lifecycle (`open`, `set-microbenchmark-protocol`, `set-baseline`, `block`, `unblock`, `close`), manifest-driven script sealing, and active-campaign/open-round guards. |
 | `round_ops.py` | Round lifecycle (`round open` and `round close` with Git-path hypothesis promotion and `TargetMet` / `Plateau` / `MaxRounds` stopping rules). |
 | `hypothesis_ops.py` | Hypothesis registration (`hypothesis add`) and immutable refutation (`hypothesis refute`). |
@@ -40,7 +40,7 @@ Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`
 ├── campaign.db                        # Normalized STRICT SQLite coordination store
 ├── logs/events_unscoped.jsonl         # Rejections before a campaign ID is resolved
 ├── <campaign_id>/
-│   ├── git/                           # Detached bare Git repo + worktree_state.json
+│   ├── git/                           # Detached bare Git repo + .worktrees.lock + hc-worktrees/wt-<N>/{index,worktree_state.json}
 │   ├── scripts/                       # Immutable scripts sealed from package & workspace
 │   │   ├── manifest.json              # SHA-256 digests + host e2e_sweep source paths
 │   │   ├── target_runner.py           # Target-side job runner
@@ -64,14 +64,14 @@ Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`
 Shipped benchmark and serving scripts are declared once in `package/package.release.json` under `"hillclimber"` (`e2e_sweep_script`, `e2e_sweep_companions`, `serving_scripts`, `vllm_patch_applier`, `accuracy_scripts`, `microbenchmark_runner`), verified at build time by `compiler.py verify`, bundled into distributions (including `--skills` subset builds), and published in `tpu-agent-suite-build.json`.
 
 - **Main E2E protocol (`hc-protocol.json`):** Specifies `image` and optional `base_server_args`, `base_client_args`, and `base_eval_args` (checked at `campaign open` to be disjoint from flags managed by `eval_recipe.sh`, such as `--tasks` and `--limit`). It carries no script paths: `campaign open` resolves only the scripts needed for `(campaign.engine, protocol.accuracy_gate)` from `tpu-agent-suite-build.json`, seals them under canonical filenames in `campaigns/<id>/scripts/`, and records `e2e_sweep_script` + companion host paths and SHA-256 digests in `manifest.json` so `serving_sweep.py` can run in place on the host after digest verification. If `accuracy_gate` is non-null for an engine with no `accuracy_scripts` entry (e.g. `sglang`), `campaign open` fails fast.
-- **Microbenchmark protocol:** Requires `execution_spec.microbenchmark_target` naming either a `<plan>.steps.json` file (which also seals `forward_run.py`) or a standalone single-file `.py` script inside `<workspace>/` (outside `<workspace>/src/`). Mutable via `campaign set-microbenchmark-protocol` only until the first `Microbenchmark` job is dispatched.
+- **Microbenchmark protocol:** Requires `execution_spec.microbenchmark_target` naming either a `<plan>.steps.json` file (which also seals `forward_run.py`) or a standalone single-file `.py` script inside `<workspace>/` (outside `<workspace>/worktrees/`). Mutable via `campaign set-microbenchmark-protocol` only until the first `Microbenchmark` job is dispatched.
 
 ---
 
 ## State Transitions & Key Invariants
 
 - **Campaigns (`CampaignState`):**
-  - Open in `Unanchored` with `initial_version` imported from `--code-dir` into `campaigns/<id>/git/` and checked out at `<workspace>/src/` (including canonical `__flags.json`, with `.git` stripped).
+  - Open in `Unanchored` with `initial_version` imported read-only from `--code-dir` via a transient staging copy into `campaigns/<id>/git/` (including canonical `__flags.json`, with `.git` stripped; no editable worktree is created until `candidate prepare`).
   - Transition to `Active` once baseline measurements anchor `champion` and `entry_baseline`.
   - `campaign block <reason>` transitions `Unanchored` or `Active` -> `Blocked`; `campaign unblock` restores `Active` (if `entry_baseline` is set) or `Unanchored`.
   - `campaign close [--abort]` cancels remaining `Dispatched` jobs and transitions to terminal `Closed` (`Manual` or `Aborted`).
@@ -81,8 +81,8 @@ Shipped benchmark and serving scripts are declared once in `package/package.rele
   - Created as `Open` in the current `Open` round (`lever_kind`, `target_scope`, and matching `canonical_ops` or `redundant_relayout` child rows).
   - `hypothesis refute <id> <reason>` transitions `Open` -> `Refuted`; `refutation_reason` is write-once and `Promoted` hypotheses cannot be refuted.
 - **Candidates & Lineage:**
-  - `candidate prepare <p1> [<p2>] [--discard]` populates `<workspace>/src/` from 1 or 2 distinct parent candidates; at least one parent must descend from (or equal) the current `champion`. Dirty edits in `<workspace>/src/` are refused unless `--discard` is passed.
-  - `candidate propose` requires an `Open` round, verifies at least one staged parent descends from the round's `current_champion`, verifies linked `--hypotheses` are `Open`, commits `<workspace>/src/` + canonicalized `__flags.json`, computes `patch_sha` (`git diff initial_version..sha` excluding `__flags.json`), and pins `refs/candidates/<id>` inside the same `BEGIN IMMEDIATE` SQLite transaction.
+  - `candidate prepare <p1> [<p2>] [--worktree <id>] [--discard]` acquires a fresh `<workspace>/worktrees/wt-<N>/` slot (or reuses a clean `available=true` slot), marks `available=false`, and populates it from 1 or 2 distinct parent candidates (at least one descending from or equal to `champion`). `--discard` requires `--worktree <id>` to explicitly reclaim an abandoned or dirty slot.
+  - `candidate propose --worktree <id> [--keep]` requires an `Open` round and a checked-out (`available=false`) worktree, verifies at least one staged parent descends from the round's `current_champion`, verifies linked `--hypotheses` are `Open`, stages outside `BEGIN IMMEDIATE` (under `git/.worktrees.lock`), re-validates DB preconditions and pins `refs/candidates/<id>` inside `BEGIN IMMEDIATE`, and after `COMMIT` sets `available=true` (or retains `available=false` with `--keep`).
   - `Abandoned` (`abandoned_reason IS NOT NULL`) and `Superseded` (`superseded_by IS NOT NULL`) are mutually exclusive; `initial_version` and `Promoted` candidates (ancestors of `champion`) can neither be abandoned nor superseded.
   - `CandidateState` is never stored in SQLite; `candidate_state.py` derives it on the fly relative to reference baseline `B` (`current_baseline` or `--baseline-measurement`) in strict precedence order: `Promoted` -> `Superseded` -> `Abandoned` -> `E2E_In_Flight` -> `E2E_Passed` / `E2E_Accuracy_Failed` / `E2E_Pending_Accuracy` / `E2E_Viable` / `E2E_Regressed` (`Neutral`, `Loss`, or `Invalid`) -> `Microbenchmark_In_Flight` -> `Microbench_Passed` / `Microbench_Regressed` (`Neutral`, `Loss`, or `Invalid`) -> `Untested`.
 - **Measurements & Decisions (`DecisionVerdict`):**
@@ -100,7 +100,7 @@ Invoked as `{{runtime}} hc [--workspace PATH] [--run-id ID] <domain> <action> ..
 
 | Command | Description |
 | :--- | :--- |
-| `campaign open <campaign.json> <protocol.json> --code-dir <dir> [--microbenchmark-protocol <micro.json>] [--package <pkg>]` | Open a new `Unanchored` campaign, seal scripts, and initialize `git/` + `<workspace>/src/`. |
+| `campaign open <campaign.json> <protocol.json> --code-dir <dir> [--microbenchmark-protocol <micro.json>] [--package <pkg>]` | Open a new `Unanchored` campaign, seal scripts, and initialize `git/` from `--code-dir` without modifying it in place. |
 | `campaign set-microbenchmark-protocol <micro.json> [--package <pkg>]` | Set or replace the microbenchmark protocol before any `Microbenchmark` job runs. |
 | `campaign set-baseline <candidate_id> [--package <pkg>]` | Verify settled `initial_version` E2E + Accuracy runs, anchor `entry_baseline` / `current_baseline` (and relative `accuracy_gate.relative_to`), and activate the campaign. |
 | `campaign block <reason>` / `campaign unblock` | Pause a campaign pending human intervention, or resume a `Blocked` campaign. |
@@ -110,8 +110,8 @@ Invoked as `{{runtime}} hc [--workspace PATH] [--run-id ID] <domain> <action> ..
 | `round close [<candidate_id>] [--package <pkg>]` | Close the open round (`Progressed` on verified E2E `Win` + passed accuracy gate, promoting hypotheses on the Git path; `Barren` otherwise) and evaluate stopping rules (`TargetMet`, `Plateau`, `MaxRounds`). |
 | `hypothesis add <hypothesis.json>` / `hypothesis refute <id> <reason>` | Register an `Open` hypothesis in the current round, or mark it `Refuted`. |
 | `hypothesis search [--id <id>] [--round-created <id>] [--lever-kind <k>] [--target-scope <s>] [--target-canonical-op <lk:op>] [--target-relayout-edge <p->c>] [--state <s>] [--roofline <roofline_data.json>] [--profile <profile.json>] [--package <pkg>]` | Dual-mode JSONL search over hypotheses with attached reviews and optional on-the-fly roofline headroom. |
-| `candidate prepare <p1> [<p2>] [--discard]` | Populate or 3-way merge `<workspace>/src/` from 1–2 parent candidates. |
-| `candidate propose [--hypotheses <id> ...] [--supersedes <id>] --innovation <text> --short-innovation <text>` | Commit `<workspace>/src/` as an immutable candidate and pin `refs/candidates/<id>`. |
+| `candidate prepare <p1> [<p2>] [--worktree <id>] [--discard]` | Acquire (or reuse) and populate `<workspace>/worktrees/wt-<N>/` from 1–2 parent candidates (`available=false`). |
+| `candidate propose --worktree <id> [--keep] [--hypotheses <id> ...] [--supersedes <id>] --innovation <text> --short-innovation <text>` | Commit `<workspace>/worktrees/<id>/` as an immutable candidate, pin `refs/candidates/<id>`, and release (`available=true` unless `--keep`). |
 | `candidate abandon <id> <reason>` | Mark a non-`Promoted`, non-`Superseded` candidate as `Abandoned`. |
 | `candidate search [--id <id>] [--round-created <id>] [--state <s>] [--baseline-measurement <id>] [--diff-base <initial\|champion>] [--package <pkg>]` | Dual-mode JSONL search over candidates with derived `state`, `prior_decisions_count`, and specific-query code/flags diffs. |
 | `review add (--candidate <id> \| --hypothesis <id>) --approval <Pass\|ConditionalPass\|Fail> --comments <text> [--short-comments <text>] [--conditions <text>]` | Record a qualitative review (`--conditions` required iff `ConditionalPass`). |

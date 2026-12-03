@@ -63,16 +63,18 @@ class TestBaselineAndRoundClose(test_jobs_ops.LocalHcJobsTestCase):
         self.assertEqual(
             self._run_hc("hypothesis", "add", str(hyp_path))[0], 0)
 
+        wid1, wt1 = self._prepare_wt("1")
         jsonio.write_json(
-            self.workspace / "src" / "__flags.json",
+            wt1 / "__flags.json",
             {"env": {
                 "HC_TEST_TOK_S": "1060.0",
                 "HC_TEST_REPS": "1"
             }},
         )
         self.assertEqual(
-            self._run_hc("candidate", "propose", "--hypotheses", "1",
-                         "--innovation", "c2", "--short-innovation", "c2")[0],
+            self._run_hc("candidate", "propose", "--worktree", wid1,
+                         "--hypotheses", "1", "--innovation", "c2",
+                         "--short-innovation", "c2")[0],
             0,
         )
         self.assertEqual(
@@ -90,9 +92,9 @@ class TestBaselineAndRoundClose(test_jobs_ops.LocalHcJobsTestCase):
 
         # Round 2: c3 stacked on c2; if paired champion job fails, no stale-baseline Decision is emitted.
         self.assertEqual(self._run_hc("round", "open")[0], 0)
-        self.assertEqual(self._run_hc("candidate", "prepare", "2")[0], 0)
+        wid2, wt2 = self._prepare_wt("2")
         jsonio.write_json(
-            self.workspace / "src" / "__flags.json",
+            wt2 / "__flags.json",
             {
                 "env": {
                     "HC_TEST_TOK_S": "1150.0",
@@ -102,8 +104,9 @@ class TestBaselineAndRoundClose(test_jobs_ops.LocalHcJobsTestCase):
             },
         )
         self.assertEqual(
-            self._run_hc("candidate", "propose", "--hypotheses", "2",
-                         "--innovation", "c3", "--short-innovation", "c3")[0],
+            self._run_hc("candidate", "propose", "--worktree", wid2,
+                         "--hypotheses", "2", "--innovation", "c3",
+                         "--short-innovation", "c3")[0],
             0,
         )
         self.assertEqual(

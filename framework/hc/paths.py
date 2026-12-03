@@ -43,7 +43,7 @@ from framework.hc import constants
 
 Path = pathlib.Path
 
-WORKTREE_SUBDIR = "src"
+WORKTREES_SUBDIR = "worktrees"
 CAMPAIGN_DB_FILENAME = "campaign.db"
 CAMPAIGN_SCRIPTS_DIRNAME = "scripts"
 CAMPAIGN_RUNS_DIRNAME = "runs"
@@ -168,8 +168,11 @@ def verify_no_symlinks(root_dir: Path,
                     f"symlink forbidden inside {label}: {current / name}")
 
 
-def verify_workspace_subpath(workspace: Path, target_path: Path,
-                             label: str) -> Path:
+def verify_workspace_subpath(workspace: Path,
+                             target_path: Path,
+                             label: str,
+                             *,
+                             allow_file: bool = False) -> Path:
     """Verify `target_path` contains no symlinks and resolves strictly inside `workspace`."""
     if workspace.is_symlink() or not workspace.is_dir():
         raise constants.ValidationError(
@@ -205,12 +208,13 @@ def verify_workspace_subpath(workspace: Path, target_path: Path,
             raise constants.ValidationError(
                 f"symlink forbidden along {label}: {cur}")
     resolved_target = candidate.resolve()
-    src_resolved = (ws_resolved / WORKTREE_SUBDIR).resolve()
-    if (resolved_target == src_resolved
-            or resolved_target.is_relative_to(src_resolved)):
+    worktrees_resolved = (ws_resolved / WORKTREES_SUBDIR).resolve()
+    if (resolved_target == worktrees_resolved
+            or resolved_target.is_relative_to(worktrees_resolved)):
         raise constants.ValidationError(
-            f"{label} ({target_path}) must not point inside {WORKTREE_SUBDIR}/"
+            f"{label} ({target_path}) must not point inside {WORKTREES_SUBDIR}/"
         )
-    if resolved_target.exists():
+    if resolved_target.exists() and (not allow_file
+                                     or resolved_target.is_dir()):
         verify_no_symlinks(resolved_target, label)
     return resolved_target

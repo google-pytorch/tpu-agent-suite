@@ -73,7 +73,8 @@ class TestCampaignPaths(unittest.TestCase):
                     paths.get_active_campaign_marker(bad_run)
 
             ws = pathlib.Path(tmp).resolve() / "ws"
-            (ws / "src").mkdir(parents=True)
+            self.assertEqual(paths.WORKTREES_SUBDIR, "worktrees")
+            (ws / "worktrees").mkdir(parents=True)
             sym_anc = pathlib.Path(tmp).resolve() / "sym_anc"
             sym_anc.symlink_to(pathlib.Path(tmp).resolve())
             ws_sym = sym_anc / "ws"
@@ -86,7 +87,8 @@ class TestCampaignPaths(unittest.TestCase):
             outside = pathlib.Path(tmp).resolve() / "secret"
             outside.write_text("x", encoding="utf-8")
             (ws / "sym_out").symlink_to(outside)
-            for bad_sub in (outside, ws, ws / "src/in_src",
+            for bad_sub in (outside, ws, ws / paths.WORKTREES_SUBDIR,
+                            ws / paths.WORKTREES_SUBDIR / "wt-1",
                             ws / "sym_out/sub"):
                 with self.assertRaises(constants.ValidationError):
                     paths.verify_workspace_subpath(ws, bad_sub, "--out-dir")

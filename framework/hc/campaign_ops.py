@@ -301,13 +301,20 @@ def verify_contained_file(root: Path, rel_str: str, label: str) -> Path:
 
 
 def _verify_workspace_file(workspace: Path, rel_str: str, label: str) -> Path:
-    """Verify `workspace / rel_str` is a regular file inside `workspace` and outside `src/`."""
-    resolved = verify_contained_file(workspace, rel_str, label)
-    src_resolved = (workspace.resolve() / paths.WORKTREE_SUBDIR).resolve()
-    if resolved == src_resolved or resolved.is_relative_to(src_resolved):
+    """Verify `workspace / rel_str` is a regular file inside `workspace` and outside `worktrees/`."""
+    try:
+        rel = utils.safe_relative(rel_str, label)
+    except utils.TpuAgentSuiteError as exc:
+        raise constants.ValidationError(str(exc)) from exc
+    resolved = paths.verify_workspace_subpath(workspace,
+                                              rel,
+                                              label,
+                                              allow_file=True)
+    if not resolved.exists():
+        raise constants.ValidationError(f"{label} not found: {resolved}")
+    if not resolved.is_file():
         raise constants.ValidationError(
-            f"{label} ({rel_str}) must not reside inside {paths.WORKTREE_SUBDIR}/"
-        )
+            f"{label} must be a regular file, got: {resolved}")
     return resolved
 
 
@@ -563,11 +570,10 @@ def open_campaign(
         package=package,
         prefix="Microbenchmark Protocol Config.execution_spec",
     ) if micro_cfg is not None else None)
-    cleanup_src = git_ops.verify_init_worktree_inputs(code_dir, workspace)
+    git_ops.verify_init_worktree_inputs(code_dir, workspace)
 
     created_at = utils.utc_now_iso()
     created_campaign_root: Path | None = None
-    src_dir = git_ops.get_worktree_dir(workspace)
     script_digests: dict[str, str] = {}
     try:
         with db.transaction(conn):
@@ -632,18 +638,15 @@ def open_campaign(
                 initial_version=initial_cand_id,
                 id=campaign_id,
             )
-            git_ops.finalize_candidate_ref(
+            git_ops.pin_candidate_ref(
                 campaign_id,
                 initial_cand_id,
                 git_info["sha"],
-                git_info["tree_sha"],
             )
     except BaseException:
         if created_campaign_root is not None and created_campaign_root.exists(
         ):
             shutil.rmtree(created_campaign_root, ignore_errors=True)
-        if cleanup_src and src_dir.exists():
-            shutil.rmtree(src_dir, ignore_errors=True)
         raise
 
     paths.record_active_campaign(run_id, campaign_id)

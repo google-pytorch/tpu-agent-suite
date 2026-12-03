@@ -256,7 +256,8 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
     cand_sub = _add_domain("candidate", "Manage optimization candidates")
     p_prep = _add_cmd(
         cand_sub, "prepare", None,
-        "Populate <workspace>/src/ from 1 or 2 parent candidates")
+        "Acquire and populate a managed worktree under <workspace>/worktrees/wt-<N>/"
+    )
     p_prep.add_argument("first_parent",
                         type=parse_positive_int,
                         help="First parent candidate ID")
@@ -264,9 +265,17 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
                         nargs="?",
                         type=parse_positive_int,
                         help="Optional second parent candidate ID")
-    p_prep.add_argument("--discard",
-                        action="store_true",
-                        help="Overwrite uncommitted edits in <workspace>/src/")
+    p_prep.add_argument(
+        "--worktree",
+        default=None,
+        help="Optional existing worktree ID (wt-<N>) to reuse or reclaim",
+    )
+    p_prep.add_argument(
+        "--discard",
+        action="store_true",
+        help=
+        "Overwrite uncommitted edits or reclaim a slot (requires --worktree)",
+    )
     p_prep.set_defaults(
         _handler=lambda conn, a, ws, run_id, telem: candidate_ops.
         prepare_candidate(
@@ -275,12 +284,26 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
             workspace=ws,
             parent_ids=([a.first_parent] + (
                 [a.second_parent] if a.second_parent is not None else [])),
+            worktree=a.worktree,
             discard=bool(a.discard),
             telem=telem,
         ))
 
-    p_prop = _add_cmd(cand_sub, "propose", candidate_ops.propose_candidate,
-                      "Commit <workspace>/src/ as an immutable candidate")
+    p_prop = _add_cmd(
+        cand_sub, "propose", candidate_ops.propose_candidate,
+        "Commit a checked-out worktree as an immutable candidate and release it"
+    )
+    p_prop.add_argument(
+        "--worktree",
+        required=True,
+        help="Checked-out worktree ID (wt-<N>) returned by candidate prepare",
+    )
+    p_prop.add_argument(
+        "--keep",
+        action="store_true",
+        default=False,
+        help="Keep worktree checked out (available=false) for chained edits",
+    )
     p_prop.add_argument("--hypotheses",
                         dest="hypothesis_ids",
                         nargs="+",

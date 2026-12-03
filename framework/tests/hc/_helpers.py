@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import pathlib
 import tempfile
@@ -119,7 +120,29 @@ class HcCliTestCase(unittest.TestCase):
             rc = runtime.main(
                 ["hc", "--workspace",
                  str(self.workspace), *args])
+        self._last_stderr = err_buf.getvalue().strip()
         return rc, out_buf.getvalue().strip()
+
+    def _prepare_wt(
+        self,
+        *parents: str,
+        worktree: str | None = None,
+        discard: bool = False,
+    ) -> tuple[str, Path]:
+        args = ["candidate", "prepare", *(parents or ("1", ))]
+        if worktree is not None:
+            args.extend(["--worktree", worktree])
+        if discard:
+            args.append("--discard")
+        rc, out = self._run_hc(*args)
+        self.assertEqual(
+            rc,
+            0,
+            msg=f"hc {args} failed (rc={rc}): stdout={out!r} "
+            f"stderr={self._last_stderr!r}",
+        )
+        doc = json.loads(out)
+        return str(doc["worktree"]), Path(doc["worktree_path"])
 
     def _anchor_campaign(self, campaign_id: int = 1) -> None:
         with db.open_db() as conn, db.transaction(conn):

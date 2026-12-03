@@ -205,11 +205,12 @@ class TestJobsOps(LocalHcJobsTestCase):
         self._wait_all_settled()
         self.assertEqual(self._run_hc("campaign", "set-baseline", "1")[0], 0)
         self.assertEqual(self._run_hc("round", "open")[0], 0)
-        (self.workspace / "src" / "model.py").write_text("TILE_M = 256\n",
-                                                         encoding="utf-8")
+        wid, wt_dir = self._prepare_wt("1")
+        (wt_dir / "model.py").write_text("TILE_M = 256\n", encoding="utf-8")
         self.assertEqual(
-            self._run_hc("candidate", "propose", "--innovation", "tile",
-                         "--short-innovation", "tile")[0],
+            self._run_hc("candidate", "propose", "--worktree", wid,
+                         "--innovation", "tile", "--short-innovation",
+                         "tile")[0],
             0,
         )
         return json.loads(out_e2e), json.loads(out_acc)["job_id"]

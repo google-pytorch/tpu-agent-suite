@@ -175,15 +175,16 @@ class TestStatusAndSearchCommands(_helpers.HcCliTestCase):
             0)
 
         self._anchor_with_job_and_open_round()
-        (self.workspace / "src" / "model.py").write_text("TILE_M = 256\n",
-                                                         encoding="utf-8")
-        jsonio.write_json(self.workspace / "src" / "__flags.json",
+        wid1, wt1 = self._prepare_wt("1")
+        (wt1 / "model.py").write_text("TILE_M = 256\n", encoding="utf-8")
+        jsonio.write_json(wt1 / "__flags.json",
                           {"env": {
                               "XLA_FLAGS": "--xla_test=1"
                           }})
         self.assertEqual(
-            self._run_hc("candidate", "propose", "--innovation", "I" * 700,
-                         "--short-innovation", "Short c2")[0], 0)
+            self._run_hc("candidate", "propose", "--worktree", wid1,
+                         "--innovation", "I" * 700, "--short-innovation",
+                         "Short c2")[0], 0)
 
         with db.open_db() as conn:
             telem = telemetry.TelemetryBuffer(run_id=self.run_id,
@@ -218,16 +219,17 @@ class TestStatusAndSearchCommands(_helpers.HcCliTestCase):
                 conn.execute(
                     "UPDATE Rounds SET current_champion = 2 WHERE id = 1")
 
-        self.assertEqual(self._run_hc("candidate", "prepare", "2")[0], 0)
-        (self.workspace / "src" / "model.py").write_text(
-            "TILE_M = 256\nTILE_N = 512\n", encoding="utf-8")
-        jsonio.write_json(self.workspace / "src" / "__flags.json",
+        wid2, wt2 = self._prepare_wt("2")
+        (wt2 / "model.py").write_text("TILE_M = 256\nTILE_N = 512\n",
+                                      encoding="utf-8")
+        jsonio.write_json(wt2 / "__flags.json",
                           {"env": {
                               "XLA_FLAGS": "--xla_test=2"
                           }})
         self.assertEqual(
-            self._run_hc("candidate", "propose", "--innovation", "J" * 700,
-                         "--short-innovation", "Short c3")[0], 0)
+            self._run_hc("candidate", "propose", "--worktree", wid2,
+                         "--innovation", "J" * 700, "--short-innovation",
+                         "Short c3")[0], 0)
 
         cands_broad = self._parse_jsonl(self._run_hc("candidate", "search")[1])
         self.assertEqual(len(cands_broad), 3)

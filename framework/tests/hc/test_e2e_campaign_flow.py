@@ -57,14 +57,16 @@ class TestEndToEndHillclimberCampaignFlow(test_jobs_ops.LocalHcJobsTestCase):
         h1 = self._write_hyp("h1.json", target_scope="step")
         self._hc("hypothesis", "add", str(h1))
 
-        (self.workspace / "src" / "model.py").write_text(
-            "TILE_M = 256\nTILE_N = 256\n", encoding="utf-8")
-        jsonio.write_json(self.workspace / "src" / "__flags.json",
+        wid, wt_dir = self._prepare_wt("1")
+        (wt_dir / "model.py").write_text("TILE_M = 256\nTILE_N = 256\n",
+                                         encoding="utf-8")
+        jsonio.write_json(wt_dir / "__flags.json",
                           {"env": {
                               "HC_TEST_TOK_S": "1200.0"
                           }})
-        self._hc("candidate", "propose", "--hypotheses", "1", "--innovation",
-                 "ATTN tile", "--short-innovation", "ATTN tile")
+        self._hc("candidate", "propose", "--worktree", wid, "--hypotheses",
+                 "1", "--innovation", "ATTN tile", "--short-innovation",
+                 "ATTN tile")
 
         self._hc("e2e-benchmark", "submit", "--candidate", "2")
         self._wait_no_dispatched_via_cli()
@@ -108,6 +110,7 @@ class TestEndToEndHillclimberCampaignFlow(test_jobs_ops.LocalHcJobsTestCase):
             "campaign.baseline_set",
             "round.opened",
             "hypothesis.added",
+            "candidate.prepared",
             "candidate.proposed",
             "job.dispatched",
             "job.settled",

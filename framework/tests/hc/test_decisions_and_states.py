@@ -140,12 +140,13 @@ class TestDecisionsAndStates(_helpers.HcCliTestCase):
                     (m1, m1))
             self.assertEqual(self._run_hc("round", "open")[0], 0)
             for idx in (2, 3):
-                if idx == 3:
-                    self._run_hc("candidate", "prepare", "1")
-                (self.workspace / "src" / "model.py").write_text(
-                    f"X = {idx}\n", encoding="utf-8")
-                self._run_hc("candidate", "propose", "--innovation", f"c{idx}",
-                             "--short-innovation", f"c{idx}")
+                wid, wt_dir = self._prepare_wt("1")
+                (wt_dir / "model.py").write_text(f"X = {idx}\n",
+                                                 encoding="utf-8")
+                self.assertEqual(
+                    self._run_hc("candidate", "propose", "--worktree", wid,
+                                 "--innovation", f"c{idx}",
+                                 "--short-innovation", f"c{idx}")[0], 0)
 
             p_row = conn.execute(
                 "SELECT * FROM Protocols WHERE id = 1").fetchone()
