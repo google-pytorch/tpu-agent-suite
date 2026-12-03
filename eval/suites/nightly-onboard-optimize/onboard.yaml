@@ -19,8 +19,11 @@ name: nightly-onboard-optimize
 
 environment:
   base_image: "us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-host@sha256:7ff58a98ae2655dbcf25fa0aeb3e8081281bfb3061f97581a98951e98371fff4"
-  memory_mb: 65536
-  storage_mb: 102400
+  # Onboarding-only pods do not pull XProf traces (p95 ~4.3 GiB RSS, ~4.1 GiB
+  # disk across 30d of onboarding runs); 16 GiB / 20 GiB packs cleanly on GKE
+  # Autopilot n2d-* nodes without triggering 16-vCPU highmem quota exhaustion.
+  memory_mb: 16384
+  storage_mb: 20480
   pip_packages:
     - transformers
 

@@ -131,6 +131,15 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
         expected = sorted((*ONBOARD_CASES, *HILLCLIMB_CASES))
         self.assertEqual(actual, expected)
 
+    def test_onboard_task_tomls_resources(self) -> None:
+        for slug in ONBOARD_CASES:
+            task_dir = self.out_dir / slug
+            with self.subTest(task=slug):
+                toml_data = tomllib.loads(
+                    (task_dir / "task.toml").read_text("utf-8"))
+                self.assertEqual(toml_data["environment"]["memory_mb"], 16384)
+                self.assertEqual(toml_data["environment"]["storage_mb"], 20480)
+
     def test_hillclimb_task_tomls_and_dockerfiles(self) -> None:
         for slug, cfg in HILLCLIMB_CASES.items():
             task_dir = self.out_dir / slug

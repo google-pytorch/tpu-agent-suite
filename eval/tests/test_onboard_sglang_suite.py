@@ -116,9 +116,8 @@ class OnboardSglangSuiteTest(unittest.TestCase):
                     (task_dir / "task.toml").read_text("utf-8"))
                 self.assertEqual(toml_data["task"]["name"],
                                  f"onboard_sglang/{slug}")
-                self.assertEqual(toml_data["environment"]["memory_mb"], 65536)
-                self.assertEqual(toml_data["environment"]["storage_mb"],
-                                 102400)
+                self.assertEqual(toml_data["environment"]["memory_mb"], 16384)
+                self.assertEqual(toml_data["environment"]["storage_mb"], 20480)
                 self.assertEqual(toml_data["environment"]["build_timeout_sec"],
                                  1800.0)
                 self.assertEqual(toml_data["agent"]["timeout_sec"], 21600.0)
