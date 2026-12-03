@@ -50,7 +50,7 @@ verifier:
     MAX_RETRY_DELAY: '60.0'
 agents:
 - name: antigravity-cli
-  model_name: gemini/gemini-4-argon-high
+  model_name: gemini/gemini-4-neon-high
   env:
     # Pinned, not relocated: every task.toml collects artifacts from
     # /root/.tpu-agent-suite/runs, and nothing sets HOME, so the home has

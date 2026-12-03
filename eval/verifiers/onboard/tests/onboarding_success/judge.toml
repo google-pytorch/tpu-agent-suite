@@ -18,7 +18,7 @@
 # all-pass: every criterion must pass, so this dimension is 0 or 1.
 
 [judge]
-judge = "vertex_ai/gemini-3.8-flash"
+judge = "vertex_ai/gemini-4-neon"
 atif-trajectory = "/logs/agent/trajectory.json"
 timeout = 600
 

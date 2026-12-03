@@ -900,7 +900,7 @@ if AntigravityCli is not None and not getattr(AntigravityCli,
         reasoning_effort: str | None,
         model_name: str | None,
     ) -> None:
-        # Gemini 4 (gemini-4-argon) supports low, medium, and high reasoning
+        # Gemini 4 (e.g. gemini-4-neon) supports low, medium, and high reasoning
         # efforts, whereas Harbor 0.23.0 restricts medium to flash models.
         if (reasoning_effort == "medium" and model_name is not None
                 and ("gemini-4" in model_name or "argon" in model_name)):

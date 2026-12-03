@@ -26,7 +26,7 @@
 # /workspace/onboarded, so the model should not be onboarded again.
 
 [judge]
-judge = "vertex_ai/gemini-3.8-flash"
+judge = "vertex_ai/gemini-4-neon"
 reasoning_effort = "high"
 atif-trajectory = "/logs/agent/trajectory.json"
 timeout = 600

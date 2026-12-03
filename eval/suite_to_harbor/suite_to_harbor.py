@@ -800,7 +800,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--judge_model",
         type=str,
         default=None,
-        help="Judge model override (e.g. 'gemini/gemini-3.6-flash').",
+        help="Judge model override (e.g. 'gemini/gemini-4-neon').",
     )
     parser.add_argument(
         "-t",

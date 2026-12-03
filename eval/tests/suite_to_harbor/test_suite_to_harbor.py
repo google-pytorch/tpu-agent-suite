@@ -236,7 +236,7 @@ class SuiteToHarborTest(unittest.TestCase):
                 pip_packages=["torch", "libtpu"],
             )
             eval_cfg = schema.EvaluationConfig(
-                judge_model="gemini/gemini-3.6-flash",
+                judge_model="gemini/gemini-4-neon",
                 cases=[case],
             )
 
@@ -273,7 +273,7 @@ class SuiteToHarborTest(unittest.TestCase):
             # 5. tests/expectations/judge.toml
             judge_toml = (task_dir / "tests" / "expectations" /
                           "judge.toml").read_text(encoding="utf-8")
-            self.assertIn('judge = "gemini/gemini-3.6-flash"', judge_toml)
+            self.assertIn('judge = "gemini/gemini-4-neon"', judge_toml)
             self.assertIn("TPU test passes", judge_toml)
             self.assertIn("Latency under 5ms", judge_toml)
 
@@ -1538,14 +1538,14 @@ evaluation:
         without_timeout = tomllib.loads(
             template_generators.generate_judge_toml(
                 expectations=["check something"],
-                judge_model="vertex_ai/gemini-3.8-flash",
+                judge_model="vertex_ai/gemini-4-neon",
             ) or "")
         self.assertNotIn("timeout", without_timeout["judge"])
 
         with_timeout = tomllib.loads(
             template_generators.generate_judge_toml(
                 expectations=["check something"],
-                judge_model="vertex_ai/gemini-3.8-flash",
+                judge_model="vertex_ai/gemini-4-neon",
                 timeout_sec=600,
             ) or "")
         self.assertEqual(with_timeout["judge"]["timeout"], 600)

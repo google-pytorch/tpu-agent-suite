@@ -27,7 +27,7 @@ environment:
   workdir: /workspace
 
 evaluation:
-  judge_model: vertex_ai/gemini-3.6-flash
+  judge_model: vertex_ai/gemini-4-neon
   cases:
     - name: csat006-vllm-kvcache-block-size
       prompt: |

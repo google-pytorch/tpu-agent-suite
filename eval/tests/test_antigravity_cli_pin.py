@@ -65,13 +65,16 @@ class TestPinRequested(unittest.TestCase):
         self.assertIn(f"/{pins['AGY_VERSION']}-", pins["AGY_URL"])
         self.assertTrue(pins["AGY_URL"].startswith("https://"))
         self.assertRegex(pins["AGY_SHA512"], r"^[0-9a-f]{128}$")
-        self.assertRegex(pins["AGY_PATCH_BEFORE"], r"^[0-9a-f]+$")
-        self.assertRegex(pins["AGY_PATCH_AFTER"], r"^[0-9a-f]+$")
-        self.assertEqual(
-            len(bytes.fromhex(pins["AGY_PATCH_BEFORE"])),
-            len(bytes.fromhex(pins["AGY_PATCH_AFTER"])),
-        )
-        self.assertNotEqual(pins["AGY_PATCH_BEFORE"], pins["AGY_PATCH_AFTER"])
+        before = pins.get("AGY_PATCH_BEFORE", "")
+        after = pins.get("AGY_PATCH_AFTER", "")
+        if before or after:
+            self.assertRegex(before, r"^[0-9a-f]+$")
+            self.assertRegex(after, r"^[0-9a-f]+$")
+            self.assertEqual(
+                len(bytes.fromhex(before)),
+                len(bytes.fromhex(after)),
+            )
+            self.assertNotEqual(before, after)
 
 
 class TestInstallScript(unittest.TestCase):
@@ -182,15 +185,17 @@ class TestPatchedInstall(unittest.TestCase):
         command = agent.exec_as_agent.call_args.kwargs["command"]
         pins = _ADAPTER.read_harness_pins()
         self.assertTrue(command.startswith("bash -c "))
+        self.assertIn(f"AGY_VERSION={pins['AGY_VERSION']}", command)
         self.assertIn(pins["AGY_SHA512"], command)
-        self.assertIn(pins["AGY_PATCH_BEFORE"], command)
-        self.assertIn(pins["AGY_PATCH_AFTER"], command)
+        if pins.get("AGY_PATCH_BEFORE") or pins.get("AGY_PATCH_AFTER"):
+            self.assertIn(pins["AGY_PATCH_BEFORE"], command)
+            self.assertIn(pins["AGY_PATCH_AFTER"], command)
         self.assertNotIn("install.sh", command)
 
     def test_validate_reasoning_effort_allows_medium_for_gemini_4(
             self) -> None:
         AntigravityCli._validate_reasoning_effort("medium",
-                                                  "gemini/gemini-4-argon")
+                                                  "gemini/gemini-4-neon")
         with self.assertRaises(ValueError):
             AntigravityCli._validate_reasoning_effort(
                 "medium", "gemini/gemini-3.1-pro-preview")

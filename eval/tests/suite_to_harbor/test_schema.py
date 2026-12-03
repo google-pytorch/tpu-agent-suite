@@ -36,7 +36,7 @@ class SchemaTest(unittest.TestCase):
 
         eval_cfg = schema.EvaluationConfig(
             cases=[schema.TestCase(name="c1", prompt="p1")])
-        self.assertEqual(eval_cfg.judge_model, "gemini/gemini-3.6-flash")
+        self.assertEqual(eval_cfg.judge_model, "gemini/gemini-4-neon")
         self.assertEqual(eval_cfg.timeout_sec, 300.0)
         self.assertEqual(eval_cfg.verifier_timeout_sec, 300.0)
         self.assertEqual(eval_cfg.pre_verify, [])

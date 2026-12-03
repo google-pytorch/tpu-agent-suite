@@ -19,7 +19,7 @@
 # an explanation of what went wrong, if anything did.
 
 [judge]
-judge = "vertex_ai/gemini-3.8-flash"
+judge = "vertex_ai/gemini-4-neon"
 atif-trajectory = "/logs/agent/trajectory.json"
 timeout = 600
 

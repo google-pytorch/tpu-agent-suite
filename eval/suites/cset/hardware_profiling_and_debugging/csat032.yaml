@@ -25,7 +25,7 @@ environment:
   storage_mb: 10240
   workdir: /workspace
 evaluation:
-  judge_model: vertex_ai/gemini-3.8-flash
+  judge_model: vertex_ai/gemini-4-neon
   cases:
   - name: csat032
     prompt: 'On TPU v6e-64, GLM-5.1 shows a performance regression between two versions

@@ -719,7 +719,7 @@ class EvaluationConfig(StrictModel):
     """Evaluation configuration, suite-wide defaults, and test cases."""
 
     judge_model: str = pydantic.Field(
-        default="gemini/gemini-3.6-flash",
+        default="gemini/gemini-4-neon",
         description="Default LLM judge model identifier.",
     )
     judge_timeout_sec: int | None = pydantic.Field(

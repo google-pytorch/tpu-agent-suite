@@ -51,7 +51,7 @@ verifier:
     MAX_RETRY_DELAY: '60.0'
 agents:
 - name: antigravity-cli
-  model_name: gemini/gemini-4-argon-high
+  model_name: gemini/gemini-4-neon-high
   env:
     AGENT_PERSONA: ${AGENT_PERSONA:-tpu-agent}
     # Pinned, not relocated: every task.toml collects artifacts from

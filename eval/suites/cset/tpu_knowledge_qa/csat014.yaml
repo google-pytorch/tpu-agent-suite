@@ -25,7 +25,7 @@ environment:
   storage_mb: 10240
   workdir: /workspace
 evaluation:
-  judge_model: vertex_ai/gemini-3.8-flash
+  judge_model: vertex_ai/gemini-4-neon
   cases:
   - name: csat014
     prompt: I am scaling my transformer's sequence length to 128k on my TPU cluster.

@@ -19,7 +19,7 @@
 # weight in its parent is set there, not by [judge].weight.
 
 [judge]
-judge = "vertex_ai/gemini-3.8-flash"
+judge = "vertex_ai/gemini-4-neon"
 atif-trajectory = "/logs/agent/trajectory.json"
 timeout = 600
 

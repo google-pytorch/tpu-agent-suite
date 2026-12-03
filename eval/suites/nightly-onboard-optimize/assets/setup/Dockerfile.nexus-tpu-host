@@ -37,19 +37,15 @@ RUN curl -fsSLo /usr/local/bin/kubectl \
       "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
  && chmod +x /usr/local/bin/kubectl
 
-# agy: keep release, checksum, and binary patch aligned with .ci/pins.conf.
+# agy: keep release and checksum aligned with .ci/pins.conf.
 # Trials still run Harbor's install at $HOME/.local/bin/agy.
-ARG AGY_VERSION=1.4.7
-ARG AGY_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.4.7-5900205422411776/linux-x64/cli_linux_x64.tar.gz
-ARG AGY_SHA512=beda760587589f5827b0b516c3ec2c5bd5cd2e91eb0e2533807ba1e990a27dcd63aef0191e0b76fb60feab0d16eaa8210fb79842c34dd4809e257e1712edd152
-ARG AGY_PATCH_BEFORE=84c07417488b54247848c7821802000001000000c6822101000001
-ARG AGY_PATCH_AFTER=488b542478c682210100000184c0740b48c7821802000001000000
+ARG AGY_VERSION=1.5.22
+ARG AGY_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.22-5241614164164608/linux-x64/cli_linux_x64.tar.gz
+ARG AGY_SHA512=eeaee801572073a8fa8c1b9faaac62fd2d7e9b76e8b9bd27d5f14707cfa5c64ee8661e08e57ebba8a25efe0714c5fe9d029a29e0412c352eb6714c9699d1fb35
 RUN d=$(mktemp -d) \
  && curl -fsSL -o "$d/cli.tar.gz" "$AGY_URL" \
  && echo "$AGY_SHA512  $d/cli.tar.gz" | sha512sum -c - \
  && tar -xzf "$d/cli.tar.gz" -C "$d" antigravity \
- && python3 -I -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]); b, a = (bytes.fromhex(x) for x in sys.argv[2:]); d = p.read_bytes(); assert d.count(b) == 1; p.write_bytes(d.replace(b, a))' \
-      "$d/antigravity" "$AGY_PATCH_BEFORE" "$AGY_PATCH_AFTER" \
  && install -m 0755 "$d/antigravity" /usr/local/bin/agy \
  && [ "$(AGY_CLI_DISABLE_AUTO_UPDATE=true agy --version)" = "$AGY_VERSION" ] \
  && rm -rf "$d"
