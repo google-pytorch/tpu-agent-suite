@@ -40,13 +40,14 @@ that has accumulated and fails again.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import pathlib
 import re
 import sys
-import tempfile
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import _hook_utils  # pylint: disable=wrong-import-position
 
 MAX_RETRIES = 5
 BACKOFF_SECONDS = 60
@@ -80,31 +81,16 @@ WORKLOAD_FAULT = re.compile(
 
 
 def state_path(conversation_id: str) -> pathlib.Path:
-    """Where this conversation's retry count lives.
-
-    Keyed by conversation so two runs cannot spend each other's budget, and
-    hashed so an id that is empty or path-shaped cannot escape the directory.
-    """
-    digest = hashlib.sha256(conversation_id.encode("utf-8")).hexdigest()[:16]
-    return pathlib.Path(
-        tempfile.gettempdir()) / f"tpu-agent-suite-resume-{digest}"
+    """Where this conversation's retry count lives."""
+    return _hook_utils.state_path(conversation_id, "tpu-agent-suite-resume")
 
 
 def read_count(path: pathlib.Path) -> int:
-    try:
-        return int(path.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        # No state, or state we cannot read, means no retries spent yet.
-        # Under-counting risks one extra wait; failing here would end a run
-        # that had every right to continue.
-        return 0
+    return _hook_utils.read_count(path)
 
 
 def main() -> int:
-    try:
-        payload = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
-        payload = {}
+    payload = _hook_utils.parse_hook_stdin()
 
     termination = payload.get("termination") or {}
     reason = str(termination.get("reason", ""))
@@ -139,10 +125,7 @@ def main() -> int:
         return 0
 
     attempts += 1
-    try:
-        path.write_text(str(attempts), encoding="utf-8")
-    except OSError:
-        pass
+    _hook_utils.write_count(path, attempts)
 
     time.sleep(BACKOFF_SECONDS)
     json.dump(

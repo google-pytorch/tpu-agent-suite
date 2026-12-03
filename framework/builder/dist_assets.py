@@ -274,6 +274,12 @@ def copy_runtime_assets(package_dir: Path, output: Path,
             rel = utils.safe_relative(script_rel, "hook script path")
             source = utils.rooted(package_dir, str(rel), "hook script path")
             copy_script_asset(source, output / rel)
+            # Bundle any sibling private helper modules (e.g. `_hook_utils.py`)
+            # residing beside the hook script so installed hooks import cleanly.
+            for helper in sorted(source.parent.glob("_*.py")):
+                if helper.is_file() and helper.name != "__init__.py":
+                    helper_rel = rel.parent / helper.name
+                    copy_asset(helper, output / helper_rel)
 
     for script in manifest.get("script_tools", []):
         if "path" in script:

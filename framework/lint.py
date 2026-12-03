@@ -1546,7 +1546,13 @@ def unreachable_files(package_dir: Path, manifest: dict[str,
     for hook in manifest.get("hooks", []):
         action = hook.get("action", "")
         if action.startswith("script:"):
-            reached.add(action[len("script:"):])
+            rel_script = action[len("script:"):]
+            reached.add(rel_script)
+            script_dir = (package_dir / rel_script).parent
+            if script_dir.is_dir():
+                for helper in script_dir.glob("_*.py"):
+                    if helper.is_file():
+                        reached.add(helper.relative_to(package_dir).as_posix())
     unreachable: list[str] = []
     for root in (utils.AGENTS_DIRNAME, utils.REFERENCES_DIRNAME,
                  utils.SCRIPTS_DIRNAME):

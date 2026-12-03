@@ -15,5 +15,21 @@
     "roofline-analysis",
     "workload-microbenchmark",
     "write-tpu-kernels"
+  ],
+  "add_hooks": [
+    {
+      "name": "hillclimb-stop-gate",
+      "event": "Stop",
+      "action": "script:scripts/tpu-agent/hillclimb_stop_gate.py",
+      "timeout": 15,
+      "on_failure": "allow",
+      "visibility": "external",
+      "description": "Blocks premature exit in hill-climb sessions when open ranked gaps remain, up to 2 nudges.",
+      "action_level": {
+        "effect": "read",
+        "scope": "session",
+        "approval": "never"
+      }
+    }
   ]
 }

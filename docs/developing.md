@@ -39,7 +39,7 @@ These apply to every change merged to `main`.
    - it is described in that release's `release-notes/vX.Y.Z.md`.
 4. **Experimental work uses a separate manifest.** Experimental work lives
    outside `package.release.json`: `package.experimental.json` (`extends`
-   `package.release.json` via `add_skills`) for serving/inference optimization
+   `package.release.json` via `add_skills` and `add_hooks`) for serving/inference optimization
    skills, `package.train.json` (standalone `skills`) for training optimization
    skills, or a manifest of your own (see
    [The experimental package](#the-experimental-package-tpu-agent-suite-experimental)
@@ -193,7 +193,7 @@ python3 dist/<harness>/tpu-agent-suite-experimental/framework/installer.py insta
 
 Both packages are built from the same files in `package/`. `--manifest` selects the manifest file, and works with `compose`, `verify`, `lint` and `translate`. It defaults to `package.release.json`.
 
-`package.experimental.json` declares `"extends": "package.release.json"`. It takes every field of `package.release.json`, replaces `name`, `display_name` and `description`, and lists only the skills it adds under `add_skills`. A change to `package.release.json`, such as a new hook or a version bump, therefore reaches both packages. Only one level of `extends` is supported.
+`package.experimental.json` declares `"extends": "package.release.json"`. It takes every field of `package.release.json`, replaces `name`, `display_name` and `description`, and lists only the skills and hooks it adds under `add_skills` and `add_hooks`. A change to `package.release.json`, such as a new hook or a version bump, therefore reaches both packages. Only one level of `extends` is supported.
 
 #### The training package (`tpu-agent-suite-train`)
 

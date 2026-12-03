@@ -121,6 +121,49 @@ class TestManifestComposition(helpers.CompilerTestCase):
                                     "`add_skills` needs `extends`"):
             package_loader.load_package(pkg_dir)
 
+    def test_extending_manifest_add_hooks(self):
+        """`add_hooks` appends hook entries to the base manifest's hooks."""
+        pkg_dir = self._create_valid_package()
+        (pkg_dir / "scripts").mkdir(exist_ok=True)
+        (pkg_dir / "scripts/extra_hook.py").write_text("print('{}')\n",
+                                                       encoding="utf-8")
+        hook = {
+            "name": "extra-stop",
+            "event": "Stop",
+            "action": "script:scripts/extra_hook.py",
+            "timeout": 5,
+            "on_failure": "allow",
+            "visibility": "external",
+            "description": "Extra experimental stop hook.",
+            "action_level": {
+                "effect": "read",
+                "scope": "session",
+                "approval": "never",
+            },
+        }
+        self._write_extending_manifest(pkg_dir, add_hooks=[hook])
+        variant = package_loader.load_package(
+            pkg_dir, manifest="package.experimental.json")
+        self.assertIn("extra-stop", [h["name"] for h in variant["hooks"]])
+
+        # Duplicate hook name is rejected.
+        self._write_manifest(pkg_dir, {
+            **self._read_manifest(pkg_dir),
+            "hooks": [hook],
+        })
+        with self.assertRaisesRegex(utils.TpuAgentSuiteError,
+                                    "repeats hooks already listed"):
+            package_loader.load_package(pkg_dir,
+                                        manifest="package.experimental.json")
+
+    def test_add_hooks_without_extends_is_rejected(self):
+        pkg_dir = self._create_valid_package()
+        manifest = self._read_manifest(pkg_dir)
+        self._write_manifest(pkg_dir, {**manifest, "add_hooks": []})
+        with self.assertRaisesRegex(utils.TpuAgentSuiteError,
+                                    "`add_hooks` needs `extends`"):
+            package_loader.load_package(pkg_dir)
+
     def test_extends_is_one_level(self):
         pkg_dir = self._create_valid_package()
         self._write_extending_manifest(pkg_dir)

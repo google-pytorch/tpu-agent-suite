@@ -101,13 +101,15 @@ def resolve_manifest_extends(package_dir: Path, manifest: dict[str, Any],
     """Merge a manifest that `extends` another manifest onto that base.
 
     The base's fields apply first and this manifest's fields replace them.
-    `add_skills` appends to the base's `skills`, so a variant package names
-    only what it adds. One level only: the base must not extend another.
+    `add_skills` and `add_hooks` append to the base's `skills` and `hooks`, so
+    a variant package names only what it adds. One level only: the base must
+    not extend another.
     """
     if "extends" not in manifest:
-        if "add_skills" in manifest:
-            raise utils.TpuAgentSuiteError(
-                f"{manifest_name}: `add_skills` needs `extends`")
+        for field in ("add_skills", "add_hooks"):
+            if field in manifest:
+                raise utils.TpuAgentSuiteError(
+                    f"{manifest_name}: `{field}` needs `extends`")
         return manifest
     base_name = manifest["extends"]
     if not isinstance(base_name, str) or base_name == manifest_name:
@@ -127,11 +129,16 @@ def resolve_manifest_extends(package_dir: Path, manifest: dict[str, Any],
             isinstance(name, str) for name in add_skills):
         raise utils.TpuAgentSuiteError(
             f"{manifest_name}: `add_skills` must be a list of skill names")
+    add_hooks = manifest.get("add_hooks", [])
+    if not isinstance(add_hooks, list) or not all(
+            isinstance(hook, dict) for hook in add_hooks):
+        raise utils.TpuAgentSuiteError(
+            f"{manifest_name}: `add_hooks` must be a list of hook objects")
     merged = {
         **base,
         **{
             key: value
-            for key, value in manifest.items() if key not in ("extends", "add_skills")
+            for key, value in manifest.items() if key not in ("extends", "add_skills", "add_hooks")
         }
     }
     skills = list(merged.get("skills", []))
@@ -141,6 +148,19 @@ def resolve_manifest_extends(package_dir: Path, manifest: dict[str, Any],
             f"{manifest_name}: `add_skills` repeats skills already listed:"
             f" {repeated}")
     merged["skills"] = skills + add_skills
+    if add_hooks:
+        hooks = list(merged.get("hooks", []))
+        existing_names = {
+            h.get("name")
+            for h in hooks if isinstance(h, dict) and h.get("name")
+        }
+        added_names = [h.get("name") for h in add_hooks if h.get("name")]
+        dup_hooks = sorted(existing_names & set(added_names))
+        if dup_hooks:
+            raise utils.TpuAgentSuiteError(
+                f"{manifest_name}: `add_hooks` repeats hooks already listed:"
+                f" {dup_hooks}")
+        merged["hooks"] = hooks + add_hooks
     return merged
 
 
