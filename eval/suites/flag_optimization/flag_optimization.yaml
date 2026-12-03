@@ -29,7 +29,7 @@ suite_name: flag-optimization
 environment:
   # The MaxText image the TPU Jobs run, so `flagopt aot` compiles against the
   # same MaxText / JAX / libtpu on CPU.
-  base_image: us-docker.pkg.dev/cloud-tpu-images/maxtext-images/tpu_pre_training@sha256:14bc49e3db94320b19a2df984853d289d4fb2352a5a48ce7ef8d0d6488016071
+  base_image: us-docker.pkg.dev/cloud-tpu-images/maxtext-images/tpu_pre_training@sha256:be3415cea3bf93ab5c20bcc069d888bc3a5263a7615cc560f583960f2d90be33
   apt_packages:
     - git
     - less

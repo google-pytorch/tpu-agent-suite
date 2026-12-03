@@ -3,7 +3,7 @@
     "version": "0.2.6",
     "tag": "maxtext-v0.2.6",
     "commit": "77f09eb867eee6cac58fc211375bba6606767272",
-    "image": "us-docker.pkg.dev/cloud-tpu-images/maxtext-images/tpu_pre_training@sha256:14bc49e3db94320b19a2df984853d289d4fb2352a5a48ce7ef8d0d6488016071",
+    "image": "us-docker.pkg.dev/cloud-tpu-images/maxtext-images/tpu_pre_training@sha256:be3415cea3bf93ab5c20bcc069d888bc3a5263a7615cc560f583960f2d90be33",
     "entrypoint": "maxtext.trainers.pre_train.train",
     "base_config": "src/maxtext/configs/base.yml",
     "workdir": "/deps",
@@ -28,7 +28,7 @@
     "priority": "medium",
     "declared_duration_minutes": "120",
     "accelerator": "tpu7x",
-    "image": "us-docker.pkg.dev/cloud-tpu-images/maxtext-images/tpu_pre_training@sha256:14bc49e3db94320b19a2df984853d289d4fb2352a5a48ce7ef8d0d6488016071",
+    "image": "us-docker.pkg.dev/cloud-tpu-images/maxtext-images/tpu_pre_training@sha256:be3415cea3bf93ab5c20bcc069d888bc3a5263a7615cc560f583960f2d90be33",
     "gcs_scratch": ""
   },
   "xla_flags": {
