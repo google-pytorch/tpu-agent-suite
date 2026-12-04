@@ -79,11 +79,15 @@ CROSS_SHAPE_BANDS: tuple[Band, ...] = (
 )
 
 ITL_SLOWDOWN = 1.5
+# Healthy 1P1D and single-host runs reach their first measured telemetry block
+# within 2 h; 150 min without a measured block indicates a wedged startup.
+WEDGED_STARTUP_SECONDS = 9000
 
 TOO_EARLY = "too_early"
 STOP = "stop"
 PROMISING = "promising"
 WAIT = "wait"
+WEDGED = "wedged"
 
 
 def _num(cell: str) -> float | None:
@@ -166,7 +170,7 @@ def band_at(elapsed_s: int, bands: Sequence[Band]) -> float | None:
 class Verdict:
     """Equal-time early-stopping assessment."""
 
-    status: str  # too_early | stop | promising | wait
+    status: str  # too_early | stop | promising | wait | wedged
     reason: str
     elapsed_s: int = 0
     arm_tok_s_chip: float | None = None
@@ -180,6 +184,27 @@ class Verdict:
     target_ratio: float = 1.0
 
 
+def assess_startup_wedge(
+    arm_blocks: Sequence[Block],
+    running_s: float,
+    *,
+    wedge_after_s: int = WEDGED_STARTUP_SECONDS,
+    target_ratio: float = 1.0,
+) -> Verdict | None:
+    """Flags a run Running for `>= wedge_after_s` with no measured block."""
+    if arm_blocks or running_s < wedge_after_s:
+        return None
+    return Verdict(
+        status=WEDGED,
+        reason=(
+            f"Running for {running_s / 60:.1f} min without a measured block; "
+            "healthy runs reached their first block within 2 h. Read the "
+            "server, compile, and P/D gate logs before stopping the run."),
+        elapsed_s=int(running_s),
+        target_ratio=target_ratio,
+    )
+
+
 def assess(
     arm_blocks: Sequence[Block],
     arm_chips: int,
@@ -189,11 +214,21 @@ def assess(
     same_shape: bool = True,
     target_ratio: float = 1.0,
     itl_slowdown: float = ITL_SLOWDOWN,
+    running_s: float = 0.0,
+    wedge_after_s: int = WEDGED_STARTUP_SECONDS,
 ) -> Verdict:
     """Compares a running arm's `aiperf` log against a finished baseline's log."""
     if arm_chips <= 0 or base_chips <= 0:
         raise ValueError("arm_chips and base_chips must be positive")
     if not arm_blocks:
+        wedge = assess_startup_wedge(
+            arm_blocks,
+            running_s,
+            wedge_after_s=wedge_after_s,
+            target_ratio=target_ratio,
+        )
+        if wedge is not None:
+            return wedge
         return Verdict(
             status=TOO_EARLY,
             reason="Measured phase has not started yet (warmup or compiling).",

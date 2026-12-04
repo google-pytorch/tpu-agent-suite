@@ -2,6 +2,7 @@
 scripts:
   - scripts/close-gaps/arm_preflight/__init__.py
   - scripts/close-gaps/arm_preflight/cli.py
+  - scripts/close-gaps/arm_preflight/extensions/__init__.py
   - scripts/close-gaps/arm_preflight/code_gap.py
   - scripts/close-gaps/arm_preflight/code_limits.py
   - scripts/close-gaps/arm_preflight/kv_replay.py
@@ -10,16 +11,21 @@ scripts:
   - scripts/close-gaps/arm_preflight/ports.py
   - scripts/close-gaps/arm_preflight/predictor.py
   - scripts/close-gaps/arm_preflight/preflight.py
+  - scripts/close-gaps/arm_preflight/switch_scan.py
   - scripts/close-gaps/arm_preflight/trace_roofline.py
   - scripts/close-gaps/arm_verdict/__init__.py
   - scripts/close-gaps/arm_verdict/cli.py
+  - scripts/close-gaps/arm_verdict/extensions/__init__.py
   - scripts/close-gaps/arm_verdict/early_verdict.py
   - scripts/close-gaps/arm_verdict/ledger.py
   - scripts/close-gaps/arm_verdict/lessons.py
   - scripts/close-gaps/arm_verdict/metrics.py
   - scripts/close-gaps/arm_verdict/microbench.py
   - scripts/close-gaps/arm_verdict/run_history.py
+  - scripts/close-gaps/arm_verdict/stall.py
   - scripts/close-gaps/arm_verdict/verify.py
+  - scripts/optimization-heuristics/serving_analysis/gates.py
+  - scripts/optimization-heuristics/serving_analysis/limits.py
 delegates:
   - tpu-diagnostics
 ---
@@ -96,7 +102,7 @@ Exit code 1 and `passed: false` mean at least one ERROR (`--no-fail-on-error` ke
 | --- | --- |
 | ERROR | `vmem_absorb_q_head`, `dcp_size_prefill_kv_halved` (top-level `DCP_SIZE`), `off_leg` (with `--server-metrics`), `asym_dcp_indexer_layout`, `asym_dcp_striped_layout`, `asym_dcp_interleave`, `decode_bucket_dcp`, `kv_prefetch_cap_mismatch`, `host_ram_oom` (prefill compile buckets < 512), `unknown_env_flag` (`TPU_*` / `VLLM_*` flags missing from `envs.py`), `kv_budget` (backed by a failed run or an HBM-risk flag) |
 | WARNING | `decode_tp_kernel`, `decode_bucket_padding`, `gate_off`, `moe_mode`, `hbm_risk`, `decode_moe_crossover`, `extra_prefill_leg` (only for knob maps with a measured concurrency limit; GLM-5 P/D: `c <= 96`), `plugin` (`--plugin` has no registered knob map, so checks fall back to GLM-5 P/D knob names), `dcp_size_prefill_kv_halved` (explicit `PREFILL_DCP_SIZE`), `host_ram_oom` (staging leases), `kv_budget`, `prior_outcome` (`not a win` / `crash`) |
-| INFO | `numerics`, `unknown_env_flag` (non-serving variables), `prior_outcome` (`win`, or a missing ledger) |
+| INFO | `numerics`, `unknown_env_flag` (non-serving variables), `prior_outcome` (`win`, or a missing ledger), `decode_moe_crossover` (the checkout's buckets admit the step), `vmem_absorb_q_head` (VMEM-sized absorb block), `gate_<rule>` (expired rule) |
 
 A `prior_outcome` from a ledger line that changed several settings together says so: that outcome belongs to the bundle, not to the one setting the new arm shares with it.
 
@@ -106,6 +112,29 @@ Key checks:
 - **Fused TP MoE decode step cap (`decode_tp_kernel`)**: `step_tokens = cap * (1 + num_speculative_tokens)`. A step pads up to the next `ROW_BUCKETS` entry (read from `--repo`, else `(16, 32, 64)`), so 48 tokens run in the 64 bucket. Only a step above the largest bucket (for example `20 * 4 = 80`) leaves the fused kernel. If it is also at or below `FUSED_MOE_DECODE_KERNEL_MAX_TOKENS` (default 128), it falls back to the unfused GMM+psum path. A kernel microbenchmark at 80 tokens on one 8-core `tpu7x` host (`GLM-5.2-FP8` TP16 per-rank shapes) measured `438 us` per MoE layer on that fallback vs `175 us` with `ROW_BUCKETS` extended to 80. End to end, cap 20 on the fallback read ITL p50 `10 -> 13 ms` and `-28%` Mtok/$ at 11 min of the measured phase (not a final result); the extended buckets were not measured end to end. Known limitation: the check does not model explicit decode buckets, so a `DECODE_TOKEN_BUCKET_EXTRA` entry that is not in `ROW_BUCKETS` (such as the 48 that `decode_bucket_padding` can suggest) may take a step off the fused kernel without a finding.
 - **`tpu7x` VMEM OOM (`vmem_absorb_q_head`)**: `TPU_MLA_ABSORB_Q_FROM_HEAD` at 64 or more replicated local Q heads per rank (DCP of 16 or more with `VLLM_DCP_Q_REPLICATE` on) allocates 68 MiB of Pallas windows in `absorb_q_head`, above the 64 MiB `tpu7x` VMEM, and compilation fails with `RESOURCE_EXHAUSTED`.
 - **Inert flags (`moe_mode`, `gate_off`, WARNING)**: a flag that only runs under the other MoE mode, or whose prerequisite `envs.py` gate is off, has no effect, so the arm would measure the baseline again. Turn the gate on or drop the flag. These do not block, because the gate chains are parsed from `envs.py` comments.
+
+- **TP vs EP MoE at large decode caps (`decode_moe_crossover`)**: with `DECODE_MOE=tp` and `DECODE_BATCH_CAP >= 32`, preflight reads the checkout's `moe_tp_decode` `ROW_BUCKETS` (`--repo`): INFO when they admit the full step (up to the 128 rows measured on `tpu7x`), a WARNING when they do not, and a WARNING conditional on the bucket list without a checkout. `vmem_absorb_q_head` is INFO, not an error, on a checkout that sizes the absorb kernel's token block from VMEM (`head_block_tokens`, vllm-torchtpu c45086aa).
+
+#### Measured results these checks cite
+
+`tpu7x` decode micro-benchmarks, 2026-11-12 (GLM-5.2-FP8, 131K context, 16 devices):
+
+| Change | B=8 | B=16 | B=24 | B=32 | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| EP16 (baseline for the TP16 row) | — | 27.66 ms | 36.18 ms | 45.69 ms | — |
+| TP16, `ROW_BUCKETS` admitting 112 and 128 rows (vllm-torchtpu 5c9de107) | — | 24.34 ms | 32.34 ms | 40.86 ms | win: -12.0% / -10.6% / -10.6% (293 vs 262 tok/s/chip at B=32) |
+| Hybrid EP4xTP4 | — | — | — | 45.28 ms | no better than EP16 |
+| Hardcoded 96-row caps (`MAX_COMBINE_TOKENS`, `LIMIT_M`, `MAX_ROWS`, `MAX_M`, `MAX_WRITE_TOKENS`) raised to 128/192 | 18.01 ms | 24.51 ms | 32.18 ms | 41.70 ms | within noise of 17.92 / 24.34 / 32.34 / 40.86 ms |
+| One kernel for the LSE combine, W_UV, FP8 o_proj and all-reduce (`TPU_FUSED_LSE_UV_OPROJ=1`) | 18.02 ms | 24.61 ms | 32.87 ms | 42.29 ms | negative |
+| All-to-all LSE merge in place of the online combine | | | | | 18.6% to 27.7% slower |
+
+`TPU_MLA_ABSORB_Q_FROM_HEAD=1` on a DCP 16 prefill ran valid with no compile OOM on a vllm-torchtpu build containing c45086aa.
+
+GLM-5.2-FP8 1P1D hill-climb, 2026-11-06/07 (16 `tpu7x` chips, agentic multi-turn trace, vllm-torchtpu 62989fec):
+- Kept: `TPU_PREFIX_AWARE_TIER_PROBE_MAX_CHUNKS=256` (single-factor A/B at c=80, decode cap 56): 41.20 -> 44.65 Mtok/$ (+8.4%). The flag is in vllm-torchtpu PR #2938 and not on main, so other deployments need that change first.
+- Not a win: admission aging `TPU_PREFIX_AWARE_MAX_WAIT_S=60` (-21.2% Mtok/$); `PREFILL_MNBT=8192` (+1.1%, inside the run-to-run spread).
+
+- **Known-bad combinations (`gate_<rule>`)**: preflight also checks the arm's merged knobs and extra env against `serving_analysis/gates.py` (vllm-torchtpu and all-vLLM rules; with `--repo`, a rule whose evidence line is gone from the checkout reports as expired). `$PRE gates --framework <vllm_torchtpu|vllm_tpu> --env K=V ... -- <vllm argv>` checks any settings directly and exits 1 on an error.
 
 ### 2.2 `legs` — 1P1D prefill vs decode bottleneck diagnosis
 
@@ -183,7 +212,16 @@ $PRE code-gap \
 
 `code-gap` reads `src/vllm_torchtpu/envs.py` from `--repo` (or from `--served-ref` / `--upstream-ref` in that checkout, or from `--served-envs-file` / `--upstream-envs-file`). When the file is missing it exits 2 with a message naming the flags to pass; when a ref cannot be read it exits 2 with the `git show` error.
 
-### 3.3 `ports` — unmerged PR branch triage
+### 3.3 `switch-scan` — switches no run ever turned on
+
+```bash
+$PRE switch-scan --repo <vllm-torchtpu checkout> --history runs.jsonl \
+    [--pr 2780 --pr 2381 | --pr-body 2780=body.md] [--json]
+```
+
+Reads the checkout's typed `envs.py` entries and every switch value the recorded runs set (top-level knobs and `;`/`,` env lists), and lists the switches that are off by default and were never turned on, the ones an upstream PR body recommends first (an assignment inside a code block or a "How to enable" section ranks highest), plus switches whose upstream-recommended value no run tried. Entries it cannot parse (lambda or choice-typed) are listed so they are not silently dropped. It is a list of untried levers, not a recommendation: check each with `code-gap` before an arm.
+
+### 3.4 `ports` — unmerged PR branch triage
 
 Rank local git refs / PR branches by active switches, touched kernel limits, and merge cleanliness before writing a patch from scratch:
 
@@ -219,7 +257,7 @@ $VER microbench --bench-log bench_moe_80.log --steps 80 --json
 
 ### 4.2 `predict` — closed queueing-network serving throughput & p90 interactivity
 
-Projects 1P1D or single-host throughput (`tok/s/chip`), TTFT, and `p90` interactivity (`tok/s/user`), plus `Mtok/$` when you pass your own chip-hour rate with `--chip-hour-usd` (no price is built in; relative changes need no rate). For P/D it solves a closed queueing network (a client think-time delay station plus prefill and decode stations with load-dependent rates) exactly by convolution; for single-host it iterates a chunked-prefill fixed point. The default parameters were fit to `GLM-5.2-FP8` P/D and `Qwen3.5-397B-A17B-FP8` single-host runs; their `1.35%` and `1.95%` `tok/s/chip` MAE are in-sample (fit and scored on the same runs). No fit error is reported for the `deepseek_mla_moe` defaults. `--history` recalibrates the workload tables from your own runs.
+Projects 1P1D or single-host throughput (`tok/s/chip`), TTFT, and `p90` interactivity (`tok/s/user`), plus `Mtok/$` when you pass your own chip-hour rate with `--chip-hour-usd` (no price is built in; relative changes need no rate). For P/D it solves a closed queueing network (a client think-time delay station plus prefill and decode stations with load-dependent rates) exactly by convolution; for single- or multi-host mixed serving (`--topology 1H`, `2H`, `4H`; an aggregated plugin with no topology resolves to its own host count) it iterates a chunked-prefill fixed point in which prefill shares the chips with decode and the HBM KV budget scales with the hosts. The default parameters were fit to `GLM-5.2-FP8` P/D and `Qwen3.5-397B-A17B-FP8` single-host runs; their `1.35%` and `1.95%` `tok/s/chip` MAE are in-sample (fit and scored on the same runs). No fit error is reported for the `deepseek_mla_moe` defaults. `--history` recalibrates the workload tables from your own runs.
 
 ```bash
 $PRE predict \
@@ -254,7 +292,15 @@ $VER early-verdict \
 
 In close-gaps this is a reading, not a decision: write it in the ledger beside the arm (for example `early-verdict <elapsed> min: stop, <ratio>x`) and let the arm finish, because critical-review needs the full A/B. A `stop` is a cue to start the arm's trace analysis with `{{agent:tpu-diagnostics}}` while it runs.
 
-### 5.2 `noise`, `verify`, and `diagnose-failure`
+### 5.2 `stall` — when knob search has stopped moving the curve
+
+```bash
+$VER stall --history runs.jsonl --verdicts verdicts.jsonl [--noise-rel 0.014] [--json]
+```
+
+`verdicts.jsonl` holds one object per finished arm: `arm`, `baseline` (run ids in `runs.jsonl`), `decision` (`verify`'s `KEEP` / `DISCARD` / `INCONCLUSIVE`), `delta_rel`, `created`, optionally `workload`. Arms are placed at their baseline's p90 interactivity and grouped in bands of ±10%. A band whose last four or more arms all missed is a stall; a `KEEP` counts as a win only when its delta reaches two noise SDs (2.8% without `--noise-rel`) and the arm held its baseline's p90 interactivity within 5%, so a gain bought by moving along the curve is still a miss. On GLM-5.2-FP8 P/D (tpu7x, 10-30 to 11-02) a stall at about 95 tok/s/user ended only with a code change (the fused MoE decode kernel's step table), found by reading source. On a stall, decompose the decode step and run `code-limits` before another knob-only arm.
+
+### 5.3 `noise`, `verify`, and `diagnose-failure`
 
 ```bash
 # Strict same-(perf_knobs, concurrency) repeat spread, for verify --noise-rel
@@ -291,7 +337,7 @@ Subcommands split logically into two phases over shared stateless readers (`ledg
 How the three modeling/benchmark helpers relate to existing skills:
 - **`roofline` (`trace_roofline.py`) vs `roofline-analysis` & `decompose-optimization`**: `decompose-optimization` and `roofline-analysis` are the primary Step 1 / neighbour tools when `.xplane.pb` traces are present; `trace_roofline.py` is a stdlib-only helper for when only tabular op exports from `{{agent:tpu-diagnostics}}` are available, adding optional 4-bit VPU unpack floors and fixed-vs-proportional step-cost splitting.
 - **`microbench` (`microbench.py`) vs `workload-microbenchmark`**: `workload-microbenchmark` runs the served model's forward cells in a vLLM engine on a container image; `microbench` runs *before* an image exists, on one TPU host, to check a single Pallas/JAX kernel bucket extension (`jax.lax.scan` latency + `float64` `rel_l2`/`cos` numerics).
-- **`predict` (`predictor.py`) vs `workload-microbenchmark` `T_mix`**: `T_mix` holds the job's step counts fixed, so by its own documentation it does not decide changes that alter the schedule (chunk size or `mnbt`, speculative tokens, a re-sharding that changes admission, scheduler policy) and sends them to its measured L2/L3 levels; `predict` is a no-run analytical screen for those `needs-e2e` levers (also `DECODE_BATCH_CAP` and 1P1D leg balance), solving the closed queueing network (`solve_network`) or the single-host chunked-prefill fixed point. It ranks arms before a run is spent; the measured run still decides.
+- **`predict` (`predictor.py`) vs `workload-microbenchmark` `T_mix`**: `T_mix` holds the job's step counts fixed, so by its own documentation it does not decide changes that alter the schedule (chunk size or `mnbt`, speculative tokens, a re-sharding that changes admission, scheduler policy) and sends them to its measured L2/L3 levels; `predict` is a no-run analytical screen for those `needs-e2e` levers (also `DECODE_BATCH_CAP` and 1P1D leg balance), solving the closed queueing network (`solve_network`) or the single- or multi-host (`NH`) chunked-prefill fixed point. It ranks arms before a run is spent; the measured run still decides.
 
 All modules in `arm_preflight/` and `arm_verdict/` are pure Python standard library:
 
@@ -302,16 +348,19 @@ All modules in `arm_preflight/` and `arm_verdict/` are pure Python standard libr
 | `arm_verdict/metrics.py` | shared (`arm_verdict`) | `ServingMetrics`, `Mtok/$` at a caller-supplied chip-hour rate, and relative deltas that need no rate. |
 | `arm_verdict/run_history.py` | shared (`arm_verdict`) | `RunRecord` JSONL store and strict `(perf_knobs, concurrency)` `noise_estimate`. |
 | `arm_verdict/ledger.py` | shared (`arm_verdict`) | Reads `outcome:` lines from the close-gaps `ledger.md` and `gaps/*.md`; keeps no state. |
-| `arm_verdict/lessons.py` | shared (`arm_verdict`) | Failure log regex classifier (`vmem_oom` before `hbm_oom`, bucket asserts, timeouts) and prior-outcome matching. |
+| `arm_verdict/lessons.py` | shared (`arm_verdict`) | Failure log regex classifier (`vmem_oom` before `hbm_oom`, a bare `RESOURCE_EXHAUSTED` is not an HBM OOM, `core_halt_engine_init` is a code failure that restarts only repeat, bucket asserts, timeouts) and prior-outcome matching. |
+| `arm_preflight/switch_scan.py` | `arm_preflight` | `envs.py` switch parser and never-enabled / upstream-value-differs scan over the run history. |
 | `arm_preflight/preflight.py` | `arm_preflight` | Pre-launch config validator (live `--repo` `ROW_BUCKETS` with `serving_analysis.limits` static fallback, asymmetric P/D DCP, VMEM OOM, off-leg arms, prior outcomes). |
 | `arm_preflight/legs.py` | `arm_preflight` | 1P1D prefill vs decode bottleneck analyzer from Prometheus `/metrics` or CSV exports. |
 | `arm_preflight/kv_replay.py` | `arm_preflight` | Deterministic prefix-cache HBM + CPU tier replay and Little's Law lane saturation check. |
 | `arm_preflight/code_limits.py` | `arm_preflight` | AST scanner for integer/tuple compile and kernel bucket limits (`ROW_BUCKETS`) in Python source. |
 | `arm_preflight/code_gap.py` | `arm_preflight` | `envs.py` registry parser, prerequisite gate-chain checker, HBM risk, and active step-range analyzer. |
 | `arm_preflight/ports.py` | `arm_preflight` | `git ls-remote` PR head parser and keyword/path relevance ranker for unmerged fixes. |
-| `arm_preflight/model_plugins.py` | `arm_preflight` | `TPU_7X` hardware spec and composable architecture packs (`GLM5_MLA_MOE`, `QWEN3_5_HYBRID_MOE`, `DEEPSEEK_MLA_MOE`). |
+| `arm_preflight/model_plugins.py` | `arm_preflight` | `TPU_7X` hardware spec, composable architecture packs (fine-grained MoE, sparse MLA + DCP, SparseCore indexer, GDN hybrid attention, qwen4_exp QSA attention, MTP, disaggregated KV handoff) and plugins (`GLM5_MLA_MOE`, `QWEN3_5_HYBRID_MOE`, `QWEN35_PD`, `QWEN38_FLASH_SINGLE`, `QWEN38_FLASH_PD`, `DEEPSEEK_MLA_MOE`). |
 | `arm_preflight/trace_roofline.py` | `arm_preflight` | Tabular op timing parser (CSV/JSON), pack floor comparator, and ranked optimization target generator. |
 | `arm_preflight/predictor.py` | `arm_preflight` | Closed queueing-network predictor: exact convolution for P/D, fixed point for single-host. |
 | `arm_verdict/microbench.py` | `arm_verdict` | Standalone kernel microbenchmark generator (`--repo`) and `RESULT` log evaluator (`--bench-log`). |
 | `arm_verdict/early_verdict.py` | `arm_verdict` | Equal-time `aiperf` telemetry parser and `stop` / `promising` / `wait` / `too_early` classifier. |
+| `serving_analysis/gates.py` | `arm_preflight` | Known-bad setting combinations, each tied to the public source line it cites. |
+| `arm_verdict/stall.py` | `arm_verdict` | Interactivity bands whose last arms all missed (verdicts JSONL + run history). |
 | `arm_verdict/verify.py` | `arm_verdict` | Provenance checks, `serving_analysis`-aware mechanism verification, and the advisory `KEEP` / `DISCARD` / `INCONCLUSIVE` reading. |

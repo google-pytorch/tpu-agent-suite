@@ -24,6 +24,8 @@ it gain. Stateless: past outcomes come from the ledgers passed in.
     code-gap      Upstream vs served env-registry switch and gate-chain analyzer
     ports         Rank local/upstream git refs by active switches and merge
     predict       Closed queueing-network throughput/interactivity predictor
+    gates         Known-bad setting combinations, each tied to the code it cites
+    switch-scan   Env switches the served code reads that no run turned on
 
 Post-run readings (verify, noise, early-verdict, diagnose-failure,
 microbench) are `arm_verdict/cli.py`.
@@ -58,6 +60,7 @@ from arm_preflight import model_plugins  # noqa: E402
 from arm_preflight import ports  # noqa: E402
 from arm_preflight import predictor  # noqa: E402
 from arm_preflight import preflight  # noqa: E402
+from arm_preflight import switch_scan  # noqa: E402
 from arm_preflight import trace_roofline  # noqa: E402
 from arm_verdict import ledger  # noqa: E402
 from arm_verdict import lessons  # noqa: E402
@@ -194,9 +197,23 @@ def _cmd_legs(args: argparse.Namespace) -> int:
     return 0
 
 
+_CALIBRATED_KV_PLUGINS = frozenset({"glm5_mla_moe"})
+
+
 def _cmd_kv_replay(args: argparse.Namespace) -> int:
     policy_totals: dict[str, dict[str, float | int]] = {}
     if args.requests:
+        try:
+            plugin = model_plugins.get_plugin(args.plugin)
+        except (KeyError, ValueError, OSError) as err:
+            raise CliError(str(err)) from err
+        if plugin.name not in _CALIBRATED_KV_PLUGINS and (
+                args.gpu_blocks is None or args.cpu_blocks is None):
+            raise CliError(
+                f"Plugin {plugin.name} has no calibrated prefill cache "
+                "geometry; default block counts apply only to glm5_mla_moe. "
+                "Pass --gpu-blocks and --cpu-blocks (0 without a CPU tier) "
+                "from the prefill server log.")
         reqs = kv_replay.load_requests_jsonl(args.requests)
         # A manager block is one per-rank block on every DCP rank: the prefill
         # DCP size scales the tokens per block, while the block counts (HBM
@@ -288,6 +305,57 @@ def _resolve_steps(
     if shape is not None and shape.cap > 0:
         return [shape.step_tokens]
     return []
+
+
+def _cmd_switch_scan(args: argparse.Namespace) -> int:
+    envs_py = os.path.join(args.repo, switch_scan.ENVS_PY)
+    try:
+        with open(envs_py, encoding="utf-8") as f:
+            switches, unparsed = switch_scan.parse_env_switches(f.read())
+    except OSError as e:
+        raise CliError(f"cannot read {envs_py}: {e}") from e
+    runs = []
+    if args.history:
+        with open(args.history, encoding="utf-8") as f:
+            runs = run_history.load_jsonl(f)
+    bodies = {}
+    for path in args.pr_body:
+        pr, _, file = path.partition("=")
+        with open(file, encoding="utf-8") as f:
+            bodies[pr] = f.read()
+    if args.pr:
+        bodies.update(switch_scan.fetch_pr_bodies(args.pr, args.gh_repo))
+    never, differs = switch_scan.scan(
+        switches, switch_scan.used_switches(runs, args.extra_env_knob),
+        switch_scan.upstream_recommended(bodies), args.repo)
+    sys.stdout.write(
+        switch_scan.render_report(never, differs, unparsed,
+                                  "json" if args.json else "md"))
+    return 0
+
+
+def _cmd_gates(args: argparse.Namespace) -> int:
+    from serving_analysis import gates  # pylint: disable=g-import-not-at-top
+    settings = gates.settings_from(_parse_kv_pairs(args.env), args.vllm_args)
+    settings.update(_parse_kv_pairs(args.set))
+    repos = {
+        name: path
+        for name, path in ((gates.VLLM, args.vllm_repo),
+                           (gates.TPU_INFERENCE, args.tpu_inference_repo),
+                           (gates.VLLM_TORCHTPU, args.vllm_torchtpu_repo))
+        if path
+    }
+    issues = gates.check(settings, args.framework, repos)
+    if args.json:
+        sys.stdout.write(
+            json.dumps({"issues": [dataclasses.asdict(i) for i in issues]},
+                       indent=2) + "\n")
+    else:
+        for i in issues:
+            sys.stdout.write(f"{i.severity.upper()} {i.rule}: {i.message}\n")
+        if not issues:
+            sys.stdout.write("no known-bad combination\n")
+    return 1 if any(i.severity == gates.ERROR for i in issues) else 0
 
 
 def _cmd_code_limits(args: argparse.Namespace) -> int:
@@ -432,37 +500,41 @@ def _cmd_predict(args: argparse.Namespace) -> int:
         raise CliError("--chip-hour-usd must be positive.")
     pd_params = None
     sh_params = None
-    if args.history:
-        calibrated = predictor.calibrate_from_jsonl(args.history, args.plugin)
-        if isinstance(calibrated, predictor.PDParams):
-            pd_params = calibrated
-        else:
-            sh_params = calibrated
-    buckets = None
-    if args.token_buckets:
-        moe = "ep" if args.decode_family == predictor.EP else "tp"
-        buckets = predictor.decode_buckets(args.token_buckets, moe,
-                                           args.decode_cap * 4)
-    row_adj: dict[int, float] = {}
-    if args.microbench_log:
-        row_adj = predictor.parse_microbench_row_deltas_ms(
-            pathlib.Path(args.microbench_log).read_text(encoding="utf-8"))
-    res = predictor.predict_serving(
-        predictor.PredictConfig(
-            plugin_name=args.plugin,
-            topology=args.topology,
-            concurrency=args.concurrency,
-            cap=args.decode_cap,
-            family=args.decode_family,
-            buckets=buckets,
-            step_delta_ms=args.delta_step_ms,
-            row_adjust_ms=row_adj,
-            chunk_tokens=args.chunk_tokens,
-            chip_hour_usd=args.chip_hour_usd,
-        ),
-        pd_params=pd_params,
-        single_host_params=sh_params,
-    )
+    try:
+        if args.history:
+            calibrated = predictor.calibrate_from_jsonl(
+                args.history, args.plugin)
+            if isinstance(calibrated, predictor.PDParams):
+                pd_params = calibrated
+            else:
+                sh_params = calibrated
+        buckets = None
+        if args.token_buckets:
+            moe = "ep" if args.decode_family == predictor.EP else "tp"
+            buckets = predictor.decode_buckets(args.token_buckets, moe,
+                                               args.decode_cap * 4)
+        row_adj: dict[int, float] = {}
+        if args.microbench_log:
+            row_adj = predictor.parse_microbench_row_deltas_ms(
+                pathlib.Path(args.microbench_log).read_text(encoding="utf-8"))
+        res = predictor.predict_serving(
+            predictor.PredictConfig(
+                plugin_name=args.plugin,
+                topology=args.topology,
+                concurrency=args.concurrency,
+                cap=args.decode_cap,
+                family=args.decode_family,
+                buckets=buckets,
+                step_delta_ms=args.delta_step_ms,
+                row_adjust_ms=row_adj,
+                chunk_tokens=args.chunk_tokens,
+                chip_hour_usd=args.chip_hour_usd,
+            ),
+            pd_params=pd_params,
+            single_host_params=sh_params,
+        )
+    except ValueError as err:
+        raise CliError(str(err)) from err
     if args.json:
         sys.stdout.write(json.dumps(res.to_dict(), indent=2) + "\n")
     else:
@@ -562,6 +634,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Replay prefix-cache policies and Little's Law lane saturation.",
     )
     p_kv.add_argument("--requests", default="", help="Requests JSONL path.")
+    p_kv.add_argument("--plugin", default=model_plugins.DEFAULT_PLUGIN_NAME)
     p_kv.add_argument("--dcp-size", type=int, default=16)
     p_kv.add_argument("--gpu-blocks", type=int, default=None)
     p_kv.add_argument("--cpu-blocks", type=int, default=None)
@@ -575,6 +648,63 @@ def build_parser() -> argparse.ArgumentParser:
     p_kv.add_argument("--mean-kv-pull-s", type=float, default=0.0)
     p_kv.add_argument("--json", action="store_true")
     p_kv.set_defaults(func=_cmd_kv_replay)
+
+    # switch-scan
+    p_sw = sub.add_parser(
+        "switch-scan",
+        help="vllm-torchtpu env switches no recorded run ever turned on.",
+    )
+    p_sw.add_argument("--repo",
+                      required=True,
+                      help="The served vllm-torchtpu checkout.")
+    p_sw.add_argument("--history",
+                      default="",
+                      help="Run history JSONL (what every run set).")
+    p_sw.add_argument("--pr",
+                      action="append",
+                      default=[],
+                      help="Upstream PR number to read recommendations from"
+                      " (needs the gh CLI).")
+    p_sw.add_argument("--gh-repo", default="vllm-project/vllm-torchtpu")
+    p_sw.add_argument("--pr-body",
+                      action="append",
+                      default=[],
+                      help="PR=FILE: a saved PR body instead of gh.")
+    p_sw.add_argument("--extra-env-knob",
+                      action="append",
+                      default=[],
+                      help="Another knob holding a ;/, env list.")
+    p_sw.add_argument("--json", action="store_true")
+    p_sw.set_defaults(func=_cmd_switch_scan)
+
+    # gates
+    p_gates = sub.add_parser(
+        "gates",
+        help="Known-bad serving setting combinations, each tied to its code.",
+    )
+    p_gates.add_argument("--framework",
+                         default="vllm_torchtpu",
+                         help="vllm_torchtpu, vllm_tpu, or vllm (all).")
+    p_gates.add_argument("--env",
+                         action="append",
+                         default=[],
+                         help="KEY=VALUE env var (repeatable).")
+    p_gates.add_argument("--set",
+                         action="append",
+                         default=[],
+                         help="KEY=VALUE setting by name, e.g."
+                         " sharding.sharding_strategy.enable_dp_attention=1.")
+    p_gates.add_argument(
+        "--vllm-repo",
+        default="",
+        help="vLLM checkout: expire rules whose evidence left.")
+    p_gates.add_argument("--tpu-inference-repo", default="")
+    p_gates.add_argument("--vllm-torchtpu-repo", default="")
+    p_gates.add_argument("--json", action="store_true")
+    p_gates.add_argument("vllm_args",
+                         nargs=argparse.REMAINDER,
+                         help="The vLLM argv after `--`.")
+    p_gates.set_defaults(func=_cmd_gates)
 
     # 5. code-limits
     p_lim = sub.add_parser(
@@ -694,7 +824,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_pred.add_argument("--json", action="store_true")
     p_pred.set_defaults(func=_cmd_predict)
 
+    _add_extension_commands(sub)
     return parser
+
+
+def _add_extension_commands(sub: argparse._SubParsersAction) -> None:
+    """Subcommands a build-time extension adds (`arm_preflight/extensions`)."""
+    from arm_preflight import extensions  # pylint: disable=g-import-not-at-top
+    for cmd in extensions.collect("COMMANDS"):
+        if cmd.name in sub.choices:
+            raise ValueError(
+                f"extension command {cmd.name!r} redefines a built-in one")
+        p = sub.add_parser(cmd.name, help=cmd.help)
+        cmd.add_arguments(p)
+        p.set_defaults(func=cmd.run)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -66,6 +66,16 @@ def _is_mnbt_increase(kc: findings_lib.KnobChange,
     return cur is None or new > cur
 
 
+def _extension_guardrails() -> tuple:
+    """Guardrails a build-time extension adds (`extensions` GUARDRAILS).
+
+    Each is a callable `(finding, ctx) -> (knob names to drop, notes)`.
+    """
+    from serving_analysis import \
+        extensions  # pylint: disable=g-import-not-at-top
+    return extensions.collect('GUARDRAILS')
+
+
 def apply(
     found: Sequence[findings_lib.Finding], ctx: context_lib.ServingContext
 ) -> tuple[list[findings_lib.Finding], list[str]]:
@@ -79,9 +89,17 @@ def apply(
     ctx: Serving context.
   """
     out, notes = [], []
+    extra = _extension_guardrails()
     for f in found:
+        dropped: set[str] = set()
+        for guard in extra:
+            names, guard_notes = guard(f, ctx)
+            dropped |= set(names)
+            notes.extend(guard_notes)
         kept = []
         for kc in f.knob_changes:
+            if kc.name in dropped:
+                continue
             if (ctx.ttft_sensitive and _is_mnbt_increase(kc, ctx)
                     and _prefill_stall_pct(f) < MNBT_MIN_PREFILL_STALL_PCT):
                 notes.append(

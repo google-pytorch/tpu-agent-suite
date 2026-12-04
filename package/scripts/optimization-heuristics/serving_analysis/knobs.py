@@ -632,6 +632,129 @@ _KNOBS: tuple[Knob, ...] = (
     _mt('ici_expert_parallelism', '1', 'ICI expert-parallel axis.'),
     _mt('kv_quant_dtype', 'int8', 'KV cache quantization dtype.'),
     _mt('quantization', '', 'Weight/activation quantization recipe.'),
+    # ---- Checked on public main 2026-11-13: vllm-torchtpu 7986514
+    # (src/vllm_torchtpu/envs.py), tpu-inference main (tpu_inference/envs.py),
+    # vLLM v0.33.0 (vllm/engine/arg_utils.py). Ported from Copilot.
+    _tt('DP_SCHED_ENABLED', '0',
+        'Enable the DP-aware request scheduler in vLLM-TorchTPU.'),
+    _tt(
+        'MOE_FUSED_EP_ENABLE_W4A8', '0',
+        'Opt in to NVFP4 W4A8 (FP8 activations) in fused EP MoE v2; takes'
+        ' effect only with USE_MOE_FUSED_EP_KERNEL=1 and expert parallelism'
+        ' (otherwise NVFP4 MoE stays W4A16).'),
+    _tt(
+        'MOE_FUSED_EP_V2_SHARDED_PLAN', '0',
+        "Build each rank's two consumed routing-plan slices instead of"
+        ' replicating the full T * topk * experts plan arithmetic on every'
+        ' rank.'),
+    _tt(
+        'RAGGED_GATHER_REDUCE_VERSION', 'v2',
+        'SparseCore MoE gather-reduce (combine) kernel version used by'
+        ' fused_moe_gmm: v1 legacy, v2 default, v3 destination-major'
+        ' prototype.'),
+    _tt(
+        'TPU_GREEDY_TOP_TOKENS', '0',
+        'Use vocabulary-parallel argmax on greedy decode steps without'
+        ' logprobs instead of all-gathering the full logits.'),
+    _tt(
+        'TPU_MLA_MASKED_DENSE_ENABLED', '0',
+        'Enable the cost model that may route prefill-only sparse-MLA steps'
+        ' (>= 512 rows, short per-sequence KV) to the masked-dense kernel;'
+        ' other geometries and any step with decode stay on the sparse'
+        ' gather kernel (kernels/mla/dispatch.py).'),
+    _tt(
+        'TPU_MOE_HASH_TABLE_ROW_MAJOR', '0',
+        'Store hash-MoE routing index tables in row-major {1, 0} layout at'
+        ' load time.'),
+    _tt('TPU_PARALLEL_PRECOMPILE', '0',
+        'Enable precompile rotation across ranks to speed up startup time.'),
+    _tt(
+        'TPU_PCP_TOPOLOGY_AWARE_MESH', '1',
+        'When prefill_context_parallel_size > 1 (single host), order the PCP'
+        ' ring and TP lanes by torch.tpu.topology_aware_mesh; 0 keeps the'
+        ' device-order layout.'),
+    _tt(
+        'USE_RPA_PIPELINED_DMA_STAGING', '0',
+        'Pipelined double-buffered DMA staging in ragged_kv_cache_update and'
+        ' fused query DMA layout in RPA v3.'),
+    _env('DP_SCHED_ROUTING', 'least_loaded',
+         'DP request routing policy (least_loaded or round_robin).'),
+    _env(
+        'HASH_TABLE_ROW_MAJOR', 'False',
+        'Materialize hash-MoE routing index tables in row-major (1, 0)'
+        ' device layout at load time.'),
+    _env(
+        'MOE_HIERARCHICAL_COLLECT', 'False',
+        'Two-step hierarchical MoE EP collect: add column halves on-chip,'
+        ' then reduce-scatter half the columns across attention-data axes.'),
+    _env(
+        'MOE_HIERARCHICAL_DISPATCH', 'False',
+        'Two-step hierarchical MoE dispatch gather across on-chip core pairs'
+        ' (halves cross-chip traffic on the EP GMM path).'),
+    _env('NUM_PRECOMPILE_WORKERS', '1',
+         'Number of worker threads used during JAX precompilation.'),
+    _env(
+        'RAGGED_GATHER_MAX_ROW_SUBCHUNKS', '4',
+        'Cap SparseCore ragged_gather_v2 block size in the EP dispatch'
+        ' permute gather (1 gives the smallest blocks).'),
+    _env(
+        'RAGGED_GATHER_TRIM_ROWS', 'True',
+        'When False, skip copying the ragged_gather_v2 output down to'
+        ' num_tokens * topk rows before gmm_v2.'),
+    _env(
+        'SKIP_MAMBA_SCHEDULER_BLOCKS', 'False',
+        'GDN layers take no scheduler KV blocks (the runner keeps GDN state'
+        ' itself); other Mamba layers keep theirs. Ignored with prefix'
+        ' caching (mamba_cache_mode != none), speculative decoding or a KV'
+        ' connector.'),
+    _env(
+        'TPU_MULTIPROCESS_DP', '',
+        'vLLM multi-process DP (one engine per DP rank) instead of'
+        ' single-process SPMD DP. Unset = auto: on for online `vllm serve`'
+        ' with DP > 1, off with attention DP, on Pathways or offline.'),
+    _env(
+        'USE_BATCHED_RPA_SEQ_ON_LANE', 'False',
+        'With USE_BATCHED_RPA_KERNEL, use the SEQ_ALONG_LANE KV cache layout'
+        ' (sequence along lanes, head_dim on sublanes; requires page_size'
+        ' 128).'),
+    _env('USE_GMM_FUSED_RS_KERNEL', 'False',
+         'Enable the fused GMM + reduce-scatter kernel for EP MoE.'),
+    Knob(
+        key='vllm.cli.long_prefill_token_threshold',
+        framework='vllm',
+        kind='cli',
+        name='--long-prefill-token-threshold',
+        default='0',
+        description=(
+            'Chunked prefill: cap on the prompt tokens one long request gets'
+            ' per scheduler step, so it cannot starve others (0 disables; not'
+            ' applied when the request is alone in the batch).'),
+        source_path=VLLM_ARG_UTILS,
+        source_token='long_prefill_token_threshold',
+    ),
+    Knob(
+        key='vllm.cli.enable_ep_weight_filter',
+        framework='vllm',
+        kind='cli',
+        name='--enable-ep-weight-filter',
+        default='false',
+        description=(
+            'With expert parallelism, skip non-local expert weights at load so'
+            ' each rank reads only its own expert shard (no effect on 3D'
+            ' fused-expert checkpoints or non-MoE models).'),
+        source_path=VLLM_ARG_UTILS,
+        source_token='enable_ep_weight_filter',
+    ),
+    Knob(
+        key='vllm.cli.prefix_match_unit',
+        framework='vllm',
+        kind='cli',
+        name='--prefix-match-unit',
+        default='',
+        description='Granularity in tokens for prefix-cache block matching.',
+        source_path=VLLM_ARG_UTILS,
+        source_token='prefix_match_unit',
+    ),
 )
 
 

@@ -54,6 +54,20 @@ from arm_verdict import microbench  # noqa: E402
 from arm_verdict import run_history  # noqa: E402
 from arm_verdict import verify  # noqa: E402
 
+
+def _git_has_ref_format() -> bool:
+    """Whether this git accepts `git init --ref-format` (git >= 2.45)."""
+    with tempfile.TemporaryDirectory() as d:
+        return subprocess.run(["git", "init", "-q", "--ref-format=files", d],
+                              capture_output=True,
+                              check=False).returncode == 0
+
+
+# Plain `git init` already writes files refs on git < 2.45.
+_REF_FORMAT_FILES = ["--ref-format=files"] if _git_has_ref_format() else []
+_NEEDS_REF_FORMAT = unittest.skipUnless(
+    _git_has_ref_format(), "git init --ref-format needs git >= 2.45")
+
 _VERDICT_COMMANDS = frozenset(
     {"early-verdict", "verify", "noise", "diagnose-failure", "microbench"})
 
@@ -892,7 +906,8 @@ class HillclimbCliAllSubcommandsTest(unittest.TestCase):
             (repo / "src" / "vllm_torchtpu" / "kernels" /
              "moe_tp_decode.py").write_text(SAMPLE_KERNEL_SOURCE,
                                             encoding="utf-8")
-            subprocess.run(["git", "init", "-q", "-b", "main"],
+            subprocess.run(["git", "init", "-q", "-b", "main"] +
+                           _REF_FORMAT_FILES,
                            cwd=repo,
                            check=True)
             subprocess.run(
@@ -1299,8 +1314,26 @@ class VerdictAndScopeRulesTest(unittest.TestCase):
         )
         messages = [f.message for f in findings if f.check == "prior_outcome"]
         self.assertTrue(any("one of 2 settings" in m for m in messages))
+        self.assertTrue(
+            any(m.endswith("not this setting's alone.") for m in messages),
+            messages)
         self.assertTrue(any(m.endswith("not a win.") for m in messages),
                         messages)
+        bundle = ledger.parse_outcomes(
+            "- outcome: win `DECODE_DCP_SIZE=8` `DECODE_MAX_NUM_SEQS=64` "
+            "`PREFILL_DCP_SIZE=16`\n", "ledger.md")
+        findings = preflight.check_launch(
+            "1p1d_long_context",
+            {
+                "DECODE_DCP_SIZE": "8",
+                "DECODE_MAX_NUM_SEQS": "64"
+            },
+            ledger_entries=bundle,
+        )
+        messages = [f.message for f in findings if f.check == "prior_outcome"]
+        self.assertTrue(
+            any(m.endswith("not these settings' alone.") for m in messages),
+            messages)
 
     def test_plugin_aliases_resolve_to_their_knob_map(self):
         kmap, warning = hillclimb_cli._knob_map("qwen3_5_single")
@@ -1317,6 +1350,278 @@ class VerdictAndScopeRulesTest(unittest.TestCase):
         self.assertIn(("plugin", "WARNING"),
                       {(f["check"], f["severity"])
                        for f in json.loads(out)["findings"]})
+
+
+class PacksWatchdogsAndCalibrationGuardsTest(unittest.TestCase):
+    """Tests for calibrated packs, startup wedge watchdog, git checks, and guards."""
+
+    def test_core_halt_during_engine_init_is_a_code_failure(self):
+        d = lessons.diagnose_log(
+            "UserFatal: Core halted unexpectedly (RuntimeUnexpectedCoreHalt)")
+        self.assertEqual(d.pattern, "core_halt_engine_init")
+        self.assertEqual(d.category, lessons.CODE)
+
+    def test_disagg_kv_offload_and_qsa_packs_and_qwen_plugins(self):
+        glm = model_plugins.get_plugin("glm5_mla_moe")
+        by_name = {lv.name: lv for lv in glm.all_levers()}
+        self.assertIn("prefill_tier_warmth_and_eagle_tail", by_name)
+        self.assertIn("prefill_tier_probe_cap", by_name)
+        self.assertIn("prefill_cpu_tier_capacity", by_name)
+        self.assertIn("decode_kv_prefetch_async_scheduler", by_name)
+        self.assertEqual(by_name["prefill_tier_probe_cap"].est_saving_share,
+                         (0.0, 0.0))
+        self.assertEqual(by_name["prefill_cpu_tier_capacity"].est_saving_share,
+                         (0.0, 0.0))
+        self.assertEqual(
+            glm.classify_op("raiden_kv_transfer_d2h").category,
+            "kv_handoff_dma",
+        )
+
+        q35_pd = model_plugins.get_plugin("qwen35_pd")
+        self.assertFalse(q35_pd.topology.is_aggregated)
+        self.assertEqual(q35_pd.topology.dp_size, 8)
+        self.assertEqual(q35_pd.topology.total_chips, 8)
+
+        q38_1h = model_plugins.get_plugin("qwen38_flash_single")
+        q38_pd = model_plugins.get_plugin("qwen38_flash_pd")
+        self.assertTrue(q38_1h.topology.is_aggregated)
+        self.assertFalse(q38_pd.topology.is_aggregated)
+        self.assertEqual(
+            q38_pd.classify_op("block_sparse_gqa_prefill.1").category,
+            "qsa_sparse_attn",
+        )
+        self.assertEqual(
+            q38_pd.classify_op("qsa_prefill_selection_bitset.1").category,
+            "qsa_indexer",
+        )
+        self.assertEqual(
+            q38_pd.classify_op("qwen4_exp_qsa_fused_kv_write.1").category,
+            "qsa_pool_kv",
+        )
+        self.assertEqual(
+            q38_pd.classify_op("qwen4exp_hc_decode_combine").category,
+            "qsa_hc_ple",
+        )
+        self.assertEqual(
+            q38_pd.classify_op("bf16[32,248320]").category,
+            "lm_head",
+        )
+        rfs = q38_pd.rooflines(
+            model_plugins.StepContext(batch_reqs=8,
+                                      padded_rows=8,
+                                      context_tokens=108000,
+                                      moe_mode="ep"))
+        self.assertEqual(
+            rfs["gdn_hybrid_attention"].details["full_attn_layers"], 0.0)
+        self.assertEqual(rfs["qsa_attention"].details["qsa_layers"], 12.0)
+        self.assertEqual(rfs["qsa_attention"].details["attended_tokens"],
+                         2048.0)
+
+    def test_qwen38_flash_and_qwen35_pd_knob_maps(self):
+        q38_1h = preflight.decode_shape(
+            {
+                "MAX_NUM_SEQS": "24",
+                "MAX_NUM_BATCHED_TOKENS": "8192"
+            },
+            preflight.QWEN38_FLASH_SINGLE_KNOB_MAP,
+        )
+        assert q38_1h is not None
+        self.assertEqual(q38_1h.step_tokens, 96)
+        self.assertEqual(q38_1h.moe_mode, "ep")
+
+        q38_pd = preflight.decode_shape(
+            {
+                "DECODE_MAX_NUM_SEQS": "8",
+                "DECODE_MAX_NUM_BATCHED_TOKENS": "2048",
+                "EXTRA_SERVER_ENV": "A=1,B=2",
+                "DECODE_EXTRA_SERVER_ENV": "B=3,C=4",
+            },
+            preflight.QWEN38_FLASH_PD_KNOB_MAP,
+        )
+        assert q38_pd is not None
+        self.assertEqual(q38_pd.step_tokens, 8)
+        self.assertEqual(dict(q38_pd.env), {"A": "1", "B": "3", "C": "4"})
+
+    def test_startup_wedge_watchdog_and_cli_flag(self):
+        base_blocks = early_verdict.parse_blocks(SAMPLE_AIPERF_BASELINE)
+        early = early_verdict.assess([], 16, base_blocks, 16, running_s=3600.0)
+        self.assertEqual(early.status, early_verdict.TOO_EARLY)
+        wedged = early_verdict.assess([],
+                                      16,
+                                      base_blocks,
+                                      16,
+                                      running_s=9100.0)
+        self.assertEqual(wedged.status, early_verdict.WEDGED)
+        self.assertIn("without a measured block", wedged.reason)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            arm_log = root / "empty_arm.log"
+            base_log = root / "base.log"
+            arm_log.write_text("Compiling XLA graphs...\n", encoding="utf-8")
+            base_log.write_text(SAMPLE_AIPERF_BASELINE, encoding="utf-8")
+            rc, out = _run_cli([
+                "early-verdict",
+                "--arm-log",
+                str(arm_log),
+                "--baseline-log",
+                str(base_log),
+                "--running-seconds",
+                "9200",
+                "--json",
+            ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out)["status"], "wedged")
+
+    def test_cpu_pool_pending_timeout_and_dynamo_divmod_lessons(self):
+        cpu_only = lessons.diagnose_log(
+            "Job timed out while pending",
+            events=[
+                "0/169 nodes are available: 10 Insufficient cpu, 37 Insufficient memory."
+            ],
+        )
+        self.assertEqual(cpu_only.pattern, "cpu_pool_pending_timeout")
+
+        tpu_short = lessons.diagnose_log(
+            "Job timed out while pending",
+            events=[
+                "0/40 nodes are available: 40 Insufficient google.com/tpu."
+            ],
+        )
+        self.assertEqual(tpu_short.pattern, "pending_timeout")
+
+        divmod_diag = lessons.diagnose_log(
+            "TypeError: unsupported operand type(s) for divmod(): 'SymInt' and 'int'"
+        )
+        self.assertEqual(divmod_diag.pattern, "dynamo_unsupported_builtin")
+        self.assertTrue(divmod_diag.preventable)
+
+    @_NEEDS_REF_FORMAT
+    def test_git_worktree_reftable_dirty_checkout_and_commit_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wt_dir = root / "linked_wt"
+            wt_dir.mkdir()
+            (wt_dir / ".git").write_text(
+                "gitdir: /elsewhere/.git/worktrees/x\n", encoding="utf-8")
+            wt_checks = {f.check for f in preflight.check_git_checkout(wt_dir)}
+            self.assertIn("git_worktree", wt_checks)
+
+            rt_dir = root / "reftable_repo"
+            (rt_dir / ".git" / "reftable").mkdir(parents=True)
+            rt_checks = {f.check for f in preflight.check_git_checkout(rt_dir)}
+            self.assertIn("git_reftable", rt_checks)
+
+            repo = root / "clean_repo"
+            repo.mkdir()
+            tracked = repo / "tracked.py"
+            tracked.write_text("X = 1\n", encoding="utf-8")
+            subprocess.run(
+                ["git", "init", "-q", "-b", "main", "--ref-format=files"],
+                cwd=repo,
+                check=True)
+            subprocess.run(
+                [
+                    "git", "config", "user.email",
+                    "test@users.noreply.github.com"
+                ],
+                cwd=repo,
+                check=True,
+            )
+            subprocess.run(["git", "config", "user.name", "Tester"],
+                           cwd=repo,
+                           check=True)
+            subprocess.run(["git", "add", "tracked.py"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"],
+                           cwd=repo,
+                           check=True)
+            self.assertEqual(preflight.check_git_checkout(repo), [])
+
+            # Mismatched CODE_COMMIT blocks launch.
+            mismatch = preflight.check_launch(
+                "1p1d_long_context",
+                {"CODE_COMMIT": "deadbeef1234"},
+                repo_dir=repo,
+            )
+            self.assertIn("code_commit_vs_checkout",
+                          {f.check
+                           for f in mismatch})
+
+            # Dirty tracked modification blocks launch.
+            tracked.write_text("X = 2\n", encoding="utf-8")
+            dirty = preflight.check_launch("1p1d_long_context", {},
+                                           repo_dir=repo)
+            self.assertIn("dirty_checkout", {f.check for f in dirty})
+
+    def test_uncalibrated_pd_predict_and_kv_replay_guards_and_nh_sizing(self):
+        for uncal in ("qwen35_pd", "qwen38_flash_pd"):
+            with self.assertRaisesRegex(ValueError, "no calibrated P/D"):
+                predictor.default_pd_params(uncal)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc, _ = _run_cli(["predict", "--plugin", uncal, "--json"])
+            self.assertEqual(rc, 2)
+            self.assertIn("no calibrated P/D", err.getvalue())
+
+        # Multi-host NH topology scales HBM KV budget across hosts.
+        one_h = predictor.predict_serving(
+            predictor.PredictConfig(
+                plugin_name="qwen38_flash_single",
+                topology="1H",
+                concurrency=96,
+                cap=64,
+            ))
+        two_h = predictor.predict_serving(
+            predictor.PredictConfig(
+                plugin_name="qwen38_flash_single",
+                topology="2H",
+                concurrency=96,
+                cap=64,
+            ))
+        self.assertEqual(one_h.topology, "1H")
+        self.assertEqual(two_h.topology, "2H")
+        self.assertEqual(two_h.chips, 8)
+        self.assertGreater(two_h.req_s, one_h.req_s)
+
+        # kv-replay refuses uncalibrated plugin defaults without explicit blocks.
+        with tempfile.TemporaryDirectory() as tmp:
+            req_file = pathlib.Path(tmp) / "reqs.jsonl"
+            req_file.write_text(
+                json.dumps({
+                    "isl": 4096,
+                    "block_hashes": [1, 2],
+                    "osl": 128
+                }) + "\n",
+                encoding="utf-8",
+            )
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc, _ = _run_cli([
+                    "kv-replay",
+                    "--plugin",
+                    "qwen35_pd",
+                    "--requests",
+                    str(req_file),
+                    "--json",
+                ])
+            self.assertEqual(rc, 2)
+            self.assertIn("no calibrated prefill cache geometry",
+                          err.getvalue())
+
+            rc_ok, out_ok = _run_cli([
+                "kv-replay",
+                "--plugin",
+                "qwen35_pd",
+                "--requests",
+                str(req_file),
+                "--gpu-blocks",
+                "4000",
+                "--cpu-blocks",
+                "0",
+                "--json",
+            ])
+            self.assertEqual(rc_ok, 0)
+            self.assertIn("as_served", json.loads(out_ok)["policies"])
 
 
 class PortedFixesTest(unittest.TestCase):

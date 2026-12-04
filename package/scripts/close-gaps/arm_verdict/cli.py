@@ -21,6 +21,7 @@ it fail. Advisory and stateless.
     noise             Per-concurrency replicate noise vs pooled-sweep variance
     diagnose-failure  Classify failed container logs (vmem_oom vs hbm_oom, ...)
     microbench        Emit a single-host TPU harness (--repo) or grade its log
+    stall             Interactivity bands where the last few arms all missed
 
 Pre-launch gates (preflight, legs, kv-replay, roofline, code-limits,
 code-gap, ports, predict) are `arm_preflight/cli.py`.
@@ -54,6 +55,7 @@ from arm_verdict import early_verdict  # noqa: E402
 from arm_verdict import lessons  # noqa: E402
 from arm_verdict import microbench  # noqa: E402
 from arm_verdict import run_history  # noqa: E402
+from arm_verdict import stall  # noqa: E402
 from arm_verdict import verify  # noqa: E402
 
 
@@ -103,6 +105,7 @@ def _cmd_early_verdict(args: argparse.Namespace) -> int:
         args.baseline_chips,
         same_shape=not args.cross_shape,
         target_ratio=args.target_ratio,
+        running_s=args.running_seconds,
     )
     if args.json:
         sys.stdout.write(
@@ -236,6 +239,28 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_stall(args: argparse.Namespace) -> int:
+    with open(args.history, encoding="utf-8") as f:
+        runs = {r.run_id: r for r in run_history.load_jsonl(f)}
+    with open(args.verdicts, encoding="utf-8") as f:
+        verdicts = stall.load_verdicts(f)
+    win = (args.win
+           if args.win is not None else stall.win_threshold(args.noise_rel))
+    found = stall.find_stalls(verdicts,
+                              runs,
+                              min_arms=args.min_arms,
+                              win=win,
+                              band=args.band,
+                              workload=args.workload)
+    if args.json:
+        sys.stdout.write(
+            json.dumps({"stalls": [dataclasses.asdict(s) for s in found]},
+                       indent=2) + "\n")
+    else:
+        sys.stdout.write(stall.render(found))
+    return 0
+
+
 def _cmd_noise(args: argparse.Namespace) -> int:
     lines = pathlib.Path(args.history).read_text(encoding="utf-8").splitlines()
     runs = run_history.load_jsonl(lines)
@@ -297,6 +322,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev.add_argument("--arm-name", default="candidate")
     p_ev.add_argument("--baseline-name", default="baseline")
     p_ev.add_argument("--target-ratio", type=float, default=1.0)
+    p_ev.add_argument(
+        "--running-seconds",
+        type=float,
+        default=0.0,
+        help="Elapsed Running seconds for startup wedge check.",
+    )
     p_ev.add_argument("--cross-shape", action="store_true")
     p_ev.add_argument("--json", action="store_true")
     p_ev.set_defaults(func=_cmd_early_verdict)
@@ -342,6 +373,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--json", action="store_true")
     p_ver.set_defaults(func=_cmd_verify)
 
+    # stall
+    p_st = sub.add_parser(
+        "stall",
+        help="Interactivity bands where the last few arms all missed.",
+    )
+    p_st.add_argument("--history", required=True, help="Run history JSONL.")
+    p_st.add_argument("--verdicts",
+                      required=True,
+                      help="Verdicts JSONL: arm, baseline, decision,"
+                      " delta_rel, created[, workload].")
+    p_st.add_argument("--min-arms", type=int, default=4)
+    p_st.add_argument("--win",
+                      type=float,
+                      default=None,
+                      help="Smallest relative gain that counts as a win.")
+    p_st.add_argument("--noise-rel",
+                      type=float,
+                      default=None,
+                      help="Replicate noise SD (relative): win = 2 SDs.")
+    p_st.add_argument("--band", type=float, default=0.1)
+    p_st.add_argument("--workload", default="")
+    p_st.add_argument("--json", action="store_true")
+    p_st.set_defaults(func=_cmd_stall)
+
     # 12. noise
     p_noise = sub.add_parser(
         "noise",
@@ -363,7 +418,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_diag.add_argument("--json", action="store_true")
     p_diag.set_defaults(func=_cmd_diagnose_failure)
 
+    _add_extension_commands(sub)
     return parser
+
+
+def _add_extension_commands(sub: argparse._SubParsersAction) -> None:
+    """Subcommands a build-time extension adds (`arm_verdict/extensions`)."""
+    from arm_verdict import extensions  # pylint: disable=g-import-not-at-top
+    for cmd in extensions.collect("COMMANDS"):
+        if cmd.name in sub.choices:
+            raise ValueError(
+                f"extension command {cmd.name!r} redefines a built-in one")
+        p = sub.add_parser(cmd.name, help=cmd.help)
+        cmd.add_arguments(p)
+        p.set_defaults(func=cmd.run)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

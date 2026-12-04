@@ -317,6 +317,32 @@ class OpClassesTest(absltest.TestCase):
                 op_classes.ATTENTION_KERNEL,
             )
 
+    def test_qsa_kernels(self):
+        # Qwen4Exp QSA: prefill selection is the indexer; block-sparse GQA and
+        # the unified-pool KV write (no framework scope) are attention; the
+        # dilated short conv is linear attention, by scope or by op name.
+        cases = (
+            ('qsa_prefill_selection_bitset.1',
+             'jit(prefill_step)/qsa_prefill_selection_bitset/pallas_call',
+             op_classes.ATTN_INDEXER),
+            ('block_sparse_gqa_prefill.1',
+             'jit(prefill_step)/block_sparse_gqa_prefill/pallas_call',
+             op_classes.ATTENTION_KERNEL),
+            ('qwen4_exp_qsa_fused_kv_write.1', '',
+             op_classes.ATTENTION_KERNEL),
+            ('dilated_short_conv.1',
+             'jit(decode_step)/ple/dilated_short_conv/pallas_call',
+             op_classes.LINEAR_ATTENTION),
+            ('dilated_short_conv.2', '', op_classes.LINEAR_ATTENTION),
+        )
+        for op, tf_op_name, want in cases:
+            with self.subTest(op=op):
+                self.assertEqual(
+                    op_classes.classify_row(op, '', tf_op_name, 'pallas_call',
+                                            'custom-call'),
+                    (want, ''),
+                )
+
     def test_moe_bincount_and_sparsecore_permute(self):
         self.assertEqual(
             op_classes.classify_row(

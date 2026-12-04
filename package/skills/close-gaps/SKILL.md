@@ -5,6 +5,7 @@ scripts:
 - scripts/common/serve_vllm.sh
 - scripts/close-gaps/arm_preflight/__init__.py
 - scripts/close-gaps/arm_preflight/cli.py
+- scripts/close-gaps/arm_preflight/extensions/__init__.py
 - scripts/close-gaps/arm_preflight/code_gap.py
 - scripts/close-gaps/arm_preflight/code_limits.py
 - scripts/close-gaps/arm_preflight/kv_replay.py
@@ -13,16 +14,20 @@ scripts:
 - scripts/close-gaps/arm_preflight/ports.py
 - scripts/close-gaps/arm_preflight/predictor.py
 - scripts/close-gaps/arm_preflight/preflight.py
+- scripts/close-gaps/arm_preflight/switch_scan.py
 - scripts/close-gaps/arm_preflight/trace_roofline.py
 - scripts/close-gaps/arm_verdict/__init__.py
 - scripts/close-gaps/arm_verdict/cli.py
+- scripts/close-gaps/arm_verdict/extensions/__init__.py
 - scripts/close-gaps/arm_verdict/early_verdict.py
 - scripts/close-gaps/arm_verdict/ledger.py
 - scripts/close-gaps/arm_verdict/lessons.py
 - scripts/close-gaps/arm_verdict/metrics.py
 - scripts/close-gaps/arm_verdict/microbench.py
 - scripts/close-gaps/arm_verdict/run_history.py
+- scripts/close-gaps/arm_verdict/stall.py
 - scripts/close-gaps/arm_verdict/verify.py
+- scripts/optimization-heuristics/serving_analysis/gates.py
 - scripts/optimization-heuristics/serving_analysis/limits.py
 references:
 - references/close-gaps/LEDGER-TEMPLATE.md
@@ -77,8 +82,8 @@ running or finished arm) run deterministic stdlib checks on CPU (step mapping, f
 from the ledger and gap files. They decide no wins: that stays `cost_model.json` in 2.4 and
 {{skill:critical-review}} in step 4.
 
-* **Digging & pre-launch (`arm_preflight`)** — `roofline` (tabular op floor join when raw `.xplane.pb` is not on hand; `decompose-optimization` and `roofline-analysis` stay primary on full profiles), `code-limits`, `code-gap`, `ports`, and for P/D jobs `legs` and `kv-replay` in 2.2; `preflight` before any 2.3 / `needs-e2e` serving arm (an ERROR blocks launch); `arm_verdict`'s `microbench` (`--repo`) to test a single kernel bucket extension with `float64` numerics before building an image for `workload-microbenchmark`; and `predict` for schedule-changing `needs-e2e` levers (`DECODE_BATCH_CAP`, speculative tokens, P/D leg balance) that fixed-step `T_mix` cannot score.
-* **In-flight & post-run readings (`arm_verdict`)** — `microbench --bench-log` on 1-host kernel logs; `early-verdict`, `verify` (resolves `serving_analysis` detector IDs and slugs) and `noise` as advisory readings on step-4 arms, which still run to completion; `diagnose-failure` before a relaunch.
+* **Digging & pre-launch (`arm_preflight`)** — `roofline` (tabular op floor join when raw `.xplane.pb` is not on hand; `decompose-optimization` and `roofline-analysis` stay primary on full profiles), `code-limits`, `code-gap`, `ports`, `switch-scan` (switches no run turned on), and for P/D jobs `legs` and `kv-replay` in 2.2; `preflight` before any 2.3 / `needs-e2e` serving arm (an ERROR blocks launch); `arm_verdict`'s `microbench` (`--repo`) to test a single kernel bucket extension with `float64` numerics before building an image for `workload-microbenchmark`; and `predict` for schedule-changing `needs-e2e` levers (`DECODE_BATCH_CAP`, speculative tokens, P/D leg balance) that fixed-step `T_mix` cannot score.
+* **In-flight & post-run readings (`arm_verdict`)** — `microbench --bench-log` on 1-host kernel logs; `stall` (bands where the last arms all missed: go to code, not another knob), `early-verdict`, `verify` (resolves `serving_analysis` detector IDs and slugs) and `noise` as advisory readings on step-4 arms, which still run to completion; `diagnose-failure` before a relaunch.
 
 ## Invocation
 

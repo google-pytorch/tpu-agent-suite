@@ -75,18 +75,42 @@ def bucket_rows(tokens: int, buckets: Sequence[int]) -> int:
     return tokens
 
 
-def parse_topology(topology_spec: str,
-                   chips_per_slice: int = 8) -> tuple[str, int, int, int]:
-    """Parses `'1P1D'`, `'1P2D'`, `'2P1D'`, or `'1H'` -> `(mode, P, D, chips)`."""
+def default_aggregated_topology(
+    topology: model_plugins.ServingTopology,
+    chips_per_host: int = 4,
+) -> str:
+    """Default `'NH'` label for an aggregated (`single_host`/`aggregated`) plugin."""
+    total = max(topology.chips_per_slice, topology.total_chips)
+    hosts = max(1, total // max(1, chips_per_host))
+    return f"{hosts}H"
+
+
+def parse_topology(
+    topology_spec: str,
+    chips_per_slice: int = 8,
+    chips_per_host: int = 4,
+) -> tuple[str, int, int, int]:
+    """Parses `'1P1D'`, `'2P1D'`, `'1H'`, `'2H'`, `'4H'` -> `(mode, P, D, chips)`."""
     cleaned = topology_spec.strip().upper()
     if cleaned in ("1H", "SINGLE", "SINGLE_HOST"):
-        chips = 4 if chips_per_slice == 8 else chips_per_slice
+        chips = chips_per_host if chips_per_slice == 8 else min(
+            chips_per_slice, 4)
         return "single_host", 0, 1, chips
+    if cleaned in ("AGG", "AGGREGATED"):
+        hosts = max(1, chips_per_slice // max(1, chips_per_host))
+        return "single_host", 0, hosts, chips_per_slice
+    m_h = re.fullmatch(r"(\d+)H", cleaned)
+    if m_h:
+        n_h = int(m_h.group(1))
+        if n_h < 1:
+            raise ValueError(
+                f"Host count H must be >= 1 in {topology_spec!r}.")
+        return "single_host", 0, n_h, n_h * chips_per_host
     m = re.fullmatch(r"(\d+)P(\d+)D", cleaned)
     if not m:
         raise ValueError(
             f"Invalid topology {topology_spec!r}; expected e.g. 1P1D, 1P2D, "
-            "2P1D, or 1H.")
+            "2P1D, 1H, 2H, or 4H.")
     n_p = int(m.group(1))
     n_d = int(m.group(2))
     if n_p < 1 or n_d < 1:
@@ -736,12 +760,20 @@ QWEN35_DEFAULT_1H_PARAMS = SingleHostParams(
     },
 )
 
+_CALIBRATED_PD_PARAMS: Mapping[str, PDParams] = {
+    "glm5_mla_moe": GLM5_DEFAULT_PD_PARAMS,
+    "deepseek_mla_moe": DEEPSEEK_DEFAULT_PD_PARAMS,
+}
+
 
 def default_pd_params(plugin_name: str) -> PDParams:
     plugin = model_plugins.get_plugin(plugin_name)
-    if plugin.name == "deepseek_mla_moe":
-        return DEEPSEEK_DEFAULT_PD_PARAMS
-    return GLM5_DEFAULT_PD_PARAMS
+    if plugin.name in _CALIBRATED_PD_PARAMS:
+        return _CALIBRATED_PD_PARAMS[plugin.name]
+    calibrated = ", ".join(sorted(_CALIBRATED_PD_PARAMS))
+    raise ValueError(
+        f"{plugin.name} has no calibrated P/D step model (only {calibrated} "
+        "do), so its serving cannot be predicted without explicit pd_params.")
 
 
 def _diagnose_pd_leg(
@@ -918,21 +950,27 @@ def predict_single_host(
     params: SingleHostParams | None = None,
     max_iter: int = 50,
 ) -> PredictionResult:
-    """Predicts KPIs for single-host mixed (`1H`) serving with chunked prefill."""
+    """Predicts KPIs for single- or multi-host mixed (`NH`) serving."""
     plugin = model_plugins.get_plugin(cfg.plugin_name)
     sh_params = params or QWEN35_DEFAULT_1H_PARAMS
-    chips = cfg.chips or plugin.topology.chips_per_slice
+    topo_spec = cfg.topology.strip() or default_aggregated_topology(
+        plugin.topology)
+    _, _, n_hosts, default_chips = parse_topology(
+        topo_spec, plugin.topology.chips_per_slice)
+    chips = cfg.chips or default_chips
+    norm_topo = f"{max(1, chips // 4 if not cfg.topology.strip() else n_hosts)}H"
     mtp_k = cfg.mtp_k if cfg.mtp_k is not None else plugin.dims.mtp_draft_tokens
     al = cfg.al if cfg.al is not None else plugin.default_acceptance_length
     buckets = cfg.buckets or decode_buckets(None, "ep", cfg.cap * (1 + mtp_k))
     wl = cfg.workload_override or interpolate_workload(sh_params.workloads,
                                                        cfg.concurrency)
 
+    kv_budget = (sh_params.kv_token_budget * max(1.0, chips / 4.0)
+                 if params is None else sh_params.kv_token_budget)
     active_cap = min(cfg.concurrency, cfg.cap)
     kv_demand_tokens = active_cap * wl.isl
-    kv_thrash = kv_demand_tokens > sh_params.kv_token_budget
-    thrash_multiplier = (1.0 + 3.5 *
-                         ((kv_demand_tokens / sh_params.kv_token_budget) - 1.0)
+    kv_thrash = kv_demand_tokens > kv_budget
+    thrash_multiplier = (1.0 + 3.5 * ((kv_demand_tokens / kv_budget) - 1.0)
                          if kv_thrash else 1.0)
 
     s_prefill_req = (cfg.prefill_scale * sh_params.prefill_us_per_new_token *
@@ -1015,7 +1053,7 @@ def predict_single_host(
 
     return PredictionResult(
         plugin_name=plugin.name,
-        topology="1H",
+        topology=norm_topo,
         concurrency=cfg.concurrency,
         cap=cfg.cap,
         chips=chips,
@@ -1044,12 +1082,12 @@ def predict_serving(
     pd_params: PDParams | None = None,
     single_host_params: SingleHostParams | None = None,
 ) -> PredictionResult:
-    """Unified entry point routing `cfg` to `predict_disagg_pd` or `1H`."""
+    """Unified entry point routing `cfg` to `predict_disagg_pd` or `NH`."""
     plugin = model_plugins.get_plugin(cfg.plugin_name)
     topo = cfg.topology.strip()
     if not topo:
-        if plugin.topology.mode == "single_host":
-            topo = "1H"
+        if plugin.topology.is_aggregated:
+            topo = default_aggregated_topology(plugin.topology)
         else:
             topo = f"{plugin.topology.prefill_slices}P{plugin.topology.decode_slices}D"
     resolved_cfg = dataclasses.replace(cfg, topology=topo)
@@ -1086,7 +1124,7 @@ def calibrate_from_jsonl(
     """Calibrates workload slices & step offsets from a run-history JSONL."""
     plugin = model_plugins.get_plugin(plugin_name)
     runs = load_runs_jsonl(jsonl_path)
-    if plugin.topology.mode == "single_host":
+    if plugin.topology.is_aggregated:
         core = [
             r for r in runs
             if r.mode == "single_host" and r.kv_cache_hit_rate >= 0.80

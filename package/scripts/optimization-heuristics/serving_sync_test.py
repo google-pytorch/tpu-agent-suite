@@ -290,6 +290,20 @@ class ContextAndSpeculativeSegmenterTest(unittest.TestCase):
         self.assertIsNone(unified.kv_role)
         self.assertFalse(unified.is_pd_decode)
 
+    def test_findings_carry_the_disaggregated_role(self):
+        table = trace_table.TraceTable.from_events_frame(
+            synthetic_events.make_events(), _SID)
+        unified = analyze_lib.analyze(table,
+                                      synthetic_events.serving_context())
+        self.assertNotIn('disaggregation', unified.summary_dict())
+        ctx = dataclasses.replace(synthetic_events.serving_context(),
+                                  kv_role='kv_consumer')
+        decode = analyze_lib.analyze(table, ctx).summary_dict()
+        self.assertEqual(decode['disaggregation'], {
+            'kv_role': 'kv_consumer',
+            'is_pd_decode': True
+        })
+
     def test_speculative_tokens_keep_mtp_decode_bucket_in_decode_phase(self):
         # 16 requests x 4 tokens/req (3 MTP draft tokens) = 64-token step bucket.
         events = _host_tokens(

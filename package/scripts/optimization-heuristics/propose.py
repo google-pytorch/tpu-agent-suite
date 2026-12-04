@@ -60,6 +60,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "common"))
 import deployment  # noqa: E402
 import oss_meshes  # noqa: E402
 from serving_analysis import composer  # noqa: E402
+from serving_analysis import gates  # noqa: E402
 from serving_analysis import knobs  # noqa: E402
 
 # Candidate status: a mesh whose benchmark points disagree, or neither.
@@ -369,8 +370,21 @@ def propose(findings: dict[str, Any],
                 if p not in entry["serving_change"]["patches"]
             ]
             entry["needs_patches"] = patches
+        sc = entry["serving_change"]
+        issues = gates.check(
+            gates.settings_from(sc.get("env"),
+                                sc.get("vllm_args") or (), sc),
+            "vllm_torchtpu")
+        blocked = [i for i in issues if i.severity == gates.ERROR]
+        warned = [i for i in issues if i.severity == gates.WARNING]
+        if warned:
+            entry["gate_warnings"] = [f"{i.rule}: {i.message}" for i in warned]
         if absent:
             entry["reason"] = f"not in the serving image: {', '.join(absent)}"
+            reported.append(entry)
+        elif blocked:
+            entry["reason"] = "; ".join(f"gate {i.rule}: {i.message}"
+                                        for i in blocked)
             reported.append(entry)
         else:
             ranked.append((TIERS.index(tier), -c.score, entry))

@@ -83,11 +83,8 @@ _SHARED_EXPERT = re.compile(r'(^|/)shared_(expert|mlp)', re.I)
 # SparseCore token dispatch / combine kernels (gather, gather-reduce, scatter).
 _MOE_SC_PERMUTE = re.compile(
     r'sc_ragged_(gather|scatter)|(ragged|dense)_gather_reduce', re.I)
-# Ragged paged attention: `RPA-` (fused) and the split decode / prefill /
-# mixed variants `RPAd-`, `RPAp-`, `RPAm-`.
-# Ragged paged attention (`RPA-`, `RPAd-`, `RPAp-`, `RPAm-`) and the qwen4_exp
-# (vllm-torchtpu models/vllm/qwen4_exp) QSA sparse attention and unified-pool
-# KV write / scatter kernels.
+# Ragged paged attention (`RPA-`, `RPAd-`, `RPAp-`, `RPAm-`) and Qwen4Exp QSA
+# sparse attention + unified-pool KV write/scatter kernels.
 _ATTN = re.compile(
     r'ragged_paged_attention|(?:^|/)RPA[dpm]?-|attn|attention|flash|splash|mla|'
     r'\bqsa\b|qsa_(?:rpa|step|decode|fused_kv|cache)|block_sparse_gqa|'
@@ -289,7 +286,7 @@ def classify_row(
         if coll:
             return COLLECTIVE, coll
         return ASYNC_WAIT, ''
-    if _LINEAR_ATTN.search(tf):
+    if _LINEAR_ATTN.search(tf) or _LINEAR_ATTN.search(op or ''):
         return LINEAR_ATTENTION, ''
     if is_kernel and _FLASH_OUT.search(kernel_text or ''):
         return ATTENTION_KERNEL, ''

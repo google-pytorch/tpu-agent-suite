@@ -49,6 +49,9 @@ class AnalysisResult:
     # Phase -> the source lines with the most step time (code_locations).
     hotspots: dict[str, list[findings_lib.CodeLocation]] = dataclasses.field(
         default_factory=dict)
+    # The disaggregated prefill/decode role (`kv_role` of
+    # --kv-transfer-config), or None for a unified server.
+    kv_role: str | None = None
 
     @property
     def ranked(self) -> list[findings_lib.Finding]:
@@ -93,6 +96,12 @@ class AnalysisResult:
                 phase: [dataclasses.asdict(loc) for loc in locs]
                 for phase, locs in self.hotspots.items()
             },
+            **({
+                'disaggregation': {
+                    'kv_role': self.kv_role,
+                    'is_pd_decode': self.kv_role == 'kv_consumer',
+                }
+            } if self.kv_role else {}),
             'notes':
             self.notes,
             'errors':
@@ -242,4 +251,5 @@ def analyze(
                           notes,
                           errors,
                           serving_command=ctx.serving_command,
-                          hotspots=hotspots)
+                          hotspots=hotspots,
+                          kv_role=ctx.kv_role)

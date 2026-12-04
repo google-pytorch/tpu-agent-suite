@@ -53,5 +53,22 @@ class TestHillclimbCli(_hillclimb_test.HillclimbCliAllSubcommandsTest):
     """Wire HillclimbCliAllSubcommandsTest into package discovery."""
 
 
+class TestPacksWatchdogsAndCalibrationGuards(
+        _hillclimb_test.PacksWatchdogsAndCalibrationGuardsTest):
+    """Wire PacksWatchdogsAndCalibrationGuardsTest into package discovery."""
+
+
+_PIPELINE_TEST = (Path(__file__).resolve().parents[1] / "scripts" /
+                  "optimization-heuristics" / "pipeline_test.py")
+
+try:
+    import pandas  # noqa: F401
+    _pipeline_test = _load_script_module("pipeline_test", _PIPELINE_TEST)
+
+    class TestOpClassesPacks(_pipeline_test.OpClassesTest):
+        """Wire OpClassesTest into package discovery."""
+except ImportError:
+    pass
+
 if __name__ == "__main__":
     unittest.main()

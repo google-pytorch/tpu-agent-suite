@@ -65,6 +65,21 @@ class FailurePattern:
 # VMEM spills also emit `RESOURCE_EXHAUSTED`.
 PATTERNS: tuple[FailurePattern, ...] = (
     FailurePattern(
+        name="core_halt_engine_init",
+        category=CODE,
+        regexes=(r"Core halted unexpectedly", r"RuntimeUnexpectedCoreHalt"),
+        lesson=(
+            "A TPU core halted while the engine initialized (\"Core halted "
+            "unexpectedly\", RuntimeUnexpectedCoreHalt during model capture "
+            "or precompile): a bug in the served code, not infrastructure, so "
+            "restarts only repeat it."),
+        retry=(
+            "Do not retry as is. For prototype kernels with new cross-device "
+            "DMAs, launch with no restarts and prove the collective in a "
+            "single-host on-TPU test first."),
+        preventable=True,
+    ),
+    FailurePattern(
         name="pd_gate_failed",
         category=CORRECTNESS,
         regexes=(r"PD_GATE_FAILED", ),
@@ -187,6 +202,20 @@ PATTERNS: tuple[FailurePattern, ...] = (
         preventable=False,
     ),
     FailurePattern(
+        name="dynamo_unsupported_builtin",
+        category=CODE,
+        regexes=(r"unsupported operand type\(s\) for divmod\(\)", ),
+        lesson=(
+            "torch.compile could not trace a builtin on a symbolic size: the "
+            "online-LSE combine gate called divmod() on a token count, and the "
+            "decode server crashed in capture_model on every restart."),
+        retry=
+        ("Use only //, %, and comparisons on sizes in code that runs while "
+         "tracing, and unit-test the gate under torch.compile(fullgraph=True, "
+         "dynamic=True) before relaunching."),
+        preventable=True,
+    ),
+    FailurePattern(
         name="test_failure",
         category=CODE,
         regexes=(r"=+ .*\b\d+ failed\b", ),
@@ -207,6 +236,35 @@ PATTERNS: tuple[FailurePattern, ...] = (
     ),
 )
 
+
+def _with_extensions(
+        base: tuple[FailurePattern, ...]) -> tuple[FailurePattern, ...]:
+    """Prepends the patterns a build-time extension adds (FAILURE_PATTERNS)."""
+    from arm_verdict import extensions  # pylint: disable=g-import-not-at-top
+    extra = extensions.collect("FAILURE_PATTERNS")
+    clash = {p.name for p in base} & {p.name for p in extra}
+    if clash:
+        raise ValueError(
+            f"extension patterns redefine built-in ones: {sorted(clash)}")
+    return tuple(extra) + base
+
+
+_BUILTIN_PATTERNS = PATTERNS
+_ALL_PATTERNS: tuple[FailurePattern, ...] | None = None
+
+
+def all_patterns() -> tuple[FailurePattern, ...]:
+    """Extension patterns first, then the built-in ones; loaded on first use.
+
+    Loading at import would run extension modules while their own imports
+    (e.g. arm_preflight.preflight, which imports this module) are half-done.
+    """
+    global _ALL_PATTERNS
+    if _ALL_PATTERNS is None:
+        _ALL_PATTERNS = _with_extensions(_BUILTIN_PATTERNS)
+    return _ALL_PATTERNS
+
+
 _UNMATCHED = FailurePattern(
     name="unknown",
     category=UNKNOWN,
@@ -216,6 +274,29 @@ _UNMATCHED = FailurePattern(
     "Inspect the failing container log tail and add a deterministic pattern.",
     preventable=False,
 )
+
+_CPU_POOL_PENDING = FailurePattern(
+    name="cpu_pool_pending_timeout",
+    category=CAPACITY,
+    regexes=(),
+    lesson=(
+        "The run timed out in Pending while only CPU pods (benchmark "
+        "client or proxy) lacked CPU or memory; no pod was short of TPUs."),
+    retry=("Relaunch unchanged with a pending timeout of 3600 s (the default "
+           "is 900 s)."),
+    preventable=False,
+)
+_SCHEDULER_EVENT_RE = re.compile(r"\b\d+/\d+ nodes are available\b")
+_CPU_SHORTAGE_RE = re.compile(r"\bInsufficient (?:cpu|memory)\b")
+_TPU_RESOURCE_RE = re.compile(r"\bgoogle\.com/tpu\b")
+
+
+def _only_cpu_pods_unscheduled(events: Sequence[str]) -> bool:
+    """Whether every scheduler event names a CPU or memory shortage, no TPUs."""
+    scheduler = [e for e in events if _SCHEDULER_EVENT_RE.search(e)]
+    return bool(scheduler) and all(
+        _CPU_SHORTAGE_RE.search(e) and not _TPU_RESOURCE_RE.search(e)
+        for e in scheduler)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -267,27 +348,29 @@ def diagnose_log(
 ) -> Diagnosis:
     """Classifies a raw log string (plus optional cluster events)."""
     combined = "\n".join([log_text, *events])
-    for pat in PATTERNS:
+    for pat in all_patterns():
         for rgx in pat.regexes:
             if re.search(rgx, combined):
+                matched = (_CPU_POOL_PENDING if pat.name == "pending_timeout"
+                           and _only_cpu_pods_unscheduled(events) else pat)
                 ev = _extract_evidence(combined, rgx)
                 op = _extract_vmem_op(
-                    combined) if pat.name == "vmem_oom" else ""
-                lesson = pat.lesson
+                    combined) if matched.name == "vmem_oom" else ""
+                lesson = matched.lesson
                 if op and op not in lesson:
                     lesson = f"{lesson} Offending op: `{op}`."
                 m_bytes = _VMEM_BYTES_RE.search(
-                    combined) if pat.name == "vmem_oom" else None
+                    combined) if matched.name == "vmem_oom" else None
                 if m_bytes and op:
                     ev = f"{ev} (op={op})"
                 return Diagnosis(
                     run_id=run_id,
-                    pattern=pat.name,
-                    category=pat.category,
-                    preventable=pat.preventable,
+                    pattern=matched.name,
+                    category=matched.category,
+                    preventable=matched.preventable,
                     evidence=ev,
                     lesson=lesson,
-                    retry=pat.retry,
+                    retry=matched.retry,
                     offending_op=op,
                     container=container,
                 )

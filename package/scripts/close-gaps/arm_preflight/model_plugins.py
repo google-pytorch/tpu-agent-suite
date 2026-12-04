@@ -77,13 +77,24 @@ class ModelDims:
 class ServingTopology:
     """Parallelism and slice geometry for a serving deployment."""
 
-    mode: str  # disagg_pd | single_host
+    mode: str  # disagg_pd | single_host | aggregated
     tp_size: int
     ep_size: int = 1
     dcp_size: int = 1
     prefill_slices: int = 1
     decode_slices: int = 1
     chips_per_slice: int = 8
+    dp_size: int = 1
+
+    @property
+    def is_aggregated(self) -> bool:
+        """Whether one server pool handles both prefill and decode (`NH`)."""
+        return self.mode in ("single_host", "aggregated")
+
+    @property
+    def chips_per_replica(self) -> float:
+        """Chips backing each data-parallel engine replica on one slice."""
+        return max(1.0, self.chips_per_slice / max(1, self.dp_size))
 
     @property
     def total_chips(self) -> int:
@@ -523,7 +534,7 @@ class SparseMLADcpPack(ArchPack):
         hw: HardwareSpec,
         ctx: StepContext,
     ) -> PackRoofline:
-        sharding = max(1, topology.chips_per_slice)
+        sharding = topology.chips_per_replica
         dcp = max(1, topology.dcp_size)
         kv_rank = dims.kv_lora_rank or 512
         rope_dim = dims.qk_rope_dim or 64
@@ -746,25 +757,31 @@ class GDNHybridAttentionPack(ArchPack):
         hw: HardwareSpec,
         ctx: StepContext,
     ) -> PackRoofline:
-        sharding = max(1, topology.chips_per_slice)
+        sharding = topology.chips_per_replica
         gdn_layers = dims.gdn_layers
-        attn_layers = dims.full_attn_layers or max(
+        total_attn_layers = dims.full_attn_layers or max(
             0, dims.num_layers - gdn_layers)
+        # Indexed sparse-attention layers (QSA) are billed by QSAAttentionPack
+        # rather than dense GQA KV reads.
+        dense_attn_layers = max(0, total_attn_layers - dims.indexer_layers)
+        proj_layers = gdn_layers + dense_attn_layers
 
         state_bytes_per_req_layer = dims.num_heads * 128.0 * 128.0 * 2.0 * 2.0
         gdn_state_bytes = (gdn_layers * ctx.batch_reqs *
                            state_bytes_per_req_layer / sharding)
         kv_bytes_per_tok_layer = 2.0 * 8.0 * dims.v_head_dim
-        attn_kv_bytes = (attn_layers * ctx.batch_reqs * ctx.context_tokens *
-                         kv_bytes_per_tok_layer / sharding)
+        attn_kv_bytes = (dense_attn_layers * ctx.batch_reqs *
+                         ctx.context_tokens * kv_bytes_per_tok_layer /
+                         sharding)
         proj_bytes_layer = 4.0 * dims.hidden_size * dims.hidden_size / sharding
-        proj_bytes = dims.num_layers * proj_bytes_layer
+        proj_bytes = proj_layers * proj_bytes_layer
 
         hbm_bytes_step = gdn_state_bytes + attn_kv_bytes + proj_bytes
         hbm_floor_ms = hbm_bytes_step / (hw.hbm_bw_tbps_per_chip * 1e12) * 1e3
-        ici_bytes_step = dims.num_layers * ctx.padded_rows * dims.hidden_size * 2.0
+        ici_bytes_step = (proj_layers * ctx.padded_rows * dims.hidden_size *
+                          2.0 if topology.tp_size > 1 else 0.0)
         ici_floor_ms = ici_bytes_step / (hw.ici_bw_tbps_per_chip * 1e12) * 1e3
-        flops_step = 2.0 * dims.num_layers * ctx.padded_rows * proj_bytes_layer
+        flops_step = 2.0 * proj_layers * ctx.padded_rows * proj_bytes_layer
         compute_floor_ms = flops_step / (hw.fp8_tflops_per_chip * 1e12) * 1e3
         floor_ms, limiting = _dominant_resource(hbm_floor_ms, ici_floor_ms,
                                                 compute_floor_ms)
@@ -781,7 +798,7 @@ class GDNHybridAttentionPack(ArchPack):
             limiting_resource=limiting,
             details={
                 "gdn_layers": float(gdn_layers),
-                "full_attn_layers": float(attn_layers),
+                "full_attn_layers": float(dense_attn_layers),
             },
         )
 
@@ -796,7 +813,7 @@ class MTPSpecDecodePack(ArchPack):
             OpRule(
                 category="lm_head",
                 bucket="MTP_Sampler",
-                pattern=r"lm_head|,9680\]|,151936\]|,154880\]",
+                pattern=r"lm_head|,9680\]|,151936\]|,154880\]|,248320\]",
                 scaling="fixed",
             ),
             OpRule(
@@ -860,12 +877,291 @@ class MTPSpecDecodePack(ArchPack):
         )
 
 
+class DisaggKVCacheOffloadPack(ArchPack):
+    """Disaggregated P/D CPU KV-tier offload and async KV handoff prefetch."""
+
+    name = "disagg_kv_cache_offload"
+
+    def op_rules(self) -> tuple[OpRule, ...]:
+        return (OpRule(
+            category="kv_handoff_dma",
+            bucket="Disagg_KV",
+            pattern=
+            r"raiden|kv_transfer|kv_prefetch|offload_tier|d2h_kv|h2d_kv",
+            scaling="fixed",
+        ), )
+
+    def levers(self) -> tuple[PlaybookLever, ...]:
+        return (
+            PlaybookLever(
+                name="prefill_tier_warmth_and_eagle_tail",
+                target_categories=("kv_handoff_dma", ),
+                title=("Rank CPU-tier prefixes as warm and keep the MTP tail "
+                       "chunk on tier hits"),
+                mechanism=
+                ("Without `TPU_PREFIX_AWARE_TIER_WARMTH=1` the prefix-aware "
+                 "scheduler ranks sessions that only the CPU tier holds as "
+                 "cold, and without `TPU_OFFLOAD_KEEP_EAGLE_TAIL=1` every "
+                 "tier hit drops and recomputes its last chunk (4096 tokens "
+                 "under DCP16). At 1P1D c=64 cap=48 both flags cut mean "
+                 "TTFT 35% and p95 TTFT 45%; tok/s/chip +1.9% is within the "
+                 "2.5% spread of repeated baselines, and both are neutral "
+                 "at c=32 and c=48 (vllm-torchtpu #2546)."),
+                action=(
+                    "Set `EXTRA_ENV_PREFILL=TPU_PREFIX_AWARE_TIER_WARMTH=1;"
+                    "TPU_OFFLOAD_KEEP_EAGLE_TAIL=1`."),
+                est_saving_share=(0.25, 0.40),
+                requires_accuracy_gate=True,
+            ),
+            PlaybookLever(
+                name="prefill_tier_probe_cap",
+                target_categories=("kv_handoff_dma", ),
+                title="Probe more CPU-tier chunks past each HBM prefix hit",
+                mechanism=
+                ("With tier warmth on, the prefix-aware scheduler probes "
+                 "the CPU tier for a capped number of chunks past a "
+                 "request's HBM prefix hit; whatever the tier holds of a "
+                 "longer prompt past the cap goes unprobed. A higher cap "
+                 "pays off when prefill is saturated and many prompts reach "
+                 "past it. Measured on GLM-5.2 1P1D: raising the cap to 256 "
+                 "chunks at c=80 cap=56 gave +8.4% tok/s/chip in a "
+                 "single-factor A/B, with CPU-tier hits 53.6% -> 64.4% of "
+                 "HBM misses and p90 TTFT 18.98 -> 21.19 s (+11.6%)."),
+                action=
+                ("Test: with tier warmth on and prefill saturated, A/B a "
+                 "higher `TPU_PREFIX_AWARE_TIER_PROBE_MAX_CHUNKS` (requires "
+                 "`TPU_PREFIX_AWARE_TIER_WARMTH=1`, vllm-torchtpu #2938) as "
+                 "the only change; GLM-5.2 P/D uses 256."),
+                est_saving_share=(0.0, 0.0),
+                requires_accuracy_gate=False,
+            ),
+            PlaybookLever(
+                name="prefill_cpu_tier_capacity",
+                target_categories=("kv_handoff_dma", ),
+                title="Candidate (not validated): a larger prefill CPU KV tier",
+                mechanism=(
+                    "A session idle long enough is evicted from HBM and, once "
+                    "the CPU tier is full, from the tier too, so its next turn "
+                    "recomputes the whole prefix. On GLM-5.2 1P1D, a replay "
+                    "model of a c=96 run reproduces hit rates within 0.4 pp "
+                    "and predicts +3.6%, +7.6%, and +12% tok/s/chip at c=96 "
+                    "with `PREFILL_KV_OFFLOAD_GIB` 1000, 1109, and 1293 (not "
+                    "yet measured end to end)."),
+                action=(
+                    "Test: `kv-replay --cpu-blocks <larger tier>` predicts the "
+                    "hit rate; then A/B the largest tier host memory allows "
+                    "as the only change."),
+                est_saving_share=(0.0, 0.0),
+                requires_accuracy_gate=False,
+            ),
+            PlaybookLever(
+                name="decode_kv_prefetch_async_scheduler",
+                target_categories=("kv_handoff_dma", ),
+                title="Hide P->D KV handoff gap via `KvPrefetchAsyncScheduler`",
+                mechanism=(
+                    "While `cap` sequences decode, the proxy keeps `cap+2` "
+                    "requests in flight and the scheduler pulls KV for the 2 "
+                    "waiting ones, hiding the P->D transfer gap (`kv_gap_s` "
+                    "0.435 s in the calibrated predictor) off the decode "
+                    "critical path."),
+                action=(
+                    "Pass `EXTRA_ARGS_DECODE=--scheduler-cls vllm_torchtpu."
+                    "core.kv_prefetch_scheduler.KvPrefetchAsyncScheduler`, "
+                    "`TPU_SCHED_KV_PREFETCH_WAITING=2`, and "
+                    "`PROXY_DECODE_MAX_INFLIGHT=cap+2`."),
+                est_saving_share=(0.30, 0.55),
+                requires_accuracy_gate=False,
+            ),
+        )
+
+    def roofline(
+        self,
+        dims: ModelDims,
+        topology: ServingTopology,
+        hw: HardwareSpec,
+        ctx: StepContext,
+    ) -> PackRoofline:
+        del dims, hw, ctx
+        return PackRoofline(
+            pack_name=self.name,
+            buckets=("Disagg_KV", ),
+            streamed_bytes_per_chip_step=0.0,
+            ici_bytes_per_chip_step=0.0,
+            flops_per_chip_step=0.0,
+            hbm_floor_ms_per_step=0.0,
+            ici_floor_ms_per_step=0.0,
+            compute_floor_ms_per_step=0.0,
+            floor_ms_per_step=0.0,
+            limiting_resource="hbm",
+            details={"prefill_slices": float(topology.prefill_slices)},
+        )
+
+
+class QSAAttentionPack(ArchPack):
+    """Qwen4Exp QSA sparse indexed attention, unified KV pool, HC, and PLE."""
+
+    name = "qsa_attention"
+
+    def op_rules(self) -> tuple[OpRule, ...]:
+        return (
+            OpRule(
+                category="qsa_sparse_attn",
+                bucket="QSA_Attention",
+                pattern=
+                (r"\bqsa\b|qsa_(?:rpa|attention|step|decode)|block_sparse_gqa"
+                 ),
+                scaling="live_rows",
+            ),
+            OpRule(
+                category="qsa_indexer",
+                bucket="QSA_Attention",
+                pattern=r"qsa_prefill_selection|qsa_indexing|decode_indexer",
+                scaling="padded_rows_x_ctx",
+            ),
+            OpRule(
+                category="qsa_pool_kv",
+                bucket="QSA_Attention",
+                pattern=(
+                    r"qwen4_exp_.*(?:kv|ring_tags)|qsa_cache|fused_kv_write|"
+                    r"compressed_write"),
+                scaling="live_rows",
+            ),
+            OpRule(
+                category="qsa_hc_ple",
+                bucket="QSA_Attention",
+                pattern=(
+                    r"qwen4exp_hc_|gated_residual_b|host_lookup|ple_embedding|"
+                    r"dilated_short_conv"),
+                scaling="padded_rows",
+            ),
+        )
+
+    def levers(self) -> tuple[PlaybookLever, ...]:
+        return (
+            PlaybookLever(
+                name="qsa_decode_rpa_and_pool_packing",
+                target_categories=(
+                    "qsa_sparse_attn",
+                    "qsa_pool_kv",
+                    "qsa_indexer",
+                ),
+                title=("Pack QSA compressed-K/main-KV pages and shard decode "
+                       "main-KV across TP ranks (`VLLM_TPU_QSA_MAIN_KV_DCP`)"),
+                mechanism=(
+                    "QSA reads compressed index keys across the full context "
+                    "and gathers only `indexer_budget` (2048) main-KV tokens "
+                    "on 2 KV heads (`head_dim=256`). Packing compressed-K "
+                    "across layers, pairing main-KV into FP8 padding head "
+                    "slots at TP >= 2, and splitting main-KV tokens across TP "
+                    "ranks sharing each KV head (`DCP` 2 or 4) cut HBM traffic "
+                    "and free unified-pool capacity."),
+                action=(
+                    "Set `QWEN4_EXP_PACK_COMPRESSED_K=1` (when PP=1), "
+                    "`QWEN4_EXP_PACK_MAIN_KV=1` (when decode TP >= 2 and "
+                    "PP=1), `VLLM_TPU_QSA_DCP_SHARD_MERGE=1`, and "
+                    "`DECODE_CONTEXT_PARALLEL_SIZE_DECODE=2` (or `4` at TP=8)."
+                ),
+                est_saving_share=(0.18, 0.35),
+                requires_accuracy_gate=False,
+            ),
+            PlaybookLever(
+                name="qsa_ple_host_async_overlap",
+                target_categories=("qsa_hc_ple", ),
+                title=("Shard or offload n-gram PLE tables to host DRAM and "
+                       "overlap `host_lookup` asynchronously"),
+                mechanism=(
+                    "Qwen4Exp carries a 20M-row n-gram PLE table (~95 GiB BF16 "
+                    "unsharded). Under DP8 without `embedding_across_dp` or "
+                    "host offload, staging 8 copies OOMs host RAM; under host "
+                    "offload, synchronous `qwen4_exp::host_lookup` stalls the "
+                    "step unless launched ahead of earlier layers."),
+                action=(
+                    "Keep `PLE_EMBEDDING_ACROSS_DP=true` under DP8, or set "
+                    "`PLE_CPU_OFFLOAD=true` with `VLLM_TPU_PLE_HOST_OVERLAP=1` "
+                    "and `VLLM_TPU_PLE_HOST_FAST_LOOKUP=1`."),
+                est_saving_share=(0.15, 0.30),
+                requires_accuracy_gate=False,
+            ),
+            PlaybookLever(
+                name="qsa_prefill_lean_and_sc_bounded_copy",
+                target_categories=("qsa_sparse_attn", "qsa_indexer"),
+                title=
+                ("Enable lean QSA sparse prefill (`VLLM_TPU_QSA_PREFILL_LEAN`)"
+                 ),
+                mechanism=(
+                    "`block_sparse_gqa_prefill` guards FP8 key reads that the "
+                    "QSA selection score mask already masks out; skipping the "
+                    "redundant guard is bit-identical and trims long-context "
+                    "prefill kernel time."),
+                action=("Pass `VLLM_TPU_QSA_PREFILL_LEAN=1` in "
+                        "`EXTRA_SERVER_ENV` / `PREFILL_EXTRA_SERVER_ENV`."),
+                est_saving_share=(0.05, 0.12),
+                requires_accuracy_gate=False,
+            ),
+        )
+
+    def roofline(
+        self,
+        dims: ModelDims,
+        topology: ServingTopology,
+        hw: HardwareSpec,
+        ctx: StepContext,
+    ) -> PackRoofline:
+        qsa_layers = dims.indexer_layers or dims.full_attn_layers
+        dcp = max(1, topology.dcp_size)
+        sharding = topology.chips_per_replica
+        attended_tokens = min(ctx.context_tokens, 2048)
+
+        comp_k_bytes = (qsa_layers * ctx.batch_reqs * ctx.context_tokens *
+                        32.0 / dcp)
+        main_kv_bytes = (qsa_layers * ctx.batch_reqs * attended_tokens *
+                         (2.0 * 2.0 * dims.v_head_dim) / dcp)
+        proj_bytes_layer = 4.0 * dims.hidden_size * dims.hidden_size / sharding
+        hc_bytes = (dims.num_layers * 2.0 * (4.0 * dims.hidden_size) * 320.0 /
+                    sharding)
+        hbm_bytes_step = (comp_k_bytes + main_kv_bytes +
+                          qsa_layers * proj_bytes_layer + hc_bytes)
+        hbm_floor_ms = hbm_bytes_step / (hw.hbm_bw_tbps_per_chip * 1e12) * 1e3
+
+        ici_bytes_step = (qsa_layers * ctx.padded_rows * dims.hidden_size *
+                          2.0 if topology.tp_size > 1 else 0.0)
+        if dcp > 1:
+            ici_bytes_step += (qsa_layers * ctx.padded_rows * dims.num_heads *
+                               (dims.v_head_dim + 4.0) * 2.0)
+        ici_floor_ms = ici_bytes_step / (hw.ici_bw_tbps_per_chip * 1e12) * 1e3
+        flops_step = (
+            2.0 * qsa_layers * ctx.padded_rows *
+            (proj_bytes_layer + 2.0 * dims.num_heads * dims.v_head_dim *
+             (attended_tokens / dcp)))
+        compute_floor_ms = flops_step / (hw.fp8_tflops_per_chip * 1e12) * 1e3
+        floor_ms, limiting = _dominant_resource(hbm_floor_ms, ici_floor_ms,
+                                                compute_floor_ms)
+        return PackRoofline(
+            pack_name=self.name,
+            buckets=("QSA_Attention", ),
+            streamed_bytes_per_chip_step=hbm_bytes_step,
+            ici_bytes_per_chip_step=ici_bytes_step,
+            flops_per_chip_step=flops_step,
+            hbm_floor_ms_per_step=hbm_floor_ms,
+            ici_floor_ms_per_step=ici_floor_ms,
+            compute_floor_ms_per_step=compute_floor_ms,
+            floor_ms_per_step=floor_ms,
+            limiting_resource=limiting,
+            details={
+                "qsa_layers": float(qsa_layers),
+                "attended_tokens": float(attended_tokens),
+            },
+        )
+
+
 PACK_REGISTRY: Mapping[str, type[ArchPack]] = {
     FineGrainedMoEPack.name: FineGrainedMoEPack,
     SparseMLADcpPack.name: SparseMLADcpPack,
     SparseCoreIndexerPack.name: SparseCoreIndexerPack,
     GDNHybridAttentionPack.name: GDNHybridAttentionPack,
+    QSAAttentionPack.name: QSAAttentionPack,
     MTPSpecDecodePack.name: MTPSpecDecodePack,
+    DisaggKVCacheOffloadPack.name: DisaggKVCacheOffloadPack,
 }
 
 
@@ -961,6 +1257,7 @@ GLM5_MLA_MOE = ModelPlugin(
         SparseMLADcpPack(),
         SparseCoreIndexerPack(),
         MTPSpecDecodePack(),
+        DisaggKVCacheOffloadPack(),
     ),
     default_acceptance_length=2.984,
     aliases=("glm52_pd", "glm5_pd", "1p1d_long_context"),
@@ -1036,9 +1333,97 @@ DEEPSEEK_MLA_MOE = ModelPlugin(
         SparseMLADcpPack(),
         SparseCoreIndexerPack(),
         MTPSpecDecodePack(),
+        DisaggKVCacheOffloadPack(),
     ),
     default_acceptance_length=3.10,
     aliases=("deepseek_r1_pd", "deepseek_pd"),
+)
+
+QWEN35_PD = ModelPlugin(
+    name="qwen35_pd",
+    display_name="Qwen3.5-397B-A17B-FP8 Disaggregated P/D",
+    dims=dataclasses.replace(QWEN3_5_HYBRID_MOE.dims, mtp_draft_tokens=0),
+    topology=ServingTopology(
+        mode="disagg_pd",
+        tp_size=1,
+        ep_size=8,
+        dcp_size=1,
+        prefill_slices=1,
+        decode_slices=1,
+        chips_per_slice=4,
+        dp_size=8,
+    ),
+    packs=(
+        FineGrainedMoEPack(),
+        GDNHybridAttentionPack(),
+        MTPSpecDecodePack(),
+        DisaggKVCacheOffloadPack(),
+    ),
+    default_acceptance_length=1.0,
+    aliases=("qwen3_5_pd", ),
+)
+
+QWEN38_FLASH_SINGLE = ModelPlugin(
+    name="qwen38_flash_single",
+    display_name="Qwen3.8-Flash-Next-FP8 Single-Host",
+    dims=ModelDims(
+        hidden_size=2560,
+        num_layers=48,
+        moe_layers=48,
+        num_experts=512,
+        top_k=10,
+        moe_intermediate_size=640,
+        shared_experts=1,
+        gdn_layers=36,
+        full_attn_layers=12,
+        indexer_layers=12,
+        num_heads=24,
+        v_head_dim=256,
+        mtp_draft_tokens=3,
+        vocab_size=248320,
+    ),
+    topology=ServingTopology(
+        mode="single_host",
+        tp_size=8,
+        ep_size=8,
+        dcp_size=1,
+        prefill_slices=0,
+        decode_slices=1,
+        chips_per_slice=4,
+    ),
+    packs=(
+        FineGrainedMoEPack(),
+        QSAAttentionPack(),
+        GDNHybridAttentionPack(),
+        MTPSpecDecodePack(),
+    ),
+    default_acceptance_length=3.32,
+    aliases=("qwen3_8_flash_single", ),
+)
+
+QWEN38_FLASH_PD = ModelPlugin(
+    name="qwen38_flash_pd",
+    display_name="Qwen3.8-Flash-Next-FP8 Disaggregated P/D",
+    dims=dataclasses.replace(QWEN38_FLASH_SINGLE.dims, mtp_draft_tokens=0),
+    topology=ServingTopology(
+        mode="disagg_pd",
+        tp_size=1,
+        ep_size=8,
+        dcp_size=1,
+        prefill_slices=1,
+        decode_slices=1,
+        chips_per_slice=4,
+        dp_size=8,
+    ),
+    packs=(
+        FineGrainedMoEPack(),
+        QSAAttentionPack(),
+        GDNHybridAttentionPack(),
+        MTPSpecDecodePack(),
+        DisaggKVCacheOffloadPack(),
+    ),
+    default_acceptance_length=1.0,
+    aliases=("qwen3_8_flash_pd", ),
 )
 
 DEFAULT_PLUGIN_NAME = GLM5_MLA_MOE.name
@@ -1054,7 +1439,14 @@ def register_plugin(plugin: ModelPlugin) -> ModelPlugin:
     return plugin
 
 
-for _builtin in (GLM5_MLA_MOE, QWEN3_5_HYBRID_MOE, DEEPSEEK_MLA_MOE):
+for _builtin in (
+        GLM5_MLA_MOE,
+        QWEN3_5_HYBRID_MOE,
+        QWEN35_PD,
+        QWEN38_FLASH_SINGLE,
+        QWEN38_FLASH_PD,
+        DEEPSEEK_MLA_MOE,
+):
     register_plugin(_builtin)
 
 PLUGINS: Mapping[str, ModelPlugin] = _PLUGINS

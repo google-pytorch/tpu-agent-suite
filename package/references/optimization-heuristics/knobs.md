@@ -26,6 +26,29 @@ holds no sizes itself; it changes only the non-batched RPA v3 kernel (no
 lists it in `vllm_patches`, and the launch recipe applies it with
 `apply_vllm_patch.sh` before `serve_vllm.sh`.
 
+## Known-bad combinations (`serving_analysis/gates.py`)
+
+A candidate's merged settings (baseline env and argv plus its change) are
+checked against rules that each cite the public source line proving them. An
+ERROR rule moves the candidate to `reported_only` with the rule as its reason;
+a WARNING is listed under the candidate's `gate_warnings`. Rules are scoped:
+`vllm` rules apply to every vLLM backend, `vllm_tpu` rules (tpu-inference)
+never fire on vllm-torchtpu. Given a checkout, a rule whose evidence line is
+gone is reported as expired instead of applied.
+
+| Rule | Framework | Severity | What goes wrong |
+| --- | --- | --- | --- |
+| `recompilation_check_needs_int` | vllm | error | `VLLM_XLA_CHECK_RECOMPILATION` is parsed with `int()` |
+| `w4a8_requires_fused_ep_and_ep_enabled` | vllm_torchtpu | warning | `MOE_FUSED_EP_ENABLE_W4A8` needs `USE_MOE_FUSED_EP_KERNEL=1` and `--enable-expert-parallel` |
+| `multiprocess_dp_vs_attention_dp` | vllm_tpu | error | `TPU_MULTIPROCESS_DP=1` with DP under attention DP or Pathways |
+| `requantize_vs_disable_requantization` | vllm_tpu | error | `MOE_REQUANTIZE_WEIGHT_DTYPE` with `DISABLE_WEIGHT_REQUANTIZATION` |
+| `tp_divisible_by_dcp`, `pcp_must_be_even`, `pcp_vs_dp` | vllm_tpu | error | tpu-inference's `sharding.py` refusals |
+| `pad_to_expert0_needs_no_attention_dp`, `hierarchical_moe_vs_fused_rs`, `dcp_competes_with_dp_attention`, `skip_mamba_blocks_vs_prefix_caching` | vllm_tpu | warning | the setting is ignored or shrinks another |
+
+vllm-torchtpu's own PCP limits (no DCP alongside PCP, MoE needs expert
+parallelism, no PP with PCP) are mesh constraints in `oss_meshes.py`
+(`torchtpu_pcp_limits`), not gates.
+
 ## Guardrails (`serving_analysis/guardrails.py`)
 
 - **Raising `--max-num-batched-tokens`** is dropped while time to first

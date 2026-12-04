@@ -41,6 +41,7 @@ scripts:
   - scripts/optimization-heuristics/serving_analysis/headroom_detectors.py
   - scripts/optimization-heuristics/serving_analysis/intervals.py
   - scripts/optimization-heuristics/serving_analysis/limits.py
+  - scripts/optimization-heuristics/serving_analysis/gates.py
   - scripts/optimization-heuristics/serving_analysis/knobs.py
   - scripts/optimization-heuristics/serving_analysis/op_classes.py
   - scripts/optimization-heuristics/serving_analysis/planner.py

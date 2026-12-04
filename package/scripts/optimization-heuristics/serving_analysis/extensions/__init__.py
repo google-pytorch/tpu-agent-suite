@@ -22,12 +22,16 @@ define either or both of:
   applies to the serving stack it names;
 - `STEP_FRAMEWORKS`: serving engines the segmenter should recognize, each
   with `name`, `detect(families, op_meta)`, `step_families(families)` and
-  `phase(family, bucket)` (see `segmenter.pick_step_families`).
+  `phase(family, bucket)` (see `segmenter.pick_step_families`);
+- `GUARDRAILS`: callables `(finding, ctx) -> (knob names to drop, notes)`
+  that `guardrails.apply` runs on every finding before its own rules.
 
 The public package ships none: this directory holds only this file. A private
 build adds modules here through an overlay, so rules for a stack that is not
 public never enter the public tree. A module that fails to import is an error,
-never skipped silently.
+never skipped silently. An extension module should be imported through this
+loader (analyze.py and knobs.py do), not first on its own: knobs.py collects
+KNOBS when it is imported, so a module mid-import contributes none.
 """
 
 from __future__ import annotations

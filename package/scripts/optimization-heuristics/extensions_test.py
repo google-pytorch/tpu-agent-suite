@@ -108,6 +108,38 @@ class ExtensionsTest(unittest.TestCase):
             segmenter._phase_for_variant('toy', 'toy_generate', 64, 128),
             segmenter.DECODE)
 
+    def test_guardrails_drop_knob_changes(self):
+        from serving_analysis import \
+            context as context_lib  # pylint: disable=g-import-not-at-top
+        from serving_analysis import \
+            findings as F  # pylint: disable=g-import-not-at-top
+        from serving_analysis import \
+            guardrails  # pylint: disable=g-import-not-at-top
+        self._drop(
+            extensions, "toy_guard.py", """
+            def no_toy(finding, ctx):
+                names = {kc.name for kc in finding.knob_changes
+                         if kc.name == 'TOY'}
+                return names, ([f'dropped TOY from {finding.detector_id}']
+                               if names else [])
+
+            GUARDRAILS = (no_toy,)
+            """)
+        f = F.Finding(detector_id='Dx',
+                      title='t',
+                      phase='decode',
+                      summary='s',
+                      evidence=[],
+                      knob_changes=[
+                          F.KnobChange('k.TOY', 'env', 'TOY', '1'),
+                          F.KnobChange('k.KEEP', 'env', 'KEEP', '1'),
+                      ],
+                      risk=F.Risk.PERF_ONLY,
+                      confidence=F.Confidence.MEDIUM)
+        out, notes = guardrails.apply([f], context_lib.ServingContext())
+        self.assertEqual([kc.name for kc in out[0].knob_changes], ['KEEP'])
+        self.assertIn('dropped TOY from Dx', notes)
+
     def test_mesh_constraints_are_collected_and_scoped(self):
         self._drop(
             oss_meshes_extensions, "private_mesh.py", """

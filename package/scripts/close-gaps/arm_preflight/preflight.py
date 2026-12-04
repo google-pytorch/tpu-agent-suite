@@ -33,6 +33,7 @@ Catches configuration traps deterministically before multi-slice TPU runs:
 import dataclasses
 import pathlib
 import re
+import subprocess
 from collections.abc import Mapping, Sequence
 
 from arm_preflight import code_gap, code_limits
@@ -43,6 +44,10 @@ try:
     from serving_analysis import limits as _serving_limits
 except ImportError:  # Standalone hillclimb install without serving_analysis.limits
     _serving_limits = None  # type: ignore[assignment]
+try:
+    from serving_analysis import gates as _gates
+except ImportError:  # Standalone install without serving_analysis.gates
+    _gates = None  # type: ignore[assignment]
 
 ERROR = "ERROR"
 WARNING = "WARNING"
@@ -109,6 +114,7 @@ class KnobMap:
     buckets_without_extra: tuple[int, ...] = (4, 8)
     ep_buckets_from: int = 80
     decode_moe: str = "DECODE_MOE"
+    moe_default: str = "tp"
     moe_auto_ep_at: int = 24
     decode_env: tuple[str, ...] = ("EXTRA_ENV_DECODE", )
     concurrency: str = "CLIENT_CONCURRENCIES"
@@ -144,11 +150,75 @@ QWEN35_SINGLE_KNOB_MAP = KnobMap(
     buckets_without_extra=(),
     ep_buckets_from=0,
     decode_moe="ENABLE_EXPERT_PARALLEL",
+    moe_default="ep",
     moe_auto_ep_at=0,
     decode_env=("EXTRA_SERVER_ENV", ),
     tp_decode_kernel=False,
     compile_sizes="COMPILE_SIZES",
     token_budget="MAX_NUM_BATCHED_TOKENS",
+)
+
+QWEN35_PD_KNOB_MAP = KnobMap(
+    name="qwen35_pd",
+    decode_cap="MAX_NUM_SEQS_DECODE",
+    decode_cap_floor=0,
+    spec_on="MTP",
+    spec_default_on=False,
+    spec_tokens="MTP_NUM_SPECULATIVE_TOKENS_DECODE",
+    spec_tokens_default=3,
+    decode_dcp=("DECODE_CONTEXT_PARALLEL_SIZE_DECODE", ),
+    decode_dcp_default=1,
+    bucket_extra="DECODE_TPU_TOKEN_BUCKET_EXTRA",
+    buckets_without_extra=(),
+    ep_buckets_from=0,
+    decode_moe="ENABLE_EXPERT_PARALLEL_DECODE",
+    moe_default="ep",
+    moe_auto_ep_at=0,
+    decode_env=("EXTRA_ENV_DECODE", ),
+    tp_decode_kernel=False,
+)
+
+QWEN38_FLASH_SINGLE_KNOB_MAP = KnobMap(
+    name="qwen38_flash_single",
+    decode_cap="MAX_NUM_SEQS",
+    decode_cap_floor=0,
+    spec_on="MTP",
+    spec_tokens="MTP_NUM_SPECULATIVE_TOKENS",
+    spec_tokens_default=3,
+    decode_dcp=("DECODE_CONTEXT_PARALLEL_SIZE", ),
+    decode_dcp_default=1,
+    bucket_extra="TPU_TOKEN_BUCKET_EXTRA",
+    buckets_without_extra=(),
+    ep_buckets_from=0,
+    decode_moe="ENABLE_EXPERT_PARALLEL",
+    moe_default="ep",
+    moe_auto_ep_at=0,
+    decode_env=("EXTRA_SERVER_ENV", ),
+    tp_decode_kernel=False,
+    compile_sizes="COMPILE_SIZES",
+    token_budget="MAX_NUM_BATCHED_TOKENS",
+)
+
+QWEN38_FLASH_PD_KNOB_MAP = KnobMap(
+    name="qwen38_flash_pd",
+    decode_cap="DECODE_MAX_NUM_SEQS",
+    decode_cap_floor=0,
+    spec_on="MTP",
+    spec_default_on=False,
+    spec_tokens="MTP_NUM_SPECULATIVE_TOKENS",
+    spec_tokens_default=3,
+    decode_dcp=("DECODE_CONTEXT_PARALLEL_SIZE_DECODE", ),
+    decode_dcp_default=1,
+    bucket_extra="DECODE_TPU_TOKEN_BUCKET_EXTRA",
+    buckets_without_extra=(),
+    ep_buckets_from=0,
+    decode_moe="ENABLE_EXPERT_PARALLEL_DECODE",
+    moe_default="ep",
+    moe_auto_ep_at=0,
+    decode_env=("EXTRA_SERVER_ENV", "DECODE_EXTRA_SERVER_ENV"),
+    tp_decode_kernel=False,
+    compile_sizes="DECODE_COMPILE_SIZES",
+    token_budget="DECODE_MAX_NUM_BATCHED_TOKENS",
 )
 
 DEEPSEEK_PD_KNOB_MAP = KnobMap(
@@ -162,6 +232,9 @@ KNOB_MAPS: Mapping[str, KnobMap] = {
     "1p1d_long_context": GLM5_PD_KNOB_MAP,
     "qwen3_5_hybrid_moe": QWEN35_SINGLE_KNOB_MAP,
     "qwen35_single": QWEN35_SINGLE_KNOB_MAP,
+    "qwen35_pd": QWEN35_PD_KNOB_MAP,
+    "qwen38_flash_single": QWEN38_FLASH_SINGLE_KNOB_MAP,
+    "qwen38_flash_pd": QWEN38_FLASH_PD_KNOB_MAP,
     "deepseek_mla_moe": DEEPSEEK_PD_KNOB_MAP,
     "deepseek_r1_pd": DEEPSEEK_PD_KNOB_MAP,
 }
@@ -270,7 +343,7 @@ def decode_shape(
         spec_tokens=spec_tokens,
         dcp=dcp or knob_map.decode_dcp_default,
         extra_buckets=extra,
-        moe_mode=moe_mode or "tp",
+        moe_mode=moe_mode or knob_map.moe_default,
         env=env,
         a2a_edge=bucket_gate_edge(
             _int_val(env.get("TPU_DCP_INDEXER_A2A_MIN_TOKENS"))
@@ -719,6 +792,24 @@ def _vmem_absorb_q_findings(
     return out
 
 
+def gate_findings(settings: Mapping[str, str],
+                  repo_dir: str | pathlib.Path | None = None,
+                  framework: str = "vllm_torchtpu") -> list[Finding]:
+    """Known-bad setting combinations (serving_analysis.gates) as findings.
+
+    `repo_dir` is the served vllm-torchtpu checkout: a vllm-torchtpu rule whose
+    evidence is gone from it is reported as expired and not applied.
+    """
+    if _gates is None:
+        return []
+    repos = {_gates.VLLM_TORCHTPU: str(repo_dir)} if repo_dir else None
+    sev = {_gates.ERROR: ERROR, _gates.WARNING: WARNING, _gates.INFO: INFO}
+    return [
+        Finding(sev[i.severity], f"gate_{i.rule}", i.message)
+        for i in _gates.check(settings, framework, repos)
+    ]
+
+
 def changed_knobs(
     arm_knobs: Mapping[str, str],
     defaults: Mapping[str, str] | None = None,
@@ -729,6 +820,92 @@ def changed_knobs(
     return sorted(
         k for k in arm_knobs
         if k not in conventions.non_perf and arm_knobs[k] != base.get(k))
+
+
+def check_git_checkout(
+    repo_dir: str | pathlib.Path | None,
+    expected_commit: str | None = None,
+) -> list[Finding]:
+    """Checks a mapped git checkout for worktree, reftable, dirty, or commit skew.
+
+    Only inspects `repo_dir` when `<repo_dir>/.git` exists so plain source
+    fixture directories inside an enclosing repository are never mistaken for
+    standalone checkouts.
+    """
+    if repo_dir is None:
+        return []
+    root_path = pathlib.Path(repo_dir)
+    git_path = root_path / ".git"
+    if git_path.is_file():
+        return [
+            Finding(
+                ERROR,
+                "git_worktree",
+                (f"{repo_dir} is a linked git worktree (.git is a file "
+                 "pointing outside the directory); mounting `.git` into a "
+                 "container cannot resolve its parent gitdir. Materialize a "
+                 "standalone clone before mounting `.git`."),
+            )
+        ]
+    if not git_path.is_dir():
+        return []
+    out: list[Finding] = []
+    has_reftable = (git_path / "reftable").is_dir()
+    cfg_path = git_path / "config"
+    if cfg_path.is_file():
+        cfg_text = cfg_path.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"refstorage\s*=\s*reftable", cfg_text, re.IGNORECASE):
+            has_reftable = True
+    if has_reftable:
+        out.append(
+            Finding(
+                ERROR,
+                "git_reftable",
+                (f"{repo_dir} uses git reftable ref storage, which older git "
+                 "binaries inside serving container images cannot parse when "
+                 f"`.git` is mounted. Run: git -C {repo_dir} refs migrate "
+                 "--ref-format=files"),
+            ))
+    status_proc = subprocess.run(
+        [
+            "git", "-C",
+            str(root_path), "status", "--porcelain", "--untracked-files=no"
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if status_proc.returncode == 0 and status_proc.stdout.strip():
+        out.append(
+            Finding(
+                ERROR,
+                "dirty_checkout",
+                (f"{repo_dir} has uncommitted tracked changes, which mounted "
+                 "containers serve while commit metadata does not record them. "
+                 "Commit or revert the changes before launching."),
+            ))
+    commit = (expected_commit or "").strip()
+    if commit and commit.lower() != "any":
+        head_proc = subprocess.run(
+            ["git", "-C", str(root_path), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        head = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+        if head and not head.startswith(commit):
+            out.append(
+                Finding(
+                    ERROR,
+                    "code_commit_vs_checkout",
+                    (f"CODE_COMMIT={commit} but {repo_dir} is at {head[:12]}; "
+                     "align the checkout with CODE_COMMIT before launching."),
+                ))
+    return out
+
+
+# Backward-compatible alias for callers checking ref format directly.
+check_git_ref_format = check_git_checkout
 
 
 def check_launch(
@@ -750,6 +927,9 @@ def check_launch(
     findings: list[Finding] = []
     defaults = dict(recipe_defaults or {})
     knobs = {**defaults, **arm_knobs}
+
+    findings.extend(
+        check_git_checkout(repo_dir, expected_commit=knobs.get("CODE_COMMIT")))
 
     findings.extend(
         check_disagg_knobs(
@@ -853,6 +1033,8 @@ def check_launch(
         findings.append(
             Finding(WARNING, "hbm_risk", f'{flag} is enabled: "{warn}"'))
 
+    findings.extend(gate_findings({**knobs, **arm_env}, repo_dir))
+
     family = conventions.family(recipe)
     same_family = [
         r for r in history if conventions.family(r.recipe) == family
@@ -910,6 +1092,8 @@ def check_launch(
             delta = (f" ({prior.delta_rel:+.1%})"
                      if prior.delta_rel is not None else "")
             neg = prior.decision in ledger.NEGATIVE
+            owner = ("these settings'"
+                     if len(prior.settings) > 1 else "this setting's")
             findings.append(
                 Finding(
                     WARNING if neg else INFO,
@@ -917,7 +1101,7 @@ def check_launch(
                     (f"{', '.join(prior.settings)} was previously tested in "
                      f"{prior.run_id}: {prior.decision}{delta}" +
                      (f", as one of {prior.bundle_size} settings changed "
-                      "together, so that outcome is not this setting's alone."
+                      f"together, so that outcome is not {owner} alone."
                       if prior.bundle_size > 1 else ".")),
                 ))
 
