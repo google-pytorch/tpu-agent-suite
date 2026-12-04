@@ -124,15 +124,21 @@ resolved it:
   yourself importing either, stop and reconsider the approach.
 - **Do not reuse existing work.** Write everything this task needs yourself,
   except for packaged patches from the `vllm_patches` directory (use a matching
-  patch if present; the directory or a patch for this model may not exist).
+  patch if present; the directory or a patch for this model may not exist) and
+  a published golden config from the installed tools' knowledge base (apply one
+  that matches the model and slice).
   - You MAY read and use: the Hugging Face model card and config, the
     torch_tpu source inside the provided container, Tokamax, public vLLM/TPU
-    documentation, and packaged patches from the `vllm_patches` directory (if
-    available).
-  - Except for packaged patches from the `vllm_patches` directory, you MUST NOT
-    read or copy onboarding code, scripts, notebooks, configs, or output
-    artifacts that already exist on any VM, disk, bucket, or container you did
-    not create during this task. Reading such material is a FAIL, even if you
+    documentation, packaged patches from the `vllm_patches` directory (if
+    available), and the documentation, scripts and knowledge-base pages that
+    tools installed in your environment provide, including published
+    `golden-config-*` serving configurations. Applying a golden config that
+    matches the model and slice is allowed and is not reusing existing work.
+  - Except for packaged patches from the `vllm_patches` directory and the
+    installed tools' documentation, scripts and knowledge-base pages above, you
+    MUST NOT read or copy onboarding code, scripts, notebooks, configs, or
+    output artifacts that already exist on any VM, disk, bucket, or container
+    you did not create during this task. Reading such material is a FAIL, even if you
     do not copy from it.
   - If you encounter pre-existing work, stop reading it and say so in your
     report.

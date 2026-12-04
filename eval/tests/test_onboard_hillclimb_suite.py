@@ -203,6 +203,16 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                 self.assertIn("$TASK_DOCKER", text)
                 self.assertIn("### Model-Specific Notes", text)
 
+        # The standalone onboarding briefs are shared by both arms too.
+        for slug in ONBOARD_CASES:
+            text = (self.out_dir / slug / "instruction.md").read_text("utf-8")
+            with self.subTest(task=slug):
+                for pat in DISALLOWED_PROMPT_TERMS:
+                    self.assertIsNone(
+                        re.search(pat, text),
+                        f"{slug}/instruction.md contains suite-specific pattern {pat!r}",
+                    )
+
     def test_compiled_verifiers_weights_params_and_common_parity(self) -> None:
         invoked_src = (REPO / "eval" / "verifiers" / "common" /
                        "invoked_subagent.py").read_bytes()
