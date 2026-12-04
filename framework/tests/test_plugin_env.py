@@ -31,7 +31,8 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from framework import compute, installer, paths, plugin_env, runtime, utils
+from framework import (compute, guardrails, installer, paths, plugin_env,
+                       runtime, utils)
 from framework.builder import dist_assets, translators
 from framework.compute import env_check
 from framework.hooks import actions, dispatch, events
@@ -574,6 +575,137 @@ class TestPluginEnv(helpers.CompilerTestCase):
                 self.temp_dir / "out")
             self.assertIn("--harness", m_sub.call_args.args[0])
             m_res.assert_not_called()
+
+    def test_pre_tool_use_denies_protected_store_paths(self):
+        tpu_home = self.fake_home / ".tpu-agent-suite"
+        ws = self.temp_dir / "ws_guard"
+        ws.mkdir()
+        campaign_file = str(tpu_home / "campaigns" / "c1" / "state.json")
+        pkg_file = str(tpu_home / "packages" / "tpu-agent-suite@0.7.0" /
+                       "framework" / "runtime.py")
+        ws_file = str(ws / "train.py")
+
+        def check(tool: str, path: str) -> str:
+            res = guardrails.builtin_enforce_guardrails(
+                package="tpu-agent-suite@0.7.0",
+                workspace=ws,
+                event_payload={
+                    "event": "PreToolUse",
+                    "tool": tool,
+                    "args": {
+                        "file_path": path
+                    },
+                },
+            )
+            return str(res["decision"])
+
+        self.assertEqual(check("read", campaign_file), "deny")
+        self.assertEqual(check("search", campaign_file), "deny")
+        self.assertEqual(check("write", campaign_file), "deny")
+        self.assertEqual(check("edit", campaign_file), "deny")
+        self.assertEqual(check("write", pkg_file), "deny")
+        self.assertEqual(check("edit", pkg_file), "deny")
+        self.assertEqual(check("read", pkg_file), "allow")
+        self.assertEqual(check("write", ws_file), "allow")
+
+    def test_harness_settings_check_and_apply_claude_codex_antigravity(self):
+        home = self.fake_home
+        cc_dir = self.temp_dir / "custom_claude_dir"
+        cc_dir.mkdir()
+        (cc_dir / "settings.json").write_text(
+            json.dumps({
+                "theme": "dark",
+                "env": {
+                    "BASH_MAX_TIMEOUT_MS": "9999999"
+                }
+            }),
+            encoding="utf-8",
+        )
+        cx_dir = home / ".codex"
+        cx_dir.mkdir()
+        (cx_dir / "config.toml").write_text(
+            '[sandbox_workspace_write]\nwritable_roots = ["/data"]\n',
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {
+                "CLAUDE_CONFIG_DIR": str(cc_dir),
+                "CODEX_HOME": str(cx_dir),
+        }):
+            self.assertEqual(
+                plugin_env.check_harness_settings("antigravity")["status"],
+                "ok")
+
+            cc_before = plugin_env.check_harness_settings("claude-code")
+            self.assertEqual(cc_before["status"], "needs_config")
+            self.assertIn("approved_directories", cc_before["missing"])
+            self.assertNotIn("env.BASH_MAX_TIMEOUT_MS", cc_before["missing"])
+            cc_applied = plugin_env.apply_harness_settings("claude-code")
+            self.assertTrue(cc_applied["applied"])
+            self.assertEqual(
+                plugin_env.check_harness_settings("claude-code")["status"],
+                "ok")
+            saved_cc = json.loads(
+                (cc_dir / "settings.json").read_text("utf-8"))
+            self.assertEqual(saved_cc["theme"], "dark")
+            self.assertEqual(saved_cc["env"]["BASH_MAX_TIMEOUT_MS"], "9999999")
+            self.assertIn("~/.tpu-agent-suite",
+                          saved_cc["approved_directories"])
+
+            # Malformed settings.json must warn and never be overwritten.
+            (cc_dir / "settings.json").write_text('{"theme": "dark",}',
+                                                  encoding="utf-8")
+            bad_cc = plugin_env.apply_harness_settings("claude-code")
+            self.assertFalse(bad_cc["applied"])
+            self.assertEqual(bad_cc["status"], "needs_config")
+            self.assertTrue(bad_cc.get("warnings"))
+            self.assertEqual((cc_dir / "settings.json").read_text("utf-8"),
+                             '{"theme": "dark",}')
+
+            # Codex merges existing writable_roots list and enables features.hooks.
+            cx_before = plugin_env.check_harness_settings("codex")
+            self.assertEqual(cx_before["status"], "needs_config")
+            self.assertIn("sandbox_workspace_write.writable_roots",
+                          cx_before["missing"])
+            self.assertIn("features.hooks", cx_before["missing"])
+            cx_applied = plugin_env.apply_harness_settings("codex")
+            self.assertTrue(cx_applied["applied"])
+            self.assertEqual(
+                plugin_env.check_harness_settings("codex")["status"], "ok")
+            cx_text = (cx_dir / "config.toml").read_text("utf-8")
+            self.assertIn('"/data"', cx_text)
+            self.assertIn('"~/.tpu-agent-suite"', cx_text)
+            self.assertIn("hooks = true", cx_text)
+
+    def test_gcloud_sandbox_error_probe_warning_and_activate_validation(self):
+        from framework.compute import probes  # noqa: PLC0415
+        from framework.compute.drivers import base as drv_base  # noqa: PLC0415
+        from framework.compute.drivers import setup_fields
+        cp = subprocess.CompletedProcess
+        err_proc = cp(
+            [], 1, "",
+            "ERROR: (gcloud.auth.list) Unable to write file [/etc/certificate_config.json]: [Errno 1] Operation not permitted\n"
+        )
+        with mock.patch.object(drv_base,
+                               "_probe_active_gcloud_account",
+                               return_value=(err_proc, "")):
+            chk = drv_base.gcloud_account_check()
+            self.assertEqual(chk.status, "fail")
+            self.assertIn("sandbox", chk.fix.lower())
+            self.assertNotIn("gcloud auth login", chk.fix)
+
+        with mock.patch("shutil.which", return_value="/usr/bin/gcloud"), \
+             mock.patch.object(drv_base, "probe_run", return_value=err_proc):
+            _, warn = probes._run(["gcloud", "compute", "instances", "list"])
+            self.assertIsNotNone(warn)
+            self.assertIn("Operation not permitted", warn or "")
+
+        bad = setup_fields.validate_field_format("python_interpreter",
+                                                 "~/env5/bin/activate")
+        self.assertIsNotNone(bad)
+        self.assertEqual(bad["choices"], ["~/env5/bin/python3"])
+        self.assertIsNone(
+            setup_fields.validate_field_format("python_interpreter",
+                                               "~/env5/bin/python3"))
 
 
 if __name__ == "__main__":

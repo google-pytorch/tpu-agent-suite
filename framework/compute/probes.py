@@ -66,8 +66,15 @@ def _run(cmd: list[str]) -> tuple[str, str | None]:
     if proc.returncode == 0:
         return proc.stdout.strip(), None
     # probe_run returns -1 when the command timed out or couldn't start.
-    return "", (f"`{_source(cmd)}` {proc.stderr}"
-                if proc.returncode == -1 else None)
+    if proc.returncode == -1:
+        return "", f"`{_source(cmd)}` {proc.stderr}"
+    stderr = (proc.stderr or "").strip()
+    low = stderr.lower()
+    if any(s in low for s in (*base.SANDBOX_ERROR_MARKERS, "could not resolve",
+                              "connection refused", "network is unreachable",
+                              "failed to establish")):
+        return "", f"`{_source(cmd)}` failed: {base.probe_error(proc)}"
+    return "", None
 
 
 NO_TPU_NODES_WARNING = (

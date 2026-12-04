@@ -231,6 +231,13 @@ profile's settings, so changing any setting makes that profile unverified
 again. `config show` reports each profile's `setup_state`: `NOT_CONFIGURED`
 (incomplete), `UNVERIFIED`, `FAILED` or `READY`.
 
+`compute setup harness-config [--harness HARNESS] [--apply] [--json]` checks
+whether the active harness's global config (`~/.claude/settings.json` or
+`~/.codex/config.toml`) has the recommended plugin settings (shell timeouts,
+subagent limits, and `~/.tpu-agent-suite` access), and with `--apply` merges
+any missing keys in place. `compute setup plan` also surfaces missing global
+settings in `probe_warnings`.
+
 #### At session start, and when environment.json changes
 
 - **Session start** (new or resumed): the `start-run` SessionStart hook works

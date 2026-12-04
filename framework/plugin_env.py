@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import Any
 
 _PACKAGE_ROOT = str(pathlib.Path(__file__).resolve().parents[1])
 if _PACKAGE_ROOT not in sys.path:
@@ -415,6 +416,232 @@ def ensure_plugin_seeded(
         if harness == "claude-code" and is_native_plugin:
             _export_claude_session_env(bundle_root)
     return bundle_root
+
+
+def detect_active_harness() -> str | None:
+    """Detect the calling harness from standard runtime environment variables."""
+    # Check CLI harness vars before Antigravity so Claude Code / Codex launched
+    # from an Antigravity integrated terminal aren't misdetected as Antigravity.
+    for name, keys in (
+        ("claude-code", ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")),
+        ("codex", ("CODEX_CI", "CODEX_SANDBOX")),
+        ("antigravity", ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_LS_ADDRESS")),
+    ):
+        if any(os.environ.get(k, "").strip() for k in keys):
+            return name
+    return None
+
+
+def _desired_harness_plan(harness: str,
+                          bundle_root: Path | None) -> dict[str, Any]:
+    if bundle_root is not None:
+        plan = jsonio.load_json_or_empty(bundle_root /
+                                         "tpu-agent-suite-install.json")
+        if plan.get("harness") == harness and (plan.get("json_merges")
+                                               or plan.get("toml_sets")):
+            return plan
+    from framework import harnesses  # noqa: PLC0415
+    from framework.harnesses import base  # noqa: PLC0415
+    limits = base.HarnessLimits(
+        max_delegation_depth=3,
+        max_concurrent_delegates=20,
+        shell_timeout_ms=3_900_000,
+    )
+    inst = harnesses.require(harness).install
+    plan = inst.spec([], "tpu-agent-suite", limits)
+    if harness == "codex":
+        inst.add_hook_settings(plan.setdefault("json_merges", []),
+                               plan.setdefault("toml_sets", []), {})
+    return plan
+
+
+def _read_toml_setting(cfg_path: Path, section: str, key: str) -> Any:
+    """Read `[section] key` from `cfg_path`, working on Python 3.9+ (without tomllib)."""
+    if not paths.safe_is_file(cfg_path):
+        return None
+    try:
+        text = cfg_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        import tomllib  # noqa: PLC0415
+    except ImportError:
+        _, raw = utils.TomlConfigManager.find_key(text.splitlines(), section,
+                                                  key)
+        if raw is None:
+            return None
+        try:
+            import json  # noqa: PLC0415
+            return json.loads(raw)
+        except ValueError:
+            return raw
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+    cur_sec = data.get(section)
+    return cur_sec.get(key) if isinstance(cur_sec, dict) else None
+
+
+def check_harness_settings(harness: str | None = None,
+                           bundle_root: Path | None = None) -> dict[str, Any]:
+    """Check whether global Claude Code / Codex settings cover marketplace gaps."""
+    target = (harness or detect_active_harness() or "").strip()
+    if not target and bundle_root is not None:
+        target = str(
+            jsonio.load_json_or_empty(
+                bundle_root / "tpu-agent-suite-install.json").get("harness")
+            or "").strip()
+    if target not in ("claude-code", "codex"):
+        return {
+            "status": "ok",
+            "harness": target or "antigravity",
+            "config_path": None,
+            "missing": [],
+            "applied": False,
+        }
+    plan = _desired_harness_plan(target, bundle_root)
+    if target == "claude-code":
+        claude_dir = Path(
+            os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+            or (Path.home() / ".claude")).expanduser()
+        cfg_path = claude_dir / "settings.json"
+        if paths.safe_is_file(cfg_path):
+            try:
+                current = jsonio.load_json(cfg_path)
+            except (utils.TpuAgentSuiteError, ValueError, OSError) as exc:
+                return {
+                    "status": "needs_config",
+                    "harness": target,
+                    "config_path": str(cfg_path),
+                    "missing": [],
+                    "applied": False,
+                    "parse_error": True,
+                    "warnings": [f"could not parse {cfg_path}: {exc}"],
+                }
+        else:
+            current = {}
+        desired_val = next(
+            (m["value"] for m in (plan.get("json_merges") or [])
+             if isinstance(m, dict) and isinstance(m.get("value"), dict)),
+            {},
+        )
+        missing: list[str] = []
+        patch: dict[str, Any] = {}
+        cur_env = current.get("env") if isinstance(current.get("env"),
+                                                   dict) else {}
+        missing_env = {
+            k: v
+            for k, v in (desired_val.get("env") or {}).items()
+            if k not in cur_env
+        }
+        if missing_env:
+            patch["env"] = missing_env
+            missing.extend(f"env.{k}" for k in sorted(missing_env))
+        cur_dirs = current.get("approved_directories")
+        cur_dir_list = cur_dirs if isinstance(cur_dirs, list) else []
+        missing_dirs = [
+            d for d in (desired_val.get("approved_directories") or [])
+            if d not in cur_dir_list
+        ]
+        if missing_dirs:
+            patch["approved_directories"] = [*cur_dir_list, *missing_dirs]
+            missing.append("approved_directories")
+        return {
+            "status": "needs_config" if missing else "ok",
+            "harness": target,
+            "config_path": str(cfg_path),
+            "missing": missing,
+            "patch": patch,
+            "applied": False,
+        }
+    codex_home = Path(
+        os.environ.get("CODEX_HOME", "").strip()
+        or (Path.home() / ".codex")).expanduser()
+    cfg_path = codex_home / "config.toml"
+    missing_sets: list[dict[str, Any]] = []
+    for s in (plan.get("toml_sets") or []):
+        if not isinstance(s, dict):
+            continue
+        sec, key, val = s.get("section"), s.get("key"), s.get("value")
+        if not sec or not key:
+            continue
+        cur_val = _read_toml_setting(cfg_path, sec, key)
+        if isinstance(val, list):
+            cur_list = cur_val if isinstance(cur_val, list) else []
+            if any(item not in cur_list for item in val):
+                merged = [*cur_list, *[x for x in val if x not in cur_list]]
+                missing_sets.append({
+                    "section": sec,
+                    "key": key,
+                    "value": merged,
+                    "replace": cur_val is not None,
+                })
+        elif cur_val != val:
+            missing_sets.append({
+                "section": sec,
+                "key": key,
+                "value": val,
+                "replace": False,
+            })
+    return {
+        "status": "needs_config" if missing_sets else "ok",
+        "harness": target,
+        "config_path": str(cfg_path),
+        "missing": [f"{s['section']}.{s['key']}" for s in missing_sets],
+        "toml_sets": missing_sets,
+        "applied": False,
+    }
+
+
+def apply_harness_settings(harness: str | None = None,
+                           bundle_root: Path | None = None) -> dict[str, Any]:
+    """Merge missing global Claude Code / Codex settings for native marketplace installs."""
+    report = check_harness_settings(harness, bundle_root)
+    if (report["status"] == "ok" or report.get("parse_error")
+            or not report.get("config_path")):
+        return report
+    cfg_path = Path(report["config_path"])
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    updated: list[str] = []
+    warnings: list[str] = []
+    if report["harness"] == "claude-code":
+        current = (jsonio.load_json(cfg_path)
+                   if paths.safe_is_file(cfg_path) else {})
+        patch = report.get("patch") or {}
+        if "env" in patch:
+            env_map = dict(current.get("env") or {})
+            env_map.update(patch["env"])
+            current["env"] = env_map
+        if "approved_directories" in patch:
+            current["approved_directories"] = patch["approved_directories"]
+        jsonio.write_json(cfg_path, current)
+        updated = list(report["missing"])
+    elif report["harness"] == "codex":
+        for s in (report.get("toml_sets") or []):
+            label = f"{s['section']}.{s['key']}"
+            try:
+                utils.TomlConfigManager.apply_set(
+                    cfg_path,
+                    s["section"],
+                    s["key"],
+                    s["value"],
+                    replace=bool(s.get("replace")),
+                )
+                updated.append(label)
+            except utils.TpuAgentSuiteError as exc:
+                warnings.append(f"{label}: {exc}")
+    out: dict[str, Any] = {
+        "status": "ok" if not warnings else "needs_config",
+        "harness": report["harness"],
+        "config_path": str(cfg_path),
+        "missing": [m for m in report["missing"] if m not in updated],
+        "applied": bool(updated),
+        "updated": updated,
+    }
+    if warnings:
+        out["warnings"] = warnings
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:

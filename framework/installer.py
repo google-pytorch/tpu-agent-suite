@@ -1298,22 +1298,11 @@ def _cli_has_plugin_subcommand(cli_bin: str | None) -> bool:
 
 
 def _ensure_codex_plugin_config(plugin_dest: Path) -> None:
-    cfg_path = Path(
-        os.environ.get("CODEX_HOME", "").strip() or
-        (Path.home() / ".codex")).expanduser() / "config.toml"
-    plan_sets = jsonio.load_json_or_empty(
-        plugin_dest / "tpu-agent-suite-install.json").get("toml_sets") or []
     with contextlib.suppress(OSError):
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        for s in (x for x in plan_sets if isinstance(x, dict)):
-            try:
-                TomlConfigManager.apply_set(cfg_path, s["section"], s["key"],
-                                            s["value"])
-            except (TpuAgentSuiteError, KeyError) as exc:
-                print(
-                    f"warning: could not update {cfg_path} ({exc})",
-                    file=sys.stderr,
-                )
+        res = plugin_env.apply_harness_settings("codex", plugin_dest)
+        for warning in res.get("warnings") or []:
+            print(f"warning: {res.get('config_path')}: {warning}",
+                  file=sys.stderr)
 
 
 def _register_plugin_cli(harness: str, pkg_name: str, dist: Path,
@@ -1387,15 +1376,8 @@ PLUGIN_HARNESSES = ("claude-code", "antigravity", "codex")
 
 def _detect_active_harness() -> str | None:
     """Detect the calling or sole installed plugin harness."""
-    # Check CLI harness vars before Antigravity so Claude Code / Codex launched
-    # from an Antigravity integrated terminal aren't misdetected as Antigravity.
-    for name, keys in (
-        ("claude-code", ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")),
-        ("codex", ("CODEX_CI", "CODEX_SANDBOX")),
-        ("antigravity", ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_LS_ADDRESS")),
-    ):
-        if any(os.environ.get(k, "").strip() for k in keys):
-            return name
+    if active := plugin_env.detect_active_harness():
+        return active
     installed = detect_installed_plugin_harnesses()
     return installed[0] if len(installed) == 1 else None
 

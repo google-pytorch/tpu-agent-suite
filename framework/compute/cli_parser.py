@@ -349,6 +349,21 @@ def register_compute_parser(sub: Any) -> None:
         help="Run a bounded (<90s) first-boot TPU matmul parity check alongside "
         "target verification; degrades cleanly to a warning if scheduled "
         "capacity is still queued after 90s")
+    p_setup_hc = setup_sub.add_parser(
+        "harness-config",
+        parents=[config_common],
+        help="Check or apply recommended global Claude Code / Codex settings "
+        "for native marketplace installs")
+    p_setup_hc.add_argument(
+        "--harness",
+        choices=("claude-code", "codex", "antigravity"),
+        default=None,
+        help="Target harness (defaults to active harness from environment)")
+    p_setup_hc.add_argument(
+        "--apply",
+        action="store_true",
+        help="Merge missing settings into ~/.claude/settings.json or "
+        "~/.codex/config.toml")
 
 
 def register_config_parser(sub: Any) -> None:

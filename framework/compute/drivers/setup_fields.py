@@ -152,4 +152,24 @@ def validate_field_format(name: str, value: Any) -> dict[str, Any] | None:
                 "choices": ["", *VALID_PRIORITIES],
             }
 
+    if name == "python_interpreter":
+        stripped = text.strip().rstrip("/")
+        for prefix in ("source ", ". "):
+            if stripped.startswith(prefix):
+                stripped = stripped[len(prefix):].strip().strip("'\"")
+                break
+        base_name = stripped.rsplit("/", 1)[-1]
+        if base_name == "activate" or base_name.startswith("activate."):
+            suggested = (f"{stripped[:-len(base_name)]}python3"
+                         if "/" in stripped else "python3")
+            return {
+                "name":
+                name,
+                "value":
+                value,
+                "reason": (f"{text!r} is a virtualenv activate script, not a "
+                           f"Python binary; pass {suggested!r} instead"),
+                "choices": [suggested],
+            }
+
     return None

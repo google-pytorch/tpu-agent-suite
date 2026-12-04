@@ -958,6 +958,10 @@ def builtin_enforce_guardrails(package: str,
     if ev_name != "PreToolUse":
         return allow
 
+    if protected_reason := scope_fencing.check_protected_campaigns_read(
+            tool, args, workspace):
+        return deny(protected_reason)
+
     def _deny_protected_mutation(rid: str = "") -> dict[str, Any]:
         for mp in extract_mutation_paths(tool,
                                          args,

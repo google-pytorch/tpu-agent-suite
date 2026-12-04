@@ -1566,6 +1566,13 @@ def handle_compute_cli(
                 smoke_test=args.smoke_test,
                 hello_world=getattr(args, "hello_world", False),
             )
+        elif args.setup_action == "harness-config":
+            from framework import plugin_env  # noqa: PLC0415
+            bundle_root = paths.find_bundle_root(__file__)
+            result = (plugin_env.apply_harness_settings(
+                args.harness, bundle_root)
+                      if args.apply else plugin_env.check_harness_settings(
+                          args.harness, bundle_root))
         else:
             result = setup.apply_setup(**where,
                                        profile=args.profile,

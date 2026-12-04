@@ -718,6 +718,13 @@ def active_gcloud_account() -> str:
     return _probe_active_gcloud_account()[1]
 
 
+SANDBOX_ERROR_MARKERS = (
+    "operation not permitted",
+    "permission denied",
+    "unable to write file",
+)
+
+
 def gcloud_account_check(
         other_credential: str | None = None) -> PreflightCheck:
     """Whether gcloud has an active account to act as.
@@ -737,9 +744,18 @@ def gcloud_account_check(
 
     proc, account = _probe_active_gcloud_account()
     if proc.returncode != 0 or not account:
+        detail = ("gcloud has no active account"
+                  if proc.returncode == 0 else probe_error(proc))
+        low = (proc.stderr or "").lower()
+        if proc.returncode != 0 and any(s in low
+                                        for s in SANDBOX_ERROR_MARKERS):
+            return problem(
+                detail, "Terminal sandbox blocked a filesystem write (e.g. "
+                "/etc/certificate_config.json for gcloud's enterprise "
+                "certificate proxy) -- re-run outside the terminal sandbox "
+                "or allow write access to that path")
         return problem(
-            "gcloud has no active account"
-            if proc.returncode == 0 else probe_error(proc),
+            detail,
             "gcloud auth login && gcloud auth application-default login")
     scopes = vm_account_scopes(account)
     if scopes is not None and CLOUD_PLATFORM_SCOPE not in scopes:

@@ -163,6 +163,53 @@ def _protected_mutation_reason(target: Path, workspace: Path) -> str | None:
     return None
 
 
+_PROTECTED_READ_TOOLS = frozenset({
+    "read",
+    "view_file",
+    "read_file",
+    "search",
+    "grep",
+    "glob",
+    "grep_search",
+    "find_by_name",
+    "list_dir",
+})
+_READ_PATH_KEYS = (
+    "file_path",
+    "path",
+    "target_file",
+    "TargetFile",
+    "Path",
+    "AbsolutePath",
+    "SearchPath",
+    "SearchDirectory",
+    "DirectoryPath",
+)
+
+
+def check_protected_campaigns_read(tool: str, args: dict[str, Any],
+                                   workspace: Path) -> str | None:
+    """Deny direct agent reads/searches of protected campaigns/ (writes are fenced by `_protected_mutation_reason`)."""
+    if (t := tool.strip().lower()) not in _PROTECTED_READ_TOOLS:
+        return None
+    raw_path = next(
+        (str(args[k]).strip() for k in _READ_PATH_KEYS
+         if isinstance(args.get(k), str) and str(args[k]).strip()),
+        "",
+    )
+    if not raw_path:
+        return None
+    try:
+        resolved = _resolve_candidate(raw_path, workspace)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if _is_within(resolved, paths.get_campaigns_root()):
+        return (f"{SCOPE_VIOLATION}: direct {t} access to protected campaigns "
+                f"store ({paths.CAMPAIGNS_HOME_SPELLING}/) is denied; use "
+                "`framework/runtime.py hc` commands instead.")
+    return None
+
+
 def _shell_may_touch_protected(command: str) -> bool:
     home_str = str(paths.get_tpu_agent_suite_home())
     return home_str in command or any(h in command for h in _PROTECTED_HINTS)

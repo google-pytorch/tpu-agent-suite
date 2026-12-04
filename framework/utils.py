@@ -1218,11 +1218,17 @@ class TomlConfigManager:
         return None, None
 
     @classmethod
-    def apply_set(cls, path: Path, section: str, key: str,
-                  value: Any) -> dict[str, Any] | None:
+    def apply_set(cls,
+                  path: Path,
+                  section: str,
+                  key: str,
+                  value: Any,
+                  *,
+                  replace: bool = False) -> dict[str, Any] | None:
         """Apply a setting under [section] key = value.
 
-        Returns ownership action record if modified.
+        Returns ownership action record if modified. When `replace=True`,
+        replaces an existing key's value in place (used for list merges).
 
         Raises:
             TpuAgentSuiteError: If an existing setting conflicts with the new value.
@@ -1233,11 +1239,22 @@ class TomlConfigManager:
         index, existing = cls.find_key(lines, section, key)
 
         if index is not None:
-            if existing != rendered:
+            if existing == rendered:
+                return None
+            if not replace:
                 raise TpuAgentSuiteError(
                     f"refusing to replace existing TOML setting: [{section}] {key}"
                 )
-            return None
+            lines[index] = f"{key} = {rendered}"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return {
+                "kind": "toml_value",
+                "section": section,
+                "key": key,
+                "value": rendered,
+                "section_created": False,
+            }
 
         section_index = next(
             (i for i, line in enumerate(lines)

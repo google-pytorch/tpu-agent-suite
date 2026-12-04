@@ -76,7 +76,7 @@ frontmatter. The compiler adds them to every build.
 | Runs | `start-run`, `purge-data` | hooks, the user |
 | Contract checks | `validate` | hooks, agents |
 | Compute | `compute inspect`, `preflight`, `run`, `submit`, `job`, `port-forward` | agents |
-| Compute setup | `compute setup plan`, `apply`, `verify`; `config show`, `set`, `use` | agents, the session-start hook, headless installs |
+| Compute setup | `compute setup plan`, `apply`, `verify`, `harness-config`; `config show`, `set`, `use` | agents, the session-start hook, headless installs |
 | Guardrails | `guardrails status` | hooks, agents, the user |
 | Studies | `study start`, `status`, `notes`, `list` and others | agents |
 | Session journal | `journal add`, `show`, `render` | agents |

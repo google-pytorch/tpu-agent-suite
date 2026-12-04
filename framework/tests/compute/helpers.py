@@ -62,8 +62,16 @@ def set_up_module() -> None:
     scratch = Path(tempfile.mkdtemp())
     ISOLATION.callback(shutil.rmtree, scratch, ignore_errors=True)
     ISOLATION.enter_context(
-        patch.dict(os.environ,
-                   {"TPU_AGENT_SUITE_HOME": str(scratch / "store")}))
+        patch.dict(
+            os.environ, {
+                "TPU_AGENT_SUITE_HOME": str(scratch / "store"),
+                "CLAUDECODE": "",
+                "CLAUDE_CODE_ENTRYPOINT": "",
+                "CODEX_CI": "",
+                "CODEX_SANDBOX": "",
+                "ANTIGRAVITY_AGENT": "",
+                "ANTIGRAVITY_LS_ADDRESS": "",
+            }))
     # chdir rather than patching Path.cwd, so that subprocesses the tests start
     # resolve their workspace inside the temp directory too.
     ISOLATION.callback(os.chdir, os.getcwd())

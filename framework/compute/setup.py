@@ -437,6 +437,20 @@ def plan_setup(*,
         }.items() if not _blank(v) and k not in (fields or ())
     }
     found, warnings = probes.suggest(names, known, list_drivers())
+    bundle_root = paths.find_bundle_root(__file__)
+    central_pkgs = (paths.get_tpu_agent_suite_home() /
+                    paths.PACKAGES_DIRNAME).resolve()
+    is_native_plugin = (bundle_root is not None
+                        and bundle_root.resolve().parent != central_pkgs)
+    if (is_native_plugin and (active_h := plugin_env.detect_active_harness())
+            in ("claude-code", "codex")):
+        hc = plugin_env.check_harness_settings(active_h, bundle_root)
+        if hc.get("status") == "needs_config":
+            warnings.append(
+                f"{active_h} global config ({hc['config_path']}) is missing "
+                f"recommended settings ({', '.join(hc['missing'])}); ask the "
+                "user once and run `compute setup harness-config --apply` "
+                "(then reload the session).")
     missing_prereqs = ([] if fields or not backend
                        else probes.missing_prerequisites(
                            backend, known, found, warnings))

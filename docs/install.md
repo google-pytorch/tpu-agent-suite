@@ -28,7 +28,7 @@ make install-plugin
 
 *(Or directly via your harness's native plugin CLI: `agy plugin install <plugin-dir>`, `claude plugin marketplace add <plugin-dir> && claude plugin install tpu-agent-suite@tpu-agent-suite-marketplace`, or `codex plugin marketplace add <plugin-dir> && codex plugin add tpu-agent-suite@tpu-agent-suite-marketplace` — for direct `codex plugin add`, also set `[features] hooks = true`, `[agents] enabled = true`, and `[sandbox_workspace_write] writable_roots = ["~/.tpu-agent-suite"]` in `~/.codex/config.toml`, which `install-plugin` configures automatically.)*
 
-Open a new session in your harness — it will detect that compute is not configured yet, ask which TPU target to use (pre-filling defaults from `gcloud` / `kubectl`), and run a quick TPU verification check. On Antigravity or native Claude Code plugins, grant permanent read access to `~/.tpu-agent-suite` once if prompted.
+Open a new session in your harness — it will detect that compute is not configured yet, ask which TPU target to use (pre-filling defaults from `gcloud` / `kubectl`), and run a quick TPU verification check. On Antigravity or native Claude Code plugins, grant permanent read access to `~/.tpu-agent-suite` once if prompted. For direct marketplace installs on Claude Code or Codex, you can also run `compute setup harness-config --apply` once to merge the recommended global timeouts, subagent limits, and `~/.tpu-agent-suite` access into `~/.claude/settings.json` or `~/.codex/config.toml`.
 
 ### Option B: Pinned workspace install (`installer.py install`)
 
