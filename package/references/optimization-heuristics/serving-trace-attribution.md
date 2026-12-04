@@ -40,7 +40,8 @@ queueing, not communication.
 
 ## KV cache
 
-- Each vLLM engine logs `GPU KV cache size: N tokens` once at startup; with
+- Each vLLM engine logs `TPU KV cache size: N tokens` once at startup (older
+  vLLM builds print `GPU` there whatever the device); with
   DP every rank logs its own (prefixed `EngineCore_DP<k>`), so multiply by
   the replicas for the deployment's total.
 - GQA: TP shards KV heads only down to one per device; past that they are
@@ -61,7 +62,10 @@ queueing, not communication.
   plugin's batched RPA kernel (trace names `RPAd-snh-...`); no knob sets its
   decode blocks.
 - `FLASH_ATTN` runs the RPA v3 kernel (`RPAd-...-bkv_<block>_<chunk>`), whose
-  stock decode branch sets block = chunk = max_model_len: every decode step
+  stock decode branch sets block = chunk = min(a VMEM-sized cap,
+  max_model_len). The cap is 16 MiB worth of KV rows for the device's KV
+  heads (32768 tokens for one bf16 KV head at head_dim 128), so at the
+  usual context lengths block = chunk = max_model_len: every decode step
   computes over max_model_len slots, and sliding-window layers cannot skip
   blocks outside their window. `TPU_RPA_DECODE_BLOCK_SIZES` (with a plugin
   patch) sets per-layer blocks; on Gemma-3-27B it cut the decode step from
@@ -87,3 +91,9 @@ queueing, not communication.
   `package/scripts/optimization-heuristics/serving_analysis/`).
 - Profiles of Gemma-3-27B, Gemma-4-31B and Qwen3.8-27B on tpu7x 2x2x1,
   2026-10-14 and 2026-10-15.
+- RPA v3 default block sizes: `get_default_block_sizes` in
+  [vllm-torchtpu `kernels/ragged_paged_attention/v3/kernel.py`](https://github.com/vllm-project/vllm-torchtpu/blob/main/src/vllm_torchtpu/kernels/ragged_paged_attention/v3/kernel.py),
+  read 2026-11-18 at a609a33.
+- The KV cache size log line: `update_kv_cache_capacity` in
+  [vLLM `v1/core/kv_cache_utils.py`](https://github.com/vllm-project/vllm/blob/main/vllm/v1/core/kv_cache_utils.py),
+  read 2026-11-18.

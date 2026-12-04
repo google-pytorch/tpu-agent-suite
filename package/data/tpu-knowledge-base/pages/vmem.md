@@ -16,7 +16,9 @@ All data must pass HBM → VMEM before the MXU (`index.py get concept-mxu`)/VPU 
 ## Numbers that matter
 
 - Capacity: small — 128 MiB on v5e vs 16 GiB HBM
-  (source (`index.py get scaling-book-tpus`)).
+  (source (`index.py get scaling-book-tpus`)). Per TensorCore it is 128 MiB on v5e and v6e
+  and 64 MiB on v5p and TPU7x, i.e. 128 MiB per two-core chip (`index.py get jax-tpu-info`);
+  the scoped limit below is what one kernel may actually use.
 - Bandwidth to the MXU: **~22× HBM bandwidth**. Consequence: an MXU op fed from VMEM
   needs arithmetic intensity of only ~10–20 for peak FLOPs, vs ~240 from
   HBM (`index.py get concept-hbm`) — VMEM-resident weights make matmuls FLOPs-bound at batch ~11–20
@@ -70,8 +72,8 @@ Compute–communication overlap (`index.py get concept-compute-communication-ove
   KV chunks, which is what raises attention's arithmetic intensity
   (scaling-book, Part 4 (`index.py get scaling-book-transformers`)).
 - Versus GPU: an H100 has 256 kB SMEM + 256 kB registers per SM (~33 MB each in total)
-  plus a 50 MB L2 at ~5.5 TB/s that is not programmer-controlled; TPU VMEM is ~2× larger
-  and ~40 TB/s, so weights/activations can be pinned on-chip in ways SMEM cannot
+  plus a 50 MB L2 at ~5.5 TB/s that is not programmer-controlled; TPU VMEM (~120 MB per chip)
+  is ~2× the H100's SMEM and registers combined and ~40 TB/s, so weights/activations can be pinned on-chip in ways SMEM cannot
   (scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
 
 ## See also

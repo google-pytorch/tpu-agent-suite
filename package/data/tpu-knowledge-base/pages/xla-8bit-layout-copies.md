@@ -51,13 +51,18 @@ the `dot`, often wrapped in a `bitcast_fusion`:
 
 **FSDP-unsharded FP8 weights (internal, not published).** An internal
 investigation on v6e found FP8 matmuls about 3x slower than BF16. FSDP
-rebuilds parameters as `torch.as_strided` views of its flat buffer, and
+rebuilds parameters as `torch.as_strided` views (FSDP1's flat buffer; FSDP2
+unshards each parameter on its own, also through `as_strided`), and
 `as_strided` drops torch_tpu's out-of-band layout annotation. The weights
 fell back to `T(32,128)(4,1)`, and XLA inserted the copy above before every
 `dot`. The write-up gives no shapes beyond the 4096x4096 example and no
 library versions. Its audit materialized a parameter and read back its
-device layout, through torch_tpu internals that are not a public API. Check
-the layout in the optimized HLO instead: an `f8e4m3fn` parameter in
+device layout. torch_tpu now exposes that read-back as an experimental
+public API, `torch.tpu.get_device_layout_if_materialized(tensor)`, which
+returns the tuple `(minor_to_major, tiles, element_size_in_bits)`, or `None`
+while the buffer is not materialized yet; unpack it rather than reading
+attributes ([torch_tpu public APIs](https://github.com/google-pytorch/torch_tpu/blob/main/docs/public_apis.md)).
+The optimized HLO shows the same thing: an `f8e4m3fn` parameter in
 `T(32,128)(4,1)` relaid out to `T(8,128)(4,1)` (a `copy` or a fusion) before
 the `dot`.
 

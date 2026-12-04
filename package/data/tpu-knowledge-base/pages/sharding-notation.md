@@ -31,7 +31,7 @@ written in this notation.
   4×4×4 v5p cube with two hardware axes folded into `X`
   (scaling-book, Part 3 (`index.py get scaling-book-sharding`)).
 
-In JAX this is literally `jax.make_mesh(axis_shapes, axis_names)` plus
+In JAX this is literally `jax.make_mesh(axis_sizes, axis_names)` plus
 `NamedSharding(mesh, PartitionSpec('X', 'Y'))`; `P(None, 'Y')` replicates the first
 axis (scaling-book, Part 10 (`index.py get scaling-book-jax`); see jax (`index.py get codebase-jax`)).
 The torch_tpu spelling is *not yet ingested*.

@@ -7,6 +7,7 @@ created: '2026-10-03'
 human_reviewed: false
 source_ids:
 - tpu-8th-gen
+- jax-tpu-info
 generation_recipe: overview.recipe.json
 ---
 
@@ -67,7 +68,7 @@ TPU 8i is deployed through Google's AI Hypercomputer software stack [^tpu-8th-ge
 
 ## Gaps and Unspecified Specifications
 
-Because the TPU 8i hardware platform is documented via initial announcement disclosures, several detailed architectural parameters have not yet been made public:
+Because the TPU 8i hardware platform is documented here via the initial announcement, several detailed architectural parameters are missing from that source. Open-source JAX already models some of them: its chip table gives TPU 8i two TensorCores per chip, two MXUs per TensorCore, 192 MiB of VMEM per TensorCore (384 MiB per chip, consistent with the announced 384 MB of SRAM if the announcement's MB means MiB, which it does not say) and SparseCore parameters (one SparseCore with four subcores per logical device; the table does not say how many a chip has) [^jax-tpu-info]. Those are software parameters, not a Google Cloud specification sheet; the gaps below are gaps in the announcement:
 
 * **Compute Pipeline:** Specific clock frequencies, the total number and microarchitecture of Matrix Multiply Units (MXUs) or TensorCores, SparseCore integration details, and raw arithmetic compute capacities (such as TFLOPS/PFLOPS across FP8, BF16, or INT8) are unstated [^tpu-8th-gen].
 * **Memory Specifications:** Physical HBM generation standards (e.g., HBM3 or HBM3e), absolute memory throughput in TB/s, channel widths, and usable scoped VMEM vs. physical SRAM partitioning figures are omitted [^tpu-8th-gen].
@@ -81,3 +82,5 @@ Because the TPU 8i hardware platform is documented via initial announcement disc
 [^tpu-8th-gen]: [Google eighth-generation TPU announcement](https://blog.google/innovation-and-ai/infrastructure-and-cloud/google-cloud/eighth-generation-tpu-agentic-era/). announcement. Vendor claims for TPU 8t and 8i; not a specification sheet. URL checked 2026-10-03.
 
 <!-- sources:generated:end -->
+
+[^jax-tpu-info]: [JAX tpu_info.py](https://github.com/jax-ml/jax/blob/main/jax/_src/tpu_info.py). code-reference. Per-generation `TpuInfo` table, including TPU_8I and TPU_8T: TensorCores per chip, MXUs, VMEM per TensorCore, SparseCore; read in jax 0.12.0.1. URL checked 2026-11-18.

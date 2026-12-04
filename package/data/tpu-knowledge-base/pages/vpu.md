@@ -20,8 +20,11 @@ precision (source (`index.py get scaling-book-tpus`)).
   (source (`index.py get scaling-book-tpus`)).
 - Peak ≈ 8·128·4·1.75 GHz ≈ 7e12 FLOPs/s per core — **~30× below the MXU**, so any op
   forced through the VPU is expensive relative to matmul
+  (source (`index.py get scaling-book-tpus`)). The gap widens with the 256×256 MXU: the book's
+  current TPU7x numbers are ~9e12 fp32 (1.8e13 packed bf16) vector FLOPs/s against ~1.2e15
+  MXU FLOPs/s per core, roughly 64× for bf16 (v6e and TPU7x also run packed bf16 on the VPU)
   (source (`index.py get scaling-book-tpus`)).
-- **VREGs**: 64 32-bit vector registers per core (~256 kB); 3 loads + 1 store to
+- **VREGs**: 64 32-bit vector registers per core (~256 kB; 32 on v4); 3 loads + 1 store to
   VMEM (`index.py get concept-vmem`) per cycle (source (`index.py get scaling-book-tpus`)).
 
 ## Sublane vs lane: reduction asymmetry
@@ -29,13 +32,16 @@ precision (source (`index.py get scaling-book-tpus`)).
 Intra-lane (sublane-axis, size 8) shuffles take ~1 cycle, so sublane reductions are
 cheap (shuffle 4/2/1 + 3 adds). **Cross-lane reductions need the XLU ("cross lane
 unit"), which is slow and expensive** — a layout consideration when placing the
-reduction axis (source (`index.py get scaling-book-tpus`)).
+reduction axis (source (`index.py get scaling-book-tpus`)). The cost shows inside
+compute loops on VMEM-resident data; a standalone reduction streaming from HBM is
+memory-bound, and on v6e lane and row reductions ran within 4% of each other
+(`index.py get v6e-measured-vpu-memory-limits`).
 
 ## Scalar core
 
 A single-threaded control unit fetches/dispatches all instructions and initiates
 HBM→VMEM transfers — **one DMA request per cycle per core**, controlling ~4096 VPU ALUs,
-4 MXUs, 2 XLUs, and the DMA engines. Efficient, but rules out interesting
+the MXUs (2 on TPU7x, 4 on v5p), the XLUs (2 on TPU7x), and the DMA engines. Efficient, but rules out interesting
 data-dependent vectorization (source (`index.py get scaling-book-tpus`)).
 
 GPU analogy: a VPU ALU ≈ a CUDA core; a VPU lane ≈ a warp scheduler

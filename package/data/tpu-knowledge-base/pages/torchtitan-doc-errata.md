@@ -86,7 +86,8 @@ length `S` per DP rank, set `max_context_length=S` and
 ## Sources
 
 - google-pytorch/torchtitan at `a637209b3af6c4928f5f851ad9788e917b2e8598`:
-  `torchtitan/experiments/tpu/torch-tpu-optimization-guide.md`, the recipe
+  `torchtitan/experiments/tpu/torch-tpu-optimization-guide.md` (at `main`,
+  2026-11-18, it is `torchtitan/experiments/tpu/docs/torch-tpu-optimization-guide.md`), the recipe
   READMEs named above, `.claude/skills/tpu_model_onboarding/references/gotchas.md`,
   `torchtitan/config/configs.py`, `torchtitan/models/qwen3/config_registry.py`.
 - OpenXLA E1001 usable limits (`index.py get xla-error-e1001`).

@@ -8,7 +8,7 @@ tags:
 - precision
 - autocast
 created: 2026-08-28
-updated: 2026-10-14
+updated: 2026-11-18
 sources: 1
 human_reviewed: true
 aliases:
@@ -50,20 +50,27 @@ device = torch.device('tpu')
 # torch.cuda.synchronize()        -> torch.accelerator.synchronize()
 # torch.cuda.current_stream()     -> torch.accelerator.current_stream()
 # torch.cuda.set_stream(s)        -> torch.accelerator.set_stream(s)
-# torch.cuda.initial_seed()       -> torch.accelerator.random.initial_seed()  # PyTorch 2.13+ (torch.tpu fallback on < 2.13)
-# torch.cuda.get_rng_state()      -> torch.accelerator.random.get_rng_state() # PyTorch 2.13+ (torch.tpu fallback on < 2.13)
+# torch.cuda.initial_seed()       -> torch.accelerator.random.initial_seed()  # PyTorch 2.14+ (torch.tpu fallback on < 2.14)
+# torch.cuda.get_rng_state()      -> torch.accelerator.random.get_rng_state() # PyTorch 2.14+ (torch.tpu fallback on < 2.14)
 ```
 
-### Step 2: Strip CUDA Memory Profiler Calls
-Replace NVIDIA memory query functions with safe no-op or host memory counters:
+### Step 2: Replace CUDA Memory Profiler Calls
+TorchTPU implements the `torch.accelerator` memory queries (listed in its `docs/public_apis.md`), so CUDA memory calls map one-to-one and keep reporting real device memory rather than a stubbed 0:
 ```python
-# Replace torch.cuda.memory_allocated() with 0 or host RAM query
-def safe_memory_allocated():
-    return 0
+# torch.cuda.memory_allocated()        -> torch.accelerator.memory_allocated()
+# torch.cuda.max_memory_allocated()    -> torch.accelerator.max_memory_allocated()
+# torch.cuda.reset_peak_memory_stats() -> torch.accelerator.reset_peak_memory_stats()
+# torch.cuda.memory_reserved()         -> torch.accelerator.memory_reserved()
+# torch.cuda.mem_get_info()            -> torch.accelerator.get_memory_info()
+```
 
-torch.cuda.memory_allocated = safe_memory_allocated
-torch.cuda.max_memory_allocated = safe_memory_allocated
-torch.cuda.reset_peak_memory_stats = lambda: None
+Where the calls sit in code you cannot edit, patch them instead. The CUDA functions take an optional `device`, positionally or by keyword, while the `torch.accelerator` ones take it positionally only, so wrap rather than alias:
+```python
+import torch
+
+torch.cuda.memory_allocated = lambda device=None: torch.accelerator.memory_allocated(device)
+torch.cuda.max_memory_allocated = lambda device=None: torch.accelerator.max_memory_allocated(device)
+torch.cuda.reset_peak_memory_stats = lambda device=None: torch.accelerator.reset_peak_memory_stats(device)
 ```
 
 ### Step 3: TPU Precision Control

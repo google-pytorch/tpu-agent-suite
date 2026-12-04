@@ -37,8 +37,10 @@ Primary source.[^cloud-tpu-v4]
 ## Topologies
 
 - AxBxC with A≤B≤C; all dims ≤4, or all multiples of 4. Larger slices build from
-  4x4x4 cubes. The connections form a 3D mesh, configurable as a 3D torus where
-  2A=B=C or 2A=2B=C and each dimension is a multiple of 4.
+  4x4x4 cubes. Slices smaller than a cube form a 3D mesh without wraparound
+  links; slices of one or more full cubes (each dimension a multiple of 4) have
+  wraparound links and form a 3D torus. Where 2A=B=C or 2A=2B=C (e.g. 4x4x8,
+  4x8x8, 12x12x24), the links can also be configured as a twisted 3D torus.[^cloud-tpu-v4]
 - A slice's name counts **TensorCores**, not chips: v4-8 is 4 chips. Small
   slices (under 64 chips) can be named either way; large ones come in steps of
   64 chips, and some shapes exist only as custom topologies, created with

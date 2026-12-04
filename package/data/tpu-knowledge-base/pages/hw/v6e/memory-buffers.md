@@ -15,6 +15,7 @@ source_ids:
 - openxla-sparsecore
 - xprof-utilization-viewer
 - xprof-custom-call
+- jax-tpu-info
 generation_recipe: memory-buffers.recipe.json
 ---
 
@@ -32,7 +33,7 @@ The typical usable scoped VMEM limits for TPU v6e are provided below [^xla-scope
 
 *(Derived arithmetic: $131008 \text{ KiB} / 1024 = 127.9375 \text{ MiB}$, or $134152192 \text{ bytes} / 1048576 = 127.9375 \text{ MiB}$)* [^xla-scoped-vmem].
 
-These typical usable limits reflect reserved VMEM set aside by hardware for internal activities and differ from raw physical SRAM capacity, which is not established in the sources [^xla-scoped-vmem].
+These typical usable limits reflect reserved VMEM set aside by hardware for internal activities and differ from raw physical SRAM capacity, which the XLA source does not give [^xla-scoped-vmem]; JAX's chip table gives 128 MiB of VMEM per v6e TensorCore [^jax-tpu-info].
 
 ## Tile Sizing and Padding
 
@@ -47,7 +48,7 @@ Dimensions non-divisible by tile bounds are padded up to complete tile boundarie
 
 ## SparseCore
 
-The source names TPU v6e as Trillium: 2 SparseCores per chip, 16 tiles per SparseCore, and SIMD width 8 for F32 or 16 for BF16. It does not establish physical SPMEM capacity [^openxla-sparsecore]. Generic SparseCore architecture uses SPMEM for local staging and High Bandwidth Memory (HBM) for tables and stacks [^openxla-sparsecore].
+The source names TPU v6e as Trillium: 2 SparseCores per chip, 16 tiles per SparseCore, and SIMD width 8 for F32 or 16 for BF16. It does not give SPMEM capacity [^openxla-sparsecore]; JAX's chip table gives 256 KiB per SparseCore vector subcore, 16 subcores per SparseCore [^jax-tpu-info]. Generic SparseCore architecture uses SPMEM for local staging and High Bandwidth Memory (HBM) for tables and stacks [^openxla-sparsecore].
 
 SparseCore HBM stack consumption per table is modeled as:
 * Forward Pass: $\approx (2 \cdot \text{feature\_width} + 1) \cdot \text{max\_unique\_nz\_per\_row} \cdot \text{logical\_replica\_count} \cdot 4\text{ bytes}$ [^openxla-sparsecore].
@@ -57,7 +58,7 @@ Embedding tables enforce 32-byte alignment (8 floats) across feature dimensions;
 
 ## Memory Viewer
 
-XProf Memory Viewer displays static compiler memory layouts across scheduled program points (HLO sequence order, not runtime time) [^xprof-memory-viewer]. It inspects peak memory utilization per chosen module and details argument versus temporary splits [^xprof-memory-viewer]. On TPUs, supported memory types include VMEM, SMEM, CMEM, Sync Flags (SFlag), SparseCore, HBM, and Host memory [^xprof-memory-viewer]. Peak buffer charts categorize allocations by program order, size, and padding overhead [^xprof-memory-viewer]. The tool does not capture dynamic co-residence of future modules compiled independently [^xprof-memory-viewer].
+XProf Memory Viewer displays static compiler memory layouts across scheduled program points (HLO sequence order, not runtime time) [^xprof-memory-viewer]. It inspects peak memory utilization per chosen module and details argument versus temporary splits [^xprof-memory-viewer]. On TPUs, supported memory types include VMEM, SMEM, CMEM, Sync Flags (SFlag), SparseCore, HBM, and Host memory [^xprof-memory-viewer]. That list spans TPU generations: v6e has no CMEM (JAX's chip table gives it 0 bytes; CMEM is a TPU v4 memory) [^jax-tpu-info]. Peak buffer charts categorize allocations by program order, size, and padding overhead [^xprof-memory-viewer]. The tool does not capture dynamic co-residence of future modules compiled independently [^xprof-memory-viewer].
 
 ## Memory Profile
 
@@ -79,7 +80,7 @@ LLO timestamps between trace points are interpolated from hardware-cost estimate
 
 ## Unknown Capacities
 
-The provided documentation does not establish the physical SRAM capacity of TPU v6e VMEM [^xla-scoped-vmem]. Furthermore, physical memory capacities for TPU v6e SMEM, CMEM, BMEM, IMEM, and SPMEM are not established in the sources [^xprof-memory-viewer][^openxla-sparsecore][^xprof-utilization-viewer].
+The XProf and OpenXLA documents cited on this page do not give physical capacities for TPU v6e VMEM, SMEM, CMEM, BMEM, IMEM, or SPMEM [^xla-scoped-vmem][^xprof-memory-viewer][^openxla-sparsecore][^xprof-utilization-viewer]. JAX's chip table gives 128 MiB of VMEM and 1 MiB of SMEM per TensorCore, 256 KiB of SPMEM per SparseCore subcore, and no CMEM (0 bytes) [^jax-tpu-info]. BMEM and IMEM capacities are not established.
 
 <!-- sources:generated:start -->
 
@@ -100,3 +101,5 @@ The provided documentation does not establish the physical SRAM capacity of TPU 
 [^xprof-custom-call]: [XProf custom-call profiling](https://github.com/openxla/xprof/blob/master/docs/custom_call_profiling.md). profiler-reference. Kernel tracing, trace-buffer overflow and interpolated timings. URL checked 2026-10-16.
 
 <!-- sources:generated:end -->
+
+[^jax-tpu-info]: [JAX tpu_info.py](https://github.com/jax-ml/jax/blob/main/jax/_src/tpu_info.py). code-reference. Per-generation `TpuInfo` table: VMEM, SMEM and CMEM capacity per TensorCore, SparseCore subcores and SPMEM per subcore; read in jax 0.12.0.1. URL checked 2026-11-18.

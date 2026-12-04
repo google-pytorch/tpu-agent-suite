@@ -35,7 +35,8 @@ The official Pallas docs each have an entry:
 - Matmul (`index.py get pallas-matmul`) — block tiling and picking block sizes.
 - Sparse kernels (`index.py get pallas-sparse`), distributed kernels
   (`index.py get pallas-distributed`), per-core programming
-  (`index.py get pallas-core-map`), SparseCore (`index.py get pallas-sparsecore`).
+  (`index.py get pallas-core-map`; JAX 0.12 deprecates `pl.core_map` in favor of
+  `pl.kernel`), SparseCore (`index.py get pallas-sparsecore`).
 
 Authored pages: the Pallas TPU reference (`index.py get pallas-tpu-reference`), a
 mental model for TPU kernels (`index.py get pallas-core-mental-model`), validation and

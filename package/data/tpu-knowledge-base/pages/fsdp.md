@@ -12,20 +12,22 @@ aliases: ["ZeRO", "ZeRO-3", "fully sharded data parallel", "FSDP"]
 FSDP shards activations along the batch **and** shards weights and optimizer state along
 the same mesh axis (`In[B_X, D] · W_in[D_X, F] · W_out[F, D_X]`), AllGathering each weight
 just before use in the forward pass and ReduceScattering gradients in the backward pass.
-It costs exactly what data parallelism (`index.py get concept-data-parallelism`) costs in communication and
+It has the same communication roofline as data parallelism (`index.py get concept-data-parallelism`) and
 removes almost all of its replicated memory (scaling-book, Part 5 (`index.py get scaling-book-training`)).
 
 ## Why the roofline is unchanged
 
-An AllReduce is a ReduceScatter followed by an AllGather, each half the cost. FSDP
-performs that AllGather early (forward, weights) and that ReduceScatter late (backward,
-gradients), moving the same bytes as DP's gradient AllReduce. Hence the compute-bound
+An AllReduce is a ReduceScatter followed by an AllGather, each half the cost. In the
+backward pass FSDP re-gathers each weight and ReduceScatters its gradient, the same bytes as
+DP's gradient AllReduce (`8DF` per layer); the forward pass adds one more weight AllGather
+(`4DF`), so FSDP moves 1.5× DP's bytes. That extra AllGather is in proportion to the forward
+pass's compute, as the backward's is to the backward's, so the compute-bound
 condition is the same, `B / X > α / M_X` with `α = C / W_ici` (2,550 on v5p, per-generation
 values on critical-batch-size (`index.py get concept-critical-batch-size`)), while per-device memory drops
 to `1/X` of params, grads and optimizer state
 (scaling-book, Part 5 (`index.py get scaling-book-training`)). ZeRO-1/2/3 shard optimizer state,
-gradients, and weights respectively; since all three have the same comms volume the book's
-advice is to always take ZeRO-3 (scaling-book, Part 5 (`index.py get scaling-book-training`)).
+gradients, and weights respectively; since all three have the same comms roofline (ZeRO-3's
+extra forward AllGather aside) the book's advice is to always take ZeRO-3 (scaling-book, Part 5 (`index.py get scaling-book-training`)).
 
 ## Scheduling properties
 

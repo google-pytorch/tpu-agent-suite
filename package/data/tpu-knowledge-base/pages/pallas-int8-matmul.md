@@ -54,8 +54,15 @@ through `pl.pallas_call` on Trillium:
    That check is public JAX's ref store, which requires the stored value's
    dtype to match the ref's
    ([`jax/_src/state/primitives.py`](https://github.com/jax-ml/jax/blob/main/jax/_src/state/primitives.py),
-   checked at `8fabfbc55101`, 2026-10-13). Apply `.astype(jnp.int8)`, or
-   whatever requantization you need, to the accumulator first. The narrowing cast runs on the VPU.
+   checked at `8fabfbc55101`, 2026-10-13). Since then the indexed store
+   `o_ref[...] = acc` has stopped failing: in JAX 0.12.0.1 it converts any
+   integer value to the ref's integer dtype on the way in, so an int32
+   accumulator lands in the int8 ref truncated (wrapped, not saturated) with
+   no error. `pltpu.store(o_ref, acc)` still raises the error above (both
+   checked with `jax.export(..., platforms=("tpu",))` on 0.12.0.1,
+   2026-11-18). Either way, apply `.astype(jnp.int8)`, or whatever
+   requantization you need, to the accumulator yourself first. The narrowing
+   cast runs on the VPU.
 
 With both in place the kernel matched a CPU reference exactly. Re-check
 these on another generation or JAX release: the write-ups give neither the

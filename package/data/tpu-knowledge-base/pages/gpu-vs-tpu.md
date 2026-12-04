@@ -23,7 +23,7 @@ onboarding (scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
 | Warp scheduler (32 CUDA cores) | VPU (`index.py get vpu`) | 528 | 8 slots | SIMT vs SIMD: CUDA threads have their own instruction pointers, at the cost of divergence stalls |
 | CUDA core | VPU ALU | 16,896 | 8,192 | GPU has ~2× the vector lanes at similar clock |
 | Tensor Core | MXU (`index.py get concept-mxu`) | 528 | 8 | H100 TC ≈ 1024 bf16 FLOPs/cycle (≈ 8×8×8 matmul) vs a 128×128 systolic array |
-| SMEM (L1) + registers | VMEM (`index.py get concept-vmem`) + VRegs | 32 MB + 32 MB | 128 MB + 256 kB | VMEM is larger and ~40 TB/s; L2 (50 MB, ~5.5 TB/s) has no TPU analogue and is not programmer-controlled |
+| SMEM (L1) + registers | VMEM (`index.py get concept-vmem`) + VRegs | 32 MB + 32 MB | 128 MiB per chip (64 MiB per core) + 256 kB per core | VMEM is larger and ~40 TB/s; L2 (50 MB, ~5.5 TB/s) has no TPU analogue and is not programmer-controlled |
 | HBM (GMEM) | HBM (`index.py get concept-hbm`) | 80 GB, 3.35 TB/s | 95 GiB, 2.8 TB/s | B200: 192 GB, 8 TB/s |
 
 (scaling-book, Part 12 (`index.py get scaling-book-gpus`).) Consequences the book draws: TPUs are
@@ -55,8 +55,9 @@ H100 and B200 (scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
   full bisection bandwidth of 400 GB/s per node; GB200 NVL72 raises node egress to
   3.6 TB/s (scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
 - Versus ICI (`index.py get concept-ici`): a v5p has ~540 GB/s egress across its three axes but only to
-  neighbors; TPUs scale to 8,960-chip tori without switches, GPUs add switch layers and
-  latency (scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
+  neighbors; TPUs scale to 8,960-chip tori without packet switches (pods join 4×4×4 cubes
+  through reconfigurable optical switches), GPUs add switch layers and latency
+  (scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
 - Collectives: same ring formulas in-node; cross-node AllGather/ReduceScatter ≈
   `bytes / W_node`; AllToAll cheaper in-node but >4× worse across nodes; SHARP in-network
   reduction gives ~30% not 2×; measured AllReduce ~370 of 450 GB/s and only with ~10 GB
@@ -70,7 +71,7 @@ H100 and B200 (scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
 | DP / ZeRO | ~2,200 tokens/GPU in-node, ~2,475 across nodes; ×`E/k` for MoE | `α_ici/M_X` = 850 on v5p (3 axes); see critical-batch-size (`index.py get concept-critical-batch-size`) |
 | TP | `Y < F/2475` → ~8-way, one node (2 nodes at most) | up to `M_Y·F/α`, 8–16 way on v5p |
 | PP | comms ~free; enables ZeRO-1 DP below the floor; incompatible with ZeRO-3 | rarely needed inside a pod |
-| EP | 1–2 nodes if `F < 8C/W_node`, else up to `E` nodes | AllToAll ¼ AllGather on a ring |
+| EP | 1–2 nodes if `F < 8C/W_node`, else up to `E` nodes | AllToAll ¼ AllGather on a ring in the bandwidth model; measured ~2.2× AllGather on a 2x2 v6e slice, see collective-costs (`index.py get concept-collective-costs`) |
 
 (scaling-book, Part 12 (`index.py get scaling-book-gpus`).) Book recipes: small dense → aggressive
 FSDP; large dense → 1–2 node TP + many-node PP + DP; MoE → prefer EP over TP.

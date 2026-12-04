@@ -15,7 +15,8 @@ delivers the vast majority of a TPU's FLOPs.
 ## Behavior
 
 - Performs one `bf16[8,128] @ bf16[128,128] -> f32[8,128]` multiply every 8 cycles;
-  ~5e13 bf16 FLOPs/s per MXU at 1.5 GHz on v5e
+  ~5e13 bf16 FLOPs/s per MXU at 1.5 GHz on v5e. The 256×256 array of v6e and later does
+  `bf16[8,256] @ bf16[256,256] -> f32[8,256]` every 4 cycles
   (source (`index.py get scaling-book-tpus`)).
 - The array is 128×128 on older generations; **256×256 on TPU v6e (Trillium)**
   (source (`index.py get scaling-book-tpus`)) **and later generations**
@@ -27,15 +28,23 @@ delivers the vast majority of a TPU's FLOPs.
   v4 (`index.py get cloud-tpu-v4`)/v5e (`index.py get cloud-tpu-v5e`)/v5p (`index.py get cloud-tpu-v5p`);
   2 (of the larger 256×256 array) on v6e (`index.py get cloud-tpu-v6e`) —
   so effective tiling dimensions should exceed array-size × #MXUs.
-- Lower-precision inputs raise throughput where the spec lists the rate: int8 ≈ 2× bf16
-  on v5e, v5p and v6e (source (`index.py get scaling-book-tpus`)). No current Cloud TPU
-  spec, v6e included, lists an int4 MXU rate, so int4 is a storage format there; see
+- Lower-precision inputs raise throughput: int8 ≈ 2× bf16 on v5e, v5p and v6e
+  (source (`index.py get scaling-book-tpus`)), and int4 ≈ 4× bf16 on the same three — the
+  scaling book states it for v6e, and JAX's per-chip table lists int4 rates and int4 × int4
+  matmuls for v5e, v5p and v6e (`index.py get jax-tpu-info`), though no Cloud TPU spec page
+  lists an int4 rate. Both operands must be low precision: weight-only int4 or int8 with
+  bf16 activations is not a native MXU pairing on these chips, so the weights are unpacked
+  first. TPU7x lists no int8 or int4 rate; its fast mode is fp8 at 2×
+  (`index.py get hw-tpu-7x`). See
   Quantization (`index.py get concept-quantization`).
 
 ## Optimization implications
 
-- Operand dimensions must be ≥128 (256 on v6e+) or they are padded — wasted compute; see
-  Padding (`index.py get padding`).
+- Weight-matrix dimensions must be ≥128 (256 on v6e+) or they are padded — wasted compute
+  (source (`index.py get scaling-book-tpus`)); see Padding (`index.py get padding`). The rows
+  streamed through (the batch or token axis) go in multiples of 8 sublanes instead: on v6e,
+  small expert bins padded to 128 rows ran 1.32× faster than padded to 256
+  (`index.py get v6e-measured-moe-kernels`).
 - Feeding the MXU is the game: it reads from VMEM (`index.py get concept-vmem`), so arithmetic intensity
   vs HBM bandwidth decides compute- vs memory-bound; see
   Roofline analysis (`index.py get concept-roofline-analysis`).

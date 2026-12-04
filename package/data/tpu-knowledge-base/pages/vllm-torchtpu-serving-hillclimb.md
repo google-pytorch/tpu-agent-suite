@@ -41,6 +41,11 @@ predictor fit (section 5) ends with the rule to apply before launching an arm.
 - Stopping losing `aiperf` arms early or projecting multi-concurrency `Mtok/$`
   and `p90` interactivity before running a full sweep.
 
+`TPU_KV_STRIPED_LAYOUT`, `TPU_MLA_ABSORB_Q_FROM_HEAD` and
+`VLLM_DCP_Q_REPLICATE` came from the image these runs used and are not in
+public vllm-torchtpu `main`'s `envs.py`;[^tt-envs] check that the image reads
+a flag before relying on a rule below that names it.
+
 ## 1. Asymmetric P/D DCP vs symmetric `DCP_SIZE=8` (`GLM-5.2-FP8` 1P1D, `tpu7x`)
 
 Setting top-level `DCP_SIZE=8` on a `TP=16` 1P1D recipe applies `DCP=8` to both
@@ -57,7 +62,11 @@ the halved prefill prefix cache cost more `Mtok/$` than that saved:
 When `PREFILL_DCP_SIZE != DECODE_DCP_SIZE` on models with a SparseCore / MLA
 indexer K cache, both legs must also set `TPU_KV_STRIPED_LAYOUT=0` so KV
 transfer resharding uses a consistent block layout, and the indexer cache must
-not use `INDEXER_KV_CACHE_MODE=sal` (it lacks asymmetric byte ranges; use `has`).
+not use the `sal` mode (it lacks asymmetric byte ranges; use `has`). Public
+vllm-torchtpu reads that mode from `VLLM_TPU_INDEXER_KV_CACHE_MODE`
+(choices `xla`, `has`, `sal`; default `sal`), so set
+`VLLM_TPU_INDEXER_KV_CACHE_MODE=has`; a bare `INDEXER_KV_CACHE_MODE` is not
+read by the plugin.[^tt-envs]
 
 Rule: with 32 or more sessions per prefill leg, keep prefill DCP at 16 and
 lower only decode DCP (`PREFILL_DCP_SIZE=16 DECODE_DCP_SIZE=8`); do not set a
@@ -191,7 +200,7 @@ more while `VLLM_DCP_Q_REPLICATE` is on.
 
 - Measured `--async-scheduling` and `--max-num-batched-tokens` A/Bs: `index.py get vllm-torchtpu-measured-serving-knobs`.
 - Disaggregated P/D setup and Raiden connector flags: `index.py get vllm-torchtpu-disaggregated-serving`.
-- Trace-driven serving detector rules (`D1`–`D46`): `index.py get vllm-serving-heuristics`.
+- Trace-driven serving detector rules (`D1`–`D53`): `index.py get vllm-serving-heuristics`.
 - Attributing collectives and KV capacity in XProf traces: `index.py get serving-trace-attribution`.
 - In the experimental package, the `close-gaps` skill runs these rules as CPU
   checks (`hillclimb_cli.py`, described in its `serving-hillclimb-gates`
@@ -204,3 +213,5 @@ more while `VLLM_DCP_Q_REPLICATE` is on.
   2026.
 - `package/scripts/optimization-heuristics/hillclimb/` and
   `package/references/close-gaps/serving-hillclimb-gates.md`.
+
+[^tt-envs]: [vllm-torchtpu `envs.py`](https://github.com/vllm-project/vllm-torchtpu/blob/main/src/vllm_torchtpu/envs.py). source-code. `VLLM_TPU_INDEXER_KV_CACHE_MODE`; no `TPU_KV_STRIPED_LAYOUT`, `TPU_MLA_ABSORB_Q_FROM_HEAD` or `VLLM_DCP_Q_REPLICATE`. Read 2026-11-18 at a609a33.

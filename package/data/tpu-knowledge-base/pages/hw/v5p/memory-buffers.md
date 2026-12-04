@@ -15,6 +15,7 @@ source_ids:
 - openxla-sparsecore
 - xprof-utilization-viewer
 - xprof-custom-call
+- jax-tpu-info
 generation_recipe: memory-buffers.recipe.json
 ---
 
@@ -50,7 +51,7 @@ XLA statically sizes scratchpad memory (SPMEM) buffers using user-defined partit
 
 ## Memory Viewer
 
-The XProf Memory Viewer provides a purely static view of allocations derived from the XLA compiler across program order rather than wall-clock execution time [^xprof-memory-viewer]. It inspects peak module memory and displays TPU-specific on-chip memories, including VMEM, SMEM, CMEM, Sync Flags, and SparseCore [^xprof-memory-viewer]. Text overviews quantify total argument versus temporary requirements alongside memory overheads caused by tensor shape padding [^xprof-memory-viewer]. At peak points, buffer breakdown charts sort allocations by program schedule, raw allocation footprint, or padding inefficiency, assisting developers in pinpointing oversized buffers and excessive alignment waste [^xprof-memory-viewer].
+The XProf Memory Viewer provides a purely static view of allocations derived from the XLA compiler across program order rather than wall-clock execution time [^xprof-memory-viewer]. It inspects peak module memory and displays TPU-specific on-chip memories, including VMEM, SMEM, CMEM, Sync Flags, and SparseCore [^xprof-memory-viewer]. That list spans TPU generations: v5p has no CMEM (JAX's chip table gives it 0 bytes; CMEM is a TPU v4 memory) [^jax-tpu-info]. Text overviews quantify total argument versus temporary requirements alongside memory overheads caused by tensor shape padding [^xprof-memory-viewer]. At peak points, buffer breakdown charts sort allocations by program schedule, raw allocation footprint, or padding inefficiency, assisting developers in pinpointing oversized buffers and excessive alignment waste [^xprof-memory-viewer].
 
 ## Memory Profile
 
@@ -58,7 +59,7 @@ In contrast to static views, the XProf Memory Profile captures dynamic device al
 
 ## DMA Utilization
 
-The XProf Utilization Viewer reports hardware execution unit activity and DMA bandwidth usage for TPU tensor nodes [^xprof-utilization-viewer]. DMA path utilization is calculated as the fraction of achieved bytes per cycle against theoretical peak bandwidth [^xprof-utilization-viewer]. A tensor node routes DMA transfers across seven memory nodes: HIB (host interface), HBM, ICI (inter-chip interconnect), and on-chip memories (IMem, SMem, BMem, VMem) [^xprof-utilization-viewer]. Transfers targeting ICI move data to remote HBM or VMEM across 14 internal pathways [^xprof-utilization-viewer].
+The XProf Utilization Viewer reports hardware execution unit activity and DMA bandwidth usage for TPU tensor nodes [^xprof-utilization-viewer]. DMA path utilization is calculated as the fraction of achieved bytes per cycle against theoretical peak bandwidth [^xprof-utilization-viewer]. A tensor node routes DMA transfers across seven memory nodes: HIB (host interface), HBM, ICI (inter-chip interconnect), and on-chip memories (IMem, SMem, BMem, VMem) [^xprof-utilization-viewer]. The tool tracks 14 DMA paths within a tensor node; a DMA sent to ICI moves data to a remote HBM or VMEM, and the BMem-to-VMem and BMem-to-ICI paths share one counter, shown as "BMem to ICI/VMem" [^xprof-utilization-viewer].
 
 ## Trace-Buffer Overflow
 
@@ -70,7 +71,7 @@ LLO timestamps between trace points are interpolated from hardware-cost estimate
 
 ## Unknown Capacities
 
-The supplied sources do not establish the physical SRAM capacities of VMEM or the hardware capacities of SMEM, CMEM, BMEM, IMEM, and SPMEM for TPU v5p [^xla-scoped-vmem][^xprof-memory-viewer][^openxla-sparsecore][^xprof-utilization-viewer]. Only usable scoped VMEM limits and total HBM capacity are documented [^xla-scoped-vmem][^openxla-sparsecore].
+The XProf and OpenXLA documents cited on this page establish only usable scoped VMEM limits and total HBM capacity for TPU v5p [^xla-scoped-vmem][^openxla-sparsecore]. JAX's chip table adds 64 MiB of VMEM and 1 MiB of SMEM per TensorCore, 512 KiB of SPMEM per SparseCore subcore, and no CMEM (0 bytes) [^jax-tpu-info]. BMEM and IMEM capacities are not established [^xprof-utilization-viewer].
 
 <!-- sources:generated:start -->
 
@@ -91,3 +92,5 @@ The supplied sources do not establish the physical SRAM capacities of VMEM or th
 [^xprof-custom-call]: [XProf custom-call profiling](https://github.com/openxla/xprof/blob/master/docs/custom_call_profiling.md). profiler-reference. Kernel tracing, trace-buffer overflow and interpolated timings. URL checked 2026-10-16.
 
 <!-- sources:generated:end -->
+
+[^jax-tpu-info]: [JAX tpu_info.py](https://github.com/jax-ml/jax/blob/main/jax/_src/tpu_info.py). code-reference. Per-generation `TpuInfo` table: VMEM, SMEM and CMEM capacity per TensorCore, SparseCore count and SPMEM per subcore; read in jax 0.12.0.1. URL checked 2026-11-18.

@@ -31,7 +31,7 @@ scaling-book, Part 8 (`index.py get scaling-book-applied-inference`)).
    Signal: per-sequence cache at `S` (5.3 GB at 32k) (kv-cache (`index.py get concept-kv-cache`)).
 2. **Parameter bytes** by dtype (70B: 140 GB bf16, 70 GB int8, 35 GB int4)
    (scaling-book, Part 8 (`index.py get scaling-book-applied-inference`)).
-3. **Minimum slice by memory**: `ceil((params + B·S·KV) / HBM_per_chip)` rounded to a real
+3. **Minimum slice by memory**: `ceil((param_bytes + B·S·KV_bytes) / HBM_per_chip)` (bytes at the weight and cache dtypes, not the parameter count) rounded to a real
    topology. Signal: for LLaMA 3-70B on v5e (16 GiB): bf16 4×4, int8 4×2, int4 2×2 — with
    only ~43 KV caches of 8k left, i.e. tiny batches (scaling-book, Part 8 (`index.py get scaling-book-applied-inference`)).
 4. **Critical batch** for the dtype plan: `B_crit = β · C / W_hbm` (240 bf16, 120 int8
@@ -41,7 +41,8 @@ scaling-book, Part 8 (`index.py get scaling-book-applied-inference`)).
    free HBM after weights ÷ per-sequence KV = max batch; per-chip throughput keeps rising
    with batch while step time is weight-load-bound (4×8 bf16 → batch 140, 1.6× the QPS/chip
    of 4×4) (scaling-book, Part 8 (`index.py get scaling-book-applied-inference`)).
-6. **Step-time floor**: `B·KV / W_hbm_total + max(2·B·params / C_total, params / W_hbm_total)`.
+6. **Step-time floor**: `B·KV / W_hbm_total + max(2·B·params / C_total, param_bytes / W_hbm_total)`
+   (`params` is the parameter count, `param_bytes` its size at the weight dtype).
    Signal: 17 ms at BS 32 int8 on a v5e 4×2; ~20 ms when the cache fills the chip's 16 GiB
    (prefill-vs-decode (`index.py get concept-prefill-vs-decode`)).
 7. **Model-parallel limits.** Compute-bound: `Y ≤ M_Y·F/α_ici` (≈16–26 for `F = 28.7k` on

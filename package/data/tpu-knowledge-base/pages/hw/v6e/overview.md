@@ -41,7 +41,7 @@ Vendor-stated peak compute throughputs per chip are:
 The memory subsystem on TPU v6e is divided into high-bandwidth memory (HBM), on-chip scratchpad memory for TensorCores, scratchpad memory for SparseCores, and host-attached main memory [^cloud-tpu-v6e] [^openxla-sparsecore]:
 
 * **High-Bandwidth Memory (HBM):** Each v6e chip integrates 32 GiB of HBM providing 1638 GBps of memory bandwidth [^cloud-tpu-v6e] [^cloud-tpu-7x] [^openxla-sparsecore] [^tpu-info-chips]. *(knowledge base note: the v6e specification writes 32 GB; the comparison table and the tpu_info chip table give 32 GiB.)* HBM accommodates dense model weights, communication stack allocations, dynamically prefetched host data, and embedding tables [^openxla-sparsecore].
-* **Vector Memory (VMEM):** VMEM serves as the local scratchpad memory used exclusively by the TensorCore [^xla-scoped-vmem]. While physical SRAM capacity is not stated, XLA enforces a usable instruction-scoped VMEM allocation ceiling of 131,008 KiB or 134,152,192 bytes (127.9375 MiB, derived; the source labels this approximately 127.9 MB) [^xla-scoped-vmem]. This scoped allocation limit can be tuned globally via compiler flags or per kernel in frameworks like Pallas [^xla-scoped-vmem].
+* **Vector Memory (VMEM):** VMEM serves as the local scratchpad memory used exclusively by the TensorCore [^xla-scoped-vmem]. JAX's chip table gives 128 MiB of VMEM per TensorCore [^jax-tpu-info] (the vendor pages do not state it); XLA enforces a usable instruction-scoped VMEM allocation ceiling of 131,008 KiB or 134,152,192 bytes (127.9375 MiB, derived; the source labels this approximately 127.9 MB) [^xla-scoped-vmem]. This scoped allocation limit can be tuned globally via compiler flags or per kernel in frameworks like Pallas [^xla-scoped-vmem].
 * **SparseCore Scratchpad Memory (SPMEM):** Each SparseCore contains an explicitly managed local SRAM scratchpad that stages lookups, non-elementwise reductions, and temporary data to avoid high HBM latency [^openxla-sparsecore]. The SparseCore runtime lacks dynamic scratchpad allocation; buffer sizing inside SPMEM is strictly static and determined at compile time using ID limit settings [^openxla-sparsecore].
 * **Host DRAM:** Physical hosts provide 1536 GiB of DRAM across their 8 hosted TPU chips [^cloud-tpu-v6e].
 
@@ -75,7 +75,7 @@ A physical v6e host houses 8 TPU chips and 1536 GiB DRAM [^cloud-tpu-v6e]. Virtu
 | 1x1 | 1 | 1/8 | 1 | `ct6e-standard-1t` | Sub-host |
 | 2x2 | 4 | 1/2 | 1 | `ct6e-standard-4t` | Sub-host |
 | 2x4 | 8 | 1 | 1 | `ct6e-standard-8t` | Single-host |
-| 2x4 | 8 | 1 | 2 | `ct6e-standard-4t` | Multi-host (GKE API only) |
+| 2x4 | 8 | 1 | 2 | `ct6e-standard-4t` | Multi-host (GKE or Compute Engine; not the Cloud TPU API) |
 | 4x4 | 16 | 2 | 4 | `ct6e-standard-4t` | Multi-host |
 | 4x8 | 32 | 4 | 8 | `ct6e-standard-4t` | Multi-host |
 | 8x8 | 64 | 8 | 16 | `ct6e-standard-4t` | Multi-host |
@@ -88,7 +88,7 @@ Single-host slices with 8 chips attached to one VM (`v6e-8`) are explicitly opti
 
 ## Software and Operational Constraints
 
-* **API & Networking Restrictions:** Deploying an 8-chip (2x4) slice attached to two VMs is exclusively supported via the Google Kubernetes Engine (GKE) API [^cloud-tpu-v6e]. Utilizing a full-host VM (`v6e-8` with 1 VM) across dual networks is explicitly discouraged due to negative performance impacts [^cloud-tpu-v6e].
+* **API & Networking Restrictions:** An 8-chip (2x4) slice attached to two `ct6e-standard-4t` VMs is supported when TPUs are provisioned with GKE or Compute Engine, and not with the Cloud TPU API [^cloud-tpu-v6e]. Utilizing a full-host VM (`v6e-8` with 1 VM) across dual networks is explicitly discouraged due to negative performance impacts [^cloud-tpu-v6e].
 * **SparseCore Implementation:** The SparseCore runtime is proprietary, maintained internally by Google, and distributed as a binary via `libtpu.so` [^openxla-sparsecore]. APIs are exposed via TensorFlow Recommenders (`TPUEmbedding`), JAX (`jax-tpu-embedding`), and Keras [^openxla-sparsecore].
 * **SparseCore Partition Limits:** Sharding across SparseCores operates via modulo hashing (`col_id % total_sparse_cores`) [^openxla-sparsecore]. Overrunning static compile-time limits (`max_ids_per_partition` or `max_unique_ids_per_partition`) triggers compilation failures or runtime errors unless `allow_id_dropping=True` is explicitly toggled, which drops exceeding IDs at the cost of model accuracy [^openxla-sparsecore].
 * **Memory Pipelining Trade-Offs:** The compiler supports overlapping execution between TensorCores and SparseCores [^openxla-sparsecore]. Although this can accelerate device step time by up to an estimated 2x, SparseCores may compute against stale gradients (e.g., delayed by two execution steps), requiring empirical verification of model numerical convergence [^openxla-sparsecore].
@@ -138,7 +138,7 @@ int8/int4 at 2x/4x it [^jax-tpu-info] [^scaling-book-tpus].
 Several lower-level physical hardware specifications are not disclosed in the provided technical documentation:
 * **Physical SRAM:** The vendor pages omit TensorCore VMEM and SparseCore SPMEM capacity; the usable compiler-scoped VMEM limit is 127.9 MB [^xla-scoped-vmem] [^openxla-sparsecore], and JAX's table gives 128 MiB VMEM per TensorCore [^jax-tpu-info].
 * **Physical Packaging & Clocks:** Die size, process node, thermal design power (TDP), voltage specifications, and base/boost operating clock frequencies for TensorCores, SparseCores, and memory buses are undocumented [^cloud-tpu-v6e] [^cloud-tpu-7x] [^openxla-sparsecore].
-* **Host PCIe Topology:** The exact generation, lane count, and physical topology of the PCIe bus connecting the host CPU to the eight v6e accelerator chips are not specified [^cloud-tpu-v6e] [^cloud-tpu-7x].
+* **Host PCIe Topology:** Each chip connects to the host over PCIe Gen5 x8 [^cloud-tpu-v6e]; the physical topology of the bus between the host CPU and the eight chips is not specified [^cloud-tpu-v6e] [^cloud-tpu-7x].
 
 ## Detailed memory and profiling
 

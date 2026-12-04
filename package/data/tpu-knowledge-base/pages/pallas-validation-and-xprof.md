@@ -269,8 +269,8 @@ difficult. To overcome this opacity, you can use named context-manager blocks to
 explicitly label the trace-viewer timeline.
 
 By wrapping your kernel invocations or benchmark steps in APIs such as
-`jax.profiler.TraceAnnotation`, `tf.profiler.experimental.Trace`, or `xp.Trace`,
-you inject custom metadata directly into the profiling stream.
+`jax.profiler.TraceAnnotation` (a named span on the host timeline) or
+`jax.named_scope` (names the ops in the HLO and the device trace), you inject custom metadata directly into the profiling stream.
 
 ### Empirical Hardware Verification
 
@@ -326,7 +326,7 @@ compiler identifies dead code and elides the memory traffic.
 ### Resolution: Enforcing Coverage Checks
 
 To debug and prevent performance hallucinations, always verify the kernel
-against sequential `torch.arange` data and enforce a rigorous "Coverage Check"
+against sequential `jnp.arange` data and enforce a rigorous "Coverage Check"
 in your test harness. This guarantees that every logical element in the tensor
 has indeed been physically written, mathematically modified, and verified for
 correctness, preventing silent data-skipping or compiler-elision bugs from
@@ -765,10 +765,13 @@ boundary, intermediate data cannot be kept in on-chip registers or Vector Memory
 through HBM between the operations.
 
 Consequently, wrapping standard operations and Pallas kernels in a single
-`jax.jit` provides no memory bandwidth or fusion advantages over executing them
-sequentially using an eager framework. The standard eager dispatcher is already
-optimal in this scenario, as the hardware execution bottleneck remains bound by
-the physical HBM round-trips necessitated by the opaque boundary.
+`jax.jit` does not cut the HBM traffic around the Pallas call: the round trips
+across the opaque boundary remain. It still removes the host dispatch gaps
+(previous section) and still fuses the standard operations with each other, so
+it is not slower than eager and is often faster. To remove a round trip at the
+boundary, fuse the neighbouring op into the Pallas kernel itself, or let XLA fuse
+an elementwise producer into the call's inputs with
+`pltpu.CompilerParams(allow_input_fusion=...)` where the kernel permits it.
 
 ## Autotuning and Static Factory Methods
 
@@ -777,16 +780,17 @@ varying block shapes can yield over a 100x latency reduction depending on
 hardware alignment. However, dynamically passing these configurations to Pallas
 causes tracing failures.
 
-Passing a dynamic variable to `pl.BlockSpec` or using it in grid size shape
-arithmetic (e.g., `grid_size = shape // block_size`) injects an abstract
-`DynamicJaxprTracer` where a concrete integer is required. This triggers a fatal
-`jax.errors.ConcretizationTypeError`.
+Passing a traced (non-static) `block_size` into `pl.BlockSpec`'s
+`block_shape` puts an abstract tracer where a concrete integer is required, and
+`pallas_call` raises a `ValueError` at trace time. A grid computed from it
+(`grid=(shape // block_size,)`) is accepted on its own, but the block shapes
+that go with it are not (checked on JAX 0.12.0.1).
 
 **Resolution to avoid compilation crashes:**
 
 1.  **Static Keyword Arguments:** When decorating your wrapper, explicitly
     declare configuration variables using `static_argnames` (e.g.,
-    `@custom_jax_kernel(static_argnames=['block_size'])` or
+    `@functools.partial(jax.jit, static_argnames=['block_size'])` or
     `@jax.jit(static_argnames=['block_size'])`). This ensures the variable is
     treated statically at trace-time.
 2.  **Static Kernel Factories:** Maintain a dictionary mapping concrete
@@ -876,7 +880,9 @@ while avoiding the overhead of HBM allocation.
 
 ***(Reference: exp023_intermediate_pallas_call_shape.py)***
 
-When developing custom JAX kernel wrappers (`custom_jax_kernel`) that
+When developing JAX wrappers around `pallas_call` (the function a PyTorch
+model registers with `torch.tpu.pallas.jax_op`, which replaces the deprecated
+`custom_jax_kernel`) that
 encapsulate internal allocations or intermediate operations, providing explicit
 shape information to the underlying `pallas_call` is a strict compilation
 requirement.
@@ -947,7 +953,7 @@ This trace-time resolution has been empirically verified via HLO analysis. When
 dispatching different Pallas kernels or configurations based on input topology:
 
 ```python
-def custom_jax_kernel(x):
+def kernel_wrapper(x):
   if x.ndim == 2:
     return pl.pallas_call(kernel_2d, out_shape=...)(x)
   elif x.ndim == 3:

@@ -3,7 +3,7 @@ title: "Pallas on Cloud TPU: Master SOTA Mental Model & Kernel Engineering Guide
 type: concept
 tags: [tpu-kernel-development, pallas, kernel-optimization, mental-model, tpu]
 created: 2026-07-15
-updated: 2026-10-14
+updated: 2026-11-18
 sources: 0
 human_reviewed: false
 ---
@@ -47,7 +47,6 @@ graph TD
     subgraph "On-Chip Scratchpad Memories"
         VMEM[Vector Memory / VMEM - 64-128 MiB SRAM on v5e to TPU7x]
         SMEM[Scalar Memory / SMEM - 1MB Core]
-        CMEM[Constant Memory / CMEM Tables]
     end
 
     subgraph "Compute Execution Units"
@@ -67,12 +66,10 @@ graph TD
 
     DMA_R -->|Tiled Slices| VMEM
     DMA_R -->|Scalar Hyperparameters| SMEM
-    DMA_R -->|Static Broadcasts| CMEM
 
     VMEM <-->|Vector Register Loads/Stores| VPU
     VMEM -->|Systolic Operand Streaming| MXU
     SMEM -->|Loop Bounds & Branch Masking| VPU
-    CMEM -->|Fused Weights / Constants| MXU
 
     MXU -->|Matrix Dot Products| ACC
     ACC -->|Accumulator Readouts| VPU
@@ -111,7 +108,7 @@ In **Pallas on TPU**:
 - A **Program Instance** (a single coordinate in the grid) is analogous to an entire CUDA Thread Block.
 - Execution is **SIMD** (Single Instruction, Multiple Data). You write operations directly over massive 2D matrix tiles.
 - There are no individual "threads" or "thread IDs". You invoke vectorized instructions that process entire 2D register tiles simultaneously (e.g., `x_tile + y_tile`).
-- Branching is implemented via **hardware predication** and bitwise masking (`jnp.where` / `pl.load(..., mask=...)`). Both branches compute on the vector unit, and results are multiplexed via vector mask registers without execution stalling.
+- Branching is implemented via **hardware predication** and bitwise masking (`jnp.where` / `pltpu.load(ref, mask=...)`). Both branches compute on the vector unit, and results are multiplexed via vector mask registers without execution stalling.
 
 ### 1.2 8x128 Vector Registers
 The TensorCore Vector Processing Unit (VPU) operates on native **8x128 2D vector registers**:
@@ -146,9 +143,8 @@ Cloud TPU memory architecture is an explicitly addressed, non-coherent scratchpa
 +-------------------+--------------------+---------------------------+
 | SMEM (Scalar Mem) | 1MB / TensorCore   | Core-local scalar memory  |
 +-------------------+--------------------+---------------------------+
-| CMEM (Constant)   | Static Core Table  | Read-only broadcast bus   |
-+-------------------+--------------------+---------------------------+
-| Vector Registers  | 128 x (8x128)      | Zero-cycle direct ALU bus |
+| Vector Registers  | 64 x (8x128)       | Zero-cycle direct ALU bus |
+|                   | (~256 KiB / core)  |                           |
 +-------------------+--------------------+---------------------------+
 ```
 
@@ -182,8 +178,8 @@ Each TensorCore features a dedicated **Scalar Memory (SMEM)**, 1 MiB per core on
 - Houses scalar control variables, loop iterators, dynamic shape bounds, and PagedAttention block lookup indices.
 - Scalar integer instructions on SMEM execute concurrently with vector math on VMEM.
 
-### 2.4 CMEM (Constant Memory)
-A specialized on-chip memory space for immutable constant tables, quantization scale vectors, and broadcast weights. CMEM feeds directly into systolic array broadcast buses without consuming VMEM allocation slots.
+### 2.4 CMEM (Common Memory): TPU v4 only
+`pltpu.CMEM` is still a Pallas memory space, but JAX `tpu_info.py` gives CMEM a capacity only on TPU v4 (67 MB) and v4i (134 MB); it is 0 on v5e, v5p, v6e and TPU7x. On the generations this guide targets, keep constants and scales in VMEM or SMEM.
 
 ---
 
@@ -197,52 +193,59 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import tpu as pltpu
 
-def matmul_kernel(x_ref, y_ref, o_ref):
+def matmul_kernel(x_ref, y_ref, o_ref, acc_ref):
   # x_ref: [BM, BK] in VMEM
   # y_ref: [BK, BN] in VMEM
   # o_ref: [BM, BN] in VMEM
-  acc = jnp.zeros(o_ref.shape, dtype=jnp.float32)
-  
-  # Accumulate across inner reduction blocks
-  acc = pl.dot(x_ref[...], y_ref[...])
-  o_ref[...] = o_ref[...] + acc.astype(o_ref.dtype)
+  # acc_ref: [BM, BN] float32 VMEM scratch, carried across the K axis
+  @pl.when(pl.program_id(2) == 0)
+  def _():
+    acc_ref[...] = jnp.zeros_like(acc_ref)
+
+  # Accumulate this K block on the MXU in float32
+  acc_ref[...] += jnp.dot(x_ref[...], y_ref[...],
+                          preferred_element_type=jnp.float32)
+
+  @pl.when(pl.program_id(2) == pl.num_programs(2) - 1)
+  def _():
+    o_ref[...] = acc_ref[...].astype(o_ref.dtype)
 
 def launch_matmul(x: jax.Array, y: jax.Array) -> jax.Array:
   M, K = x.shape
   K, N = y.shape
   BM, BN, BK = 128, 128, 128
-  
-  grid = (M // BM, N // BN)
-  
+
+  grid = (M // BM, N // BN, K // BK)  # K last: the reduction axis
+
   in_specs = (
       pl.BlockSpec(
           block_shape=(BM, BK),
-          index_map=lambda i, j: (i, 0),
-          pipeline_mode=pl.Buffered(),
+          index_map=lambda i, j, k: (i, k),
+          pipeline_mode=pl.Buffered(2),  # 2 is also the default
           memory_space=pltpu.VMEM,
       ),
       pl.BlockSpec(
           block_shape=(BK, BN),
-          index_map=lambda i, j: (0, j),
-          pipeline_mode=pl.Buffered(),
+          index_map=lambda i, j, k: (k, j),
+          pipeline_mode=pl.Buffered(2),
           memory_space=pltpu.VMEM,
       ),
   )
   out_specs = pl.BlockSpec(
       block_shape=(BM, BN),
-      index_map=lambda i, j: (i, j),
-      pipeline_mode=pl.Buffered(),
+      index_map=lambda i, j, k: (i, j),
       memory_space=pltpu.VMEM,
   )
-  
+
   return pl.pallas_call(
       matmul_kernel,
       out_shape=jax.ShapeDtypeStruct((M, N), x.dtype),
       grid=grid,
       in_specs=in_specs,
       out_specs=out_specs,
+      scratch_shapes=[pltpu.VMEM((BM, BN), jnp.float32)],
       compiler_params=pltpu.CompilerParams(
-          dimension_semantics=("parallel", "parallel")
+          dimension_semantics=("parallel", "parallel", "arbitrary")
       ),
   )(x, y)
 ```
@@ -250,16 +253,16 @@ def launch_matmul(x: jax.Array, y: jax.Array) -> jax.Array:
 ### 3.1 Defining Iteration Spaces (`grid`)
 The `grid` parameter is a tuple of integers specifying the number of iterations along each logical axis. The Pallas runtime maps grid dimensions to:
 - **Spatial Axes (`parallel`)**: Distributed across physical TPU cores / sub-cores.
-- **Temporal Axes (`loop` / `sequential`)**: Executed sequentially as hardware loops inside each core.
+- **Sequential Axes (`arbitrary`)**: Executed in order as loops inside each core; a reduction axis that carries an accumulator must be `arbitrary`. The valid `dimension_semantics` values are `parallel`, `arbitrary`, `core_parallel` and `subcore_parallel`; `loop` and `sequential` fail to parse.
 
 ### 3.2 `BlockSpec` Memory Slicing & Index Mapping
 A `BlockSpec` instructs the DMA engine how to slice a global tensor in HBM into local tiles in VMEM for each grid point $(i_0, i_1, \dots, i_n)$:
 - `block_shape`: The exact shape of the tile residing in VMEM (e.g., `(128, 128)`).
 - `index_map`: A lambda taking the current grid coordinates and returning the top-left index offset of the slice in HBM.
-- `memory_space`: Specifies target physical memory (`pltpu.VMEM`, `pltpu.SMEM`, `pltpu.CMEM`, or `pl.ANY`).
+- `memory_space`: Specifies target physical memory (`pltpu.VMEM`, `pltpu.SMEM`, or `pl.ANY` / `pltpu.HBM` to leave the operand in HBM for manual DMA).
 
-### 3.3 Double-Buffering Pipelines (`pl.Buffered()`)
-When `pipeline_mode=pl.Buffered()` is specified:
+### 3.3 Double-Buffering Pipelines (`pl.Buffered(2)`)
+Pipelined operands are double-buffered by default; `pipeline_mode=pl.Buffered(n)` sets the slot count (`buffer_count` is required). A top-level `pallas_call` on TPU accepts only 1 or 2 slots and raises "Only single (1) and double (2) buffering are supported" otherwise (JAX 0.12); more slots work inside `pltpu.emit_pipeline`. With two slots:
 1. Pallas automatically allocates **two physical buffers** (ping-pong buffers) in VMEM for that operand.
 2. The pipeline has a prologue (fill), a steady-state loop and an epilogue (drain).
 3. Hardware semaphores are injected into the MLIR instruction stream to overlap the next block's DMA with the current block's compute. The prologue and epilogue are not overlapped, and each grid step still pays a fixed overhead. The copy is hidden only when per-step compute is at least as long as it; in a memory-bound kernel the DMA is the critical path and the compute hides under it instead ([Pallas pipelining](https://docs.jax.dev/en/latest/pallas/tpu/pipelining.html), checked 2026-10-14):
@@ -309,14 +312,14 @@ When kernel dimensions are inherently non-multiple (e.g., hidden size $D = 80$ i
   def pad_to_128(size: int) -> int:
     return (size + 127) // 128 * 128
   ```
-- Use `pl.load(..., mask=...)` inside the kernel to ignore padded elements during accumulation without corrupting dot-product reductions.
+- Use `pltpu.load(ref, mask=...)` inside the kernel to ignore padded elements during accumulation without corrupting dot-product reductions.
 
 ### 4.4 MXU Systolic Array Rules
 The Matrix Multiply Unit (MXU) is a 2D systolic array:
 - On **TPU v5p**: 128x128 systolic array. Issues 1 multiply-accumulate instruction every 8 cycles.
 - On **TPU v6e (Trillium) & v7**: 256x256 systolic array.
 - Operands stream through the systolic grid: Matrix $A$ is held stationary or streamed horizontally, while Matrix $B$ streams vertically.
-- Accumulation is maintained in dedicated high-precision **FP32 hardware accumulators** (`tpu.matmul_accumulator`), preventing precision loss during massive outer-product summations before downcasting to `bfloat16` or `fp8`.
+- Accumulation is maintained in high-precision accumulators (FP32 for BF16/FP8 operands, INT32 for INT8), requested with `preferred_element_type` on the dot that Mosaic lowers to `tpu.matmul`, preventing precision loss during massive outer-product summations before downcasting to `bfloat16` or `fp8`.
 
 ---
 
@@ -337,10 +340,10 @@ graph TD
 ### 5.1 The `@pallas_call` Compilation Pipeline
 1. **JAX Tracing**: JAX traces the Python kernel into a structured `Jaxpr` computational graph.
 2. **Mosaic Lowering**: The Jaxpr is lowered to the `tpu` MLIR dialect, translating array slices into explicit hardware instructions:
-   - `tpu.vector_load`: Loads an 8x128 slice from VMEM to vector registers.
-   - `tpu.matmul_accumulator`: Configures and reads MXU systolic accumulators.
-   - `tpu.async_copy`: Generates DMA descriptors for background HBM $\leftrightarrow$ VMEM transfers.
-   - `tpu.semaphore`: Hardware synchronization primitives.
+   - `tpu.vector_load` / `tpu.load`: Load a slice from VMEM to vector registers.
+   - `tpu.matmul`: A matrix multiplication on the MXU with an explicit accumulator.
+   - `tpu.enqueue_dma` / `tpu.wait_dma`: Start and await DMA transfers between HBM and VMEM.
+   - `tpu.sem_alloc`, `tpu.sem_signal`, `tpu.sem_wait`: Hardware synchronization primitives.
 3. **LLVM & LibTPU Code Generation**: MLIR passes schedule instructions, allocate vector registers, unroll loops, and emit native microcode executed by the TPU runtime.
 
 ### 5.2 Vector Loop Unrolling & Instruction-Level Parallelism
@@ -371,50 +374,84 @@ from jax.experimental import pallas as pl
 from jax.experimental.pallas import tpu as pltpu
 
 def paged_attention_kernel(
-    q_ref,           # [1, num_heads, head_dim] in VMEM
-    kv_pool_ref,     # [num_blocks, block_size, 2, num_heads, head_dim] in HBM
-    block_table_ref, # [batch_size, max_blocks] in SMEM / HBM
-    out_ref,         # [1, num_heads, head_dim] in VMEM
-    *,
-    block_size: int = 32,
-    head_dim: int = 128,
+    seq_lens_ref,     # [batch_size] int32, scalar-prefetched into SMEM
+    block_table_ref,  # [batch_size, max_blocks] int32, scalar-prefetched into SMEM
+    q_ref,            # [1, num_heads, head_dim] in VMEM (this batch row)
+    k_pool_ref,       # [num_blocks, num_heads, block_size, head_dim] in HBM
+    v_pool_ref,       # [num_blocks, num_heads, block_size, head_dim] in HBM
+    out_ref,          # [1, num_heads, head_dim] in VMEM
+    k_buf, v_buf,     # VMEM scratch, [block_size, head_dim] each
 ):
   batch_idx = pl.program_id(0)
   head_idx = pl.program_id(1)
-  
-  # Load Query vector into vector registers
-  q = q_ref[0, head_idx, :]
-  
-  # Initialize Online Softmax Accumulators
-  m_prev = -1e9
-  l_prev = 0.0
-  acc = jnp.zeros((head_dim,), dtype=jnp.float32)
-  
-  num_blocks = block_table_ref.shape[1]
-  for block_step in range(num_blocks):
-    phys_block = block_table_ref[batch_idx, block_step]
-    
-    # Load Key and Value tiles for this physical page
-    k_tile = kv_pool_ref[phys_block, :, 0, head_idx, :]  # [block_size, head_dim]
-    v_tile = kv_pool_ref[phys_block, :, 1, head_idx, :]  # [block_size, head_dim]
-    
-    # Compute logits: S = Q * K^T
-    logits = jnp.dot(k_tile, q) * (1.0 / jnp.sqrt(head_dim))  # [block_size]
-    
+  block_size, head_dim = k_buf.shape
+  seq_len = seq_lens_ref[batch_idx]
+
+  # Load the query row into vector registers: [1, head_dim]
+  q = q_ref[0, pl.ds(head_idx, 1), :].astype(jnp.float32)
+
+  def body(block_step, carry):
+    m_prev, l_prev, acc = carry
+    phys_block = block_table_ref[batch_idx, block_step]  # scalar read from SMEM
+
+    # HBM refs cannot be read directly: DMA this page's K and V into VMEM.
+    # (A production kernel double-buffers these with pltpu.make_async_copy.)
+    pltpu.sync_copy(k_pool_ref.at[phys_block, head_idx], k_buf)
+    pltpu.sync_copy(v_pool_ref.at[phys_block, head_idx], v_buf)
+    k_tile = k_buf[...].astype(jnp.float32)  # [block_size, head_dim]
+    v_tile = v_buf[...].astype(jnp.float32)
+
+    # Compute logits S = Q K^T as a 2D matmul accumulating in f32: [1, block_size]
+    logits = jax.lax.dot_general(
+        q, k_tile, (((1,), (1,)), ((), ())),
+        preferred_element_type=jnp.float32) * (1.0 / head_dim ** 0.5)
+    # Mask the slots of the last page that lie past the sequence length
+    pos = block_step * block_size + jax.lax.broadcasted_iota(jnp.int32, logits.shape, 1)
+    logits = jnp.where(pos < seq_len, logits, -1e30)
+
     # Online Softmax Update
-    m_curr = jnp.maximum(m_prev, jnp.max(logits))
+    m_curr = jnp.maximum(m_prev, jnp.max(logits, axis=-1, keepdims=True))
     p = jnp.exp(logits - m_curr)
-    l_curr = l_prev * jnp.exp(m_prev - m_curr) + jnp.sum(p)
-    
-    # Rescale previous accumulator and add new value projection
     alpha = jnp.exp(m_prev - m_curr)
-    acc = acc * alpha + jnp.dot(p, v_tile)
-    
-    m_prev = m_curr
-    l_prev = l_curr
+    l_curr = l_prev * alpha + jnp.sum(p, axis=-1, keepdims=True)
+
+    # Rescale previous accumulator and add new value projection
+    acc = acc * alpha + jnp.dot(p, v_tile, preferred_element_type=jnp.float32)
+    return m_curr, l_curr, acc
+
+  init = (jnp.full((1, 1), -1e30, jnp.float32),   # running max
+          jnp.zeros((1, 1), jnp.float32),          # running normalizer
+          jnp.zeros((1, head_dim), jnp.float32))   # running output
+  # Visit only the pages this sequence uses, not every block_table column
+  num_pages = pl.cdiv(seq_len, block_size)
+  _, l_final, acc = jax.lax.fori_loop(0, num_pages, body, init)
 
   # Final Normalization and Writeback
-  out_ref[0, head_idx, :] = (acc / l_prev).astype(out_ref.dtype)
+  out_ref[0, pl.ds(head_idx, 1), :] = (acc / l_final).astype(out_ref.dtype)
+
+def paged_attention(q, k_pool, v_pool, block_table, seq_lens):
+  batch, num_heads, head_dim = q.shape
+  block_size = k_pool.shape[2]
+  return pl.pallas_call(
+      paged_attention_kernel,
+      out_shape=jax.ShapeDtypeStruct(q.shape, q.dtype),
+      grid_spec=pltpu.PrefetchScalarGridSpec(
+          num_scalar_prefetch=2,  # seq_lens and block_table go to SMEM
+          grid=(batch, num_heads),
+          in_specs=[
+              pl.BlockSpec((1, num_heads, head_dim), lambda b, h, sl, bt: (b, 0, 0)),
+              pl.BlockSpec(memory_space=pltpu.HBM),  # K pool stays in HBM
+              pl.BlockSpec(memory_space=pltpu.HBM),  # V pool stays in HBM
+          ],
+          out_specs=pl.BlockSpec((1, num_heads, head_dim), lambda b, h, sl, bt: (b, 0, 0)),
+          scratch_shapes=[
+              pltpu.VMEM((block_size, head_dim), k_pool.dtype),
+              pltpu.VMEM((block_size, head_dim), v_pool.dtype),
+          ],
+      ),
+      compiler_params=pltpu.CompilerParams(
+          dimension_semantics=("parallel", "arbitrary")),
+  )(seq_lens, block_table, q, k_pool, v_pool)
 ```
 
 ### 6.2 Online Softmax Numerical Stability
@@ -431,8 +468,8 @@ This eliminates all intermediate $S$ matrix writes to HBM, converting an $O(L^2)
 For low-precision matrix multiplication on TPU v6e and TPU7x:
 - Weights are stored in HBM as quantized `int8` or `fp8_e4m3fn` / `fp8_e5m2`.
 - The DMA engine streams quantized tiles into VMEM.
-- Dequantization scale factors are loaded into CMEM/SMEM.
-- The MXU systolic array accumulates INT8/FP8 matrix multiplications in FP32. Peak rates differ by generation: on v6e, INT8 is **2x** BF16 (1,836 TOPs vs 918 TFLOPs) but FP8 equals BF16 (918 TFLOPs); on TPU7x, FP8 is **2x** BF16 (4,614 vs 2,307 TFLOPs per chip) and the spec gives no INT8 figure (`index.py get hw-tpu-v6e`, `index.py get hw-tpu-7x`).
+- Dequantization scale factors are loaded into VMEM (per-channel vectors) or SMEM (scalars); there is no CMEM on these generations.
+- The MXU accumulates INT8 matrix multiplications in INT32 (`preferred_element_type=jnp.int32`, `index.py get pallas-int8-matmul`) and FP8 ones in FP32. Peak rates differ by generation: on v6e, INT8 is **2x** BF16 (1,836 TOPs vs 918 TFLOPs) but FP8 equals BF16 (918 TFLOPs); on TPU7x, FP8 is **2x** BF16 (4,614 vs 2,307 TFLOPs per chip) and the spec gives no INT8 figure (`index.py get hw-tpu-v6e`, `index.py get hw-tpu-7x`).
 
 ### 6.4 PyTorch Interoperability via `torch_tpu`
 Custom Pallas kernels can be registered as first-class PyTorch operators via `torch_tpu`:
@@ -440,34 +477,39 @@ Custom Pallas kernels can be registered as first-class PyTorch operators via `to
 ```python
 import torch
 import jax
+import jax.numpy as jnp
 from jax.experimental import pallas as pl
-from torch_tpu._internal import pallas
 
 # 1. Define JAX Pallas Kernel
 def rms_norm_kernel(x_ref, scale_ref, o_ref, *, eps=1e-6):
-  x = x_ref[...]
+  x = x_ref[...].astype(jnp.float32)
   scale = scale_ref[...]
   variance = jnp.mean(jnp.square(x), axis=-1, keepdims=True)
   o_ref[...] = (x * jax.lax.rsqrt(variance + eps) * scale).astype(o_ref.dtype)
 
 def rms_norm_jax(x: jax.Array, scale: jax.Array) -> jax.Array:
+  rows = 8  # a block's second-minor dim must be a multiple of 8 (or the full dim)
+  # The grid covers whole blocks only, and pallas_call does not initialise its
+  # output, so a ragged tail would come back as garbage.
+  assert x.shape[0] % rows == 0, "pad the row count to a multiple of 8"
   return pl.pallas_call(
       rms_norm_kernel,
       out_shape=jax.ShapeDtypeStruct(x.shape, x.dtype),
-      grid=(x.shape[0],),
+      grid=(x.shape[0] // rows,),
       in_specs=(
-          pl.BlockSpec(block_shape=(1, x.shape[1]), index_map=lambda i: (i, 0)),
-          pl.BlockSpec(block_shape=(x.shape[1],), index_map=lambda i: (0,)),
+          pl.BlockSpec(block_shape=(rows, x.shape[1]), index_map=lambda i: (i, 0)),
+          pl.BlockSpec(block_shape=(1, x.shape[1]), index_map=lambda i: (0, 0)),
       ),
-      out_specs=pl.BlockSpec(block_shape=(1, x.shape[1]), index_map=lambda i: (i, 0)),
+      out_specs=pl.BlockSpec(block_shape=(rows, x.shape[1]), index_map=lambda i: (i, 0)),
   )(x, scale)
 
-# 2. Register as a PyTorch Custom Operator (Zero Host Sync)
-rms_norm_torch = pallas.jax_op("custom_pallas::rms_norm", rms_norm_jax)
+# 2. Register as a PyTorch Custom Operator (Zero Host Sync), with the public
+#    torch_tpu API (docs/custom_kernels.md in google-pytorch/torch_tpu)
+rms_norm_torch = torch.tpu.pallas.jax_op("custom_pallas::rms_norm", rms_norm_jax)
 
 # 3. Native PyTorch Execution on TPU
 x = torch.randn(32, 4096, dtype=torch.bfloat16, device="tpu")
-scale = torch.ones(4096, dtype=torch.bfloat16, device="tpu")
+scale = torch.ones(1, 4096, dtype=torch.bfloat16, device="tpu")
 out = rms_norm_torch(x, scale)
 ```
 
@@ -492,17 +534,20 @@ Profiling TPU kernels requires measuring the ratio of compute time to memory tra
 | TPU Generation    | Peak TFLOP/s       | Peak HBM BW      | Machine     |
 |                   | (BF16 / FP8)       | (GB/s)           | Balance     |
 +-------------------+--------------------+------------------+-------------+
-| TPU v5p           | 459 TFLOP/s (BF16) | 4,800 GB/s       | 95.6 FLOP/B |
-| TPU v6e (Trillium)| 985 TFLOP/s (BF16) | 1,640 GB/s       | 600 FLOP/B  |
-|                   | 1,970 TFLOP/s (FP8)|                  | 1200 FLOP/B |
-| TPU v7            | Frontier Scale     | Frontier HBM     | >1000 FLOP/B|
+| TPU v5p           | 459 TFLOP/s (BF16) | 2,765 GB/s       | 166 FLOP/B  |
+| TPU v6e (Trillium)| 918 TFLOP/s (BF16) | 1,638 GB/s       | 560 FLOP/B  |
+|                   | 918 TFLOP/s (FP8)  |                  | 560 FLOP/B  |
+|                   | 1,836 TOP/s (INT8) |                  | 1,121 OP/B  |
+| TPU7x (Ironwood)  | 2,307 TFLOP/s (BF16)| 7,380 GB/s      | 313 FLOP/B  |
+|                   | 4,614 TFLOP/s (FP8)|                  | 625 FLOP/B  |
 +-------------------+--------------------+------------------+-------------+
 ```
+Per-chip Cloud TPU figures (`index.py get hw-tpu-v5p`, `index.py get hw-tpu-v6e`, `index.py get hw-tpu-7x`); a TPU7x chip is two devices, each with half the FLOPs and bandwidth.
 
-### 7.2 XProf Trace Analysis & TraceMe Instrumentation
-Instrument your Pallas kernels using `jax.profiler.TraceMe` or PyTorch `torch.profiler.record_function`:
+### 7.2 XProf Trace Analysis & Trace Annotations
+Instrument your Pallas kernels using `jax.profiler.TraceAnnotation` or PyTorch `torch.profiler.record_function`:
 ```python
-with jax.profiler.TraceMe("pallas_custom_attention_forward"):
+with jax.profiler.TraceAnnotation("pallas_custom_attention_forward"):
   out = launch_attention_kernel(q, k, v)
 ```
 When viewing the trace in Perfetto / TensorBoard XProf:

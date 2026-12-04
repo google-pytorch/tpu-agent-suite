@@ -52,7 +52,7 @@ wrong, fix the row — see § Gaps.
 | In-kernel RNG | `<jax>/jax/experimental/pallas/ops/tpu/random/`; `<jax>/tests/pallas/tpu_pallas_random_test.py` | — |
 | `vmap` over a kernel | `<jax>/tests/pallas/pallas_vmap_test.py` | — |
 | Shape polymorphism / dynamic shapes | `<jax>/tests/pallas/pallas_shape_poly_test.py` | — |
-| **Ragged gather / scatter / gather-reduce** | — | `<tokamax>/tokamax/_src/ops/ragged_gather/`, `ragged_scatter/`, `ragged_gather_reduce/` — all three ship a real TPU Pallas kernel |
+| **Ragged gather / gather-reduce** | — | `<tokamax>/tokamax/_src/ops/ragged_gather/`, `ragged_gather_reduce/` — both ship a real TPU Pallas kernel (`ragged_scatter/` was removed upstream) |
 | RMSNorm / LayerNorm kernel | — | `<tokamax>/tokamax/_src/ops/normalization/` — **GPU only**, no TPU implementation |
 | SwiGLU / gated MLP | — | `<tokamax>/tokamax/_src/ops/gated_linear_unit/` — **GPU only**, no TPU implementation |
 | Fused linear + softmax cross-entropy | — | `<tokamax>/tokamax/_src/ops/linear_softmax_cross_entropy_loss/` |
@@ -133,7 +133,7 @@ Enumerated at `6303c14`, 2026-09-10; re-run the loop in § Gaps when the clone m
 | --- | --- | --- |
 | `ragged_dot/` | Grouped/ragged matmul. **The reference for the per-op convention** | `pallas_mosaic_tpu{,_kernel,_test,_v2,_v2_test}.py` — two implementations side by side |
 | `attention/` | Attention, incl. the splash-attention integration in `<tokamax>/docs/splash_attention.md` | `pallas_mosaic_tpu{,_common,_test,_vjp}.py` — the only TPU **VJP** in the tree |
-| `ragged_gather/`, `ragged_scatter/`, `ragged_gather_reduce/` | The ragged data-movement primitives — closest upstream analogue of SparseCore gather/scatter work | each has `pallas_mosaic_tpu{,_kernel,_test}.py` |
+| `ragged_gather/`, `ragged_gather_reduce/` | The ragged data-movement primitives — closest upstream analogue of SparseCore gather/scatter work | each has `pallas_mosaic_tpu{,_kernel,_test}.py` |
 | `linear_softmax_cross_entropy_loss/` | Fused final projection + CE loss | `pallas_mosaic_tpu{,_kernel,_kernel_test,_test}.py` |
 | `causal_conv1d_gated_delta_rule/` | Mamba/GDN-style recurrence | `pallas_mosaic_tpu{,_test}.py` |
 | `normalization/` | RMSNorm / LayerNorm | **none** — GPU only |

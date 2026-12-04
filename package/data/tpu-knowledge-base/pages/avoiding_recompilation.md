@@ -42,10 +42,13 @@ device = (
     else torch.device("cpu")
 )
 
-# Fail fast in CI and production if unexpected shape variants trigger recompilation
-torch._dynamo.config.suppress_errors = False
-# If dynamic shapes are unavoidable, size the cache limit intentionally:
-torch._dynamo.config.cache_size_limit = 16
+# Fail fast in CI and production if unexpected shape variants exhaust the recompile budget.
+# (suppress_errors already defaults to False and only governs backend/tracing errors;
+# it does not stop the silent eager fallback at the limit.)
+torch._dynamo.config.fail_on_recompile_limit_hit = True
+# If dynamic shapes are unavoidable, size the limit intentionally
+# (recompile_limit; cache_size_limit is its older alias):
+torch._dynamo.config.recompile_limit = 16
 ```
 
 ---
@@ -97,7 +100,10 @@ class ShapeBucketizer:
     for b in self.buckets:
       if seq_len <= b:
         return b
-    return self.buckets[-1]  # Clamp to max bucket
+    raise ValueError(
+        f"sequence length {seq_len} exceeds the largest bucket {self.buckets[-1]}; "
+        "truncate it upstream or add a bucket"
+    )
 
   def pad_batch(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     # x shape: [batch_size, dynamic_seq_len]

@@ -18,8 +18,9 @@ in this wiki by the factor `E/k`, and routing adds two AllToAlls per layer
 ## Rooflines shift by E/k
 
 - **HBM critical batch**: each weight matrix loads `E·D·F` bytes for `2·k·B·D·F` FLOPs, so
-  compute-bound needs `k·B/E > α_hbm/β`, i.e. `B > 120·E/k` tokens with int8 weights on
-  v5e — 3,840 for DeepSeek-V3, "a remarkably large batch at generation time"
+  compute-bound needs `k·B/E > β·α_hbm` (`β` = bits per parameter / bits per activation, ½
+  for int8 weights with bf16 FLOPs; critical-batch-size (`index.py get concept-critical-batch-size`)),
+  i.e. `B > 120·E/k` tokens with int8 weights on v5e — 3,840 for DeepSeek-V3, "a remarkably large batch at generation time"
   (scaling-book, Part 4 (`index.py get scaling-book-transformers`),
   scaling-book, Part 7 (`index.py get scaling-book-inference`)).
 - **Data-parallel / FSDP threshold** inflates the same way: `B/X > (E/k) · C/W`
@@ -32,9 +33,11 @@ in this wiki by the factor `E/k`, and routing adds two AllToAlls per layer
 
 Shard the expert axis: `W[E_Z, D_X, F_Y]` (`X` only during training as the FSDP axis).
 Tokens must be sent to their experts' devices and back: one AllToAll before the block and
-one after. On a bidirectional TPU ring an AllToAll costs ¼ of a comparable single-axis AllGather
-(collective-costs (`index.py get concept-collective-costs`)), which is why the book treats routing as cheap (scaling-book, Part 4 (`index.py get scaling-book-transformers`),
-scaling-book, Part 7 (`index.py get scaling-book-inference`)). A **ragged** AllToAll moves only the
+one after. On a bidirectional TPU ring an AllToAll costs ¼ of a comparable single-axis AllGather in the
+bandwidth model (collective-costs (`index.py get concept-collective-costs`)), which is why the book treats routing as cheap (scaling-book, Part 4 (`index.py get scaling-book-transformers`),
+scaling-book, Part 7 (`index.py get scaling-book-inference`)). Measurement on a 2x2 v6e
+slice contradicts that ¼ (the all-to-all took ~2.2× an all-gather), so measure EP routing on
+small v6e slices rather than budget it at ¼ (`index.py get v6e-measured-collectives-dispatch`). A **ragged** AllToAll moves only the
 `k` of `N` non-empty shards, cutting cost by ~`min(k/N, 1)`
 (scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
 
@@ -49,8 +52,12 @@ span over ICI on v6e/TPU7x — is not stated by the book *(gap; needs a source)*
 Local: loop over experts with masking (`scan` over `E`, wasteful) or sort tokens by expert
 and use `jax.lax.ragged_dot`, never materializing `[S, D, F]`. Sharded: chunk the sorted
 tokens, `all_to_all` each chunk to its expert device, local matmul, concatenate — inside a
-`while_loop` to avoid padding (scaling-book, Part 10 (`index.py get scaling-book-jax`)). No
-torch_tpu equivalent is ingested.
+`while_loop` to avoid padding (scaling-book, Part 10 (`index.py get scaling-book-jax`)). In
+torch_tpu the counterparts are `torch.tpu.ops.ragged_dot` (grouped matmul) and
+`torch.tpu.ops.ragged_all_to_all` (torch-tpu-api-mapping (`index.py get torch-tpu-api-mapping`));
+its distributed guide lists `all_to_all` and `ragged_all_to_all` for EP
+(torch-tpu-dist-training-101 (`index.py get torch-tpu-dist-training-101`)). Measured MoE kernels
+on v6e: `index.py get v6e-measured-moe-kernels`.
 
 ## See also
 

@@ -7,7 +7,7 @@ tags:
 - custom-kernels
 - cuda-unwiring
 created: 2026-08-08
-updated: 2026-08-28
+updated: 2026-11-18
 sources: 1
 human_reviewed: true
 aliases:
@@ -37,10 +37,10 @@ Replace custom Triton kernel calls with vectorized PyTorch functional operations
 import torch
 import torch.nn.functional as F
 
-# 1. Triton RMSNorm -> Native PyTorch RMSNorm
+# 1. Triton RMSNorm -> Native PyTorch RMSNorm (PyTorch 2.4+). F.rms_norm reduces
+#    in fp32 for bf16/fp16 inputs; a hand-written x.pow(2).mean() in bf16 does not.
 def native_rmsnorm(x: torch.Tensor, weight: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
-    variance = x.pow(2).mean(-1, keepdim=True)
-    return x * torch.rsqrt(variance + eps) * weight
+    return F.rms_norm(x, (x.shape[-1],), weight, eps)
 
 # 2. Triton SwiGLU -> Native PyTorch SwiGLU
 def native_swiglu(x: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:
@@ -56,13 +56,27 @@ def native_apply_rotary_emb(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tenso
 ```
 
 ### Step 2: Inject Triton Mock Module
+The mock only lets the model's modules import: a Triton kernel is launched as `kernel[grid](...)`, which a plain function cannot do, so every launch site still has to call the Step 1 replacement. What the mock must cover is what runs at import time: `@triton.jit` both bare and with arguments (`@triton.jit(do_not_specialize=[...])`), `@triton.autotune(configs=[triton.Config(...)], key=[...])` and `@triton.heuristics(...)` decorators, and `tl.constexpr` in kernel signatures, which Python evaluates when the `def` runs. Add any other `tl.*` name the model reads at import time the same way.
 ```python
 import sys
 import types
 
+
+def _decorator(fn=None, **kwargs):
+    """@triton.jit and @triton.jit(...): return the function unchanged."""
+    return fn if fn is not None else (lambda f: f)
+
+
 triton_mod = types.ModuleType("triton")
-triton_mod.jit = lambda fn: fn  # No-op decorator
+triton_mod.jit = _decorator
+triton_mod.autotune = lambda *args, **kwargs: (lambda f: f)
+triton_mod.heuristics = lambda *args, **kwargs: (lambda f: f)
+triton_mod.Config = lambda *args, **kwargs: None
+triton_mod.cdiv = lambda a, b: (a + b - 1) // b
+triton_mod.next_power_of_2 = lambda n: 1 << max(int(n) - 1, 0).bit_length()
 triton_lang = types.ModuleType("triton.language")
+triton_lang.constexpr = object  # kernel signature annotations
+triton_mod.language = triton_lang  # `import triton; triton.language.X`
 sys.modules["triton"] = triton_mod
 sys.modules["triton.language"] = triton_lang
 ```

@@ -11,12 +11,6 @@ Every recommendation in this guide is grounded in **empirically validated benchm
 ---
 
 ## The Modern TPU Hardware Hierarchy at a Glance
-<div style="text-align: center; margin: 24px 0;">
-  <img src="https://cloud.google.com/tpu/docs/images/tpu_memory_hierarchy_roofline.png" alt="Modern TPU Memory Hierarchy & Hardware Roofline" style="max-width: 100%; border-radius: 8px; border: 1px solid #dadce0;" />
-  <p style="font-size: 13px; color: #5f6368; margin-top: 8px;">
-    <strong>Figure 1:</strong> Memory latency hierarchy and arithmetic intensity roofline across TPU v6e and v7 hardware tiers.
-  </p>
-</div>
 
 | Hardware Component | Geometry (TPU v7) | Execution Constraint | Optimal Alignment Target |
 | :--- | :--- | :--- | :--- |
@@ -179,8 +173,8 @@ TPU generations exhibit significant architectural evolution in on-chip memory si
 
 | Hardware Specification | TPU v6e | TPU v7 (Ironwood) | Architectural Shift |
 | :--- | :--- | :--- | :--- |
-| **On-Chip Vector Memory (VMEM)** | 128 MiB | **64 MiB** | **50% Reduction in on-chip VMEM** |
-| **High Bandwidth Memory (HBM3e)** | 32 GiB | **192 GiB** | **6× Increase in HBM Capacity** |
+| **On-Chip Vector Memory (VMEM)** | 128 MiB (per TensorCore = per chip) | **64 MiB** per TensorCore / device (128 MiB per chip) | **50% Reduction in VMEM per core** |
+| **High Bandwidth Memory (HBM3e)** | 32 GiB (per chip = per device) | **192 GiB** per chip / **96 GiB** per device | **6× per chip, 3× per device** |
 | **HBM Memory Bandwidth** | 1.6 TB/s | **7.4 TB/s** (chip) / **~3.7 TB/s** (device) | **4.5× Bandwidth Expansion** per chip |
 
 ### The Pallas Scoped VMEM Limit & Double Buffering Tax

@@ -11,8 +11,8 @@ Selecting the optimal floating-point format is one of the highest-leverage perfo
 ## The Hardware Precision Ladder Overview
 | Precision Level | Physical Hardware Execution | Memory Footprint (Relative) | Peak Hardware Throughput | Primary Recommended Use Case |
 | :--- | :--- | :--- | :--- | :--- |
-| **FP32 (Single)** | MXU: 1 BF16 pass by default (DEFAULT); 3 passes at HIGH, 6 at HIGHEST. VPU: native 32-bit ALUs | 100% (4 bytes/param) | 1.0× (Baseline) | Master optimizer weights, loss calculation |
-| **BF16 (BFloat16)** | Native MXU systolic array execution | 50% (2 bytes/param) | **~2.0× over FP32** | Default baseline for training &amp; inference |
+| **FP32 (Single)** | MXU: 1 BF16 pass by default (DEFAULT); 3 passes at HIGH, 6 at HIGHEST. VPU: native 32-bit ALUs | 100% (4 bytes/param) | 1.0× (Baseline: DEFAULT already runs one BF16 MXU pass) | Master optimizer weights, loss calculation |
+| **BF16 (BFloat16)** | Native MXU systolic array execution | 50% (2 bytes/param) | **MXU: ~1× vs FP32 DEFAULT, ~3×/~6× vs HIGH/HIGHEST; half the HBM bytes** | Default baseline for training &amp; inference |
 | **FP8 (E4M3 / E5M2)** | Native 8-bit MXU execution on TPU7x; on v6e listed at the BF16 rate, most likely without a native FP8 path (inferred, see below) | **25% (1 byte/param)** | **2× over BF16 on TPU7x; 1× (same as BF16) on v6e** | Large GEMMs, LLM Prefill, Paged KV Cache |
 
 ---
@@ -80,7 +80,8 @@ TPU hardware supports two distinct 8-bit floating point formats defined by the O
 Because 8-bit formats have limited dynamic range compared to BF16, you must apply **dynamic scaling factors**:
 
 ```text
-X_fp8 = clamp(round(X * (scale / max(|X|))))
+scale = fp8_max / max(|X|)            # fp8_max = 448 (E4M3) or 57,344 (E5M2)
+X_fp8 = clamp(round(X * scale), -fp8_max, fp8_max)
 ```
 
 On TPU, these scaling factors are evaluated in the fused prologue/epilogue of the compiled GEMM, avoiding extra memory passes.

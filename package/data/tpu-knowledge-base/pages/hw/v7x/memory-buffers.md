@@ -15,6 +15,8 @@ source_ids:
 - openxla-sparsecore
 - xprof-utilization-viewer
 - xprof-custom-call
+- jax-tpu-info
+- cloud-tpu-7x
 generation_recipe: memory-buffers.recipe.json
 ---
 
@@ -39,20 +41,21 @@ XLA structures memory on TPU vector registers using major-to-minor multidimensio
 
 Whenever an array dimension is not evenly divisible by tile bounds, the array is padded to $\lceil d_i / t_i \rceil \cdot t_i$[^openxla-tiled-layout].
 
+The generic OpenXLA reference predates TPU7x on one point: starting with TPU7x, XLA uses large second-minor tiling by default, so 16-bit data tiles 16 sublanes deep rather than 8 (8-bit data was already 32 deep before TPU7x); before TPU7x this needed the flag `xla_tpu_enable_large_2nd_minor_layout_for_x16`. JAX's chip table models it this way and notes that the tiling still depends on XLA flags[^jax-tpu-info].
+
 **Resident Tile Calculation (Derived):**
-* Target format: BF16 $(8, 128)(2, 1)$ layout[^openxla-tiled-layout].
-* Tile element footprint: $8 \times 128 = 1024$ logical elements[^openxla-tiled-layout].
-* Data size: At 2 bytes per BF16 element, a single resident tile consumes $1024 \times 2 = 2048$ bytes (derived: $2048 \div 1024 = 2\text{ KiB}$)[^openxla-tiled-layout].
+* Generic format: BF16 $(8, 128)(2, 1)$ layout[^openxla-tiled-layout]: $8 \times 128 = 1024$ logical elements, $1024 \times 2 = 2048$ bytes (2 KiB).
+* TPU7x default: BF16 $(16, 128)(2, 1)$ layout[^jax-tpu-info]: $16 \times 128 = 2048$ logical elements, $2048 \times 2 = 4096$ bytes (4 KiB, derived).
 
 ## SparseCore
 
 SparseCore is a specialized tiled processor featuring multiple compute tiles, centralized sequencers, and on-chip scratchpad memory (SPMEM) alongside High Bandwidth Memory (HBM)[^openxla-sparsecore].
 
-The supplied sources do not provide SparseCore hardware specifications for TPU v7x (such as SparseCores per chip, tiles per core, SIMD width, or HBM capacity)[^openxla-sparsecore]. Generic SparseCore memory allocations rely on static compile-time sizing within SPMEM based on parameters such as `max_ids_per_partition` and `max_unique_ids_per_partition`[^openxla-sparsecore]. When operations exceed SPMEM capacity, temporary intermediate buffers spill onto the HBM stack[^openxla-sparsecore].
+The OpenXLA SparseCore reference gives no TPU v7x column[^openxla-sparsecore]. The Cloud TPU documentation gives four SparseCores per TPU7x chip, two per chiplet[^cloud-tpu-7x], and JAX's chip table gives each SparseCore 16 vector subcores, 16 lanes, and 512 KiB of SPMEM per subcore[^jax-tpu-info]. Generic SparseCore memory allocations rely on static compile-time sizing within SPMEM based on parameters such as `max_ids_per_partition` and `max_unique_ids_per_partition`[^openxla-sparsecore]. When operations exceed SPMEM capacity, temporary intermediate buffers spill onto the HBM stack[^openxla-sparsecore].
 
 | Generic SparseCore Memory Parameter | Architecture Specification / HBM Stack Formula |
 | :--- | :--- |
-| TPU v7x SparseCore Hardware Specs | *Not established by supplied sources*[^openxla-sparsecore] |
+| TPU v7x SparseCore Hardware Specs | 4 per chip (2 per chiplet)[^cloud-tpu-7x]; 16 subcores, 16 lanes, 512 KiB SPMEM per subcore[^jax-tpu-info] |
 | Forward Pass HBM Stack (Single Table) | $\approx (2 \cdot \text{feature\_width} + 1) \cdot \text{max\_unique\_nz\_per\_row} \cdot \text{logical\_replica\_count} \cdot 4\text{ bytes}$[^openxla-sparsecore] |
 | Backward Pass HBM Stack (Single Table) | $\approx 3 \cdot \text{feature\_width} \cdot \text{max\_unique\_nz\_per\_row} \cdot \text{logical\_replica\_count} \cdot 4\text{ bytes}$[^openxla-sparsecore] |
 
@@ -84,7 +87,12 @@ LLO timestamps between trace points are interpolated from hardware-cost estimate
 
 ## Unknown Capacities
 
-The supplied sources do not establish the physical SRAM capacities for TPU v7x VMEM, nor the explicit capacities for internal memory structures including SMEM, CMEM, BMEM, IMEM, and SPMEM[^xla-scoped-vmem][^xprof-memory-viewer][^openxla-sparsecore][^xprof-utilization-viewer]. Total HBM capacity for TPU v7x is likewise omitted[^openxla-sparsecore][^xprof-custom-call].
+The XProf and OpenXLA documents cited on this page do not give physical capacities for TPU v7x[^xla-scoped-vmem][^xprof-memory-viewer][^openxla-sparsecore][^xprof-utilization-viewer]. Other sources fill most of them in:
+- HBM: 192 GiB per chip, 96 GiB per chiplet[^cloud-tpu-7x]
+- VMEM: 64 MiB, and SMEM: 1 MiB, per TensorCore (one TensorCore per chiplet)[^jax-tpu-info]
+- CMEM: none on TPU7x (JAX's chip table gives 0 bytes; CMEM is a TPU v4 memory)[^jax-tpu-info]
+- SparseCore SPMEM: 512 KiB per vector subcore[^jax-tpu-info]
+- BMEM and IMEM: not established[^xprof-utilization-viewer]
 
 <!-- sources:generated:start -->
 
@@ -105,3 +113,7 @@ The supplied sources do not establish the physical SRAM capacities for TPU v7x V
 [^xprof-custom-call]: [XProf custom-call profiling](https://github.com/openxla/xprof/blob/master/docs/custom_call_profiling.md). profiler-reference. Kernel tracing, trace-buffer overflow and interpolated timings. URL checked 2026-10-16.
 
 <!-- sources:generated:end -->
+
+[^jax-tpu-info]: [JAX tpu_info.py](https://github.com/jax-ml/jax/blob/main/jax/_src/tpu_info.py). code-reference. Per-generation `TpuInfo` table: VMEM, SMEM and CMEM capacity per TensorCore, SparseCore subcores, lanes and SPMEM, and `get_sublane_tiling` (default large second-minor tiling from TPU7x); read in jax 0.12.0.1. URL checked 2026-11-18.
+
+[^cloud-tpu-7x]: [Google Cloud TPU7x](https://docs.cloud.google.com/tpu/docs/tpu7x). specification. TensorCores, SparseCores and HBM per chip and per chiplet. URL checked 2026-11-18.

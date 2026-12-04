@@ -26,7 +26,9 @@ scaling-book, Part 5 (`index.py get scaling-book-training`)).
 - With block rematerialization the forward pass is repeated, so budget ~`8ND` instead of
   `6ND` (gradient-checkpointing (`index.py get concept-gradient-checkpointing`)).
 - Inverse use: reported compute reveals achieved utilization — DeepSeek-V3's 2.79M H800
-  hours for 14.8T tokens on 37B activated parameters imply ~22% FLOPs utilization
+  hours for 14.8T tokens on 37B activated parameters imply ~22% FLOPs utilization of the 1.513e15 FP8 peak the book divides by
+  (`6 · 37e9 · 14.8e12` over `2.79e6 h · 3600 · 1.513e15`); a different peak (another H800
+  variant, or bf16) changes the figure
   (scaling-book, Part 4 (`index.py get scaling-book-transformers`)).
 
 ## What caps it

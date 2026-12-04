@@ -15,6 +15,7 @@ source_ids:
 - openxla-sparsecore
 - xprof-utilization-viewer
 - xprof-custom-call
+- jax-tpu-info
 generation_recipe: memory-buffers.recipe.json
 ---
 
@@ -22,7 +23,7 @@ generation_recipe: memory-buffers.recipe.json
 
 ## VMEM Limits and Allocation Scopes
 
-Vector Memory (VMEM) is an on-chip scratchpad memory utilized exclusively by the TensorCore (TC)[^xla-scoped-vmem][^openxla-sparsecore]. Physical SRAM capacity is not established by the provided sources; the usable limits represent compiler-enforced thresholds after reserving hardware overhead[^xla-scoped-vmem]. Scoped VMEM allocations fall into instruction-scoped memory (temporary storage such as operand span buffers or register spills) and program-scoped memory (temporaries across HLO instructions)[^xla-scoped-vmem]. Compile-time limits can be adjusted globally via `--xla_tpu_scoped_vmem_limit_kib` or configured per custom kernel via the `vmem_limit_bytes` parameter[^xla-scoped-vmem].
+Vector Memory (VMEM) is an on-chip scratchpad memory utilized exclusively by the TensorCore (TC)[^xla-scoped-vmem][^openxla-sparsecore]. Physical SRAM capacity is not established by the XLA source cited here (JAX's chip table gives 128 MiB of VMEM per v5e TensorCore[^jax-tpu-info]); the usable limits represent compiler-enforced thresholds after reserving hardware overhead[^xla-scoped-vmem]. Scoped VMEM allocations fall into instruction-scoped memory (temporary storage such as operand span buffers or register spills) and program-scoped memory (temporaries across HLO instructions)[^xla-scoped-vmem]. Compile-time limits can be adjusted globally via `--xla_tpu_scoped_vmem_limit_kib` or configured per custom kernel via the `vmem_limit_bytes` parameter[^xla-scoped-vmem].
 
 The compiler-defined usable scoped VMEM limits for TPU v5e are detailed below[^xla-scoped-vmem]:
 
@@ -42,7 +43,7 @@ For a single resident BF16 tile laid out under `(8,128)(2,1)`:
 
 ## SparseCore
 
-SparseCore is an accelerator for irregular memory workloads using local scratchpad memory (SPMEM) and HBM[^openxla-sparsecore]. Physical specifications for TPU v5e are omitted from the supplied architecture tables[^openxla-sparsecore]:
+SparseCore is an accelerator for irregular memory workloads using local scratchpad memory (SPMEM) and HBM[^openxla-sparsecore]. Physical specifications for TPU v5e are omitted from the supplied architecture tables[^openxla-sparsecore], and JAX's chip table lists no SparseCore for v5e[^jax-tpu-info]:
 
 | Parameter | TPU v5e Specification |
 | :--- | :--- |
@@ -67,7 +68,7 @@ The Memory Profile tool tracks dynamic memory usage across time during profiling
 
 ## DMA Utilization
 
-Visualizing DMA bandwidth utilization requires the Utilization Viewer[^xprof-utilization-viewer]. It displays data paths across two Tensor Nodes in a TPU chip[^xprof-utilization-viewer]. The tool tracks 14 DMA paths linking units such as HBM, HIB (host interface), ICI (inter-chip interconnect), and internal memories[^xprof-utilization-viewer]. The path labeled "BMem to ICI/VMem" consolidates transfers to remote targets or local VMEM under a single counter[^xprof-utilization-viewer]. Bandwidth utilization is reported as the fraction of achieved bytes per cycle against peak theoretical throughput[^xprof-utilization-viewer].
+Visualizing DMA bandwidth utilization requires the Utilization Viewer[^xprof-utilization-viewer]. The generic XProf documentation shows its charts for the two Tensor Nodes of a dual-TensorCore chip[^xprof-utilization-viewer]; a v5e chip has a single TensorCore (see the [hardware overview](overview.md)), so the tool is expected to show one; no public source shows a v5e capture. The tool tracks 14 DMA paths linking units such as HBM, HIB (host interface), ICI (inter-chip interconnect), and internal memories[^xprof-utilization-viewer]. The path labeled "BMem to ICI/VMem" consolidates transfers to remote targets or local VMEM under a single counter[^xprof-utilization-viewer]. Bandwidth utilization is reported as the fraction of achieved bytes per cycle against peak theoretical throughput[^xprof-utilization-viewer].
 
 ## Trace-Buffer Overflow
 
@@ -85,11 +86,12 @@ LLO timestamps between trace points are interpolated from hardware-cost estimate
 
 ## Unknown Capacities
 
-Physical hardware capacities for TPU v5e remain undocumented in the provided texts. Exact physical sizes are not established for:
-- Physical VMEM SRAM capacity[^xla-scoped-vmem]
-- SparseCore SPMEM scratchpad capacity[^openxla-sparsecore]
-- HBM capacity[^openxla-sparsecore]
-- Specialized memory units: SMEM, CMEM, BMEM, and IMEM[^xprof-memory-viewer][^xprof-utilization-viewer]
+The XProf and OpenXLA documents cited on this page do not give physical capacities for TPU v5e. Other sources fill most of them in:
+- VMEM: 128 MiB per TensorCore, and SMEM: 1 MiB per TensorCore, per JAX's chip table[^jax-tpu-info]
+- CMEM: none on v5e (JAX's chip table gives 0 bytes; CMEM is a TPU v4 memory)[^jax-tpu-info]
+- SparseCore SPMEM: JAX's chip table lists no SparseCore for v5e[^jax-tpu-info]
+- HBM capacity: 16 GiB per chip, in the [hardware overview](overview.md)
+- BMEM and IMEM: not established[^xprof-utilization-viewer]
 
 <!-- sources:generated:start -->
 
@@ -110,3 +112,5 @@ Physical hardware capacities for TPU v5e remain undocumented in the provided tex
 [^xprof-custom-call]: [XProf custom-call profiling](https://github.com/openxla/xprof/blob/master/docs/custom_call_profiling.md). profiler-reference. Kernel tracing, trace-buffer overflow and interpolated timings. URL checked 2026-10-16.
 
 <!-- sources:generated:end -->
+
+[^jax-tpu-info]: [JAX tpu_info.py](https://github.com/jax-ml/jax/blob/main/jax/_src/tpu_info.py). code-reference. Per-generation `TpuInfo` table: VMEM, SMEM and CMEM capacity per TensorCore, SparseCore presence and SPMEM per subcore; read in jax 0.12.0.1. URL checked 2026-11-18.

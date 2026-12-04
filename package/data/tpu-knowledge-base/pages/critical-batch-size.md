@@ -12,7 +12,12 @@ aliases: ["240 rule", "B_crit", "ICI arithmetic intensity", "critical intensity"
 The critical batch size is the per-replica **token** batch above which a Transformer
 matmul is compute-bound rather than bound by loading its weights:
 `B_crit = β · C / W`, where `C` is chip FLOPs/s, `W` the bandwidth the weights cross, and
-`β = bits per parameter / bits per activation`. For bf16 on a TPU v5e fed from HBM this is
+`β = bits per parameter / bits per activation`. In this form `C` is the bf16 peak, and the
+low-precision cases come out right only where activations of `b` bits run at `16/b` × the bf16
+peak (int8 on v5e/v5p/v6e). In general the weight-load bound is
+`B_crit = (bytes per parameter / 2) · C_op / W`, with `C_op` the peak at the precision the MXU
+actually runs: on v6e, where the FP8 peak equals bf16, FP8 weights × FP8 activations give ~280,
+not ~560 *(derived)*. For bf16 on a TPU v5e fed from HBM this is
 the book's "240 rule" (scaling-book, Part 1 (`index.py get scaling-book-roofline`),
 scaling-book, Part 7 (`index.py get scaling-book-inference`)). The same ratio, with ICI or DCN
 bandwidth in the denominator, sets every parallelism threshold.
@@ -50,7 +55,10 @@ per-axis ICI stayed at 1.8e11, so every ICI-bound threshold is ~5× tighter: FSD
 `F ≈ 28.7k` is compute-bound only to ~2 ways per axis; the mixed FSDP+TP floor
 `α²/(M_X M_Y F)` rises from ~113 to ~2,900 tokens per chip. On v6e the same numbers are
 ~2,550 (two axes), ~5–6 ways, ~900. Treat these as planning estimates pending a TPU7x
-collective benchmark *(derived — verify before relying on them)*. The HBM-side threshold
+collective benchmark *(derived — verify before relying on them)*. The TPU7x row is per chip:
+software sees each chip as two devices (chiplets), each with half the FLOPs and half the HBM
+bandwidth (hw-tpu-7x (`index.py get hw-tpu-7x`)), so `α_hbm` is the same per device, while the
+per-device ICI ratios depend on how the chiplets share the chip's links, which no source gives. The HBM-side threshold
 stays in the familiar range on TPU7x (~313) because HBM bandwidth grew with FLOPs, and the
 `β` column is the decode model-parallel headroom used on
 tensor-parallelism (`index.py get concept-tensor-parallelism`): the book gives ~8 for v5e/v6e
@@ -65,7 +73,7 @@ latency-bound sharding headroom.
 | VMEM-resident weights | `B ≳ 10–20` | ~22× HBM bandwidth (vmem (`index.py get concept-vmem`)) |
 | ICI, data parallel / FSDP | `B/X > α_ici / M_X` | 2,550 (1 axis) / 850 (3 axes) on v5p (scaling-book, Part 5 (`index.py get scaling-book-training`)) |
 | ICI, tensor parallel | `Y < M_Y·F/α_ici` | 8–16 way on v5p (scaling-book, Part 5 (`index.py get scaling-book-training`)) |
-| ICI, 2-chip sharded matmul | `D > 2·C/W_ici` | `D > 8,755` on v5e — depends on `D`, not `B` (scaling-book, Part 1 (`index.py get scaling-book-roofline`)) |
+| ICI, 2-chip sharded matmul | `D > 2·C/W_uni` | `D > 8,755` on v5e with the one-way link bandwidth `W_uni` = 4.5e10 (a 2-chip slice has no ring, so not the bidi `W_ici` of the table above) — depends on `D`, not `B` (scaling-book, Part 1 (`index.py get scaling-book-roofline`)) |
 | DCN, data parallel across slices | `B/slice > C/W_dcn` | ~73k tokens per v5p slice (scaling-book, Part 5 (`index.py get scaling-book-training`)) |
 | MoE (HBM) | `B > β·α_hbm·E/k` | 3,840 for DeepSeek-V3 int8 on v5e (scaling-book, Part 4 (`index.py get scaling-book-transformers`)) |
 | Per-example weights (`int8[B,D,F]`) | never — intensity ≈ 2 | always comms-bound (scaling-book, Part 1 (`index.py get scaling-book-roofline`)) |

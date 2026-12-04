@@ -39,8 +39,10 @@ ratio between attention and MLP FLOPs decides when context length starts to matt
 ## When attention dominates
 
 With `F = 4D`, `D = NH`, `N = K`: attention FLOPs / matmul FLOPs = `T / 8D`, so
-dot-product attention dominates only when **`T > 8D`** (~64k tokens for `D = 8k`; ~37k for
-Gemma-27B's `D = 4608`). Attention FLOPs equal the QKVO projection FLOPs at `T = 2D`
+dot-product attention dominates only when **`T > 8D`** (~64k tokens for `D = 8k`; the book's
+~37k for Gemma-27B's `D = 4608` is rough, since that model does not have `F = 4D`, `D = NH`,
+`N = K`). A causal mask halves the attention FLOPs only with a kernel that skips masked
+blocks, which doubles the crossover to `T > 16D`. Attention FLOPs equal the QKVO projection FLOPs at `T = 2D`
 (scaling-book, Part 4 (`index.py get scaling-book-transformers`)). Local attention and other
 variants change this (scaling-book, Part 4 (`index.py get scaling-book-transformers`)).
 
@@ -53,7 +55,8 @@ FLOPs per token per training step (scaling-book, Part 6 (`index.py get scaling-b
 
 ## Attention intensity (why prefill and decode differ)
 
-Per head, attention reads `Q[B,T,·]` and the `[B,S,·]` KV pair and does `4BSTD` FLOPs:
+Summed over all heads (`D = NH`, multi-head attention), attention reads `Q[B,T,D]` and the
+`[B,S,D]` KV pair and does `4BSTD` FLOPs (`4BSTH` per head):
 intensity `ST/(S+T)` → `T/2` in prefill (compute-bound past a few hundred tokens) and → 1
 in generation (`T = 1`), always bandwidth-bound; with GQA group size `G` the decode
 intensity rises toward `G` (scaling-book, Part 4 (`index.py get scaling-book-transformers`),

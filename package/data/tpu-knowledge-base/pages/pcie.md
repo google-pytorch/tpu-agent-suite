@@ -17,7 +17,8 @@ host offload, and the host leg of every DCN (`index.py get concept-dcn`) transfe
 - ~1.6e10 B/s per TPU each way (3.2e10 on v6e) — **~100× slower than
   HBM (`index.py get concept-hbm`)** (source (`index.py get scaling-book-tpus`)).
 - Host-RAM offload is therefore possible but slow: streaming weights from host DRAM
-  needs batch ≳ 57,500 to stay FLOPs-bound on v6e — effectively never for serving —
+  needs batch ≳ 57,500 to stay FLOPs-bound with v6e's 9.2e14 FLOPs/s over the book's
+  generic 1.6e10 B/s (≈ 28,700 at v6e's own 3.2e10) — effectively never for serving —
   so parameters must live in HBM (source (`index.py get scaling-book-tpus`)).
 - When moving a host-resident sharded array to chips, prefer many PCIe links in
   parallel (each chip loads its shard, then gather over ICI (`index.py get concept-ici`)) over funneling

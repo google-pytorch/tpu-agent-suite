@@ -11,6 +11,7 @@ source_ids:
 - xla-scoped-vmem
 - openxla-tiled-layout
 - openxla-sparsecore
+- jax-tpu-info
 generation_recipe: overview.recipe.json
 ---
 
@@ -29,13 +30,13 @@ Cloud TPU v5p is a domain-specific accelerator designed for large-scale machine 
 
 TPU v5p employs a tiered memory hierarchy consisting of host system memory, on-package High-Bandwidth Memory (HBM), and on-chip scratchpad SRAMs [^cloud-tpu-v5p], [^cloud-tpu-7x], [^openxla-sparsecore]:
 
-* **High-Bandwidth Memory (HBM):** Google Cloud specifications state an HBM capacity of 95 GiB per chip with 2765 GBps of bandwidth [^cloud-tpu-v5p], [^cloud-tpu-7x] (though OpenXLA documentation lists HBM capacity as 96 GiB [^openxla-sparsecore]). HBM stores model parameters, optimizer states, SparseCore embedding tables, and temporary execution stacks [^openxla-sparsecore].
-* **Vector Memory (VMEM):** VMEM is an on-chip SRAM local to each TensorCore used for stack allocations, intermediate instruction-scoped scratchpads (e.g., double-buffering operand spans), and program-scoped HLO temporaries [^xla-scoped-vmem]. While total physical VMEM SRAM capacity is not stated, XLA enforces a usable scoped VMEM limit of 65,472 KiB / 67,043,328 bytes (63.9375 MiB, derived) [^xla-scoped-vmem]. Exceeding this quota triggers compile-time error `E1001` [^xla-scoped-vmem].
+* **High-Bandwidth Memory (HBM):** Each v5p chip has 96 GiB of physical HBM with 2765 GBps of bandwidth; the Cloud TPU specification table lists 95 GiB because the TPU system and the libtpu runtime reserve part of it, and tools such as tpu-info, JAX and PyTorch report that user-allocatable figure [^cloud-tpu-v5p], [^openxla-sparsecore]. HBM stores model parameters, optimizer states, SparseCore embedding tables, and temporary execution stacks [^openxla-sparsecore].
+* **Vector Memory (VMEM):** VMEM is an on-chip SRAM local to each TensorCore used for stack allocations, intermediate instruction-scoped scratchpads (e.g., double-buffering operand spans), and program-scoped HLO temporaries [^xla-scoped-vmem]. JAX's chip table gives 64 MiB of VMEM per TensorCore (128 MiB per chip) [^jax-tpu-info]; XLA enforces a usable scoped VMEM limit of 65,472 KiB / 67,043,328 bytes (63.9375 MiB, derived) [^xla-scoped-vmem]. Exceeding this quota triggers compile-time error `E1001` [^xla-scoped-vmem].
 * **SparseCore Scratchpad Memory (SPMEM):** Each SparseCore incorporates local SPMEM (SRAM) across its 16 tiles to opportunistically stage embedding inputs and outputs [^openxla-sparsecore]. SPMEM does not function as a hardware cache; XLA statically allocates SPMEM buffers at compile time based on configured partition limits [^openxla-sparsecore]. Dynamic SPMEM allocation is unsupported [^openxla-sparsecore].
 
 | Memory Tier | Allocation / Capacity | Bandwidth / Scope |
 | :--- | :--- | :--- |
-| **HBM** | 95 GiB per chip [^cloud-tpu-v5p] (96 GiB in [^openxla-sparsecore]) | 2765 GBps per chip [^cloud-tpu-v5p] |
+| **HBM** | 96 GiB physical, 95 GiB user-allocatable per chip [^cloud-tpu-v5p] | 2765 GBps per chip [^cloud-tpu-v5p] |
 | **Usable Scoped VMEM** | 65,472 KiB usable scoped limit (63.9375 MiB, derived) [^xla-scoped-vmem] | On-chip TensorCore scratchpad SRAM [^xla-scoped-vmem] |
 | **SPMEM** | Statically allocated per tile [^openxla-sparsecore] | On-chip SparseCore scratchpad SRAM [^openxla-sparsecore] |
 | **Host System RAM** | 448 GB per 4-chip VM [^cloud-tpu-v5p] | Host system memory [^cloud-tpu-v5p] |
@@ -84,8 +85,7 @@ All TPU v5p topologies utilize the `ct5p-hightpu-4t` virtual machine type [^clou
 
 The supplied evidence does not provide details on the following areas:
 
-* **Physical Silicon Parameters:** Clock frequency (MHz/GHz), process node generation, thermal design power (TDP), total physical die area, and physical SRAM capacity for VMEM and SPMEM (distinguished from usable scoped limits) are not disclosed [^cloud-tpu-v5p], [^xla-scoped-vmem], [^openxla-sparsecore].
-* **HBM Discrepancy:** Cloud TPU product documentation lists 95 GiB of HBM capacity per chip [^cloud-tpu-v5p], [^cloud-tpu-7x], while OpenXLA documentation lists 96 GiB [^openxla-sparsecore].
+* **Physical Silicon Parameters:** Clock frequency (MHz/GHz), process node generation, thermal design power (TDP), and total physical die area are not disclosed [^cloud-tpu-v5p]. VMEM and SPMEM capacities come only from JAX's chip table (64 MiB of VMEM per TensorCore; 512 KiB of SPMEM per SparseCore subcore), not from the Cloud TPU or OpenXLA documents [^jax-tpu-info], [^xla-scoped-vmem], [^openxla-sparsecore].
 * **SparseCore Implementation Internals:** SparseCore low-level compiler lowerings and kernel implementations remain proprietary and unreleased, distributed only within the binary `libtpu.so` driver [^openxla-sparsecore].
 
 ## Detailed memory and profiling
@@ -107,3 +107,5 @@ See [the generation-specific memory and buffer reference](memory-buffers.md) for
 [^openxla-sparsecore]: [OpenXLA SparseCore](https://github.com/openxla/xla/blob/main/docs/sparsecore.md). architecture-reference. SparseCore organization, scratch sizing and embedding stack estimates. URL checked 2026-10-03.
 
 <!-- sources:generated:end -->
+
+[^jax-tpu-info]: [JAX tpu_info.py](https://github.com/jax-ml/jax/blob/main/jax/_src/tpu_info.py). code-reference. Per-generation `TpuInfo` table: VMEM, SMEM and CMEM capacity per TensorCore, SparseCore count and SPMEM per subcore; read in jax 0.12.0.1. URL checked 2026-11-18.

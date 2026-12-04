@@ -1,12 +1,12 @@
 # Hardware knowledge
 
-These are the shipped hardware pages read by TPU provenance. Each generation
+These are the shipped hardware pages read by the tpu-knowledge-base agent. Each generation
 has its own `overview.md`; lookup IDs and aliases remain in
-`../../tpu-knowledge-base/index/wiki.jsonl`. The index reads these files directly
+`../../index/wiki.jsonl`. The index reads these files directly
 using package-relative paths. No new loader or generated-page cache is needed.
 
 | Generation | Page | Source ID | Evidence type |
-|---|---|---|
+|---|---|---|---|
 | v4 | [Overview](v4/overview.md) | `cloud-tpu-v4` | Specification |
 | v5e | [Overview](v5e/overview.md) | `cloud-tpu-v5e` | Specification |
 | v5p | [Overview](v5p/overview.md) | `cloud-tpu-v5p` | Specification |

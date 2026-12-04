@@ -3,7 +3,7 @@ title: "Pallas TPU API Reference"
 type: concept
 tags: [tpu-kernel-development, pallas, tpu, api-reference]
 created: 2026-07-16
-updated: 2026-07-16
+updated: 2026-11-18
 sources: 0
 human_reviewed: false
 ---
@@ -23,9 +23,10 @@ programming model.
 
 -   **`pallas_call`**
     -   **Signature:** `pallas_call(kernel, out_shape, *, grid_spec=None,
-        grid=(), in_specs=NoBlockSpec, out_specs=NoBlockSpec, scratch_shapes=(),
-        input_output_aliases={}, debug=False, interpret=False, name=None,
-        compiler_params=None, cost_estimate=None, backend=None)`
+        grid=(), in_specs=no_block_spec, out_specs=no_block_spec,
+        scratch_shapes=(), input_output_aliases={}, debug=False,
+        interpret=False, name=None, compiler_params=None, cost_estimate=None,
+        metadata=None)` (JAX 0.12.0.1)
     -   **Description:** Invokes a Pallas kernel on some inputs. Returns a
         function that can be called on array arguments.
     -   **Key Arguments:**
@@ -41,14 +42,17 @@ programming model.
         -   `compiler_params`: Optional backend-specific dataclass (e.g.,
             `pltpu.CompilerParams`).
         -   `interpret`: If True, runs the kernel on CPU (useful for debugging).
--   **`core_map(f, *args, ...)`**: Maps a function over a mesh of devices, often
-    used for multi-core TPU kernels.
+-   **`kernel(body, out_type, *, mesh, scratch_types=(), compiler_params=None,
+    ...)`**: Runs `body` once per core of `mesh`, for multi-core TPU kernels.
+    It replaces **`core_map(mesh, *, compiler_params=None, ...)`**, a
+    decorator taking the mesh, which JAX 0.12 deprecates in favour of
+    `pl.kernel`.
 
 ### Tiling and Memory Mapping
 
 -   **`BlockSpec`**
     -   **Signature:** `BlockSpec(block_shape=None, index_map=None,
-        indexing_mode=None, pipeline_mode=None, *, memory_space=None)`
+        pipeline_mode=None, *, memory_space=None)`
     -   **Description:** Specifies how an array should be sliced for each
         invocation of a kernel.
     -   **Arguments:**
@@ -60,11 +64,11 @@ programming model.
             return a tuple of the same length as `block_shape`.
         -   `memory_space`: Where the block should reside (e.g., `pltpu.VMEM`
             for TPU SRAM).
-        -   `pipeline_mode`: E.g., `pl.Buffered()` for double-buffering
-            configurations.
+        -   `pipeline_mode`: E.g., `pl.Buffered(2)` for double-buffering
+            configurations (`buffer_count` is required).
 -   **`GridSpec`**
-    -   **Signature:** `GridSpec(grid=(), in_specs=NoBlockSpec,
-        out_specs=NoBlockSpec, scratch_shapes=())`
+    -   **Signature:** `GridSpec(grid=(), in_specs=no_block_spec,
+        out_specs=no_block_spec, scratch_shapes=())`
     -   **Description:** Encodes the grid parameters for `pallas_call` natively
         into one object.
 -   **`Slice(start, size, stride=1)`**: Represents a memory slice.
@@ -79,43 +83,40 @@ programming model.
 
 ### Memory Operations
 
--   **`load(ref_or_view, idx, *, mask=None, other=None, cache_modifier=None,
-    eviction_policy=None, volatile=False)`**: Reads an array from the given
-    index. `mask` specifies which indices to load; `other` is the value to use
-    where mask is False.
--   **`store(ref_or_view, idx, val, *, mask=None, eviction_policy=None)`**:
-    Stores a value at the given index. `mask` specifies which indices to write.
--   **`ref[...]`**: Shorthand for `load` and `store`.
+-   **`ref[...]`** / **`ref[idx] = val`**: Read and write a VMEM or SMEM
+    `Ref`. For a masked read or write on TPU use `pltpu.load(ref, *,
+    mask=None)` and `pltpu.store(ref, val, *, mask=None)` (see below).
 -   **`ANY`**: A generic memory space, usually representing HBM.
--   **`atomic_add`, `atomic_and`, `atomic_cas`, `atomic_max`, `atomic_min`,
-    `atomic_or`, `atomic_xchg`, `atomic_xor`**: Atomic memory operations
-    performed on a `Ref`.
--   **`max_contiguous(x, n)`**: A compiler hint about the maximum number of
-    contiguous elements.
+-   `load`/`store` with `idx`, `other`, `cache_modifier` and
+    `eviction_policy`, the `atomic_*` operations, `max_contiguous` and `dot`
+    are the Triton (GPU) API: they live in `jax.experimental.pallas.triton`,
+    not in `jax.experimental.pallas` or `pltpu`, and do not apply to TPU
+    kernels.
 
 ### Math and Logic
 
--   **`dot(a, b, ...)`**: A high-performance matrix multiplication intrinsic. On
-    TPU, this maps to the Matrix Unit (MXU).
+-   **Matrix multiplication**: there is no `pl.dot`. Use `jnp.dot` /
+    `jax.lax.dot_general` with `preferred_element_type=jnp.float32` (int32 for
+    int8 operands); Mosaic lowers it to `tpu.matmul` on the Matrix Unit (MXU).
 -   **`broadcast_to(x, shape)`**: Broadcasts a value to a given shape.
 -   **`cdiv(a, b)`**: Ceiling division.
 -   **`multiple_of(x, n)`**: A compiler hint asserting that `x % n == 0`.
 -   **`next_power_of_2(n)`**: Computes the next power of two.
--   **`reciprocal(x)`**: Computes the reciprocal.
+-   **`pltpu.reciprocal(x, *, approx=False, full_range=True)`**: Computes the
+    reciprocal. Reaching it as `pl.reciprocal` is deprecated in JAX 0.12.
 
 ### Scoping and State
 
 -   **`run_scoped(f, *args, **kwargs)`**: Creates a new scope for memory
     allocations (using `Ref`).
--   **`run_state(f, *args, **kwargs)`**: Used for kernels that maintain internal
-    state.
+-   **`run_state(f)`**: Turns a function on `Ref`s into a function on values
+    (returns a callable `T -> T`).
 
 ### Control Flow
 
--   **`loop(n_iter)`**: A decorator or context manager for hardware-accelerated
-    loops.
--   **`when(condition)`**: A decorator or context manager for conditional
-    execution.
+-   **`loop(lower, upper, *, init_carry=None, step=1, unroll=None)`**: A
+    decorator for a loop over `[lower, upper)`.
+-   **`when(condition)`**: A decorator for conditional execution.
 
 ### Debugging
 
@@ -135,7 +136,8 @@ Imported as: `from jax.experimental.pallas import tpu as pltpu`
     array data.
 -   **`pltpu.SMEM`**: Scalar Memory (SRAM). For scalar values and control logic.
 -   **`pltpu.CMEM`**: Common Memory. Used for shared constants or low-latency
-    common storage.
+    common storage. JAX's `tpu_info.py` gives it a capacity only on TPU v4 and
+    v4i; it is 0 on v5e, v5p, v6e and TPU7x.
 -   **`pltpu.HBM`**: High-Bandwidth Memory (DRAM). Off-chip storage.
 -   **`pltpu.SEMAPHORE`**: Dedicated memory space for synchronization
     primitives.
@@ -149,19 +151,24 @@ Imported as: `from jax.experimental.pallas import tpu as pltpu`
 -   **`pltpu.make_async_copy(src_ref, dst_ref, sem)`**: Issues a DMA copying
     from `src_ref` to `dst_ref`.
 -   **`pltpu.make_async_remote_copy(src_ref, dst_ref, send_sem, recv_sem,
-    device_id, device_id_type=pl.DeviceIdType.MESH)`**: Creates a description of
-    a remote copy operation (RDMA) to `device_id`. Both semaphores should be
-    waited on using the descriptor on both source and target devices.
+    device_id, device_id_type=None)`**: Creates a description of a remote copy
+    operation (RDMA) to `device_id`. Both semaphores should be waited on using
+    the descriptor on both source and target devices (`wait_send()`,
+    `wait_recv()`). JAX 0.12 deprecates `pl.DeviceIdType` and the
+    `device_id_type=` parameter.
 
 ### Synchronization
 
--   **`pltpu.semaphore_signal(sem_ref, value=1, device_id=None)`**: Increments a
+-   **`pl.semaphore_signal(sem_or_view, inc=1, *, device_id=None,
+    core_index=None)`**: Increments a semaphore, on another device if
+    `device_id` is given.
+-   **`pl.semaphore_wait(sem_or_view, value=1, *, decrement=True)`**: Blocks
+    until the semaphore reaches `value`, then decrements it by that amount.
+-   **`pl.semaphore_read(sem_or_view)`**: Returns the current value of a
     semaphore.
--   **`pltpu.semaphore_wait(sem_ref, value)`**: Blocks until the semaphore
-    reaches the specified value.
--   **`pltpu.semaphore_read(sem_ref)`**: Returns the current value of a
-    semaphore.
--   **`pltpu.core_barrier()`**: A barrier across all cores in a TPU device.
+-   The three semaphore operations live in `pl`, not `pltpu`.
+-   **`pltpu.core_barrier(sem, *, core_axis_name)`**: A barrier across the
+    cores along `core_axis_name`.
 -   **`pltpu.get_barrier_semaphore()`**: Retrieves a specialized semaphore for
     inter-core synchronization.
 -   **`pltpu.dma_semaphore()`**: A specialized semaphore for DMA operations.
@@ -171,43 +178,42 @@ Imported as: `from jax.experimental.pallas import tpu as pltpu`
 -   **`pltpu.bitcast(x, dtype)`**: Reinterprets the bits of a value as a
     different data type.
 -   **`pltpu.roll(x, shift, axis)`**: Performs a roll operation on an array.
--   **`pltpu.repeat(x, repeats, axis)`**: Repeats elements of an array.
--   **`pltpu.delay(cycles)`**: Inserts a hardware delay (useful for fine-grained
-    timing).
+-   **`pl.delay(nanos)`**: Inserts a delay of `nanos` nanoseconds (useful for
+    fine-grained timing). It is in `pl`, not `pltpu`, and takes nanoseconds,
+    not cycles. There is no `pltpu.repeat`; use `jnp.repeat` /
+    `jnp.broadcast_to`.
 -   **`pltpu.sample_block(...)`**: Used for block-sparse or sampled memory
     access.
 
 ### Pipelining
 
 -   **`pltpu.emit_pipeline`**
-    -   **Signature:** `emit_pipeline(body, *, grid, in_specs=None,
-        out_specs=None, should_accumulate_out=False, core_axis=None,
-        core_axis_name=None, dimension_semantics=None, trace_scopes=True,
-        no_pipelining=False, use_sreg_for_state=False)`
+    -   **Signature:** `emit_pipeline(body, *, grid, in_specs=(),
+        out_specs=(), tiling=None, core_axis=None, core_axis_name=None,
+        dimension_semantics=None, trace_scopes=True, no_pipelining=False,
+        output_wait_read_only=False)` (JAX 0.12.0.1)
     -   **Description:** Creates a function to emit a manual pallas pipeline.
         Has the same semantics as `pallas_call` but is meant to be called inside
         `pallas_call` for nesting grids. Useful for separating windowing
         strategies for communication and computation.
     -   **Arguments:**
-        -   `should_accumulate_out`: boolean to indicate which outputs should be
-            treated as accumulators automatically within/across pipeline
-            invocations.
         -   `core_axis`: optional int, indicates whether to partition the grid
             along the core axis.
 -   **`pltpu.BufferedRef`**: A helper class to automate VMEM double buffering in
-    pallas pipelines. Manages `window_ref`, `current_slot`, `sem_recvs`, and
-    `sem_sends`.
+    pallas pipelines. Manages `window_ref`, the slot indices
+    `copy_in_slot`, `wait_in_slot`, `copy_out_slot` and `wait_out_slot`,
+    `sem_recvs`, and `sem_sends`.
 -   **`pltpu.PrefetchScalarGridSpec(num_scalar_prefetch, grid=(),
-    in_specs=NoBlockSpec, out_specs=NoBlockSpec, scratch_shapes=())`**:
+    in_specs=no_block_spec, out_specs=no_block_spec, scratch_shapes=())`**:
     Optimization for prefetching scalar values into SMEM.
--   **`pl.Buffered(buffer_count, use_lookahead=True)`**: Used in `BlockSpec` to
-    enable automatic multi-buffering and prefetching.
+-   **`pl.Buffered(buffer_count, use_lookahead=False)`**: Used in `BlockSpec`
+    to enable automatic multi-buffering and prefetching.
 
 ### Random Number Generation
 
 -   **`pltpu.prng_seed(seed)`**: Initializes the TPU-native PRNG state.
--   **`pltpu.prng_random_bits(shape, dtype)`**: Generates random bits using the
-    TPU hardware generator.
+-   **`pltpu.prng_random_bits(shape)`**: Generates random bits (int32) using
+    the TPU hardware generator. It takes no dtype.
 
 ### Compiler Configuration
 
@@ -215,13 +221,19 @@ Imported as: `from jax.experimental.pallas import tpu as pltpu`
     -   **Signature:** `CompilerParams(dimension_semantics=None,
         allow_input_fusion=None, vmem_limit_bytes=None, collective_id=None,
         has_side_effects=False, flags=None, internal_scratch_in_bytes=None,
-        serialization_format=1, kernel_type=<KernelType.TC: 0>,
-        disable_bounds_checks=False)`
+        serialization_format=1, disable_bounds_checks=False,
+        disable_semaphore_checks=False, skip_device_barrier=False,
+        allow_collective_id_without_custom_barrier=False,
+        shape_invariant_numerics=True, use_tc_tiling_on_sc=None,
+        needs_layout_passes=True, fuse_transposed_lhs_in_matmul=False,
+        opt_level=None)` (JAX 0.12.0.1; there is no `kernel_type`)
     -   **Description:** Mosaic TPU compiler parameters.
     -   **Key Attributes:**
         -   `dimension_semantics`: A list of dimension semantics for each grid
-            dimension of the kernel. Either "parallel" (`pltpu.PARALLEL`) or
-            "arbitrary" (`pltpu.ARBITRARY`).
+            dimension of the kernel: "parallel" (`pltpu.PARALLEL`),
+            "arbitrary" (`pltpu.ARBITRARY`), "core_parallel" or
+            "subcore_parallel". Other strings, such as "loop" or "sequential",
+            fail to parse.
         -   `vmem_limit_bytes`: Overrides the default VMEM limit for a kernel
             (use with `--xla_tpu_scoped_vmem_limit_kib`).
         -   `collective_id`: Indicates which barrier semaphore to use for the
@@ -238,19 +250,23 @@ Imported as: `from jax.experimental.pallas import tpu as pltpu`
 ### Manual Pipelining with Semaphores
 
 ```python
-# Allocate semaphores as scratch in pallas_call
-# scratch_shapes=[pltpu.SemaphoreType.DMA, pltpu.SemaphoreType.DMA]
+# Allocate the semaphore as scratch in pallas_call
+# scratch_shapes=[pltpu.SemaphoreType.DMA]
 
-def kernel(x_ref, y_ref, send_sem, recv_sem):
-    copy = pltpu.make_async_copy(x_ref, y_ref, send_sem, recv_sem)
+def kernel(x_ref, y_ref, sem):
+    copy = pltpu.make_async_copy(x_ref, y_ref, sem)
     copy.start()
 
     # Do work while copying
     ...
 
-    copy.wait_send() # Local resource (x_ref) can be reused
-    copy.wait_recv() # Remote resource (y_ref) is ready to read
+    copy.wait()  # y_ref is written. wait_read() (x_ref's read only) waits on
+                 # the source semaphore: make_async_copy(..., src_sem=...)
 ```
+
+`wait_send()` / `wait_recv()` belong to a remote copy
+(`pltpu.make_async_remote_copy`, two semaphores); on a local copy
+`wait_send()` raises `RuntimeError`.
 
 ### Megacore Parallelism
 
@@ -271,10 +287,15 @@ pl.pallas_call(..., compiler_params=compiler_params)
 
 ## Implementation Constraints on TPU
 
--   **SRAM Limits**: VMEM/SMEM are limited (e.g., 16MB per core on v4). Large
+-   **SRAM Limits**: VMEM/SMEM are limited: VMEM is 16 MiB per TensorCore on v4, 128 MiB on
+    v5e/v6e and 64 MiB on v5p/TPU7x (JAX's chip table), and a kernel's usable
+    scoped limit is lower. Large
     kernels must tile aggressively.
--   **Alignment**: TPU memory accesses are most efficient when aligned to 128
-    bytes (or multiples of 128 elements).
+-   **Alignment**: Tile the last two dimensions in multiples of (8, 128)
+    elements: 128 lanes in the minor dimension (512 bytes of float32, 256 of
+    bfloat16) and 8 sublanes in the second-minor one. A block shape whose last
+    two dimensions are neither divisible by (8, 128) nor equal to the array's
+    fails to lower.
 -   **Data Types**: `bfloat16` is the native high-performance type. `float32` is
     supported but often slower and uses twice the VMEM.
 -   **Grid Order**: The default grid execution order is usually lexicographical,
@@ -304,20 +325,27 @@ ensure performance and correctness:
 -   **HBM is Slow, SRAM is Fast:** The primary goal of a Pallas kernel is to
     move data from HBM (DRAM) to VMEM (Vector SRAM), do as much math as
     possible, and move it back.
--   **Dereferencing `Ref`s:** You cannot perform math directly on a `Ref` object
-    that points to HBM (`pl.ANY`). You *must* `load` it into VMEM/Registers
-    first: `x = x_ref[...]`, perform math: `y = x + 1`, and `store` it back:
+-   **Dereferencing `Ref`s:** You cannot read a `Ref` that points to HBM
+    (`pl.ANY` / `pltpu.HBM`): `x_ref[...]` on it fails with "Loads are only
+    allowed on VMEM and SMEM references". Copy it into VMEM first, with a
+    `BlockSpec` or `pltpu.sync_copy` / `pltpu.make_async_copy`, then read the
+    VMEM ref: `x = x_vmem[...]`, perform math: `y = x + 1`, and store it back:
     `y_ref[...] = y`.
--   **Double Buffering:** The `pl.Buffered` configuration in `BlockSpec` is
-    crucial for hiding memory latency. It automatically allocates two slots in
-    VMEM so the TPU can load the next block while computing the current one.
+-   **Double Buffering:** Pipelined `BlockSpec` inputs and outputs are
+    double-buffered by default. A top-level `pallas_call` on TPU accepts only
+    `pl.Buffered(1)` or `pl.Buffered(2)` (anything else raises "Only single (1)
+    and double (2) buffering are supported"); deeper `pl.Buffered(n)` works
+    inside `pltpu.emit_pipeline`. Two
+    slots in VMEM let the TPU load the next block while computing the current
+    one, and each costs a block's worth of VMEM.
 
 ### 3. TPU Hardware Units
 
 -   **VPU (Vector Processing Unit):** Handles element-wise operations and
     standard math on arrays (using VMEM).
 -   **MXU (Matrix Multiply Unit):** A highly specialized, massive systolic
-    array. You *must* use `pl.dot()` to access it. If you write manual nested
+    array. Reach it with `jnp.dot` / `jax.lax.dot_general` (there is no
+    `pl.dot`). If you write manual nested
     loops to multiply matrices element-by-element, it will run on the VPU and be
     incredibly slow.
 -   **Scu (Scalar Unit):** Handles loop counters, control flow, and scalar math.

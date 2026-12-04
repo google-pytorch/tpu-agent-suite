@@ -129,8 +129,9 @@ gcloud container node-pools create NODE_POOL_NAME \
 Topology is expressed differently by generation. Earlier generations pass
 `--tpu-topology` directly, while Ironwood (TPU7x) instead binds a regional
 workload policy created with `gcloud compute resource-policies create
-workload-policy --type=HIGH_THROUGHPUT --accelerator-topology=TPU_TOPOLOGY`,
-referenced by `--placement-policy`. The policy is reusable across node pools
+workload-policy WORKLOAD_POLICY_NAME --type=HIGH_THROUGHPUT
+--accelerator-topology=TPU_TOPOLOGY --region=REGION`, referenced by
+`--placement-policy=WORKLOAD_POLICY_NAME`. The policy is reusable across node pools
 sharing a topology[^tpu-on-gke].
 
 With `--enable-autoscaling`, set `--num-nodes=0` so the autoscaler provisions

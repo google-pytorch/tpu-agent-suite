@@ -46,13 +46,18 @@ scaling-book, Part 6 (`index.py get scaling-book-applied-training`)).
    8,960 v5p at 4M tokens gives 468 < 850 → fails
    (fsdp (`index.py get concept-fsdp`)).
 6. **Add tensor parallelism.** Floor becomes `B/N > α² / (M_X·M_Y·F)`; if satisfied, pick
-   `X_opt = sqrt(B · M_X · N / (F · M_Y))`, round to a power of two, `Y = N/X`; check
-   `Y ≤ M_Y·F/α`. Signal: LLaMA 3-70B → `X_opt ≈ 1618` → FSDP 2048 (1024 data × 2 sequence),
-   TP 4 (tensor-parallelism (`index.py get concept-tensor-parallelism`)).
+   `X_opt = sqrt(B · M_X · N / (F · M_Y))`, then round to a split with `X · Y ≤ N` (ideally `= N`) that the
+   slice shape and batch allow (data ways ≤ `B/T` sequences); check `Y ≤ M_Y·F/α`. Signal:
+   LLaMA 3-70B → `X_opt ≈ 1618`; the book rounds to FSDP 2048 (1024 data × 2 sequence) × TP 4,
+   which uses 8,192 chips: a full v5p pod is 8,960 = 2⁸·35 chips (16×20×28), and with
+   power-of-two batch, sequence and head counts the remaining 768 sit idle unless the batch
+   or the TP degree takes the factor 35 *(derived)*
+   (tensor-parallelism (`index.py get concept-tensor-parallelism`)).
 7. **Multi-slice.** If chips span slices, put FSDP/TP inside each slice and DP across;
    require `B / slice > α_dcn` (~73k tokens on v5p)
    (data-parallelism (`index.py get concept-data-parallelism`)).
-8. **Per-chip memory at the chosen split**: (params + state)/X + checkpoints/N. Signal:
+8. **Per-chip memory at the chosen split**: (params + state + checkpoints)/N — with
+   FSDP + TP the weights and optimizer state are sharded over both `X` and `Y`. Signal:
    well under HBM (LLaMA 3-70B → ~1.3 GB/chip on a pod), so consider *less* aggressive remat
    to recover FLOPs (scaling-book, Part 6 (`index.py get scaling-book-applied-training`)).
 9. **Step time and run time.** `T_step = 6·params·B / (N_chips · C · MFU)`; assume 40%

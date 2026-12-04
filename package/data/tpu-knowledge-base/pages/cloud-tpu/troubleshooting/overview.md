@@ -32,7 +32,7 @@ Unified dashboards deployed via Terraform scripts can consolidate these metrics 
 
 Cloud Monitoring automatically tracks time-series data from TPU chips and host Compute Engine VMs. Compare workers across the job to isolate bottlenecks:
 
-* **Host and memory indicators**: Track worker-level resources, such as available system memory (`system_available_memory_GiB`) and host CPU utilization, to detect host bottlenecks.[^cloud-tpu-troubleshooting]
+* **Host indicators**: Track worker-level resources such as host CPU utilization to detect host bottlenecks; a worker's available system memory (`system_available_memory_GiB`) is reported in its TPU worker logs (step 2), not as a metric.[^cloud-tpu-troubleshooting]
 * **Communication and network indicators**: Monitor network usage metrics to detect data transfer stalls across distributed workers.[^cloud-tpu-troubleshooting]
 * **Device activity**: Review TensorCore idle duration to identify whether the TPU device is starving for work or underutilized.[^cloud-tpu-troubleshooting]
 * **Health and hardware status**: Cloud TPU health monitoring delivers real-time health information for individual VMs and multi-VM slices through the Cloud Monitoring console or the LibTPU Monitoring Library. Hardware failures detected through health monitoring allow for resource reallocation before total job failure occurs.[^cloud-tpu-troubleshooting]
@@ -41,7 +41,7 @@ Cloud Monitoring automatically tracks time-series data from TPU chips and host C
 
 Cloud Logging captures events automatically from the TPUs and their host VMs, accessible through the Logs Explorer:
 
-* **TPU Worker Logs**: Detail operational events on individual workers within a specific zone, including system memory availability.[^cloud-tpu-troubleshooting]
+* **TPU Worker Logs**: Detail operational events on individual workers within a specific zone, including system memory availability (`system_available_memory_GiB`).[^cloud-tpu-troubleshooting]
 * **Audited Resource Logs**: Record administrative API calls, noting when operations like `CreateNode`, `UpdateNode`, or `DeleteNode` occurred and who initiated them.[^cloud-tpu-troubleshooting]
 * **Application Stack Traces**: Workloads can be instrumented with the `cloud-tpu-diagnostics` Python package to output stack traces directly into the logging stream when investigating hung or failing code.[^cloud-tpu-troubleshooting]
 

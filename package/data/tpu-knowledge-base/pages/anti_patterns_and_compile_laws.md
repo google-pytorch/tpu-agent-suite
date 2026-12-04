@@ -74,11 +74,6 @@ On Cloud TPU v6e (Trillium), the penalty is particularly catastrophic due to its
 
 ### The Hardware Pipeline Drain
 
-<figure>
-  <img src="https://cloud.google.com/tpu/docs/images/hardware_pipeline_drain.png" alt="Hardware Pipeline Drain: Asynchronous Execution vs Synchronous .item() Barrier" style="max-width: 100%; border-radius: 8px; border: 1px solid #dadce0;" />
-  <figcaption><b>Figure 1:</b> Asynchronous TPU execution pipeline drained by a synchronous scalar readback.</figcaption>
-</figure>
-
 Because TPUs operate asynchronously via out-of-order hardware command queues, the CPU typically runs ahead of the accelerator, enqueuing computations. The moment `.item()` is invoked:
 
 1. **Host Execution Blocks:** The CPU blocks entirely and waits for the TPU to finish all queued instructions.
@@ -114,7 +109,7 @@ for step, (inputs, targets) in enumerate(dataloader):
     accumulated_loss += loss.detach()
 
     # Synchronize only once every 100 steps for logging
-    if step % 100 == 0:
+    if (step + 1) % 100 == 0:
         avg_loss = (accumulated_loss / 100).item()
         print(f"Step {step}: Avg Loss = {avg_loss:.4f}")
         accumulated_loss.zero_()
@@ -138,15 +133,15 @@ y = torch.where(y > 0.0, y * 0.5, y)
 Operator fusion is the primary mechanism by which the XLA compiler achieves high performance, coalescing multiple pointwise operations into single memory-resident loops. However, our benchmark telemetry reveals an asymmetry between forward inference and backward training:
 
 <aside class="note">
-<b>Backward Fusion Tax:</b> The backward autograd pass fuses <b>~3× worse</b> than the forward pass. Eager mode penalties are significantly harsher during training than inference.
+<b>Backward Fusion Tax:</b> The backward autograd pass leaves <b>~3× as many unfused operations</b> as the forward pass. Eager mode penalties are significantly harsher during training than inference.
 </aside>
 
 ### Empirical Fusion Statistics
 
-| Pass Type | Fused Clusters Synthesized | Unfused Operations Remaining | Fusion Ratio | Eager Penalty |
-| :--- | :--- | :--- | :--- | :--- |
-| **Forward Pass (Inference)** | 1.2 fusions | 3.8 unfused ops | **76% Fused** | ~1.4× slower in eager |
-| **Backward Pass (Training)** | 2.6 fusions | 11.3 unfused ops | **23% Fused** | **~4.2× slower in eager** |
+| Pass Type | Fused Clusters Synthesized | Unfused Operations Remaining | Eager Penalty |
+| :--- | :--- | :--- | :--- |
+| **Forward Pass (Inference)** | 1.2 fusions | 3.8 unfused ops | ~1.4× slower in eager |
+| **Backward Pass (Training)** | 2.6 fusions | 11.3 unfused ops | **~4.2× slower in eager** |
 
 ### Root Cause
 Forward passes generally feature clean, forward-flowing computation chains (e.g., Linear → BiasAdd → RMSNorm → SwiGLU).

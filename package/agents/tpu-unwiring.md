@@ -94,14 +94,14 @@ For every `HIT`, read the playbook the report names. For a `MISS`, read
 reverse-engineer the op into pure PyTorch.
 
 - **FlashAttention-2 / FA3**: Read `{{data:tpu-knowledge-base/pages/flash-attention-to-sdpa.md}}` and inject the (B,L,H,D) <-> (B,H,L,D) transposition and SDPA wrapper.
-- **Mamba / SSM**: Read `{{data:tpu-knowledge-base/pages/mamba-ssm-unwiring.md}}` and replace `selective_scan_cuda` / `causal_conv1d_cuda` with pure PyTorch associative recurrence scans.
+- **Mamba / SSM**: Read `{{data:tpu-knowledge-base/pages/mamba-ssm-unwiring.md}}` and replace `selective_scan_cuda` / `causal_conv1d_cuda` with the playbook's pure PyTorch sequential scan and causal conv ports (fine for parity and short sequences; `torch.compile` unrolls the scan loop).
 - **Meta xFormers**: Read `{{data:tpu-knowledge-base/pages/xformers-to-sdpa.md}}` and translate memory-efficient attention into native SDPA.
-- **Triton JIT Kernels**: Read `{{data:tpu-knowledge-base/pages/triton-to-pytorch-ops.md}}` and strip `@triton.jit` decorators.
+- **Triton JIT Kernels**: Read `{{data:tpu-knowledge-base/pages/triton-to-pytorch-ops.md}}` replace each `kernel[grid]` launch site with its PyTorch op, and mock `triton` only so the model's modules still import.
 - **APEX Normalization**: Read `{{data:tpu-knowledge-base/pages/apex-to-native-normalization.md}}` and substitute `FusedLayerNorm` / `FusedRMSNorm`.
 - **DeepSpeed Optimizers**: Read `{{data:tpu-knowledge-base/pages/deepspeed-ops-unwiring.md}}` and substitute `FusedAdam`.
 - **CUDA Device & Metric APIs**: Read `{{data:tpu-knowledge-base/pages/cuda-api-stripping-and-runtime.md}}` and replace with `torch.device("tpu")`.
-- **Tensor Layout & Interpolation**: Read `{{data:tpu-knowledge-base/pages/tpu-tensor-layout-and-interp.md}}` and replace `mode="bicubic"` with `mode="bilinear"`.
-- **Hugging Face Remote Imports**: Read `{{data:tpu-knowledge-base/pages/huggingface-runtime-compatibility.md}}` and apply `check_imports = lambda x: []`.
+- **Tensor Layout & Interpolation**: Read `{{data:tpu-knowledge-base/pages/tpu-tensor-layout-and-interp.md}}` and replace `mode="bicubic"` with `mode="bilinear"` only when the installed TorchTPU raises the `upsample_bicubic2d` not-implemented error; current TorchTPU implements bicubic natively, and bilinear drifts from the bicubic reference.
+- **Hugging Face Remote Imports**: Read `{{data:tpu-knowledge-base/pages/huggingface-runtime-compatibility.md}}` and set `check_imports = get_relative_imports` (a stub returning `[]` skips the remote code's sibling files).
 
 Write `model_patches.py`. Replace the math, do not approximate it: a rewrite
 that runs but drops a residual, a scale, or a mask will pass this agent's gate

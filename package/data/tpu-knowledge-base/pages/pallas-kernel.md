@@ -42,9 +42,9 @@ Grounded implementations of **pallas-kernel** across the ingested repos:
 - `tokamax`: `tokamax._src.ops.attention.pallas_mosaic_gpu_kernel_sm100` — Blackwell flash attention, collective 2-CTA MMA, split TMA loads
 - `tokamax`: `tokamax._src.ops.attention.pallas_mosaic_gpu_vjp_kernel_sm100` — flash-attention backward, split dQ/dKV configs, residual-in-regs option
 - `tokamax`: `tokamax._src.ops.attention.pallas_mosaic_gpu_vjp_kernel_sm90` — Hopper flash-attention backward, compute_wgs warpgroup fan-out
-- `tokamax`: `tokamax._src.ops.experimental.mla.pallas_mosaic_tpu_kernel` — MLA ragged+paged attention, MlaCase dispatch
-- `tokamax`: `tokamax._src.ops.ragged_dot.pallas_mosaic_tpu_v2_gmm_kernel` — GMM v2, MXU-column-size-gated dequantization timing
-- `tokamax`: `tokamax._src.ops.ragged_dot.pallas_mosaic_tpu_v2_tgmm_kernel` — TGMM (lhs.T @ dout) tiling, VMEM-budget-aware, XLU-transpose-cache-aware
+- `tokamax`: `tokamax._src.ops.experimental.mla.pallas_mosaic_tpu` — MLA ragged+paged attention, MlaCase dispatch
+- `tokamax`: `tokamax._src.ops.gmm_v2.gmm_v2` — GMM v2, MXU-column-size-gated dequantization timing
+- `tokamax`: `tokamax._src.ops.gmm_v2.tgmm_v2` — TGMM (lhs.T @ dout) tiling, VMEM-budget-aware, XLU-transpose-cache-aware
 - `jax`: `jax._src.pallas.fuser.block_spec` — backward BlockSpec propagation for kernel fusion
 - `jax`: `jax._src.pallas.mosaic.lowering` — jaxpr-to-Mosaic lowering via per-(kernel_type, primitive) rules
 - `jax`: `jax._src.pallas.mosaic_gpu.core` — MemorySpace hierarchy and the kernel() entry point

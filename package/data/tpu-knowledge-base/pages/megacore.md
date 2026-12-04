@@ -30,8 +30,9 @@ devices** (JAX adds a 4th topology dimension) — a return to the pre-v4 program
 model (TPU7x docs (`index.py get cloud-tpu-7x`)).
 
 Practical consequence: "device" counts and per-device FLOPs/memory differ by
-generation — a v5e host exposes 8 chips = 8 cores, while a training-chip tray is 4
-chips ≈ 4 logical megacores — which matters when mapping meshes and interpreting
+generation — a v5e or v6e host exposes 8 chips = 8 devices (4 on a 4-chip VM), a v4 or v5p
+tray is 4 chips ≈ 4 logical megacores, and a TPU7x tray is 4 chips = 8 devices (one per
+chiplet) — which matters when mapping meshes and interpreting
 profiler output (source (`index.py get scaling-book-tpus`)).
 
 ## See also

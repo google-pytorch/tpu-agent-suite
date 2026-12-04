@@ -20,7 +20,7 @@ Because TPUs compute rapidly, an underfed device remains idle. Workloads should 
 
 ## Batching, Padding, and Shape Alignment
 
-TPU hardware processes matrix multiplications via two-dimensional vector registers, requiring tensors to be tiled into 128 x 8 chunks [^cloud-tpu-performance-guide]. When tensor shapes do not align, the XLA compiler inserts hardware padding, which consumes extra high-bandwidth memory (HBM) and risks out-of-memory errors [^cloud-tpu-performance-guide].
+The guide describes each TPU core as using two-dimensional 8 x 128 vector registers for matrix computations, and asks that data be structured so it tiles into 128 x 8 chunks [^cloud-tpu-performance-guide]. That is the memory and register tiling; the MXU itself is larger: 256 x 256 on v6e and TPU7x, 128 x 128 on earlier generations, and matmul dimensions should exceed the MXU size to reach peak FLOPs [^cloud-tpu-performance-guide]. When tensor shapes do not align, the XLA compiler inserts hardware padding, which consumes extra high-bandwidth memory (HBM) and risks out-of-memory errors [^cloud-tpu-performance-guide].
 
 Choose batch and feature dimensions that align with the target hardware tiles. The guide’s numerical batch recommendations depend on its stated core configuration; do not apply one global batch size to every topology.[^cloud-tpu-performance-guide]
 

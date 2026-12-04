@@ -9,12 +9,14 @@ human_reviewed: true
 ---
 
 Quantization runs computation at reduced numerical precision to raise throughput and
-shrink memory footprint. On TPU the payoff is native where the spec lists an int8 rate (v5e, v5p,
-v6e): int8 runs at ~2× bf16 matmul throughput. The scaling book's "int4 at ~4×"
-applies only to generations that publish an int4 rate, and no current Cloud TPU
-spec, v6e included, lists one: there int4 is a storage format, unpacked to bf16
-or int8 before the MXU, and saves only HBM bytes. Meanwhile
-VPU (`index.py get vpu`) (vector) ops remain fp32
+shrink memory footprint. On TPU the payoff is native on v5e, v5p and v6e: int8 runs at
+~2× bf16 matmul throughput and int4 at ~4× — the scaling book states both for v6e, and
+JAX's per-chip table lists the int8 and int4 rates and int4 × int4 matmuls for all three
+(`index.py get jax-tpu-info`), though no Cloud TPU spec page lists an int4 rate. The speedup
+needs both operands in the low-precision type (W8A8, W4A4). Weight-only quantization
+(W8A16, W4A16) has no mixed bf16 × int MXU mode on these chips: the weights are unpacked
+to bf16 before the MXU and save only HBM bytes. TPU7x lists no int8 or int4 rate; its fast
+type is fp8. Meanwhile VPU (`index.py get vpu`) (vector) ops remain fp32
 (source (`index.py get scaling-book-tpus`)).
 
 Lower precision also halves/quarters bytes moved, which relaxes every
@@ -34,18 +36,18 @@ Native low-precision throughput varies by generation — check before assuming t
 |---|---|
 | v4 (`index.py get hw-tpu-v4`) | int8 = 1× (275 TFLOPs either way) (docs (`index.py get cloud-tpu-v4`)) |
 | v5e (`index.py get hw-tpu-v5e`) | int8 2× (docs (`index.py get cloud-tpu-v5e`)) |
-| v5p (`index.py get hw-tpu-v5p`) | FP8 = 1× (459 TFLOPs either way) (docs (`index.py get cloud-tpu-v5p`)) |
-| v6e (`index.py get hw-tpu-v6e`) | int8 2× (docs (`index.py get cloud-tpu-v6e`)) |
-| TPU7x (`index.py get hw-tpu-7x`) | FP8 2× (docs (`index.py get cloud-tpu-7x`)) |
+| v5p (`index.py get hw-tpu-v5p`) | int8 2× (918 TOPs) (source (`index.py get scaling-book-tpus`), `index.py get jax-tpu-info`); FP8 = 1× (459 TFLOPs either way) (docs (`index.py get cloud-tpu-v5p`)) |
+| v6e (`index.py get hw-tpu-v6e`) | int8 2× (docs (`index.py get cloud-tpu-v6e`)); int4 4× (`index.py get jax-tpu-info`); FP8 = 1× (918 TFLOPs) (docs (`index.py get cloud-tpu-7x`)) |
+| TPU7x (`index.py get hw-tpu-7x`) | FP8 2× (docs (`index.py get cloud-tpu-7x`)); no int8 or int4 rate listed (`index.py get jax-tpu-info`) |
 
 *Methods (calibration, accuracy trade-offs, int4) await further sources.*
 
 ## Effect on rooflines (inference)
 
 - Weight precision moves the critical batch size (`index.py get concept-critical-batch-size`):
-  `B_crit = (bits per param / bits per activation) · C / W_hbm`. int8 weights with bf16
-  FLOPs halve it (240 → 120 on v5e); int8 weights *and* int8 FLOPs land back at ~240
-  because the int8 peak is 2× (scaling-book, Part 1 (`index.py get scaling-book-roofline`),
+  `B_crit = (bits per param / 16) · C_op / W_hbm`, with `C_op` the peak at the precision the
+  MXU runs. int8 weights with bf16 FLOPs halve it (240 → 120 on v5e); int8 weights *and*
+  int8 FLOPs land back at ~240 because the int8 peak is 2× (scaling-book, Part 1 (`index.py get scaling-book-roofline`),
   scaling-book, Part 8 (`index.py get scaling-book-applied-inference`)). Quantizing weights
   losslessly is easier than low-precision arithmetic, so int8-weight/bf16-FLOPs is the
   common case (scaling-book, Part 8 (`index.py get scaling-book-applied-inference`)).

@@ -79,6 +79,7 @@ curl -X POST \
   -d '{
     "displayName": "<RUN_ID>",
     "runGroup": "<GROUP>",
+    "orchestrator": "GCE",
     "artifacts": {
       "gcsPath": "gs://<BUCKET>/profiles"
     },
@@ -89,7 +90,10 @@ curl -X POST \
 
 `artifacts.gcsPath` is the prefix **above** the run id, not the directory the
 traces are in: the backend appends `<run_id>/plugins/profile/` itself. `tools`
-must include `xprof` or no dashboard is proxied.
+must include `xprof` or no dashboard is proxied. `orchestrator` is a required
+field (`GCE`, `GKE`, `SLURM` or `CUSTOM`, per the API's
+[discovery document](https://hypercomputecluster.googleapis.com/$discovery/rest?version=v1alpha));
+use the one the run was launched on.
 
 ## 4. Ask for the session, which is what triggers the scan
 

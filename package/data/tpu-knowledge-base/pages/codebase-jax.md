@@ -33,8 +33,10 @@ contracting-dim case (`ReduceScatter` vs `AllReduce` output) instead of guessing
 
 ## Vocabulary
 
-- `jax.make_mesh(axis_shapes, axis_names, axis_types)` + `jax.set_mesh(mesh)`; mesh axes
+- `jax.make_mesh(axis_sizes, axis_names, axis_types)` + `jax.set_mesh(mesh)`; mesh axes
   need not be hardware axes (scaling-book, Part 3 (`index.py get scaling-book-sharding`)).
+  With `axis_types` omitted, JAX 0.12 makes every axis `AxisType.Explicit` (checked
+  2026-11-18), so pass `AxisType.Auto` for the Auto mode above.
 - `jax.NamedSharding(mesh, jax.P('X', 'Y'))`; `P(None, 'Y')` = replicate first axis;
   `P(('x','y'))` = one array axis over two mesh axes. Create sharded arrays with
   `device=` / `out_sharding=` at construction, `jax.device_put(x, P(...))`, or a jitted
@@ -59,7 +61,8 @@ contracting-dim case (`ReduceScatter` vs `AllReduce` output) instead of guessing
   constrain the intermediate (scaling-book, Part 10 (`index.py get scaling-book-jax`)).
 - A `jax.jit` MoE gathers all activations locally unless written with `shard_map`
   (scaling-book, Part 10 (`index.py get scaling-book-jax`)).
-- Sharding-mode defaults were changing upstream in 2026 (`f737080`); check the version.
+- Sharding-mode defaults were changing upstream in 2026 (`f737080`); by JAX 0.12 a
+  `jax.make_mesh` mesh is Explicit unless told otherwise. Check the version.
 
 ## See also
 

@@ -3,7 +3,7 @@ title: "Empirical Learnings & Compiler Receipts from 30-Model TPU Onboardings"
 type: analysis
 tags: [onboarding, benchmarks, empirical-rules, xla-compilation, failure-modes, cuda-unwiring]
 created: 2026-08-08
-updated: 2026-08-28
+updated: 2026-11-18
 sources: 1
 human_reviewed: true
 aliases: [briefs, onboarding_receipts, 30_model_learnings]
@@ -34,11 +34,11 @@ FlashAttention-2 expects tensor inputs in `(Batch, SeqLen, NumHeads, HeadDim)` l
 *Playbook:* FlashAttention to SDPA (`index.py get flash-attention-to-sdpa`)
 
 ### 2. Mamba SSM Associative Scan Recurrence
-Replaced `selective_scan_cuda` and `causal_conv1d_cuda` with pure PyTorch associative recurrence scans ($x_t = \mathbf{\bar{A}}_t x_{t-1} + \mathbf{\bar{B}}_t u_t$) and 1D causal left-padded convolutions.
+Replaced `selective_scan_cuda` and `causal_conv1d_cuda` with pure PyTorch sequential recurrence scans ($x_t = \mathbf{\bar{A}}_t x_{t-1} + \mathbf{\bar{B}}_t u_t$) and 1D causal left-padded convolutions.
 *Playbook:* Mamba SSM Unwiring (`index.py get mamba-ssm-unwiring`)
 
 ### 3. Bilinear Interpolation Fallback for Missing `bicubic` Kernel
-Vision models calling `F.interpolate(..., mode='bicubic')` crash with `RuntimeError: aten::upsample_bicubic2d is not implemented`. Intercepting and falling back to `mode='bilinear'` preserves semantic alignment while executing natively on the TPU VPU.
+Vision models calling `F.interpolate(..., mode='bicubic')` crashed with `RuntimeError: aten::upsample_bicubic2d is not implemented` on the TorchTPU builds of these runs. Intercepting and falling back to `mode='bilinear'` kept them running, at the cost of numerical drift from the bicubic reference. Current TorchTPU implements `upsample_bicubic2d` and `_upsample_bicubic2d_aa` natively, so the fallback applies only to older builds.
 *Playbook:* TPU Tensor Layout & Interpolation (`index.py get tpu-tensor-layout-and-interp`)
 
 ### 4. `nn.GroupNorm` Contiguity Enforcement
@@ -46,7 +46,7 @@ Diffusion and ConvNeXt models fail during XLA lowering if activations passed int
 *Playbook:* TPU Tensor Layout & Interpolation (`index.py get tpu-tensor-layout-and-interp`)
 
 ### 5. Static Graph Compilation (`dynamic=False`) for >97% Cache Hits
-Passing dynamic sequence lengths triggers full OpenXLA recompilations per token. Padding to fixed buckets and setting `dynamic=False` guarantees >97% cache hits.
+With `dynamic=False`, every new sequence length is a new graph, so unpadded dynamic lengths recompile per shape. Padding to a fixed set of buckets bounds compiles to one per bucket: the steady-state hit rate is $1 - B/N$ for $B$ buckets over $N$ calls, so >97% needs $N > 33B$. TorchTPU's bounded dynamism (`dynamic=None` or `torch._dynamo.mark_dynamic`, its `docs/dynamic_shapes.md`) is the alternative to static buckets.
 *Playbook:* Static Shapes & Tracing (`index.py get playbook-static-shapes-and-tracing`)
 
 ---

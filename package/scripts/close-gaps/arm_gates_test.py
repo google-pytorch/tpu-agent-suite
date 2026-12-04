@@ -593,6 +593,29 @@ class DisaggGatesAndReplayTest(unittest.TestCase):
             self.assertIn("asym_dcp_indexer_layout", asym_checks)
             self.assertIn("asym_dcp_striped_layout", asym_checks)
 
+            # The engine's own spelling, in EXTRA_ENV or as a knob, is read too;
+            # leaving the mode unset (engine default sal) is a warning.
+            def indexer_severity(knobs):
+                return {
+                    f.severity
+                    for f in preflight.check_launch(
+                        "1p1d_long_context", knobs, repo_dir=tmp)
+                    if f.check == "asym_dcp_indexer_layout"
+                }
+
+            asym = {"PREFILL_DCP_SIZE": "16", "DECODE_DCP_SIZE": "8"}
+            self.assertEqual(
+                indexer_severity({
+                    **asym, "EXTRA_ENV":
+                    "VLLM_TPU_INDEXER_KV_CACHE_MODE=sal"
+                }), {preflight.ERROR})
+            self.assertEqual(
+                indexer_severity({
+                    **asym, "VLLM_TPU_INDEXER_KV_CACHE_MODE":
+                    "has"
+                }), set())
+            self.assertEqual(indexer_severity(asym), {preflight.WARNING})
+
             # DECODE_INTERLEAVE unset: the engine default (1) is not a whole
             # packed row, so the arm is blocked; a recipe default of 4 is too.
             asym_ok_layout = {

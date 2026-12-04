@@ -34,7 +34,8 @@ links (Trace Viewer only). For PyTorch on TPU, capture goes through `torch_tpu`'
 |---|---|---|
 | Trace Viewer | timeline per TPU core: top row = XLA ops (HLO names), below = `jax.named_scope`/`named_call`/Python stack | find repeated layer blocks, click an op for source + Graph Viewer link; W/A/S/D navigation |
 | Graph Viewer | the HLO graph with fusions expanded | decode compound ops (e.g. `all-reduce-scatter`), hover for source line |
-| Memory Profile / Viewer | HBM in use over time | OOM debugging, headroom (7.5 GB params, 8.5 GB free in the book's example) |
+| Memory Profile | HBM in use over runtime, across modules | OOM debugging, headroom (7.5 GB params, 8.5 GB free in the book's example) |
+| Memory Viewer | one HLO module's static allocation plan in program order (not runtime), with its peak | which buffers make up the compiler's peak ([xprof docs](https://github.com/openxla/xprof/blob/master/docs/memory_viewer.md)) |
 
 (scaling-book, Part 9 (`index.py get scaling-book-profiling`).) Typically only TPU:0 is inspected
 since all cores run the same program (scaling-book, Part 9 (`index.py get scaling-book-profiling`)).

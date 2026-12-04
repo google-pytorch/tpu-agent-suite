@@ -11,9 +11,11 @@ Deploying Large Language Models (LLMs) and Mixture-of-Experts (MoE) architecture
 ## 1. The Two Operational Regimes of LLM Inference
 
 ```
-[Prefill Phase: Context Processing] ──► Arithmetic Intensity > 300 FLOP/Byte  ──► COMPUTE-BOUND (MXU Saturation)
-[Decode Phase:  Token Generation]   ──► Arithmetic Intensity < 30 FLOP/Byte   ──► MEMORY-BANDWIDTH-BOUND (HBM Saturation)
+[Prefill Phase: Context Processing] ──► Arithmetic Intensity above the chip's ridge ──► COMPUTE-BOUND (MXU Saturation)
+[Decode Phase:  Token Generation]   ──► Arithmetic Intensity < 30 FLOP/Byte       ──► MEMORY-BANDWIDTH-BOUND (HBM Saturation)
 ```
+
+The ridge is peak FLOP/s over HBM bandwidth, so it is per chip and per precision: about 560 FLOP/byte on v6e (918 TFLOP/s BF16 / 1.64 TB/s), about 313 on TPU7x in BF16 (2,307 / 7.38) and about 625 in FP8 (`index.py get concept-critical-batch-size`). A prefill at 300 FLOP/byte is still HBM-bound on v6e.
 
 ### The Decode Memory Bandwidth Roofline
 During the autoregressive decode phase, the model generates one token at a time per request. For each token generated:
@@ -22,7 +24,8 @@ During the autoregressive decode phase, the model generates one token at a time 
 3. Compute efficiency drops to a fraction of peak MXU capacity because the execution pipeline spends over 80% of its time waiting for HBM memory transfers.
 
 <div style="background-color: #f8f9fa; border-left: 4px solid #1a73e8; padding: 12px 16px; margin: 16px 0; font-family: monospace;">
-  <strong>Peak Decode Tokens/Sec</strong> ≈ Hardware HBM Bandwidth (Bytes/sec) / (Model Bytes + KV Cache Bytes per Token)
+  <strong>Peak Decode Tokens/Sec</strong> ≈ B × HBM Bandwidth (Bytes/sec) / (Model Bytes + B × S × KV Cache Bytes per Token)<br/>
+  (B = concurrent sequences, S = context length so far: each step reads the weights once and every sequence's whole KV cache, and yields B tokens)
 </div>
 
 ---
@@ -38,8 +41,8 @@ Because decode speed is directly limited by how fast the TPU can read the KV cac
 
 | Format | Memory per Token per Layer | Cache Size for 4k Context (Batch 16) | Relative HBM Bandwidth Demand |
 | :--- | :--- | :--- | :--- |
-| **FP16 / BF16** | 2,048 Bytes | 2.14 GB | 100% (Baseline) |
-| **FP8 (E4M3)** | **1,024 Bytes** | **1.07 GB** | **50%** |
+| **FP16 / BF16** | 4,096 Bytes (2 × 8 heads × 128 × 2 B) | 8.59 GB (8 GiB) | 100% (Baseline) |
+| **FP8 (E4M3)** | **2,048 Bytes** | **4.29 GB (4 GiB)** | **50%** |
 
 On TPU v7 (Ironwood), the 192 GiB of HBM per chip and an FP8 KV cache together raise how many concurrent streams fit before the cache runs out; the number depends on the model's weights, context length and batch, and this page does not measure it.
 
@@ -51,8 +54,10 @@ MoE models (such as Mixtral 8x7B, Qwen 2.5 Max, or DBRX) replace dense feed-forw
 ### The MoE Routing Tax
 When a batch of tokens arrives at an MoE layer:
 1. A gating router assigns each token to its top-k experts (typically k=2).
-2. Tokens must be dispatched to whichever TPU rank holds the assigned expert weights via **All-to-All** communication.
-3. After the expert computation completes, results must be gathered back via a second All-to-All pass.
+2. Tokens must be dispatched to whichever TPU rank holds the assigned expert weights. The textbook (GPU/NCCL) form is an **All-to-All**.
+3. After the expert computation completes, results must be gathered back -- in the textbook form, a second All-to-All pass.
+
+On TPU, vllm-torchtpu's expert-parallel path does this as an **all-gather** of tokens and routing before the experts and a **reduce-scatter** combine after, so a trace shows all-gather / reduce-scatter pairs, not all-to-all (`index.py get serving-trace-attribution`). The exception is the opt-in fused EP kernel (`USE_MOE_FUSED_EP_KERNEL=1`, or `MOE_FUSED_EP_KERNEL_IMPL`; `kernels/fused_moe/v2`), which dispatches and combines tokens inside the kernel with remote DMAs (`make_async_remote_copy`) in place of both collectives, so with it enabled a trace shows neither the all-gather / reduce-scatter pair nor an all-to-all.
 
 <aside class="important">
 <b>The MoE Interconnect Rule:</b> Expert Parallelism (EP) token all-to-all exchanges must execute strictly over the <b>Inter-Chip Interconnect (ICI)</b> mesh of one slice. If expert routing crosses the Data Center Network (DCN) between slices, network latency will dominate and throttle inference throughput.

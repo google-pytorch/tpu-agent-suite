@@ -358,6 +358,16 @@ On 2026-10-13 the script was run on that same image:
   As each fix lands upstream, the script logs it `present, upstream` and skips
   it.
 
+  The hd64 exemption has landed: vllm-torchtpu `main` (read 2026-11-18 at
+  `a609a33`) pads q/k/v only when the KV page comes from another layer's
+  spec (`kv_page_head_padding` in
+  [`layers/adapter/attention.py`](https://github.com/vllm-project/vllm-torchtpu/blob/main/src/vllm_torchtpu/layers/adapter/attention.py)),
+  so an hd64 layer on its own pool stays on the hd64 kernel. That revision
+  no longer has the `if pool_head_dim > self.head_size:` line the
+  `hd64-attention-sinks` edit anchors on, and the script does not yet
+  recognise the upstream form: against it the edit reports a mismatch
+  instead of `present, upstream`.
+
 ## Sources
 
 - tpu-model-onboarding fix run on the vLLM 0.22.1 stack (2026-10-01):

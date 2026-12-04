@@ -48,11 +48,12 @@ Each ICI hop carries ~1 µs of fixed latency, so
 `T = max(T_min · Σ|X_i| / 2, V / (W_ici · N_axes))` and buffers under
 `W_uni × 1e-6` ≈ 45 kB on v5e are latency-bound
 (scaling-book, Part 3 (`index.py get scaling-book-sharding`)). This bites during decode: with
-8-way model sharding the per-shard threshold is ~360 kB, and `BS=16 × D=8192` int8
-activations are only 131 kB, so the activation collectives of small-batch generation are
+8-way model sharding the threshold is ~360 kB of total buffer (~45 kB per shard), and
+`BS=16 × D=8192` int8 activations are only 131 kB, so the activation collectives of small-batch generation are
 latency-bound (`Y > BD/45,000` in int8)
 (scaling-book, Part 7 (`index.py get scaling-book-inference`)). Empirically a v5e 8×16 AllGather
-reaches ~95% of the claimed link bandwidth at ~10 MB total (~625 kB per device)
+sharded along the 16-chip axis (a full bidi ring) reaches ~95% of the claimed link
+bandwidth at ~10 MB total (~625 kB per device on that axis)
 (scaling-book, Part 3 (`index.py get scaling-book-sharding`)).
 
 ## Duality and deferral
@@ -62,7 +63,7 @@ ReduceScatter of the gradient and vice versa, so a sharding's backward comms are
 determined by its forward comms. Decomposing AllReduce into ReduceScatter + AllGather
 also lets the AllGather be deferred — keep the product sharded (`C[I, K_X]`) and gather
 only if a consumer needs replication (scaling-book, Part 3 (`index.py get scaling-book-sharding`)).
-This decomposition is exactly why FSDP costs the same as data parallelism
+This decomposition is exactly why FSDP has the same comms roofline as data parallelism
 (fsdp (`index.py get concept-fsdp`)).
 
 ## On GPUs (for comparison)

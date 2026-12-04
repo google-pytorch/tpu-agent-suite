@@ -16,7 +16,7 @@ To achieve peak Model Flops Utilization (MFU) on Cloud TPU v6e (Trillium) and TP
 | :--- | :--- | :--- | :--- |
 | **LLaMA-3 / 3.1** (8B, 70B, 405B) | Standard GQA, SwiGLU MLP, RoPE | Head dimension = 128; requires tile quadrant packing. | Compiled `F.scaled_dot_product_attention` + 2D `DeviceMesh` (DP × TP). |
 | **Qwen-2.5** (7B, 14B, 72B) | Dual RoPE, Sliding Window Attention (SWA) | Sliding windows generate non-contiguous memory slices in HBM. | Pallas SWA kernel or static block-cyclic KV cache tiling. |
-| **DeepSeek V2 / V3** (16B, 236B, 671B) | Multi-Head Latent Attention (MLA), Fine-Grained MoE (64+ routed experts) | Dynamic expert token counts trigger continuous graph recompilation. | **Expert Capacity Padding** + `torch.ops.tpu.quantized_matmul`. |
+| **DeepSeek V2 / V3** (16B, 236B, 671B) | Multi-Head Latent Attention (MLA), Fine-Grained MoE (64+ routed experts) | Dynamic expert token counts trigger continuous graph recompilation. | **Expert Capacity Padding** (or a grouped matmul) + quantized weights (INT8 W8A8 via `torch._int_mm` on v5e/v5p/v6e; FP8 via `torch._scaled_mm` on TPU7x). |
 
 ---
 
@@ -44,7 +44,7 @@ output = torch.nn.functional.scaled_dot_product_attention(
 The OpenXLA compiler automatically lowers `F.scaled_dot_product_attention` to a fused systolic attention kernel, evaluating softmax and accumulation within Vector Memory (VMEM) without materializing intermediate O(S²) attention matrices in HBM.
 
 ### Long Context Scaling with RingAttention (≥ 32k Tokens)
-For sequence lengths exceeding 32,768 tokens, single-device VMEM and HBM become constrained. `torch_tpu` leverages **RingAttention** across the Inter-Chip Interconnect (ICI):
+For sequence lengths exceeding 32,768 tokens, single-device VMEM and HBM become constrained. `torch_tpu` does not apply **RingAttention** automatically: context parallelism comes from the training framework (for example torchtitan's context parallel) or from a communicating Pallas kernel registered with `torch.tpu.pallas.jax_op`, which `torch_tpu` supports for ring patterns over the Inter-Chip Interconnect (ICI) ([torch_tpu distributed support](https://github.com/google-pytorch/torch_tpu/blob/main/docs/distributed_support.md)). A ring attention scheme works like this:
 
 1. **Topology Sharding:** The sequence dimension is sharded across N TPU chips along the ICI ring topology.
 2. **Stationary Queries:** Query blocks remain stationary in local Vector Memory (VMEM).
@@ -54,7 +54,7 @@ For sequence lengths exceeding 32,768 tokens, single-device VMEM and HBM become 
 
 ## 3. DeepSeek MoE Graph Stabilization (Expert Capacity Padding)
 
-DeepSeek architectures route tokens dynamically to k=6 or k=8 routed experts out of 64+ total candidates.
+DeepSeek architectures route each token dynamically to k=6 or k=8 routed experts out of 64+ total candidates.
 
 ### The Dynamic Routing Recompilation Storm
 If you implement expert dispatch using dynamic indexing or boolean masking:
@@ -73,9 +73,9 @@ The fix is static shapes, and there are two ways to get them. One is a static **
 
 <aside class="note">
 <b>Expert Capacity Formula:</b>
-<pre>Capacity = ceil((Total Tokens / Num Experts) × Capacity Factor)</pre>
-<b>Example:</b> For a batch of 4,096 tokens across 64 routed experts with a capacity factor of 1.25:
-<code>Capacity = ceil((4096 / 64) × 1.25) = 80 tokens per expert</code>
+<pre>Capacity = ceil((Total Tokens × top_k / Num Experts) × Capacity Factor)</pre>
+<b>Example:</b> For a batch of 4,096 tokens, top_k = 8, across 64 routed experts with a capacity factor of 1.25:
+<code>Capacity = ceil((4096 × 8 / 64) × 1.25) = 640 tokens per expert</code> (480 with top_k = 6; 80 only for top-1 routing)
 </aside>
 
 ```python
@@ -132,28 +132,31 @@ linear_weight = int8_weight.to(torch.bfloat16)  # Doubles memory footprint!
 
 This doubles memory consumption, triggering out-of-memory (OOM) errors during initialization and wasting host CPU memory bandwidth.
 
-### Production Pattern: Native Hardware INT8 Matmul
-Keep weights stored permanently in TPU High Bandwidth Memory as `torch.int8`. During inference, dispatch directly to `torch.ops.tpu.quantized_matmul`:
+### Production Pattern: INT8 Weights Kept in HBM
+Keep weights stored permanently in TPU High Bandwidth Memory as `torch.int8`. `torch_tpu` has no dedicated quantized-linear op; the native INT8 MXU path is `torch._int_mm` (int8 × int8 → int32), so quantize the activations too (W8A8) and rescale the int32 result:
 
 ```python
 import torch
 
 def execute_quantized_linear(
-    x: torch.Tensor,           # BF16 activations [Batch, InDim]
-    weight_int8: torch.Tensor, # INT8 weights [OutDim, InDim] in TPU HBM
-    scale: torch.Tensor,       # FP32/BF16 per-channel scales [OutDim]
+    x: torch.Tensor,             # BF16 activations [Batch, InDim]
+    weight_int8_t: torch.Tensor, # INT8 weights, transposed [InDim, OutDim], in TPU HBM
+    w_scale: torch.Tensor,       # FP32 per-output-channel scales [OutDim]
 ) -> torch.Tensor:
-    # Executes native INT8 x BF16 matrix multiplication directly on TPU MXUs.
-    # Dispatches directly to libtpu hardware quantized systolic GEMM
-    out = torch.ops.tpu.quantized_matmul(x, weight_int8, scale)
-    return out
+    # Dynamic per-row activation quantization to int8.
+    x_scale = x.abs().amax(dim=-1, keepdim=True).float().clamp(min=1e-8) / 127.0
+    x_int8 = torch.round(x.float() / x_scale).clamp(-127, 127).to(torch.int8)
+    acc = torch._int_mm(x_int8, weight_int8_t)  # int32 accumulation on the MXU
+    return (acc.float() * x_scale * w_scale).to(x.dtype)
 ```
+
+Which 8-bit type has a 2× MXU rate depends on the generation: INT8 on v5e, v5p and v6e; FP8 on TPU7x (use `torch._scaled_mm` there), whose spec lists no INT8 rate. A weight-only (W8A16) layer is converted back to BF16 before the MXU, so it saves HBM bytes but not MXU time: JAX's chip table lists no bf16 × int8 matmul pairing on any generation (`is_matmul_supported` in [`tpu_info.py`](https://github.com/jax-ml/jax/blob/main/jax/_src/tpu_info.py)).
 
 This ensures:
 
 1. **Memory Reduction:** Weights consume exactly 1 byte per parameter in TPU HBM (for example, a 70B parameter model consumes ~70 GB HBM).
 2. **Half the Weight Bytes:** Weights stream across HBM in half the bytes of 16-bit formats, up to ~2× on bandwidth-bound shapes. The realised gain with weight-only kernels is lower (1.15× for int8 expert weights on v6e, `index.py get v6e-measured-moe-kernels`).
-3. **Full Precision Accumulation:** Vector and matrix accumulators compute in 32-bit precision, dequantizing to BF16 only when writing output activations to VPU registers.
+3. **Full Precision Accumulation:** INT8 products accumulate in 32-bit integers, and the result is rescaled to BF16 only when writing output activations.
 
 ---
 
@@ -167,7 +170,7 @@ Always instantiate large model structures on PyTorch's `meta` device, shard modu
 ```python
 import torch
 from torch.distributed.device_mesh import init_device_mesh
-from torch.distributed._composable.fsdp import fully_shard
+from torch.distributed.fsdp import fully_shard
 
 # Step 1: Initialize 2D Device Mesh on TPU
 mesh = init_device_mesh("tpu", (2, 4), mesh_dim_names=("dp", "tp"))
@@ -191,7 +194,7 @@ load_checkpoint_into_sharded_model(model, checkpoint_path="/mnt/disks/checkpoint
 
 *   **Attention Fusion:** Always use `torch.nn.functional.scaled_dot_product_attention` to ensure XLA collapses attention into memory-resident systolic clusters.
 *   **Static MoE Routing:** Never pass boolean-masked or dynamically sized token slices into expert submodules (recompilation). Either pad expert token capacities to fixed multiples of 128 or 256, or pack tokens into a static buffer and run a grouped matmul with group sizes as data.
-*   **Native Quantization:** Store quantized weights strictly as `torch.int8` in TPU HBM and invoke `torch.ops.tpu.quantized_matmul`.
+*   **Native Quantization:** Store quantized weights strictly as `torch.int8` in TPU HBM and run W8A8 through `torch._int_mm` (v5e/v5p/v6e), or FP8 through `torch._scaled_mm` (TPU7x).
 *   **Head Dimension Alignment:** Align attention head dimensions (`head_dim`) to **128** or **256** to maximize Matrix Multiply Unit sublane efficiency.
 *   **Meta-Device Loading:** Use `torch.device("meta")` with composable sharding to initialize models larger than host CPU memory.
 

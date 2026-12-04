@@ -8,6 +8,7 @@ created: '2026-10-03'
 human_reviewed: false
 source_ids:
 - tpu-on-gke
+- gke-plan-tpus
 generation_recipe: overview.recipe.json
 ---
 
@@ -28,7 +29,7 @@ Creating on-demand or Spot TPU slice node pools in GKE consumes Compute Engine A
 
 Workloads bind to specific hardware configurations using node selectors in the Pod specification [^tpu-on-gke]:
 
-* `cloud.google.com/gke-tpu-accelerator`: Identifies the TPU generation and machine slice type (e.g., `tpu-v4-podslice`, `tpu-v5-lite-podslice`, or `tpu7x-standard-4t`) [^tpu-on-gke].
+* `cloud.google.com/gke-tpu-accelerator`: Identifies the TPU generation and slice type (e.g., `tpu-v4-podslice`, `tpu-v5-lite-podslice`, `tpu-v6e-slice`, or `tpu7x`) [^gke-plan-tpus]. For Ironwood the selector value is `tpu7x`, while `tpu7x-standard-4t` is the machine type; one manifest example in the deployment guide writes the machine type in this field [^tpu-on-gke].
 * `cloud.google.com/gke-tpu-topology`: Defines the physical arrangement and count of TPU chips in the slice (e.g., `2x4` or `2x2x2`) [^tpu-on-gke].
 
 ## Chip Resource Requests and Limits
@@ -74,3 +75,5 @@ spec:
 [^tpu-on-gke]: [Google Cloud: Deploy TPU workloads in GKE](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/tpus). vendor-docs. Cloud TPU/GKE concepts and operational guidance; support, availability and API details require live verification. URL checked 2026-10-03.
 
 <!-- sources:generated:end -->
+
+[^gke-plan-tpus]: [Google Cloud: Plan TPUs in GKE](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/plan-tpus). vendor-docs. Table of machine type and `cloud.google.com/gke-tpu-accelerator` value per TPU version. URL checked 2026-11-18.

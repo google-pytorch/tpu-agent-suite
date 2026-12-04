@@ -109,13 +109,6 @@ Sweeping logit scales on TPU v7 silicon highlights the severe breakdown of the u
 | **Scale = 95.0** | **18.12 (Plateau)** | 104.00 | 104.00 | Complete loss of optimization signal |
 | **Scale = 150.0** | **18.25 (Plateau)** | **141.00** | **141.00** | Fused Cross-Entropy scales stably up to 141.0 |
 
-<figure style="text-align: center; margin: 24px 0;">
-  <img src="https://cloud.google.com/tpu/docs/images/cross_entropy_fused_vs_unfused_clean.png" alt="Cross-Entropy Numerical Dynamics: Unfused Rewrite vs Fused Log-Sum-Exp on Cloud TPU v7" style="max-width: 100%; border-radius: 8px; border: 1px solid #dadce0;" />
-  <figcaption style="font-size: 13px; color: #5f6368; margin-top: 8px;">
-    <strong>Figure 1:</strong> Cross-entropy numerical breakdown at high logit scale: Unfused softmax underflows to zero and clamps on epsilon causing vanishing gradients, whereas compiler-fused <code>F.cross_entropy</code> uses Log-Sum-Exp in 32-bit accumulators.
-  </figcaption>
-</figure>
-
 <aside class="important">
 <b>Why Unfused Softmax Fails:</b> At logit scale 50+, the probability of the true class drops below the minimum representable positive normal number in the target precision, flushing to zero. Adding <code>1e-8</code> clamps the loss at -ln(10<sup>-8</sup>) &approx; 18.42. The loss becomes an artificial constant, killing all backward gradients.
 <br><br>
@@ -166,11 +159,13 @@ def resilient_clip_grad_norm_(
     if len(params) == 0:
         return torch.tensor(0.0)
 
-    # Step 1: Quarantine non-finite gradients in-place without breaking execution
+    # Step 1: Quarantine non-finite gradients in-place without breaking execution.
+    # Apply unconditionally: nan_to_num_ leaves finite values untouched, while a Python
+    # `if not torch.isfinite(p.grad).all():` would force a host sync (and a graph break)
+    # on every parameter, every step.
     for p in params:
-        if not torch.isfinite(p.grad).all():
-            # Zero out corrupted gradients to preserve remaining healthy layers
-            p.grad.nan_to_num_(nan=0.0, posinf=max_norm, neginf=-max_norm)
+        # Zero out corrupted entries to preserve remaining healthy layers
+        p.grad.nan_to_num_(nan=0.0, posinf=max_norm, neginf=-max_norm)
 
     # Step 2: Compute standard global norm on sanitized gradients
     return torch.nn.utils.clip_grad_norm_(params, max_norm, norm_type=norm_type)
@@ -196,13 +191,6 @@ if torch.isnan(loss).any().item():  # <-- FORCES HOST SYNCHRONIZATION BARRIER!
 ### Empirical Silicon Benchmark (Cloud TPU v7)
 
 Every call to `.item()` forces an immediate device-to-host execution barrier, flushing the TPU instruction pipeline and stalling host dispatch:
-
-<figure style="text-align: center; margin: 24px 0;">
-  <img src="https://cloud.google.com/tpu/docs/images/pipeline_execution_comparison_clean.png" alt="Pipeline Execution Comparison: Asynchronous Compiled Execution vs Synchronous .item() Barrier" style="max-width: 100%; border-radius: 8px; border: 1px solid #dadce0;" />
-  <figcaption style="font-size: 13px; color: #5f6368; margin-top: 8px;">
-    <strong>Figure 2:</strong> Pipeline execution comparison on Cloud TPU v7: Asynchronous compiled execution maintains 100% systolic utilization, whereas synchronous <code>.item()</code> assertions inject a +423.3 µs (+63.1%) host synchronization barrier.
-  </figcaption>
-</figure>
 
 Empirical timings collected over 50 warm steps on TPU v7:
 
@@ -306,8 +294,7 @@ def resilient_clip_grad_norm_(
   if len(params) == 0:
     return torch.tensor(0.0, device=device)
   for p in params:
-    if not torch.isfinite(p.grad).all():
-      p.grad.nan_to_num_(nan=0.0, posinf=max_norm, neginf=-max_norm)
+    p.grad.nan_to_num_(nan=0.0, posinf=max_norm, neginf=-max_norm)
   return torch.nn.utils.clip_grad_norm_(params, max_norm, norm_type=norm_type)
 
 test_layers = nn.ModuleList([nn.Linear(32, 32, bias=False).to(device) for _ in range(4)])

@@ -12,7 +12,7 @@ target_imports:
   - torch.ops
   - cuda_extension
 created: 2026-09-22
-updated: 2026-09-22
+updated: 2026-11-18
 sources: 1
 human_reviewed: true
 ---
@@ -25,7 +25,7 @@ When `preflight_check` discovers a custom or uncataloged CUDA kernel with no mat
 1. **Locate Op Definition**: Find custom C++/CUDA extensions, inline kernels (`torch.utils.cpp_extension.load_inline`), or `torch.ops.*` calls in the model repo.
 2. **Identify Mathematical Intent**: Determine tensor shapes, inputs, and operation (e.g., custom activations, fused norms, RoPE variants, attention tweaks).
 3. **Implement Pure PyTorch Op**: Author an equivalent replacement using standard `torch.*` operations without GPU-specific dependencies.
-4. **Monkey-Patch in Harness**: Replace the model's CUDA op/module in `benchmark_tpu.py` or `server_patches.py` and declare `PATCHED_MODULES = ["module.path"]`.
+4. **Monkey-Patch in the Patches Module**: Replace the model's CUDA op/module from `apply()` in `<unwiring_work>/model_patches.py`, and name every module it changes in `PATCHED_MODULES` (alongside `APPLIED_PLAYBOOKS`) -- the module contract `tpu-unwiring` defines.
 
 ## 2. Numerical Parity Verification
 - Execute `numerical-parity` probe capture against CPU reference.

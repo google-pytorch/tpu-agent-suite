@@ -145,7 +145,12 @@ a change is chosen and judged; and what has been measured.
 | vLLM-TPU (tpu-inference) | env var, `--additional-config` key | `tpu_inference/envs.py` |
 
 A knob is only proposed if the serving image's installed source defines it;
-a server ignores an env var it does not know. `TPU_RPA_DECODE_BLOCK_SIZES`
+a server ignores an env var it does not know. `TPU_SMALL_ALL_REDUCE_MAX_ROWS`
+(D47), `TPU_FUSED_QK_NORM_ROPE` (D48) and `TPU_SMALL_ALL_REDUCE_FORM` (D50)
+are not in public vllm-torchtpu `main`'s
+[`envs.py`](https://github.com/vllm-project/vllm-torchtpu/blob/main/src/vllm_torchtpu/envs.py)
+(read 2026-11-18 at a609a33); they exist only in some serving images, so
+those detectors propose them only where the image defines them. `TPU_RPA_DECODE_BLOCK_SIZES`
 exists only with a plugin patch that reads the per-layer sizes from the env
 var and holds no sizes itself; it changes only the RPA v3 kernel.
 

@@ -17,8 +17,8 @@ through intervening chips (source (`index.py get scaling-book-tpus`)).
 - **2D torus** (4 neighbors + edge wraparound): v2, v3, v5e, v6e. v5e/v6e pods max out
   at 16×16 and scale further only over DCN (`index.py get concept-dcn`)
   (source (`index.py get scaling-book-tpus`)).
-- **3D torus** (6 neighbors): v4, v5p. Superpods (16×16×16 v4; 16×20×28 v5p) are built
-  from reconfigurable 4×4×4 cubes joined by optical wraparound links
+- **3D torus** (6 neighbors): v4, v5p, TPU7x. Superpods (16×16×16 v4; 16×20×28 v5p;
+  9,216 chips TPU7x) are built from reconfigurable 4×4×4 cubes joined by optical wraparound links
   (source (`index.py get scaling-book-tpus`)).
 - A torus halves the max hop distance (N → N/2); a "twisted torus" reduces average
   distance further (source (`index.py get scaling-book-tpus`)).
@@ -45,8 +45,8 @@ through intervening chips (source (`index.py get scaling-book-tpus`)).
 
 ## Numbers
 
-~9e10 B/s one-way per link on v5p (3 axes/chip), ~4.5e10 on v5e/v4p; per-hop latency
-~1 µs (v5e). Slower than HBM (`index.py get concept-hbm`) (~30×), far faster than DCN (`index.py get concept-dcn`)
+~9e10 B/s one-way per link on v5p, v6e and TPU7x, ~4.5e10 on v5e/v4 (the book's table);
+per-hop latency ~1 µs (v5e). Slower than HBM (`index.py get concept-hbm`) (~30×), far faster than DCN (`index.py get concept-dcn`)
 (source (`index.py get scaling-book-tpus`)). Transfer time = hop latency +
 bytes / (ports × link BW); source and destination each have 2 usable ports in a
 wrap-less 2D slice (source (`index.py get scaling-book-tpus`)).
@@ -54,7 +54,8 @@ wrap-less 2D slice (source (`index.py get scaling-book-tpus`)).
 ## Collective costs on ICI
 
 - A bandwidth-bound AllGather or ReduceScatter over a full ring costs `bytes / W_ici`
-  regardless of axis size; AllReduce 2×; AllToAll ¼ — formulas on
+  regardless of axis size; AllReduce 2×; AllToAll ¼ in the bandwidth model (measured ~2.2×
+  an AllGather on a 2x2 v6e slice) — formulas on
   collective-costs (`index.py get concept-collective-costs`) (scaling-book, Part 3 (`index.py get scaling-book-sharding`)).
 - **ICI arithmetic intensity** `C / W_ici` (2,550 on v5p per axis) is the per-chip token
   batch needed for data-parallel/FSDP to be compute-bound; per-generation values on

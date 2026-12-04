@@ -46,9 +46,12 @@ Read from vllm-project/vllm-torchtpu at `9725110e` (2026-10-20, vLLM 0.31.0).
 
 1. `--attention-backend CUSTOM` sets `attention_config.backend` to
    `AttentionBackendEnum.CUSTOM`. `TpuPlatform.get_attn_backend_cls` keeps
-   `FLASH_ATTN`, `CUSTOM` and `FLASH_ATTN_MLA`, forces MLA models to
-   `FLASH_ATTN_MLA`, and turns anything else into `FLASH_ATTN`
-   ([`platforms/tpu_platform.py`](https://github.com/vllm-project/vllm-torchtpu/blob/9725110e14e01caf8997519320ce5c6e1f5077c5/src/vllm_torchtpu/platforms/tpu_platform.py#L565-L594)).
+   `FLASH_ATTN`, `CUSTOM` and `FLASH_ATTN_MLA`, also runs any backend
+   registered through `register_attention_backend`, forces MLA models to
+   `FLASH_ATTN_MLA` (a registered name with an MLA model raises
+   `ValueError`), and turns anything else into `FLASH_ATTN` with a warning
+   ([`platforms/tpu_platform.py`](https://github.com/vllm-project/vllm-torchtpu/blob/main/src/vllm_torchtpu/platforms/tpu_platform.py),
+   `get_attn_backend_cls`, read 2026-11-23 at a609a33).
 2. `@register_backend(AttentionBackendEnum.CUSTOM)` registers
    `PallasBatchedRPAAttentionBackend`, whose Impl is
    `PallasBatchedRPAAttentionBackendImpl`

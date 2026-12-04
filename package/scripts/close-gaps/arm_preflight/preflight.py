@@ -591,15 +591,24 @@ def check_disagg_knobs(
         merged_env = ";".join(
             str(knobs.get(k, ""))
             for k in ("EXTRA_ENV", "EXTRA_ENV_PREFILL", "EXTRA_ENV_DECODE"))
-        if str(knobs.get("INDEXER_KV_CACHE_MODE", "")).lower() == "sal":
+        # vllm-torchtpu reads VLLM_TPU_INDEXER_KV_CACHE_MODE (default sal);
+        # INDEXER_KV_CACHE_MODE is the recipe-knob spelling.
+        env_mode = re.findall(
+            r"(?:^|[;\s])VLLM_TPU_INDEXER_KV_CACHE_MODE=(\w+)", merged_env)
+        mode = str(
+            knobs.get("VLLM_TPU_INDEXER_KV_CACHE_MODE")
+            or knobs.get("INDEXER_KV_CACHE_MODE")
+            or (env_mode[-1] if env_mode else "")).lower()
+        if mode in ("sal", ""):
             findings.append(
                 Finding(
-                    ERROR,
+                    ERROR if mode == "sal" else WARNING,
                     "asym_dcp_indexer_layout",
                     (f"PREFILL_DCP_SIZE={prefill_dcp} DECODE_DCP_SIZE="
-                     f"{decode_dcp} with INDEXER_KV_CACHE_MODE=sal: "
+                     f"{decode_dcp} with the indexer KV cache mode "
+                     f"{'sal' if mode else 'unset (vllm-torchtpu default sal)'}: "
                      "SEQ_ALONG_LANE indexer cache lacks asymmetric byte "
-                     "ranges. Use INDEXER_KV_CACHE_MODE=has."),
+                     "ranges. Set VLLM_TPU_INDEXER_KV_CACHE_MODE=has."),
                 ))
         if "TPU_KV_STRIPED_LAYOUT=1" in merged_env:
             findings.append(

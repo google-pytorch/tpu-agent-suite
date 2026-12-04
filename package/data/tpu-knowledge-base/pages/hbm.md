@@ -8,13 +8,14 @@ sources: 2
 human_reviewed: true
 ---
 
-HBM is the TPU chip's main memory: tens of GB holding the tensors the
+HBM is the TPU chip's main memory: 16–192 GiB per chip from v5e to TPU7x, holding the tensors the
 TensorCore (`index.py get concept-tensorcore`) works on. Tensors stream HBM → VMEM (`index.py get concept-vmem`) → compute
 units and back (source (`index.py get scaling-book-tpus`)).
 
 ## Role in performance
 
-- HBM bandwidth (~1–2 TB/s; e.g. 2.8 TB/s on v5p) is the top of the communication
+- HBM bandwidth (~0.8–7.4 TB/s per chip: 0.82 on v5e, 1.64 on v6e, 2.8 on v5p, 7.4 on TPU7x,
+  per the generation pages below) is the top of the communication
   hierarchy — faster than ICI (`index.py get concept-ici`), PCIe (`index.py get concept-pcie`), and DCN (`index.py get concept-dcn`) — and is
   the limiting rate for memory-bound workloads
   (source (`index.py get scaling-book-tpus`)).
@@ -22,10 +23,12 @@ units and back (source (`index.py get scaling-book-tpus`)).
   so params ÷ aggregate HBM bandwidth lower-bounds per-step latency (~10 ms for 200B
   bf16 params on 32 v4p chips) (source (`index.py get scaling-book-tpus`)). See
   Roofline analysis (`index.py get concept-roofline-analysis`).
-- A matmul fed from HBM needs arithmetic intensity ≈ 240 to be compute-bound, vs
-  ~10–20 from VMEM (source (`index.py get scaling-book-tpus`)).
+- A matmul fed from HBM needs arithmetic intensity ≈ 240 to be compute-bound on v5e, vs
+  ~10–20 from VMEM (source (`index.py get scaling-book-tpus`)). The bf16 HBM ridge is
+  per chip — peak FLOPs ÷ HBM bandwidth from the generation pages gives ~166 on v5p,
+  ~313 on TPU7x and ~560 on v6e.
 
-- Decode is HBM-bound on both terms: `T_step ≈ B·KV / W_hbm + max(2·B·params / C, params / W_hbm)`,
+- Decode is HBM-bound on both terms: `T_step ≈ B·KV_bytes / W_hbm + max(2·B·N_params / C, param_bytes / W_hbm)`,
   with attention (the KV term) never compute-bound; throughput per chip saturates near
   the critical batch size (`index.py get concept-critical-batch-size`) and, at long context, KV loading
   rather than parameters dominates (scaling-book, Part 7 (`index.py get scaling-book-inference`)).

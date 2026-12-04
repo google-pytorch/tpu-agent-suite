@@ -41,10 +41,13 @@ accepts any buffer count of 1 or more
 [lowering.py](https://github.com/jax-ml/jax/blob/main/jax/_src/pallas/mosaic/lowering.py),
 checked 2026-10-14), and the Pallas docs recommend more stages for a
 latency-bound pipeline. Double buffering hides a copy only when per-step
-compute is at least as long as it. Pipeline double
-buffering does not logically multiply the scoped Vector Memory (VMEM) limit; in
-the measured configuration a 32 MB sum of block sizes executed successfully even
-with `buffer_count=2`. The scoped limit is a compiler default
+compute is at least as long as it. Each buffered block takes `buffer_count`
+copies of VMEM ("the number of buffers to allocate for this particular
+argument", [Pallas pipelining](https://docs.jax.dev/en/latest/pallas/tpu/pipelining.html)),
+so budget block bytes × buffer count against the scoped Vector Memory (VMEM)
+limit. In the measured configuration a 32 MB sum of block sizes executed with
+`buffer_count=2`, which is about 64 MB of buffers: check the scoped limit that
+run had before reusing the figure. The scoped limit is a compiler default
 (`--xla_tpu_scoped_vmem_limit_kib`), not physical capacity, which is 64-128 MiB
 per core on v5e to TPU7x.
 
@@ -63,10 +66,8 @@ LoweringException: Only single (1) and double (2) buffering are supported
 Double buffering overlaps DMA-in, compute and DMA-out only to the extent the
 compute covers the copies; pipeline fill and drain, and each grid step's fixed
 overhead, are not hidden ([Pallas pipelining](https://docs.jax.dev/en/latest/pallas/tpu/pipelining.html),
-checked 2026-10-14). Furthermore, pipeline double buffering does not
-logically multiply the scoped Vector Memory (VMEM) limit; in the measured
-configuration a 32 MB sum of block sizes executed successfully even with
-`buffer_count=2`.
+checked 2026-10-14). Each buffered block also occupies `buffer_count` copies
+of VMEM, all counted against the scoped VMEM limit.
 
 #### Empirical Performance Analysis
 
@@ -153,18 +154,19 @@ can yield multi-fold speedups compared to processing tiny, fragmented slices.
 
 ## SparseCore Overlapping Fallacies
 
-A common hardware hallucination is the assumption that SparseCore can be
-utilized for indirect streaming of High-Bandwidth Memory within Pallas kernels.
-This is false.
+A common assumption is that a TensorCore `pallas_call` kernel uses SparseCore
+for indirect streaming from High-Bandwidth Memory. It does not.
 
-**The Reality:** Pallas explicitly restricts direct HBM loads within kernels
+**The Reality:** a TensorCore Pallas kernel cannot load from HBM directly
 (raising a `ValueError` for loads not on VMEM or SMEM references). In complex
 operations like PagedAttention, native Low-Level Optimizer (LLO) MLIR dumps
 reveal that dense cache blocks are fetched completely via VMEM DMA streams
 (`tpu.enqueue_dma` / `tpu.wait_dma`), entirely bypassing the SparseCore
-subsystem. The architectural performance gains originate strictly from the
-asynchronous overlapping of HBM to VMEM DMA requests, not from SparseCore
-offloading.
+subsystem. The performance gains of such a kernel come from overlapping HBM to
+VMEM DMA requests with compute, not from SparseCore offloading. SparseCore is
+programmed separately, with its own Pallas kernels
+(`jax.experimental.pallas.tpu_sc`, which has gather and scatter loads and
+stores); see `index.py get concept-sparsecore`.
 
 ## HBM Materialization Limits
 
@@ -183,7 +185,8 @@ host-side broadcasting.
 ***(Reference: exp113_sequential_jax_compute_and_pal.py)***
 
 Placing native JAX operations (like `jax.lax.dot_general`) and an internal
-`pl.pallas_call` sequentially inside a single `@custom_jax_kernel` wrapper does
+`pl.pallas_call` sequentially inside a single `torch.tpu.pallas.jax_op` wrapper
+(formerly `custom_jax_kernel`, which torch_tpu now marks deprecated) does
 not result in a fused macro-kernel.
 
 ### The Opaque Compiler Barrier
@@ -210,8 +213,10 @@ To achieve true macro-block fusion and avoid the HBM materialization penalty,
 you must use one of the following strategies:
 
 1.  **In-Kernel Computation:** Move the dense projections or elementwise
-    operations natively inside the Pallas block using Pallas-native operators
-    like `pl.dot` or VPU-level vector instructions.
+    operations natively inside the Pallas block (`jnp.dot` or
+    `jax.lax.dot_general` with `preferred_element_type=jnp.float32`, which
+    lower to the MXU; Pallas has no `pl.dot` on TPU) or VPU-level vector
+    instructions.
 2.  **Aggressive Hardware Pipelining:** If the operations must remain separate,
     apply aggressive hardware pipelining (e.g., `pl.Buffered` or custom
     `pl.BlockSpec` configurations) to overlap and mask the HBM round-trip
@@ -224,7 +229,7 @@ you must use one of the following strategies:
 A particularly severe manifestation of this opaque compiler barrier occurs when
 attempting to chain a native `jax.lax.dot_general` call with a custom Pallas
 element-wise kernel (e.g., an activation function or scale-and-bias operation)
-inside a single `@custom_jax_kernel` wrapper.
+inside a single `torch.tpu.pallas.jax_op` wrapper.
 
 #### The Fusion Failure and Memory Bandwidth Collapse
 
@@ -246,10 +251,10 @@ with matrix multiplications), you must avoid this sequential pattern entirely.
 You must either:
 
 1.  Pull the MatMul computations completely *inside* the Pallas kernel using
-    `pl.dot` so that the element-wise operations can be applied directly to the
+    `jnp.dot` / `jax.lax.dot_general` so that the element-wise operations can be applied directly to the
     registers/VMEM buffers before writing to HBM.
-2.  Utilize Advanced Async Pipelining or SparseCore offloading to hide the
-    memory latency of the intermediate HBM round-trip.
+2.  Utilize Advanced Async Pipelining to hide the memory latency of the
+    intermediate HBM round-trip.
 
 ## Fused GEMM-Activation-GEMM (GLU) and the TPU Fusion Fallacy
 
@@ -322,10 +327,11 @@ slicing overheads and register pressure penalties.
 
 For small sequence lengths (e.g., $M=128$), the layer becomes memory-bound.
 However, the memory traffic is overwhelmingly dominated by loading the massive
-weight matrices ($W_{\text{gate}}$ and $W_{\text{up}}$ consume ~32 MB for
-$K=4096, N=4096$), while the intermediate activation tensors consume less than 1
-MB. Eliminating the intermediate HBM round-trip mathematically yields less than
-a **3% reduction** in total HBM traffic, which is easily wiped out by the loss
+weight matrices ($W_{\text{gate}}$ and $W_{\text{up}}$ consume 64 MiB, 32 MiB
+each in bf16, for $K=4096, N=4096$), while each intermediate activation tensor
+is 1 MiB ($128 \times 4096$ in bf16). Eliminating both intermediates' HBM round trips (the gate and up outputs,
+each written and read back: ~4 MiB of ~68 MiB) yields only about a **6%
+reduction** in total HBM traffic, which is easily wiped out by the loss
 of XLA's highly tuned MXU scheduling.
 
 Consequently, dispatching to native XLA on TPU (while utilizing Pallas-on-Triton
@@ -589,7 +595,7 @@ logical ring of devices using the TPU's high-speed Inter-Chip Interconnect
     and $V$ chunks.
 2.  The $K$ and $V$ chunks are concurrently rotated to the next adjacent device
     in the ring topology using JAX collective communication primitives like
-    `jax.lax.powermute`.
+    `jax.lax.ppermute`.
 3.  This rotation and local computation cycle repeats $N$ times until every
     device has computed its local query against all global key/value blocks.
 

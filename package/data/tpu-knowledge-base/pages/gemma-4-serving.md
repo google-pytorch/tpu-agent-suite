@@ -53,15 +53,21 @@ Both have 32 query heads. The config also sets `attention_k_eq_v: true`.
   TensorCore, so TP=4 spans half a `tpu7x-standard-4t` host, which has 8
   (`index.py get hw-tpu-7x`).
 - **Which TP onboarding picks**, and how to override it, is the rule in
-  `index.py get vllm-tp-dp-plan`: the largest TP that suits the heads and fits
-  the weights, unless the user states one.
+  `index.py get vllm-tp-dp-plan`: a TP the user states, then a patch-registry
+  entry's validated settings, else the largest TP that suits the heads and
+  fits the weights, halved once for long-prompt throughput traffic. "Suits the
+  heads" admits replication: a TP that is a multiple of the KV-head count
+  passes, so on a `tpu7x-standard-4t` (8 devices) TP=8 is a candidate here
+  even though the global layers have 4 KV heads.
 
 ## Observed
 
 A tpu-agent session served this model on TPU7x in September 2026 with
 vLLM and torch_tpu. These are that session's results, not published figures:
 
-- It chose TP=4, for the reason above.
+- It chose TP=4, which keeps the global layers' KV heads unreplicated. The
+  plan as it stands now admits TP=8 on that host and takes it unless the
+  traffic rule halves it.
 - Teacher-forced against the Transformers model on CPU in bf16, the TPU
   server picked the same top token at 175 of 179 positions, and each mismatch
   was a near-tie (`index.py get serving-output-agreement`).

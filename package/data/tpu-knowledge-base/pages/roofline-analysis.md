@@ -31,8 +31,9 @@ any TPU performance question (source (`index.py get scaling-book-tpus`)).
   weights, fusion) or bandwidth are the two moves
   (scaling-book, Part 1 (`index.py get scaling-book-roofline`)).
 - **Network rooflines** use the same math with ICI in the denominator: a matmul split
-  over two chips on the contracting axis is compute-bound when `D/2 > C/W_ici`, i.e.
-  `D > 8,755` on v5e — the threshold depends on `D`, not `B`
+  over two chips on the contracting axis is compute-bound when `D/2 > C/W_uni`, i.e.
+  `D > 8,755` on v5e (`W_uni` = 4.5e10 B/s one-way: a 2-chip slice has no ring, so not the
+  bidi `W_ici` used elsewhere) — the threshold depends on `D`, not `B`
   (scaling-book, Part 1 (`index.py get scaling-book-roofline`)). This is the form every
   parallelism (`index.py get concept-parallelism-strategies`) threshold takes.
 - Tiling caveat: a large matmul is decomposed into `bm×bn×bk` tiles that fit VMEM, so
@@ -47,19 +48,20 @@ its speed (source (`index.py get scaling-book-tpus`)):
 | Channel | Speed class |
 |---|---|
 | VMEM (`index.py get concept-vmem`) ↔ MXU | ~22× HBM |
-| HBM (`index.py get concept-hbm`) ↔ TensorCore | 1–2 TB/s |
-| ICI (`index.py get concept-ici`) per link | ~4.5–9e10 B/s |
-| PCIe (`index.py get concept-pcie`) per TPU | ~1.6e10 B/s |
-| DCN (`index.py get concept-dcn`) per TPU | ~6.25e9 B/s |
+| HBM (`index.py get concept-hbm`) ↔ TensorCore | ~0.8–7.4 TB/s per chip (v5e 8.2e11 … TPU7x 7.4e12) |
+| ICI (`index.py get concept-ici`) per link | ~4.5–9e10 B/s one-way |
+| PCIe (`index.py get concept-pcie`) per TPU | ~1.6e10 B/s (3.2e10 on v6e) |
+| DCN (`index.py get concept-dcn`) per TPU | ~6.25e9 B/s (3.125e9 v5e; 1.25e10 v6e, TPU7x) |
 
 ## Worked patterns (from the source)
 
 - **Decode latency floor**: every step loads all params from HBM → params ÷ aggregate
   HBM BW lower-bounds step time (200B bf16 on 32 v4p ≈ 10 ms)
   (source (`index.py get scaling-book-tpus`)).
-- **Compute-bound thresholds** for a bf16 matmul: batch ≳ 240 from HBM, ~11–20 from
-  VMEM, ~57,500 over PCIe — the same math, different denominators
-  (source (`index.py get scaling-book-tpus`)).
+- **Compute-bound thresholds** for a bf16 matmul: batch ≳ 240 from HBM and ~11–20 from
+  VMEM on v5e; over PCIe the book's worked answer is ~57,500, which is v6e FLOPs (9.2e14)
+  over an assumed 1.6e10 B/s (~28,700 at v6e's 3.2e10; ~12,300 for v5e at 1.6e10) — the same
+  math, different denominators (source (`index.py get scaling-book-tpus`)).
 - **ICI transfers**: time ≈ hops × per-hop latency (~1 µs) + bytes / (usable ports ×
   link BW); latency and bandwidth terms are additive
   (source (`index.py get scaling-book-tpus`)).

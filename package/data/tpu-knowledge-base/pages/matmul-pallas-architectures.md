@@ -93,7 +93,8 @@ the MXU pipeline.
 ***(Reference: exp047_native_vmem_dense_projections_.py)***
 
 Wrapping host-side dense operations (such as `jax.lax.dot_general`) and a
-`pallas_call` inside a single `@custom_jax_kernel` creates an opaque compiler
+`pallas_call` inside a single `torch.tpu.pallas.jax_op` (formerly
+`custom_jax_kernel`, now deprecated in torch_tpu) creates an opaque compiler
 barrier. This barrier forces XLA to physically materialize massive intermediate
 tensors into High Bandwidth Memory (HBM), severely limiting performance and
 wasting memory bandwidth.
@@ -112,8 +113,9 @@ fuse the operations, drastically reducing HBM traffic.
     Omitting this parameter will cause the compilation to crash with an internal
     error: `tpu.matmul requires 32-bit accumulators for bfloat16 inputs`
 *   **VMEM Footprint Overhead:** Developers must account for the physical
-    constraint that accumulator buffers take up $4 \times$ the memory footprint
-    in VMEM per block output compared to standard 16-bit blocks. This increased
+    constraint that `float32` accumulator buffers take up $2 \times$ the memory
+    footprint in VMEM per block output compared to standard 16-bit blocks
+    (4 bytes per element against 2). This increased
     footprint must be factored into block size planning to avoid VMEM overflow.
 
 ## Transverse Contraction
@@ -231,9 +233,10 @@ compiler lowering failures, and ensures peak memory bandwidth utilization.
 
 ## Precision Drops and Weak Typing
 
-### Pallas Weak Type Promotion (JEP-401)
+### Pallas Weak Type Promotion (JEP 9407)
 
-Pallas intrinsically respects JAX's weak-typing semantics introduced by JEP-401.
+Pallas intrinsically respects JAX's weak-typing semantics defined in JEP 9407
+([type promotion](https://docs.jax.dev/en/latest/jep/9407-type-promotion.html)).
 Inside a Pallas kernel, raw Python scalars (e.g., `1e-5` or `0.0`) are evaluated
 as "weakly typed." If they interact with a strongly-typed VMEM block (such as
 `bfloat16`), the scalar seamlessly inherits the target precision without

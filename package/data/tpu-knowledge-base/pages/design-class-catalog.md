@@ -55,7 +55,7 @@ The generative core distilled from multi-arm kernel campaigns: mechanism classes
 ## Configuration classes
 
 ### 8. Scoped-VMEM sweep — both directions
-**Mechanism**: `--xla_tpu_scoped_vmem_limit_kib` changes XLA's tiling/double-buffering schedule; the optimum is frequently BELOW the value that seems generous, and the curve is non-monotonic. Sweep {default, 49152, 65536, 114688, 131072, 262144}-class values with fresh processes per value and per-value compile caches.
+**Mechanism**: `--xla_tpu_scoped_vmem_limit_kib` changes XLA's tiling/double-buffering schedule; the optimum is frequently BELOW the value that seems generous, and the curve is non-monotonic. Sweep {default, 49152, 65536, 98304, 114688}-class values on v5e/v6e, and values below 65536 on v5p/TPU7x, with fresh processes per value and per-value compile caches. Physical VMEM per core is 128 MiB (131072 KiB) on v5e/v6e and 64 MiB on v5p/TPU7x (`pltpu.get_tpu_info()`, JAX 0.12), so 131072 is all of it and 262144 is more than any generation has; no public source says whether XLA clamps or rejects such a value, so treat sweep points at or past the physical size as untested.
 **Evidence**: one op-point's optimum sat mid-range with larger values worse; the ranking was decided only by a low-jitter re-measure (σ 0.01 ms vs the author's 0.35 ms).
 **Verify by**: HLO backend_config diff (window/iteration bounds + estimated_cycles change ⇒ flag consumed; zero diff + zero delta ⇒ inert flag).
 

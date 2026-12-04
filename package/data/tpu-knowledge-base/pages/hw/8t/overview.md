@@ -7,6 +7,7 @@ created: '2026-10-03'
 human_reviewed: false
 source_ids:
 - tpu-8th-gen
+- jax-tpu-info
 generation_recipe: overview.recipe.json
 ---
 
@@ -58,11 +59,11 @@ TPU 8t systems scale across dual networking layers: Inter-Chip Interconnect (ICI
 
 ## Slice and Host Configurations
 
-The announcement does not establish 8t-specific CPU architecture, NUMA configuration or host resource counts [^tpu-8th-gen].
+Both eighth-generation chips run on Google's Axion Arm-based CPU hosts [^tpu-8th-gen]. The announcement does not establish 8t-specific NUMA configuration or host resource counts [^tpu-8th-gen].
 
 | Attribute | Specification Status / Value |
 | :--- | :--- |
-| Host CPU Architecture | Not specified for 8t [^tpu-8th-gen] |
+| Host CPU Architecture | Google Axion (Arm-based), stated for both TPU 8t and 8i [^tpu-8th-gen] |
 | Host Memory Architecture | Not specified for 8t [^tpu-8th-gen] |
 | Host Machine Types / VM SKUs | Not specified [^tpu-8th-gen] |
 | Host vCPU & DRAM Allocations | Not specified [^tpu-8th-gen] |
@@ -84,12 +85,12 @@ TPU 8t runs within Google's AI Hypercomputer ecosystem, spanning orchestration, 
 
 ## Architecture Gaps and Unannounced Specifications
 
-Because the TPU 8t is an announced, upcoming hardware architecture, multiple key engineering specifications remain undisclosed [^tpu-8th-gen]:
+Because the TPU 8t is an announced, upcoming hardware architecture, the announcement leaves multiple key engineering specifications out [^tpu-8th-gen]. Open-source JAX already models some of them: its chip table gives TPU 8t one TensorCore per chip, two MXUs, 128 MiB of VMEM per TensorCore and two SparseCores [^jax-tpu-info]. Those are software parameters, not a Google Cloud specification sheet. Missing from the announcement:
 
 * **Compute Subsystem**: Die size, process node, MXU/TensorCore configuration, vector engine ALU layout, SparseCore presence, supported numeric formats (such as FP8, FP4, or INT8 capabilities), and base/boost operational clock frequencies [^tpu-8th-gen].
 * **Memory Specifications**: Physical on-chip SRAM capacity, usable scoped VMEM, HBM generation (e.g., HBM3, HBM3e), per-chip memory bus interface width, and per-chip memory bandwidth [^tpu-8th-gen].
 * **Interconnect Topography**: Exact per-chip ICI bidirectional throughput in Tb/s (noted only as 2× the prior generation), ICI dimensional topology (e.g., 3D torus, Boardfly, or crossbar), and optical-to-electrical conversion boundaries [^tpu-8th-gen].
-* **Host Platform**: Physical CPU socket count per host tray, CPU architecture and core/vCPU count, physical host DDR5 memory sizing, and host PCIe/interconnect bus generations [^tpu-8th-gen].
+* **Host Platform**: Physical CPU socket count per host tray, core/vCPU count (the CPU is Axion, Arm-based), physical host DDR5 memory sizing, and host PCIe/interconnect bus generations [^tpu-8th-gen].
 * **Commercialization**: Exact dates for General Availability (GA), Google Cloud Platform instance names/SKUs, pricing models, and regional data center rollouts [^tpu-8th-gen].
 
 <!-- sources:generated:start -->
@@ -99,3 +100,5 @@ Because the TPU 8t is an announced, upcoming hardware architecture, multiple key
 [^tpu-8th-gen]: [Google eighth-generation TPU announcement](https://blog.google/innovation-and-ai/infrastructure-and-cloud/google-cloud/eighth-generation-tpu-agentic-era/). announcement. Vendor claims for TPU 8t and 8i; not a specification sheet. URL checked 2026-10-03.
 
 <!-- sources:generated:end -->
+
+[^jax-tpu-info]: [JAX tpu_info.py](https://github.com/jax-ml/jax/blob/main/jax/_src/tpu_info.py). code-reference. Per-generation `TpuInfo` table, including TPU_8I and TPU_8T: TensorCores per chip, MXUs, VMEM per TensorCore, SparseCore; read in jax 0.12.0.1. URL checked 2026-11-18.

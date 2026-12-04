@@ -22,8 +22,9 @@ to HBM (`index.py get concept-hbm`). Hub page — the components carry the detai
 Data flow: tensors stream HBM → VMEM → MXU/VPU and results stream back, with all stages
 pipelined (overlap (`index.py get concept-compute-communication-overlap`)); the HBM↔VMEM and
 VMEM↔MXU bandwidths set what runs efficiently
-(source (`index.py get scaling-book-tpus`)). On v4–v6 chips, two TensorCores
-sharing memory form one logical accelerator (megacore (`index.py get megacore`)).
+(source (`index.py get scaling-book-tpus`)). On v4 and v5p chips, two TensorCores
+sharing memory form one logical accelerator (megacore (`index.py get megacore`)); v5e and
+v6e have one TensorCore per chip, and TPU7x exposes its two chiplets as two devices.
 
 ## See also
 

@@ -88,12 +88,12 @@ recipes". In source, `CUSTOM` runs the plugin's `batched_rpa` kernel and RPA
 v3 is what `FLASH_ATTN`, the fallback, runs. The chain is
 `index.py get vllm-torchtpu-attention-backend`.
 
-## Speculative decoding: six methods
+## Speculative decoding: six methods (resolved upstream)
 
-`docs/user_guide/speculative_decoding.md` says five methods.
-`supported_models.md` lists `eagle3`, `mtp`, `dflash`, `dspark`,
-`ngram` and `suffix`, with DSpark validated on Qwen3-4B. Not checked
-against the source.
+At `9725110e`, `docs/user_guide/speculative_decoding.md` said five methods
+while `supported_models.md` listed six: `eagle3`, `mtp`, `dflash`, `dspark`,
+`ngram` and `suffix`, with DSpark validated on Qwen3-4B. By `a609a33`
+(2026-11-18) the speculative-decoding guide says six as well.
 
 ## Sources
 

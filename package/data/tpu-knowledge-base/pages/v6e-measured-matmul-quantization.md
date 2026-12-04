@@ -90,10 +90,12 @@ program was not inspected to confirm it.
 
 ### Should I quantize weights to int4?
 
-v6e's published specification gives a bf16 and an int8 rate and no int4
-rate, so int4 is a storage format on v6e: it must be unpacked to bf16 (or
-int8) before the MXU, and the most it can save is HBM bytes. The kernel here
-is a Pallas kernel with int4 weights packed two to a byte. In VMEM each
+v6e runs int4 × int4 (W4A4) natively at about 4× bf16 (JAX's chip table,
+`index.py get jax-tpu-info`; the published Cloud specification lists only bf16
+and int8 rates), but there is no bf16 × int4 pairing, so weight-only int4
+(W4A16) must be unpacked to bf16 (or int8) before the MXU, and the most it can
+save is HBM bytes. The kernel here
+is a weight-only Pallas kernel with int4 weights packed two to a byte. In VMEM each
 weight tile is unpacked with integer shifts, multiplied by a bf16 scale shared
 by a group of rows along K, and then contracted on the MXU in bf16 with an f32
 accumulator. The weight is K=8192 by N=16384, with 64 or 128 rows of
@@ -248,8 +250,9 @@ changed, f32 as the baseline.
 Every prediction above was worked out from v6e's published characteristics
 together with what the chip reports about itself through Pallas: its peak
 rates for bf16 and int8, its memory bandwidth, its one TensorCore with two
-MXUs, and that its specification lists no fp8 or int4 rate (the TPU7x
-comparison table lists v6e fp8 equal to bf16). Those figures are vendor
+MXUs, and that its Cloud specification lists no fp8 or int4 rate (the TPU7x
+comparison table lists v6e fp8 equal to bf16; JAX's chip table gives int4 ×
+int4 at 4× bf16). Those figures are vendor
 statements, not measurements here.
 
 The predictions used a roofline model (each matmul costs the larger of its

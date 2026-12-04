@@ -69,7 +69,9 @@ imperfect, and sharded matmuls take a latency hit above BS≈32
   drafter heads inside the model avoid needing a separate small model
   (scaling-book, Part 7 (`index.py get scaling-book-inference`)).
 - Reference engine: JetStream (prefill/generate/transfer threads; `prefill`, `insert`,
-  `generate` interface; a PyTorch port exists) (scaling-book, Part 7 (`index.py get scaling-book-inference`)).
+  `generate` interface) (scaling-book, Part 7 (`index.py get scaling-book-inference`)). The
+  book's PyTorch port of it is archived; PyTorch serving on TPU here is vLLM with
+  vllm-torchtpu (`index.py get vllm-torchtpu`).
 
 Metrics these map to: TTFT is prefill latency; TPOT/ITL is `T_step`; per-chip throughput
 is cost. Engineering the trade is the size-serving-topology (`index.py get playbook-size-serving-topology`)

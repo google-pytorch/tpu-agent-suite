@@ -15,6 +15,8 @@ source_ids:
 - openxla-sparsecore
 - xprof-utilization-viewer
 - xprof-custom-call
+- jax-tpu-info
+- cloud-tpu-7x
 generation_recipe: memory-buffers.recipe.json
 ---
 
@@ -77,7 +79,7 @@ XLA’s runtime allocator manages the entire physical HBM space[^xprof-memory-pr
 
 ## DMA Bandwidth and Utilization
 
-TPU utilization analysis is provided by the Utilization Viewer tool[^xprof-utilization-viewer]. Hardware utilization is tracked across the two Tensor Nodes inside a chip using execution unit utilization (busy cycles divided by total cycles) and 14 DMA paths monitored by `NF_CTRL` byte counters[^xprof-utilization-viewer].
+TPU utilization analysis is provided by the Utilization Viewer tool[^xprof-utilization-viewer]. The generic XProf documentation shows the two Tensor Nodes of a dual-TensorCore chip; that matches a TPU7x chip (one TensorCore per chiplet), while a v6e chip has one TensorCore and so is expected to show one Tensor Node, which no public source confirms (see [v6e](../v6e/overview.md) and [v7x](../v7x/overview.md)). Utilization is tracked using execution unit utilization (busy cycles divided by total cycles) and 14 DMA paths monitored by `NF_CTRL` byte counters[^xprof-utilization-viewer].
 
 Reported DMA paths include transfers between HBM, VMEM, SMEM, BMem, IMem, HIB (host memory transfers), and ICI (Inter-Chip Interconnect)[^xprof-utilization-viewer]. DMAs routed to ICI access remote VMEM or HBM on peer chips[^xprof-utilization-viewer]. Notably, the "BMem to VMem" and "BMem to ICI" routes share physical hardware monitoring and are accumulated under a single counter labeled "BMem to ICI/VMem"[^xprof-utilization-viewer].
 
@@ -95,10 +97,11 @@ Increasing these intervals (e.g., to 50 or 100) reduces data volume and the risk
 
 ## Established vs. Unknown Capacities
 
-Physical hardware capacities for several on-chip TPU memories are not established by the available sources:
-* Total physical SRAM VMEM capacities for v6e and v7x are not established (only usable compiler-scoped limits are provided: 134,152,192 bytes for v6e and 67,043,328 bytes for v7x)[^xla-scoped-vmem].
-* Physical SRAM capacities for SMEM, CMEM, BMEM, IMEM, and SparseCore SPMEM are not established by the sources[^xla-scoped-vmem][^xprof-memory-viewer][^openxla-sparsecore][^xprof-utilization-viewer].
-* SparseCore count, tile breakdown, and HBM capacity for TPU 7x are not established by the sources[^openxla-sparsecore].
+The XProf and OpenXLA documents cited on this page give only usable compiler-scoped VMEM limits (134,152,192 bytes for v6e and 67,043,328 bytes for v7x)[^xla-scoped-vmem]. Other sources fill in most physical capacities:
+* VMEM per TensorCore: 128 MiB on v6e, 64 MiB on TPU7x; SMEM: 1 MiB per TensorCore on both; CMEM: none on either (0 bytes; CMEM is a TPU v4 memory)[^jax-tpu-info].
+* SparseCore SPMEM per vector subcore: 256 KiB on v6e, 512 KiB on TPU7x[^jax-tpu-info].
+* TPU7x: four SparseCores and 192 GiB of HBM per chip (two SparseCores and 96 GiB per chiplet)[^cloud-tpu-7x]. v6e: 32 GiB of HBM per chip ([v6e overview](../v6e/overview.md)).
+* BMEM and IMEM capacities are not established by any of these sources[^xprof-utilization-viewer].
 
 <!-- sources:generated:start -->
 
@@ -119,3 +122,7 @@ Physical hardware capacities for several on-chip TPU memories are not establishe
 [^xprof-custom-call]: [XProf custom-call profiling](https://github.com/openxla/xprof/blob/master/docs/custom_call_profiling.md). profiler-reference. Kernel tracing, trace-buffer overflow and interpolated timings. URL checked 2026-10-16.
 
 <!-- sources:generated:end -->
+
+[^jax-tpu-info]: [JAX tpu_info.py](https://github.com/jax-ml/jax/blob/main/jax/_src/tpu_info.py). code-reference. Per-generation `TpuInfo` table: VMEM, SMEM and CMEM capacity per TensorCore, SparseCore subcores and SPMEM per subcore; read in jax 0.12.0.1. URL checked 2026-11-18.
+
+[^cloud-tpu-7x]: [Google Cloud TPU7x](https://docs.cloud.google.com/tpu/docs/tpu7x). specification. TensorCores, SparseCores and HBM per chip and per chiplet. URL checked 2026-11-18.

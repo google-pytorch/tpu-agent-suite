@@ -19,8 +19,9 @@ scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
 ## Cost model
 
 With `N_MB` microbatches and `N_stages` stages, each hop moves `2BD / N_MB` bytes and
-there are `N_MB + N_stages − 2` hops, so per-layer comms is roughly `1.5 · 2BD / (W · L)`
-— divided by the layer count, hence "basically free"
+there are `N_MB + N_stages − 2` hops, so per-layer comms *time* is roughly
+`1.5 · 2BD / (W_net · L)` (`W_net` = inter-stage link bandwidth, `L` = layers; with
+`N_MB ≈ 2·N_stages`) — divided by the layer count, hence "basically free"
 (scaling-book, Part 12 (`index.py get scaling-book-gpus`)). The cost is elsewhere:
 
 - **Bubbles**: in a naive schedule stage 0 idles except at the start and end of the

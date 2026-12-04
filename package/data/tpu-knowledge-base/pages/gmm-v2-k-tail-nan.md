@@ -46,15 +46,22 @@ reference.
 
 | tokamax | `gmm_v2` K-tail fix |
 | --- | --- |
-| 0.0.14 (latest stable as of 2026-10-01) and earlier | no |
+| 0.0.14 and earlier | no |
 | 0.0.15.dev20260917 and earlier dev builds | no |
-| 0.0.15.dev20260922 and later | yes |
+| 0.0.15.dev20260922 and later, and stable 0.0.15 (2026-10-03) and later | yes |
 
-So `pip install -U tokamax` installs 0.0.14 and doesn't fix it. To check
+Stable 0.0.17 (2026-10-20) is the latest release as of 2026-11-18, so
+`pip install -U tokamax` now fixes it; an environment pinned to 0.0.14 or
+earlier does not. By 0.0.17, `gmm_v2` has moved from
+`tokamax._src.ops.experimental.gmm_v2` to `tokamax._src.ops.gmm_v2`. To check
 what is installed, rather than trusting the version:
 
 ```bash
-python -c "import inspect; from tokamax._src.ops.experimental.gmm_v2 import gmm_v2 as m; print('fixed' if 'mask_lhs' in inspect.getsource(m) else 'has the K-tail bug')"
+python -c "import inspect, importlib
+for name in ('tokamax._src.ops.gmm_v2.gmm_v2', 'tokamax._src.ops.experimental.gmm_v2.gmm_v2'):
+    try: m = importlib.import_module(name); break
+    except ImportError: pass
+print('fixed' if 'mask_lhs' in inspect.getsource(m) else 'has the K-tail bug')"
 ```
 
 An image or environment built before 2026-09-22 has the bug unless it pinned
@@ -62,7 +69,7 @@ a later dev build.
 
 ## What to do
 
-- **Upgrade:** `pip install --pre 'tokamax>=0.0.15.dev20260922'`. Check that
+- **Upgrade:** `pip install -U 'tokamax>=0.0.15'`. Check that
   whatever imports `gmm_v2` (vLLM's TPU MoE layers, for example) still works
   with that version.
 - **If you can't upgrade:** zero-pad K up to a whole number of `tile_k`
@@ -84,6 +91,8 @@ bug.
 - Checked for this page: which releases contain the fix. Each tokamax wheel on
   PyPI was downloaded and its `gmm_v2.py` checked for the fix's `mask_lhs`
   lines. 0.0.14 and 0.0.15.dev20260917 lack them; 0.0.15.dev20260922 and
-  0.0.15.dev20260929 have them. No page states this.
+  0.0.15.dev20260929 have them. Rechecked 2026-11-18: stable 0.0.15 has them
+  under `ops/experimental/gmm_v2/`, stable 0.0.17 under `ops/gmm_v2/`. No
+  page states this.
 - Observed: the GPT-OSS-20B session, from a trajectory review. It is on no
   public page.
