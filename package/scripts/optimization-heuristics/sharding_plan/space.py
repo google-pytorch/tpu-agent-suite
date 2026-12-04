@@ -308,7 +308,8 @@ def classify(s: Sharding,
 
     # PCP. Refusals read from vllm-torchtpu's default PCP runner path
     # (platforms/pcp_validation.py and pp_validation.py at 7986514, vLLM v0.33.0),
-    # the same rules as oss_meshes.py's `torchtpu_pcp_limits`. The older refusals
+    # the same rules as oss_meshes.py's `torchtpu_pcp_limits` and
+    # `torchtpu_pp_multi_device_stage`. The older refusals
     # (no DP, no multihost, refused on decode workers) are no longer in that code;
     # PCP has still never been served on torch_tpu, so every PCP row is UNVERIFIED.
     if s.pcp > 1:

@@ -45,6 +45,10 @@ _DOC_QWEN3_CODER = 'Qwen3-Coder-480B serving study on TPU v7x'
 # D1 host gap.
 D1_MIN_IDLE_FRAC = 0.10
 D1_MIN_MEAN_IDLE_NS = 100_000
+# Fewer steps per device than this and the capture window's own edges (the
+# wait before the first step, the stop_trace stall after the last, a DP rank
+# waiting on its peers) dominate the idle time: no host-bound claim.
+D1_MIN_STEPS = 8
 # D2 padding.
 D2_MIN_PAD_RATIO = 0.25
 # MoE expert matmuls must be at least this share of the decode step.
@@ -198,6 +202,8 @@ def d1_host_gap(f: features_lib.Features, ctx: context_lib.ServingContext,
         mean_idle = _stat(f, phase, 'mean_idle_ns')
         if not (idle_frac >= D1_MIN_IDLE_FRAC
                 and mean_idle >= D1_MIN_MEAN_IDLE_NS):
+            continue
+        if _stat(f, phase, 'n_steps_per_device') < D1_MIN_STEPS:
             continue
         ev = [
             Evidence(
@@ -1141,6 +1147,43 @@ def d8_kv_head_padding(f: features_lib.Features,
 # -----------------------------------------------------------------------------
 # D9: rope cache layout copy
 # -----------------------------------------------------------------------------
+#: Op classes that never copy the RoPE table, whatever their shape: a projection whose width
+#: equals max_position_embeddings (Mistral-Small-24B: intermediate_size 32768) is a matmul.
+_D9_NOT_ROPE = frozenset({
+    oc.MATMUL, oc.COLLECTIVE, oc.ATTENTION_KERNEL, oc.MOE_GMM,
+    oc.MOE_GMM_ZERO_INIT, oc.MOE_TOPK_SORT, oc.MOE_PERMUTE, oc.MOE_OTHER,
+    oc.LINEAR_ATTENTION
+})
+
+
+def rope_table_ops(hits: pd.DataFrame, max_pos: int,
+                   head_dim: int | None) -> pd.DataFrame:
+    """The ops among `hits` (ops whose output holds a `max_pos` dim) that are the RoPE table.
+
+    An op the classifier names RoPE counts. Otherwise the op must be a copy-like op (no
+    matmul, collective, attention or MoE kernel) whose output is the table itself:
+    `[max_pos, w]` with `max_pos` leading and the remaining width at most two rotary heads
+    (cos and sin, or a packed pair). A dimension that only happens to equal max_pos -- the
+    gate/up projection of a model whose intermediate size equals its context length -- is not
+    the table."""
+    if hits.empty:
+        return hits
+    width_cap = 2 * (head_dim or 256)
+
+    def is_table(row) -> bool:
+        if row['op_class'] == oc.ROPE:
+            return True
+        if row['op_class'] in _D9_NOT_ROPE:
+            return False
+        dims = [int(x) for x in (row['out_dims'] or ())]
+        if not dims or dims[0] != max_pos:
+            return False
+        rest = math.prod(x for x in dims[1:] if x != 1)
+        return 0 < rest <= width_cap
+
+    return hits[hits.apply(is_table, axis=1)]
+
+
 def d9_rope_cache(f: features_lib.Features, ctx: context_lib.ServingContext,
                   sid: str) -> list[Finding]:
     mp = ctx.model.max_position_embeddings
@@ -1149,7 +1192,9 @@ def d9_rope_cache(f: features_lib.Features, ctx: context_lib.ServingContext,
         return []
     if ctx.max_model_len and ctx.max_model_len >= mp:
         return []
-    hits = features_lib.ops_with_dim(f.step_ops, f.meta, mp, f.seg.steps)
+    hits = rope_table_ops(
+        features_lib.ops_with_dim(f.step_ops, f.meta, mp, f.seg.steps), mp,
+        ctx.model.head_dim)
     if hits.empty:
         return []
     out = []

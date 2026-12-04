@@ -123,6 +123,35 @@ class OssMeshesTest(unittest.TestCase):
         self.assertIn('qwen38_tp8_engine_init',
                       [x['id'] for x in rec['warnings']])
 
+    def test_no_baseline_never_clears_a_recorded_crash(self):
+        # Plan and start mode pass no baseline; the default TP = devices must
+        # not be treated as a layout that already serves.
+        r = oss_meshes.enumerate_oss_meshes(
+            _config('Qwen3.8-27B.json'),
+            devices=8,
+            hbm_gib=_HBM,
+            image='sha256:107753fc',
+            accelerator='tpu7x',
+        )
+        rec = _by_label(r)['TP8xDP1']
+        self.assertFalse(rec['feasible'])
+        self.assertIn('qwen38_tp8_engine_init',
+                      [x['id'] for x in rec['rejected_by']])
+
+    def test_an_explicit_baseline_that_serves_is_still_legal(self):
+        r = oss_meshes.enumerate_oss_meshes(
+            _config('Qwen3.8-27B.json'),
+            devices=8,
+            hbm_gib=_HBM,
+            baseline={
+                'tp': 8,
+                'dp': 1
+            },
+            image='sha256:107753fc',
+            accelerator='tpu7x',
+        )
+        self.assertTrue(_by_label(r)['TP8xDP1']['feasible'])
+
     def test_qwen38_only_pp_alternative(self):
         r = oss_meshes.enumerate_oss_meshes(
             _config('Qwen3.8-27B.json'),
@@ -441,9 +470,108 @@ class OssMeshesTest(unittest.TestCase):
         self.assertIn(
             'does not support DCP',
             ' '.join(pcp_reasons(oss_meshes.Mesh(4, 1, 8, pcp=2, dcp=2))))
+
+    def test_pp_rejections_quote_their_own_failure(self):
+        # Each PP refusal carries the failure its own rule names, never the
+        # PCP+DCP one.
+        m = oss_meshes.ModelShape.from_hf_config(_config('gpt-oss-20b.json'))
+
+        def rejected(mesh):
+            rec = oss_meshes.evaluate_mesh(m,
+                                           mesh,
+                                           hbm_gib=_HBM,
+                                           framework='vllm_torchtpu',
+                                           image=None)
+            return {x['id']: x for x in rec['rejected_by']}
+
+        pcp = rejected(oss_meshes.Mesh(1, 1, 4, pp=2, pcp=4))
+        self.assertIn('torchtpu_pp_multi_device_stage', pcp)
+        self.assertNotIn('torchtpu_pcp_limits', pcp)
+        self.assertNotIn(
+            'DCP', pcp['torchtpu_pp_multi_device_stage']['failure_signature'])
+        ep = rejected(oss_meshes.Mesh(1, 4, 4, pp=2))
+        self.assertIn('expert parallelism across DP',
+                      ep['torchtpu_pp_multi_device_stage']['reason'])
+        self.assertNotIn('torchtpu_pp_multi_device_stage',
+                         rejected(oss_meshes.Mesh(1, 4, pp=2)))
+        with_tp = rejected(oss_meshes.Mesh(2, 2, pp=2))
+        self.assertIn('torchtpu_pp_with_tp_unsupported', with_tp)
+        self.assertNotIn('torchtpu_pp_multi_device_stage', with_tp)
+
+    def test_tp1_with_expert_parallel_is_a_multi_device_engine(self):
+        # TP1 x DP8 + EP8 is one 8-device engine (Qwen3.5-397B serves it on
+        # tpu7x); TP1 x DP8 without EP is eight 1-device engines.
+        m = oss_meshes.ModelShape.from_hf_config(_config('gpt-oss-20b.json'))
+
+        def ids(mesh):
+            rec = oss_meshes.evaluate_mesh(m,
+                                           mesh,
+                                           hbm_gib=_HBM,
+                                           framework='vllm_torchtpu',
+                                           image=None,
+                                           accelerator='tpu7x')
+            return [x['id'] for x in rec['rejected_by']]
+
+        self.assertEqual(oss_meshes.engine_devices(oss_meshes.Mesh(1, 8, 8)),
+                         8)
+        self.assertEqual(oss_meshes.engine_devices(oss_meshes.Mesh(1, 8)), 1)
+        self.assertNotIn('torchtpu_tp1_no_layout',
+                         ids(oss_meshes.Mesh(1, 8, 8)))
+        self.assertIn('torchtpu_tp1_no_layout', ids(oss_meshes.Mesh(1, 8)))
+
+    def test_gptoss_ep_fused_gate_up_not_lane_aligned(self):
+        # gpt-oss-20b under EP: N = 2 x 2880 = 5760, gmm_v2 needs a multiple
+        # of 256 (failed engine start, image sha256:63137128). TP alone and
+        # dense models are untouched.
+        m = oss_meshes.ModelShape.from_hf_config(_config('gpt-oss-20b.json'))
+
+        def ids(mesh, image, key='rejected_by'):
+            rec = oss_meshes.evaluate_mesh(m,
+                                           mesh,
+                                           hbm_gib=_HBM,
+                                           framework='vllm_torchtpu',
+                                           image=image)
+            return [x['id'] for x in rec[key]]
+
+        seen = 'sha256:63137128193d'
+        self.assertIn('torchtpu_gmm_v2_ep_fused_act',
+                      ids(oss_meshes.Mesh(4, 2, 8), seen))
+        self.assertNotIn('torchtpu_gmm_v2_ep_fused_act',
+                         ids(oss_meshes.Mesh(4, 2), seen))
+        # Image-scoped: EP served gpt-oss on an older image.
+        self.assertNotIn('torchtpu_gmm_v2_ep_fused_act',
+                         ids(oss_meshes.Mesh(4, 2, 8), 'sha256:581bcde5'))
         self.assertIn(
-            'PP stages',
-            ' '.join(pcp_reasons(oss_meshes.Mesh(2, 1, 8, pp=2, pcp=2))))
+            'torchtpu_gmm_v2_ep_fused_act',
+            ids(oss_meshes.Mesh(4, 2, 8), 'sha256:581bcde5', 'warnings'))
+        aligned = dataclasses.replace(m, intermediate_size=3072)
+        self.assertIsNone(
+            oss_meshes._gmm_v2_ep_fused_act(aligned, oss_meshes.Mesh(4, 2, 8)))
+
+    def test_served_baseline_is_never_refused(self):
+        # The request's baseline serves, so a rule that would refuse it turns
+        # into a warning on it (TP1 x DP8 without EP is refused elsewhere).
+        r = oss_meshes.enumerate_oss_meshes(
+            _config('Qwen3.8-27B.json'),
+            devices=8,
+            hbm_gib=_HBM,
+            baseline={
+                'tp': 1,
+                'dp': 8
+            },
+            image='sha256:107753fc',
+            accelerator='tpu7x',
+            input_len=8192,
+            output_len=1024,
+            concurrency=64,
+        )
+        base = next(x for x in r['meshes'] if x['is_baseline'])
+        self.assertTrue(base['feasible'])
+        self.assertEqual(base['rejected_by'], [])
+        self.assertTrue(
+            any(w['id'] == 'torchtpu_tp1_no_layout'
+                and 'baseline serves' in w['reason']
+                for w in base['warnings']))
 
     def test_qwen38_pcp_proposed_only_for_long_prefills(self):
         # Dense multimodal GDN model: PCP is legal on vllm-torchtpu, and is

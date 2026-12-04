@@ -278,6 +278,81 @@ class TargetPhaseTest(unittest.TestCase):
             propose.phase_mix(self._payload(100, 50), (8192, 1024, 256),
                               dp=4)["phase"], "decode")
 
+    def test_a_few_tail_steps_do_not_stand_for_the_window(self):
+        # 40 decode-window steps bucketed prefill_or_mixed (172 ms) plus two
+        # drain steps that fell under the decode bucket (3.8 ms): the window's
+        # `all` row is the decode step, not the 2-step `decode` row.
+        prof = {
+            "role": "decode",
+            "result": {
+                "phase_stats": [{
+                    "phase": "prefill_or_mixed",
+                    "mean_dur_ms": 172.0,
+                    "n_steps_per_device": 40
+                }, {
+                    "phase": "decode",
+                    "mean_dur_ms": 3.8,
+                    "n_steps_per_device": 2
+                }, {
+                    "phase": "all",
+                    "mean_dur_ms": 164.0,
+                    "n_steps_per_device": 42
+                }]
+            }
+        }
+        ms, _ = propose._window_steps(prof, "decode")  # pylint: disable=protected-access
+        self.assertEqual(ms, 164.0)
+        # A row of the window's own kind with most of its steps still wins.
+        prof["result"]["phase_stats"][1]["n_steps_per_device"] = 30
+        ms, _ = propose._window_steps(prof, "decode")  # pylint: disable=protected-access
+        self.assertEqual(ms, 3.8)
+
+    def test_decode_window_counts_whatever_the_segmenter_calls_its_steps(self):
+        # At high concurrency the segmenter labels a decode window's steps
+        # `prefill_or_mixed` by token bucket (Qwen3.5-397B at c1024, DP8).
+        # The window is the phase: its `all` row is the decode step, and the
+        # mix uses it instead of falling back to the request lengths. Ranks
+        # with no steps are skipped and the rest averaged.
+        point = (7373, 922, 1024)
+
+        def window(role, ms):
+            rows = [{
+                "phase": "prefill_or_mixed",
+                "mean_dur_ms": ms,
+                "mean_bucket": 1024.0
+            }, {
+                "phase": "all",
+                "mean_dur_ms": ms,
+                "mean_bucket": 1024.0
+            }]
+            return {
+                "role": role,
+                "point": list(point),
+                "result": {
+                    "phase_stats": rows
+                }
+            }
+
+        payload = {
+            "profiles": [
+                window("prefill", 180.0),
+                window("prefill", 182.0),
+                {
+                    "role": "prefill",
+                    "point": list(point),
+                    "result": {}
+                },
+                window("decode", 170.0),
+                window("decode", 174.0),
+            ]
+        }
+        mix = propose.phase_mix(payload, point, dp=8)
+        self.assertEqual(mix["basis"], "captured step times at this point")
+        # 7373 x 1024 / 8 / 1024 x 181 ms vs 922 x 172 ms.
+        self.assertAlmostEqual(mix["prefill_share"],
+                               7373 / 8 * 181 / (7373 / 8 * 181 + 922 * 172),
+                               places=3)
+
     def test_mix_falls_back_to_lengths_without_captures(self):
         mix = propose.phase_mix({"profiles": []}, (1024, 1024, 64))
         self.assertEqual((mix["phase"], mix["prefill_share"]),
@@ -310,8 +385,10 @@ class TargetPhaseTest(unittest.TestCase):
 
     def test_max_candidates_reaches_the_mesh_enumeration(self):
         # A collective-bound prefill trace read against gpt-oss-20b's
-        # config: four layouts are argued for, more than the default three.
-        # --max 5 must reach oss_meshes, not stop at its default.
+        # config: five layouts are argued for (TP1 x DP8 + EP8 among them:
+        # with expert parallelism it is one 8-device engine), more than the
+        # default three. --max 5 must reach oss_meshes, not stop at its
+        # default.
         payload, bench = _findings(
             "gemma4",
             ("gemma4_8k1k_prefill.parquet", "prefill", "8192:1024:128"))
@@ -324,7 +401,7 @@ class TargetPhaseTest(unittest.TestCase):
                                devices=8,
                                max_candidates=5)
         self.assertEqual(len(three["candidates"]), 3)
-        self.assertEqual(len(five["candidates"]), 4)
+        self.assertEqual(len(five["candidates"]), 5)
         self.assertEqual([c["cand_id"] for c in five["candidates"][:3]],
                          [c["cand_id"] for c in three["candidates"]])
         # One exploratory slot still: a single mesh on an axis torch_tpu
@@ -333,7 +410,9 @@ class TargetPhaseTest(unittest.TestCase):
             c["cand_id"] for c in five["candidates"]
             if re.search(r"(?:^|[-x])(pp|pcp|dcp)\d", c["cand_id"])
         ]
-        self.assertEqual(explore, ["m-tp1xpp4xdp2-ep2"])
+        # (PP with expert parallelism across DP ranks is refused:
+        # pp_validation.py's several-device stages.)
+        self.assertEqual(explore, ["m-tp1xpp4xdp2"])
 
 
 class BatchedRpaDecodeTest(unittest.TestCase):

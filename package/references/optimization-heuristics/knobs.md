@@ -46,8 +46,10 @@ gone is reported as expired instead of applied.
 | `pad_to_expert0_needs_no_attention_dp`, `hierarchical_moe_vs_fused_rs`, `dcp_competes_with_dp_attention`, `skip_mamba_blocks_vs_prefix_caching` | vllm_tpu | warning | the setting is ignored or shrinks another |
 
 vllm-torchtpu's own PCP limits (no DCP alongside PCP, MoE needs expert
-parallelism, no PP with PCP) are mesh constraints in `oss_meshes.py`
-(`torchtpu_pcp_limits`), not gates.
+parallelism) are the mesh constraint `torchtpu_pcp_limits` in `oss_meshes.py`,
+and no PP with PCP (nor with EP across DP ranks) is
+`torchtpu_pp_multi_device_stage`; neither is a gate. Name these ids in
+`ignore_constraints`.
 
 ## Guardrails (`serving_analysis/guardrails.py`)
 

@@ -337,11 +337,24 @@ def _torchtpu_pp_with_tp(m: ModelShape, mesh: Mesh) -> str | None:
     return None
 
 
+def engine_devices(mesh: Mesh) -> int:
+    """Devices one engine's torch_tpu mesh spans.
+
+    Without expert parallelism DP replicas are separate engines of
+    tp * pp * pcp devices. With it the experts are split over tp * pcp * dp
+    (`ep`), and the engine's mesh spans the DP ranks too: TP1 x DP8 + EP8
+    serves on tpu7x (Qwen3.5-397B, image sha256:51aa3da5, 2026-11-18).
+    """
+    if mesh.ep > 1:
+        return mesh.ep * mesh.pp
+    return mesh.tp * mesh.pp * mesh.pcp
+
+
 def _torchtpu_tp1(m: ModelShape, mesh: Mesh) -> str | None:
-    # torch_tpu looks up a topology for each engine's device count
-    # (tp * pp * pcp); DP replicas are separate engines. TP1 x PP16 serves.
+    # torch_tpu looks up a topology for each engine's device count. TP1 x PP16
+    # serves; so does TP1 x DP8 with expert parallelism (one 8-device mesh).
     del m
-    if mesh.tp * mesh.pp * mesh.pcp == 1:
+    if engine_devices(mesh) == 1:
         return 'torch_tpu has no device layout for a 1-device engine'
     return None
 
@@ -354,6 +367,24 @@ def _torchtpu_ep_row_partitions(m: ModelShape, mesh: Mesh) -> str | None:
     return None
 
 
+# TPU vector lanes per vreg row (pltpu.get_tpu_info().num_lanes) on v5e-v7.
+_NUM_LANES = 128
+
+
+def _gmm_v2_ep_fused_act(m: ModelShape, mesh: Mesh) -> str | None:
+    # Under expert parallelism each rank holds whole experts, so the fused
+    # gate/up weight keeps N = 2 x the expert's intermediate size, and gmm_v2
+    # splits N into gate and up in lane-wide halves.
+    if mesh.ep <= 1 or not m.is_moe:
+        return None
+    inter = m.moe_intermediate_size or m.intermediate_size
+    n = 2 * int(inter or 0)
+    if n and n % (2 * _NUM_LANES):
+        return (f'EP keeps the fused gate/up N = {n}, not divisible by'
+                f' {2 * _NUM_LANES} (gmm_v2 fused activation)')
+    return None
+
+
 def _dp_hang(m: ModelShape, mesh: Mesh) -> str | None:
     del m
     if mesh.dp > 1:
@@ -362,7 +393,9 @@ def _dp_hang(m: ModelShape, mesh: Mesh) -> str | None:
 
 
 def _torchtpu_pcp_limits(m: ModelShape, mesh: Mesh) -> str | None:
-    """vllm-torchtpu's own PCP limits (platforms/pcp_validation.py, pp_validation.py).
+    """vllm-torchtpu's own PCP limits (platforms/pcp_validation.py).
+
+    PP with PCP is `torchtpu_pp_multi_device_stage` (pp_validation.py).
 
     Upstream vLLM's GPU Model Runner V2 limits (MLA only, no multimodal, no DP)
     do not apply: vllm-torchtpu runs PCP through its own path.
@@ -374,9 +407,25 @@ def _torchtpu_pcp_limits(m: ModelShape, mesh: Mesh) -> str | None:
         why.append('PCP runner path does not support DCP')
     if m.is_moe and mesh.ep <= 1:
         why.append('PCP on an MoE model requires --enable-expert-parallel')
-    if mesh.pp > 1:
-        why.append('PP stages of several devices do not support PCP')
     return '; '.join(why) or None
+
+
+def _torchtpu_pp_multi_device_stage(m: ModelShape, mesh: Mesh) -> str | None:
+    """pp_validation.py: a PP stage of several devices without TP.
+
+    A stage spans several devices under PCP, or under expert parallelism
+    across DP ranks; torch_tpu does not build a stage's meshes over a group
+    smaller than the world yet. (PP with TP is its own rule.)
+    """
+    del m
+    if mesh.pp <= 1 or mesh.tp > 1:
+        return None
+    if mesh.pcp > 1:
+        return 'PP stages of several devices (PCP) are not supported yet'
+    if mesh.dp > 1 and mesh.ep > 1:
+        return ('PP stages of several devices (expert parallelism across DP'
+                ' ranks) are not supported yet')
+    return None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -451,8 +500,9 @@ KERNEL_CONSTRAINTS: tuple[KernelConstraint, ...] = (
             'On tpu7x, torch_tpu has no 1-device layout: its v7 topology'
             ' table starts at 2 devices (one chip), so an engine of one device'
             ' (TP1 x DP8) fails worker init (Qwen3.8-27B, Gemma-4-31B). TP1'
-            ' with PP or PCP gives each engine more devices. v5e, v5p and v6e'
-            ' have a 1-device topology.'),
+            ' with PP or PCP gives each engine more devices, and so does'
+            ' expert parallelism, whose engine mesh spans the DP ranks. v5e,'
+            ' v5p and v6e have a 1-device topology.'),
         check=_torchtpu_tp1,
         failure_signature='No TPU topology found for count: 1',
         observed_on=('sha256:107753fc', ),
@@ -480,6 +530,26 @@ KERNEL_CONSTRAINTS: tuple[KernelConstraint, ...] = (
         'gpt-oss-20b TP2xDP4 + EP serve, image sha256:ec855bc5, 2026-10-14',
     ),
     KernelConstraint(
+        id='torchtpu_gmm_v2_ep_fused_act',
+        framework='vllm_torchtpu',
+        description=(
+            'Expert parallelism with fused gate/up activation needs the'
+            ' expert N (2 x intermediate size) divisible by 2 x 128 lanes'
+            ' (gpt-oss-20b: 5760 is not).'),
+        check=_gmm_v2_ep_fused_act,
+        failure_signature=(
+            'ValueError: size_n=... should be divisible by 2 * num_lanes when'
+            ' fuse_act is enabled'),
+        observed_on=('sha256:63137128', ),
+        # TP8 + EP8 served gpt-oss-20b on sha256:581bcde5, before gmm_v2's
+        # fused activation: a refusal on this image, a warning elsewhere.
+        structural=False,
+        source=('gpt-oss-20b TP4xDP2 + EP8 serve on tpu7x, image'
+                ' sha256:63137128, 2026-11-17: profile_run failed in'
+                ' gmm_v2 validate_inputs (size_n=5760); vllm-torchtpu'
+                ' kernels/megablox/gmm_v2.py validate_inputs'),
+    ),
+    KernelConstraint(
         id='dp_engine_hang',
         framework='vllm_torchtpu',
         description=(
@@ -495,17 +565,36 @@ KERNEL_CONSTRAINTS: tuple[KernelConstraint, ...] = (
     KernelConstraint(
         id='torchtpu_pcp_limits',
         framework='vllm_torchtpu',
-        description=('vllm-torchtpu PCP: no DCP alongside it, MoE needs expert'
-                     ' parallelism, and no PP stages with it.'),
+        description=(
+            'vllm-torchtpu PCP: no DCP alongside it, and an MoE model needs'
+            ' expert parallelism.'),
         check=_torchtpu_pcp_limits,
-        failure_signature='NotImplementedError: PCP runner path does not'
-        ' support DCP yet.',
+        failure_signature=(
+            'NotImplementedError: PCP runner path does not support DCP yet. |'
+            ' NotImplementedError: PCP on an MoE model requires'
+            ' --enable-expert-parallel'),
         observed_on=(),
         source=('vllm-torchtpu 7986514 (vLLM v0.33.0):'
                 ' src/vllm_torchtpu/platforms/pcp_validation.py'
-                ' validate_platform_config, platforms/pp_validation.py'
-                ' (PP with PCP until torch_tpu builds stage meshes);'
-                ' re-check on newer images'),
+                ' validate_platform_config; re-check on newer images'),
+    ),
+    KernelConstraint(
+        id='torchtpu_pp_multi_device_stage',
+        framework='vllm_torchtpu',
+        description=(
+            'PP stages of several devices (PCP, or expert parallelism across'
+            ' DP ranks) need a torch_tpu that builds Pallas meshes over a'
+            " stage's process group."),
+        check=_torchtpu_pp_multi_device_stage,
+        failure_signature=(
+            'pipeline stages of several devices (context parallelism, or'
+            ' expert parallelism across data-parallel ranks) with this'
+            ' torch_tpu'),
+        observed_on=(),
+        source=('vllm-torchtpu 7986514 (vLLM v0.33.0):'
+                ' src/vllm_torchtpu/platforms/pp_validation.py'
+                ' (until torch_tpu builds stage meshes); re-check on newer'
+                ' images'),
     ),
 )
 
@@ -920,6 +1009,23 @@ def evaluate_mesh(
         'risks': _unverified_risks(mesh),
         'hbm': dataclasses.asdict(hbm),
     }
+
+
+def _serving_baseline_is_legal(rec: dict[str, Any]) -> None:
+    """The request's baseline serves, so no rule may call it illegal.
+
+    A rule that would refuse it is stale or mis-scoped for this model or
+    image; its refusal becomes a warning naming the rule, so it is re-checked
+    rather than trusted.
+    """
+    for entry in rec['rejected_by']:
+        entry = dict(entry)
+        entry['reason'] = (
+            f"{entry['reason']} (the baseline serves this layout,"
+            ' so this rule does not hold here: re-check it)')
+        rec['warnings'].append(entry)
+    rec['rejected_by'] = []
+    rec['feasible'] = True
 
 
 def _unverified_risks(mesh: Mesh) -> list[str]:
@@ -1369,6 +1475,11 @@ def enumerate_oss_meshes(
         rec['is_baseline'] = mesh == base
         records.append(rec)
     base_rec = next((r for r in records if r['is_baseline']), None)
+    # Only a layout the caller says it serves is overridden: plan and start
+    # mode pass no baseline, and their default (TP = devices) may be a
+    # recorded crash on this image.
+    if baseline and base_rec and not base_rec['feasible']:
+        _serving_baseline_is_legal(base_rec)
     ctx = _Context(
         baseline=base,
         regime=regime,

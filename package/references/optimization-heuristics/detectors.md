@@ -35,6 +35,8 @@ The mesh change in full: {{data:tpu-knowledge-base/pages/vllm-tp-dp-plan.md}}.
 | `D7_collective_bound` | collectives >= 25% of a prefill or mixed step | mesh step: fewer TP ranks, more replicas | TP 4 x DP 2 -> TP 2 x DP 4 at the regime peaks, vLLM 0.32.0: Gemma-4-31B +14.8% (1k/1k) and +29.2% (8k/1k), Mistral-Small-24B +32.5% and +35.4%; -16% to -31% at 1 to 64 users |
 | `D29_async_scheduling_off` | device idle between decode steps, `--async-scheduling` unset | `--async-scheduling` | no gain twice on Qwen3.8-27B (TTFT +18% at 128 users); a tie at every measured point on Mistral-Small-24B (vLLM 0.32.0) |
 | (guardrail) | a finding proposing a higher `--max-num-batched-tokens` | dropped while TTFT matters | median TTFT +13% to +124% on three models, no throughput gain |
+| (exploratory mesh) | D7 collective-bound prefill; PP proposed as the one exploratory slot (without D7 it scores below zero and is only listed in not_argued_for) | TP 4 x DP 2 -> TP 1 x PP 4 x DP 2 | Mistral-Small-24B, vLLM 0.33.0: serves, but -77% output tokens/s at 8k/1k, 128 users (-65% to -88% across both shapes); a measured loss, not a legality rule, so it is still proposed and tpu-critical-review weighs it |
+| (expert parallelism) | MoE layout change to EP | TP 4 x DP 2 -> + EP 8 | gpt-oss-20b: never served on image sha256:63137128 (gmm_v2 fused gate/up N = 5760), the `torchtpu_gmm_v2_ep_fused_act` constraint |
 
 ## All detectors
 

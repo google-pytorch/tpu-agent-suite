@@ -101,6 +101,9 @@ class ModelConfig:
     num_experts: int | None = None
     num_experts_per_tok: int | None = None
     moe_intermediate_size: int | None = None
+    # The dense MLP width (`intermediate_size`); for an MoE model whose
+    # config names no expert width it is also `moe_intermediate_size`.
+    intermediate_size: int | None = None
     max_position_embeddings: int | None = None
     sliding_window: int | None = None  # Window of the sliding layers, if any.
     kv_lora_rank: int | None = None  # MLA.
@@ -160,6 +163,7 @@ class ModelConfig:
             num_experts=num(_NUM_EXPERTS_ALIASES),
             num_experts_per_tok=num(_EXPERTS_PER_TOK_ALIASES),
             moe_intermediate_size=moe_width,
+            intermediate_size=num(('intermediate_size', 'ffn_dim')),
             max_position_embeddings=num(_MAX_POSITION_ALIASES),
             sliding_window=sliding_window,
             kv_lora_rank=kv_lora_rank,

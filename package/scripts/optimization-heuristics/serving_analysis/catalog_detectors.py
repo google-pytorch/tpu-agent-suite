@@ -249,6 +249,27 @@ def d26_moe_combine_without_local_reduction(f: features_lib.Features,
 # -----------------------------------------------------------------------------
 # D27: per-step shapes sized by an over-provisioned --max-num-seqs
 # -----------------------------------------------------------------------------
+def d27_model_dims(m: context_lib.ModelConfig, tp: int | None) -> set[int]:
+    """Model dimensions an op axis of max_num_seqs could be mistaken for.
+
+    Each width also per TP rank (heads, MLP and expert widths split over
+    TP), and the sliding window, which sizes the KV rows of sliding layers.
+    """
+    full = {
+        m.hidden_size, m.head_dim, m.moe_intermediate_size,
+        m.intermediate_size, m.num_experts, m.num_attention_heads,
+        m.num_kv_heads, m.sliding_window
+    }
+    dims = {int(d) for d in full if d}
+    tp = int(tp or 1)
+    if tp > 1:
+        for d in (m.intermediate_size, m.moe_intermediate_size,
+                  m.num_attention_heads, m.num_kv_heads, m.hidden_size):
+            if d and int(d) % tp == 0:
+                dims.add(int(d) // tp)
+    return dims
+
+
 def d27_max_num_seqs_inflation(f: features_lib.Features,
                                ctx: context_lib.ServingContext,
                                sid: str) -> list[Finding]:
@@ -264,15 +285,7 @@ def d27_max_num_seqs_inflation(f: features_lib.Features,
         # Without the model's dimensions, a max_num_seqs-sized axis cannot be
         # told from a model one (Gemma's head_dim is 256): say nothing.
         return []
-    model_dims = {
-        m.hidden_size,
-        m.head_dim,
-        m.moe_intermediate_size,
-        m.num_experts,
-        m.num_attention_heads,
-        m.num_kv_heads,
-    }
-    if mns in model_dims:
+    if mns in d27_model_dims(m, ctx.tp):
         return []  # Ambiguous: the dim may be a model dimension.
     hits = features_lib.ops_with_dim(f.step_ops, f.meta, mns, f.seg.steps)
     if hits.empty:

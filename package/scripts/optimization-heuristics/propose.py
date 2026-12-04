@@ -120,6 +120,33 @@ def _phase_kind(phase: str | None) -> str | None:
     return "all" if phase == "all" else None
 
 
+def _window_steps(prof: dict[str, Any],
+                  role: str) -> tuple[float, float | None] | None:
+    """(mean step ms, mean token bucket) of one phase window's capture.
+
+    The window decides the phase, not the segmenter's label: it labels steps
+    by token bucket, so a decode window at high concurrency (or with
+    speculative tokens) comes out `prefill_or_mixed`. Its `all` row is the
+    window's steps; a row of the window's own kind is preferred only when it
+    holds at least half of them, so a few tail steps cannot stand for it.
+    """
+    rows = [
+        st for st in (prof.get("result") or {}).get("phase_stats") or []
+        if st.get("mean_dur_ms")
+    ]
+    own = [st for st in rows if _phase_kind(st.get("phase")) == role]
+    every = [st for st in rows if st.get("phase") == "all"]
+    if own and every:
+        n_own = own[0].get("n_steps_per_device") or 0
+        n_all = every[0].get("n_steps_per_device") or 0
+        if n_all and n_own < 0.5 * n_all:
+            own = []
+    pick = (own or every or [None])[0]
+    if pick is None:
+        return None
+    return float(pick["mean_dur_ms"]), pick.get("mean_bucket")
+
+
 def phase_mix(findings: dict[str, Any],
               point: tuple[int, int, int],
               dp: int = 1) -> dict[str, Any]:
@@ -131,20 +158,24 @@ def phase_mix(findings: dict[str, Any],
     captured prefill bucket, and decode runs OSL steps.
     """
     isl, osl, c = point
-    pre = dec = None
+    pre_runs, dec_runs = [], []
     for prof in findings.get("profiles") or []:
         if tuple(prof.get("point") or ()) != tuple(point):
             continue
-        for st in (prof.get("result") or {}).get("phase_stats") or []:
-            kind = _phase_kind(st.get("phase"))
-            dur, bucket = st.get("mean_dur_ms"), st.get("mean_bucket")
-            if not dur:
-                continue
-            if kind == "decode" and prof.get("role") == "decode":
-                dec = dur
-            elif kind == "prefill" and prof.get(
-                    "role") == "prefill" and bucket:
-                pre = (dur, bucket)
+        role = prof.get("role")
+        if role not in ("prefill", "decode"):
+            continue
+        st = _window_steps(prof, role)
+        if st is None:
+            continue
+        dur, bucket = st
+        if role == "decode":
+            dec_runs.append(dur)
+        elif bucket:
+            pre_runs.append((dur, bucket))
+    pre = ((sum(d for d, _ in pre_runs) / len(pre_runs),
+            sum(b for _, b in pre_runs) / len(pre_runs)) if pre_runs else None)
+    dec = sum(dec_runs) / len(dec_runs) if dec_runs else None
     if pre is None or dec is None:
         phase = "prefill" if isl >= 2 * osl else "decode"
         return {
