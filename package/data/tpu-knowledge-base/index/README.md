@@ -94,16 +94,18 @@ run here is not evidence about the larger table.
 ## Repositories that are not public yet
 
 Nothing gates a row into a repository that is not public. A lookup resolves it
-like any other, and `kb_summarize.github_note` tells the harness, for every
-GitHub url, to use its own GitHub access if the repository is gated. A reader
-with that access gets the page; one without gets the fetch failure. The `check`
-gate this section used to describe went with `index.py` in #539 (2026-10-06).
+like any other; because the nested `claude -p` build and `fetch()` download
+are unauthenticated, a private repo, if any, falls back to a `to_read` item
+(`file: null`) that the `tpu-knowledge-base` subagent reads with its own
+GitHub access (`gh api`) and caches via `--keep`. A reader without that access
+gets the fetch failure. The `check` gate this section used to describe went
+with `index.py` in #539 (2026-10-06).
 
 Such rows live in `to_be_released.jsonl`, so they are easy to find and move
 when their repository goes public: re-verify each against the public text, then
-move it to the table for its subject. Today that file holds only the
-torch_tpu, torchtitan and tokamax subwiki pages inside this repository
-(`wiki/codebases/`), which wait on tpu-agent-suite itself.
+move it to the table for its subject. (The `wiki/codebases/` rows currently in
+`to_be_released.jsonl` point into `google-pytorch/tpu-agent-suite`, which is
+now public and readable by unauthenticated `WebFetch`.)
 
 `pending.jsonl` is a watchlist of the upstream repositories those rows point
 into, one line per repository with when it is due, and is not an entry table
@@ -117,6 +119,23 @@ pending anything.
 No golden eval case should name a row into a private repository: the eval
 environment has no credential for it, so a failed fetch there says nothing
 about the package.
+
+## How a page is built
+
+On a cache miss for a `url` row, `kb_lookup.py` runs a nested `claude -p`
+session under the user's sign-in with the URL and reading instruction, then
+caches the summary (`generator: tpu-knowledge-base/summarize`, vs.
+`generator: authored` on hand-written pages). Only `claude` is used because
+headless `agy` denies URL reads unless pre-authorized in user settings.
+
+The nested session runs in an empty directory (ignoring repo instructions),
+exposes only `WebFetch` (`--strict-mcp-config --tools WebFetch --allowedTools
+WebFetch`, so no other built-in or user MCP tools load), and sets
+`TPU_KB_BUILDING=1` so `kb_lookup.py` refuses any nested build.
+
+If the session cannot read the URL, the lookup downloads the page and returns
+a `to_read` item for the subagent to summarise. With `--no-crawl`, nothing is
+fetched and uncached URLs are returned in `not_read`.
 
 ## Where a cached answer lives
 
@@ -263,20 +282,21 @@ Left out: the model onboarding case study (a customer story), and the
 `grid_blockspec`, `matmul` and `pipelining` concepts, which are copies of JAX
 docs that already have rows and carry Colab notebook metadata.
 
-The torch_tpu and torchtitan subwikis (`wiki/codebases/`) are not copied. They
-are `url` rows in `to_be_released.jsonl`, and the pages behind them are not
-scrubbed here. Nothing gates them: reading one takes GitHub access to this
-repository, which the harness either has or does not, so `pending.jsonl` does
-not list it. Every
-row points at `blob/main` under `package/data/knowledgebase/wiki/codebases/`,
-not at a commit hash, so it reads the page as it is now. Its `verified_from`
-names the commit its keywords and summary were checked at: when a page changes
-or moves, re-check the row against it and move the url with it, as the pre-#371
-paths were not. A page that names or implies a non-public model, or carries internal
-references, has no row -- including the torch_tpu hub, which links the case
-study. The merged torchtitan subwiki has its internal code removed, so all its
-concept and doc-concept pages have rows; its `index.md`, `log.md` and
-`catalog/` are navigation and do not.
+The `torch_tpu` and `torchtitan` subwikis (`wiki/codebases/`) are indexed as
+`url` rows in `to_be_released.jsonl` rather than copied and scrubbed here:
+
+- **Access:** Unauthenticated `WebFetch` reads public rows directly; any private
+  repository falls back to the subagent's GitHub access (`gh api`). This
+  repository is not listed in `pending.jsonl`.
+- **URLs and drift:** Each row points at `blob/main` under
+  `package/data/knowledgebase/wiki/codebases/` (not a commit hash) so lookups
+  read the latest page. `verified_from` records the commit its keywords and
+  summary were checked against — update both the row and URL when a page moves.
+- **Exclusions:** Pages naming or implying non-public models or internal
+  references have no row (including the `torch_tpu` hub, which links the case
+  study). In `torchtitan` (already scrubbed of internal code), all concept and
+  doc-concept pages have rows, while navigation files (`index.md`, `log.md`,
+  `catalog/`) do not.
 
 ## Deliberately absent
 

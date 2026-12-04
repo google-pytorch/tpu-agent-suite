@@ -195,11 +195,11 @@ class AliasTest(unittest.TestCase):
 class NotYetPublicTest(unittest.TestCase):
     """A row into a repo that is not public yet is still a row.
 
-    Nothing gates it. The team the package serves holds the credential,
-    and `kb_summarize.github_note` already tells the harness to
-    use its own GitHub access for any github url -- so there is nothing
-    for the catalog to decide. `pending.jsonl` is a watchlist of repos and
-    when they go public, which is why it is not an entry table.
+    Nothing gates it. A private repo falls back to `to_read`, where the
+    `tpu-knowledge-base` subagent reads it with the user's GitHub access
+    (`gh api`) and caches it via `--keep` -- so there is nothing for the
+    catalog to decide. `pending.jsonl` is a watchlist of repos and when
+    they go public, which is why it is not an entry table.
     """
 
     def test_a_pending_keyword_still_resolves(self):
