@@ -75,14 +75,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "common"))
 # pylint: disable=g-import-not-at-top,wrong-import-position
 import deployment  # noqa: E402
 import oss_meshes  # noqa: E402
+import sol_scoring  # noqa: E402
 from serving_analysis import composer  # noqa: E402
 from serving_analysis import gates  # noqa: E402
 from serving_analysis import knobs  # noqa: E402
 from serving_analysis import hypotheses as hypotheses_lib  # noqa: E402
 from serving_analysis import scope as scope_lib  # noqa: E402
 
-# Candidate status: a mesh whose benchmark points disagree, or neither.
-TIERS = ("workload_dependent", "unmeasured")
 # Baseline fields that are vLLM flags.
 _FIELD_FLAGS = deployment.FIELD_FLAGS
 
@@ -323,7 +322,29 @@ def _knobs_absent(c: composer.Candidate,
     return absent, patches
 
 
-def propose(findings: dict[str, Any],
+def _baseline_mesh_and_kv(
+        bench: dict[str, Any]) -> tuple[dict[str, int], int | None]:
+    """Extracts the full baseline mesh (TP/DP/EP/PP/DCP/PCP) and KV bytes."""
+    tp, dp = int(bench.get("tp") or 1), int(bench.get("dp") or 1)
+    flags = dict(
+        deployment.split_args([str(a) for a in bench.get("vllm_args") or []]))
+    pp = int(flags.get(oss_meshes.FLAG_PP) or 1)
+    dcp = int(flags.get(oss_meshes.FLAG_DCP) or 1)
+    pcp = int(flags.get(oss_meshes.FLAG_PCP) or 1)
+    ep = tp * pcp * dp if oss_meshes.FLAG_EP in flags else 1
+    kv_flag = str(flags.get("--kv-cache-dtype") or "").lower()
+    kv_dtype_bytes = 1 if ("fp8" in kv_flag or "int8" in kv_flag) else None
+    return {
+        "tp": tp,
+        "dp": dp,
+        "ep": ep,
+        "pp": pp,
+        "dcp": dcp,
+        "pcp": pcp,
+    }, kv_dtype_bytes
+
+
+def propose(findings: dict[str, Any] | None,
             bench: dict[str, Any],
             hf_config: dict[str, Any],
             hbm_gib_per_device: float,
@@ -336,7 +357,8 @@ def propose(findings: dict[str, Any],
             accelerator: str | None = None,
             hypotheses: list[dict[str, Any]] | None = None,
             ttft_sensitive: bool = True,
-            scope: str = "all") -> dict[str, Any]:
+            scope: str = "all",
+            sol_sweep: dict[str, Any] | None = None) -> dict[str, Any]:
     """The candidates.json payload.
 
     `target_points` default to the points the profiles were captured at (each
@@ -355,31 +377,29 @@ def propose(findings: dict[str, Any],
     """
     if scope not in scope_lib.SCOPES:
         raise ValueError(f"scope must be one of {scope_lib.SCOPES}: {scope}")
-    tp, dp = int(bench.get("tp") or 1), int(bench.get("dp") or 1)
-    devices = devices or tp * dp
+    findings = findings or {"findings": [], "profiles": []}
+    base_mesh, kv_dtype_bytes = _baseline_mesh_and_kv(bench)
+    tp, dp = base_mesh["tp"], base_mesh["dp"]
+    devices = devices or tp * base_mesh["pp"] * base_mesh["pcp"] * dp
     image = image_digest(bench.get("image"))
     points = bench_points(bench)
-    meshes = oss_meshes.enumerate_oss_meshes(hf_config,
-                                             devices=devices,
-                                             hbm_gib=hbm_gib_per_device,
-                                             framework="vllm_torchtpu",
-                                             image=image,
-                                             baseline={
-                                                 "tp": tp,
-                                                 "dp": dp
-                                             },
-                                             serving=findings,
-                                             points=points or None,
-                                             accelerator=accelerator,
-                                             max_candidates=max_candidates)
+    meshes = sol_scoring.enumerate_with_sol(hf_config,
+                                            devices=devices,
+                                            hbm_gib=hbm_gib_per_device,
+                                            framework="vllm_torchtpu",
+                                            image=image,
+                                            baseline=base_mesh,
+                                            serving=findings,
+                                            points=points or None,
+                                            accelerator=accelerator,
+                                            max_candidates=max_candidates,
+                                            kv_dtype_bytes=kv_dtype_bytes,
+                                            sol_sweep=sol_sweep)
     labels = [oss_meshes.Point.from_dict(p).label for p in points]
     plan = composer.compose_plan(findings,
                                  target_points=labels,
                                  oss_meshes=meshes,
-                                 baseline_mesh={
-                                     "tp": tp,
-                                     "dp": dp
-                                 })
+                                 baseline_mesh=base_mesh)
     # Default targets: the points the profiles were captured at, which the
     # round takes at each regime's peak unless the user named traffic.
     captured = []
@@ -406,10 +426,10 @@ def propose(findings: dict[str, Any],
     def consider(c: composer.Candidate,
                  hyp: hypotheses_lib.Hypothesis | None = None,
                  warnings: list[str] | None = None) -> None:
-        tier = ("workload_dependent" if c.mesh is not None and not c.env_set
-                and c.workload_dependent else "unmeasured")
+        status = ("workload_dependent" if c.mesh is not None and not c.env_set
+                  and c.workload_dependent else "unmeasured")
         entry = c.to_json(0)
-        entry["status"] = tier
+        entry["status"] = status
         entry["kind"] = "mesh" if c.mesh is not None else "knob"
         entry["scope"] = scope_lib.of_candidate(c)
         entry["serving_change"] = serving_change(c, bench)
@@ -469,10 +489,14 @@ def propose(findings: dict[str, Any],
         if hyp is not None:
             entry["target_phase_match"] = bool(phases and hyp.phase in phases)
         else:
-            cand_phases = set().union(*[
-                fired.get(fid, set()) for fid in
-                (entry.get("provenance") or {}).get("findings") or []
-            ] or [set()])
+            prov_findings = (entry.get("provenance")
+                             or {}).get("findings") or []
+            cand_phases = set().union(
+                *[fired.get(fid, set()) for fid in prov_findings] or [set()])
+            if "SOL_e2e_sweep" in prov_findings:
+                # sol_analyzer --e2e_sweep models steady-state E2E step time
+                # across both prefill and decode phases.
+                cand_phases.add("all")
             entry["target_phase_match"] = bool(
                 phases and (phases & cand_phases or "all" in cand_phases))
         absent, patches = _knobs_absent(c, knobs_present)
@@ -522,7 +546,8 @@ def propose(findings: dict[str, Any],
                     "reason": entry["reason"],
                 }
         else:
-            ranked.append((TIERS.index(tier), -c.score, entry))
+            phase_bucket = 0 if entry["target_phase_match"] else 1
+            ranked.append((phase_bucket, -c.score, entry))
 
     for c in plan.candidates:
         consider(c)
@@ -556,8 +581,11 @@ def propose(findings: dict[str, Any],
         consider(v.candidate, v.hypothesis, v.warnings)
     for r in refused:
         vetted_log[r["hypothesis"]] = r
-    # Candidates for the target phase first; then evidence tier and score.
-    ranked.sort(key=lambda x: (not x[2]["target_phase_match"], x[0], x[1]))
+    # Candidates for the target phase first, then strictly by score. `status`
+    # (`workload_dependent` vs `unmeasured`) is measurement-scope metadata, not
+    # a superiority tier: a candidate that regresses at some concurrencies must
+    # not outrank a higher-scoring candidate that is positive everywhere.
+    ranked.sort(key=lambda x: (x[0], x[1]))
     if scope == "all":
         ranked = select_kinds(ranked, max_candidates)
     chosen = [e for _, _, e in ranked[:max_candidates]]
@@ -584,12 +612,18 @@ def propose(findings: dict[str, Any],
                 log["reason"] = e.get("reason", "")
     for e in reported:
         e.pop("refused", None)
+    notes = list(plan.notes)
+    frontier = meshes.get("precision_frontier")
+    if isinstance(frontier, dict) and frontier.get("note"):
+        if frontier["note"] not in notes:
+            notes.append(frontier["note"])
     return {
         "scope":
         scope,
         "baseline": {
             "tp": tp,
             "dp": dp,
+            "ep": base_mesh["ep"],
             "devices": devices,
             "image": image,
             "points": labels,
@@ -612,11 +646,15 @@ def propose(findings: dict[str, Any],
         "rejected":
         plan.rejected,
         "notes":
-        plan.notes,
+        notes,
         "prefill_collective_bound":
         meshes["prefill_collective_bound"],
         "kv_head_padding":
         meshes.get("kv_head_padding"),
+        "sol_sweep_precision":
+        meshes.get("sol_sweep_precision"),
+        "precision_frontier":
+        frontier,
         "not_argued_for":
         meshes.get("not_argued_for", []) if scope != "serving" else [],
         "out_of_scope":
@@ -630,7 +668,15 @@ def propose(findings: dict[str, Any],
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--findings", required=True)
+    parser.add_argument(
+        "--findings",
+        help=
+        "findings.json from analyze.py (optional when --sol-sweep is given)")
+    parser.add_argument(
+        "--sol-sweep",
+        help="sol_e2e_sweep.json from sol_analyzer --e2e_sweep; ranks"
+        " vLLM-expressible same-precision meshes monotonically by modeled E2E"
+        " throughput")
     parser.add_argument("--deployments",
                         required=True,
                         help="The baseline's deployments.json")
@@ -681,11 +727,18 @@ def main(argv: list[str] | None = None) -> int:
                         help="Also write each candidate's deployments.json"
                         " under <dir>/<cand_id>/")
     args = parser.parse_args(argv)
-    loaded = []
-    for path in (args.findings, args.hf_config):
-        with open(path, encoding="utf-8") as f:
-            loaded.append(json.load(f))
-    findings, hf_config = loaded
+    if not args.findings and not args.sol_sweep:
+        parser.error("provide at least one of --findings or --sol-sweep")
+    with open(args.hf_config, encoding="utf-8") as f:
+        hf_config = json.load(f)
+    findings = None
+    if args.findings:
+        with open(args.findings, encoding="utf-8") as f:
+            findings = json.load(f)
+    sol_sweep = None
+    if args.sol_sweep:
+        with open(args.sol_sweep, encoding="utf-8") as f:
+            sol_sweep = json.load(f)
     recipe = None
     if args.launch_recipe:
         with open(args.launch_recipe, encoding="utf-8") as f:
@@ -722,7 +775,8 @@ def main(argv: list[str] | None = None) -> int:
         accelerator=args.accelerator,
         hypotheses=hyps,
         ttft_sensitive=not args.ttft_insensitive,
-        scope=args.scope)
+        scope=args.scope,
+        sol_sweep=sol_sweep)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=1, default=str)
     if args.changes_dir:

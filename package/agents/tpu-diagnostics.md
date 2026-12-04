@@ -11,6 +11,8 @@ tools:
 accepts: schemas/profiling-request.json
 produces: schemas/profiling-result.json
 delegates: []
+references:
+  - references/common/sol-analyzer.md
 scripts:
   - scripts/tpu-diagnostics/locate_xprof_skill.py
   - scripts/tpu-diagnostics/introspect_kernel.py
@@ -689,6 +691,28 @@ other keys.
   ]
 }
 ```
+
+## Deterministic Roofline-Gap Attribution (`sol_analyzer`)
+
+When you have captured or been given both prefill and decode `.xplane.pb`
+sessions for a Hugging Face decoder LLM and the request supplies `sol_context`
+(or an HF `config.json` with known sharding/workload), run
+`sol_analyzer --e2e_gaps` per {{reference:common/sol-analyzer.md}}.
+
+Save the JSON output to `<out_dir>/sol_e2e_gaps.json` (which also refreshes
+`e2e_gap_closure.{json,md}` in the enclosing `artifacts/` root), include it in
+the relevant trace's `tool_outputs` (`tool: "sol_analyzer_e2e_gaps"`), and
+populate the top-level `sol_gaps` object in `profiling-result` — keeping
+`levers` strictly within its own schema fields. Map fields explicitly from
+`sol_e2e_gaps.json` into `sol_gaps`: `artifact` (path to `sol_e2e_gaps.json`),
+`sharding`, `coverage_pct`, `current_config_sol_tps` / `target_sol_tps` /
+`achieved_pct_current_sol` / `achieved_pct_target_sol` (from `ceilings`),
+`predicted_e2e_tps` (from `step_mix`), `stopping_signal` (copied verbatim), and
+`top_gaps` (rows from `e2e_biggest_gaps` trimmed to `rank`, `key`,
+`e2e_delta_ms`, `e2e_delta_pct`, `lever_hint`, and `route` — no extra keys).
+Surface the ranked `e2e_biggest_gaps` and `stopping_signal` in your report; if
+`sol_analyzer` raises `UnsupportedModelFamilyError`, omit `sol_gaps` and rely
+on standard XProf tools.
 
 Pick the status by what happened, not by how much you got:
 

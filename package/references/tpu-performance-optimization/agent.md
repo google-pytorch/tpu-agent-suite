@@ -159,6 +159,10 @@ Do not query for an op until this step is complete.
    you expect. On `failed` with `trace_empty_or_partial`, record a capture defect. On any other
    status, return `failed` with what it returned. Count captured cores (one process can hold
    several), not files, and give that count to 5.5.
+   If the `tpu-diagnostics` result also carries `sol_gaps` (produced by `tpu-diagnostics` via
+   `sol_analyzer --e2e_gaps`), record its `artifact` path and `stopping_signal` alongside the
+   twin-profile join (mapping route kind `kernel` to `tpu-pallas` and `code` to `tpu-code-arm`);
+   never run `sol_analyzer` or read `.xplane.pb` files directly here.
 3. **Run `inventory.py` once on the exported parquets.** It finds the step module, lists every
    step (wall ms, busy ms, op count) per TensorCore device, groups steps into step types, and
    writes a census of the median step of each type:

@@ -386,14 +386,19 @@ def sharding_candidates_from_oss_meshes(
     result: Mapping[str, Any], ) -> list[Candidate]:
     """Mesh candidates from `oss_meshes.enumerate_oss_meshes` output."""
     out = []
-    findings = ['D7_collective_bound'
-                ] if result.get('prefill_collective_bound') else []
+    base_findings = ['D7_collective_bound'
+                     ] if result.get('prefill_collective_bound') else []
     for cand in result.get('candidates') or []:
+        cand_findings = list(base_findings)
+        tool = 'oss_meshes.enumerate_oss_meshes'
+        if cand.get('sol_scored'):
+            cand_findings.append('SOL_e2e_sweep')
+            tool = 'oss_meshes.enumerate_oss_meshes+sol_analyzer'
         out.append(
             Candidate(
                 cand_id='m-' + _slug(str(cand['label'])),
                 skill='sharding',
-                findings=list(findings),
+                findings=cand_findings,
                 title=f'Mesh {cand["label"]}',
                 rationale=str(cand.get('rationale', '')),
                 mesh={
@@ -408,7 +413,7 @@ def sharding_candidates_from_oss_meshes(
                 risks=list(cand.get('risks') or []),
                 target_regime=str(cand.get('target_regime', '')),
                 score=float(cand.get('score', 0.0)),
-                tool='oss_meshes.enumerate_oss_meshes',
+                tool=tool,
                 per_point={
                     str(k): dict(v)
                     for k, v in (

@@ -119,6 +119,11 @@ next.
     and follow them to complete preflight compatibility checks on the
     model (or on the staged `gs://` checkpoint folder if Step 0.2b ran first)
     with `--allow_gpu_imports --cuda_report_json=<artifacts>/cuda_kernels_report.<model_slug>.json --mode=inference`.
+    For any Hugging Face decoder LLM (`config.json`) on `>= 2` devices when the
+    user did not force `--tp`, also run the `<2 s` CPU `sol_analyzer --e2e_sweep`
+    sizing check described in `engine-compatibility.md` before writing
+    `deployments.json` so Phase 1 launches directly on the highest-throughput
+    HBM-fitting `(TP x DP [x EP])` layout rather than defaulting to `TP = devices`.
 -   [ ] **Step 0.2b: Stage the checkpoint (Hugging Face models or local checkpoint directories, when a bucket is known)**:
     **Ordering:** Run **after Step 0.2** when `model` is a Hugging Face Hub ID (skip for an already-staged `gs://` folder), or **before Step 0.2** when `model` is a local checkpoint directory on a remote backend (if you already ran Step 0.2b before Step 0.2, check this off and move to Step 0.3).
 

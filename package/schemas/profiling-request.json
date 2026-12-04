@@ -162,6 +162,82 @@
           "description": "The points to capture a trace at, one load each (one per traffic regime, e.g. each regime's peak)."
         }
       }
+    },
+    "sol_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hf_config",
+        "hardware"
+      ],
+      "description": "Optional context enabling deterministic `sol_analyzer --e2e_gaps` HLO-DAG roofline-gap attribution when prefill and decode `.xplane.pb` traces are present for a Hugging Face decoder LLM.",
+      "properties": {
+        "hf_config": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to the model's Hugging Face `config.json`."
+        },
+        "hardware": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Hardware slice spec (e.g. `tpu7x=2x2x1`, `tpu7x=1x1x1`, `tpu7x=2x2x4`)."
+        },
+        "tp": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "dp": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ep": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "isl": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "osl": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Slice-wide concurrency across all DP replicas."
+        },
+        "chunk_budget": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Per-replica mixed-step token budget (`MNBT`)."
+        },
+        "weight_dtype": {
+          "type": "string",
+          "minLength": 1
+        },
+        "act_dtype": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kv_cache_dtype": {
+          "type": "string",
+          "minLength": 1
+        },
+        "min_tp": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "gpu_memory_utilization": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "max_num_seqs": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
     }
   },
   "examples": [

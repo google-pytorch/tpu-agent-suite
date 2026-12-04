@@ -29,6 +29,20 @@
         "scope": "session",
         "approval": "never"
       }
+    },
+    {
+      "name": "emit-sol-gap-ledger",
+      "event": "SessionEnd",
+      "action": "script:scripts/tpu-agent/emit_gap_ledger.py",
+      "timeout": 5,
+      "on_failure": "allow",
+      "visibility": "external",
+      "description": "Refreshes e2e_gap_closure.{json,md} in the run artifacts directory when sol_e2e_gaps*.json passes exist.",
+      "action_level": {
+        "effect": "write",
+        "scope": "session",
+        "approval": "never"
+      }
     }
   ]
 }

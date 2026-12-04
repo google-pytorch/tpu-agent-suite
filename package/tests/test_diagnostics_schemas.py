@@ -1066,6 +1066,79 @@ class TestDiagnosticsSchemas(unittest.TestCase):
         self.assertIn("tpu-diagnostics", custom_case)
         self.assertNotIn("extract_kernel_reference.py", custom_case)
 
+    def test_sol_context_and_sol_gaps_schema_fields(self):
+        req = {
+            "prompt": "Capture prefill and decode and compute SoL gaps.",
+            "run_id": RUN_ID,
+            "traces": [{
+                "path": "/runs/x/prefill_only",
+                "label": "prefill_only"
+            }],
+            "sol_context": {
+                "hf_config": "/runs/x/config.json",
+                "hardware": "tpu7x=2x2x1",
+                "tp": 2,
+                "dp": 4,
+                "isl": 8192,
+                "osl": 1024,
+                "concurrency": 256,
+                "chunk_budget": 2048,
+                "weight_dtype": "fp8",
+                "act_dtype": "fp8",
+                "kv_cache_dtype": "fp8",
+            },
+        }
+        self.assertEqual(utils.validate_instance(req, self.request), [])
+        bad_req = dict(req, sol_context=dict(req["sol_context"], bogus_key=1))
+        self.assertTrue(utils.validate_instance(bad_req, self.request))
+
+        res = dict(
+            _reported(),
+            sol_gaps={
+                "artifact":
+                "/runs/x/sol_e2e_gaps.json",
+                "sharding":
+                "TP2xDP4",
+                "coverage_pct":
+                97.4,
+                "current_sol_tps":
+                8400.0,
+                "target_sol_tps":
+                14400.0,
+                "predicted_e2e_tps":
+                6200.0,
+                "achieved_pct_current_sol":
+                73.8,
+                "achieved_pct_target_sol":
+                43.1,
+                "stopping_signal": {
+                    "continue_recommended": True,
+                    "top_gap_pct": 10.3,
+                    "top_actionable_gap_key": "swa_core",
+                    "top_actionable_gap_pct": 10.3,
+                    "recommended_route": "kernel",
+                    "low_coverage_guard": False,
+                },
+                "top_gaps": [{
+                    "rank": 1,
+                    "key": "swa_core",
+                    "e2e_delta_ms": 0.904,
+                    "e2e_delta_pct": 10.33,
+                    "lever_hint": "pallas_kernel_or_fp8kv",
+                }],
+            },
+        )
+        self.assertEqual(self._result_errors(res), [])
+        bad_route = dict(
+            res,
+            sol_gaps=dict(
+                res["sol_gaps"],
+                stopping_signal=dict(res["sol_gaps"]["stopping_signal"],
+                                     recommended_route="tpu-pallas"),
+            ),
+        )
+        self.assertTrue(self._result_errors(bad_route))
+
 
 if __name__ == "__main__":
     unittest.main()

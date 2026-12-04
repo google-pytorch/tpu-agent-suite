@@ -86,6 +86,17 @@ _EMPTY_BLOCKED_VALUES = frozenset({
     "no",
 })
 
+_UNATTACKED_LEDGER_STATUSES = frozenset({
+    "",
+    "open",
+    "todo",
+    "to do",
+    "pending",
+    "unstarted",
+    "new",
+    "queued",
+})
+
 
 @dataclasses.dataclass
 class LedgerSummary:
@@ -95,6 +106,8 @@ class LedgerSummary:
     is_blocked: bool = False
     terminal_keys: set[str] = dataclasses.field(default_factory=set)
     open_gaps: list[str] = dataclasses.field(default_factory=list)
+    statuses: dict[str, tuple[str,
+                              str]] = dataclasses.field(default_factory=dict)
 
 
 def parse_hook_stdin(stream: Any = None) -> dict[str, Any]:
@@ -310,8 +323,51 @@ def _is_nonempty_blocked_reason(raw: str) -> bool:
     return True
 
 
+_LEDGER_DETAIL_SECTIONS = (
+    "the list",
+    "sol_gaps",
+    "sol gaps",
+    "kept",
+    "what moved",
+    "rounds",
+    "optimizations",
+)
+
+_DETAIL_COL_KEYWORDS = (
+    "class",
+    "how",
+    "optimiz",
+    "lever",
+    "mechanism",
+    "change",
+    "commit",
+    "artifact",
+    "verdict",
+    "closed",
+    "improv",
+    "gain",
+    "note",
+)
+
+
+def match_ledger_status(
+    op_key: str,
+    statuses: dict[str, tuple[str, str]] | Any,
+) -> tuple[str, str] | None:
+    """Matches an op key against parsed ledger statuses using `keys_match`."""
+    nk = norm_key(op_key)
+    if not nk:
+        return None
+    if nk in statuses:
+        return statuses[nk]
+    for lk, val in statuses.items():
+        if keys_match(nk, lk):
+            return val
+    return None
+
+
 def parse_ledger_files(ledger_paths: Iterable[pathlib.Path]) -> LedgerSummary:
-    """Parses `## Now` and `## The list` across one or more `ledger.md` files."""
+    """Parses `## Now`, `## The list`, and kept/round tables across ledgers."""
     summary = LedgerSummary()
     for lp in ledger_paths:
         try:
@@ -320,14 +376,30 @@ def parse_ledger_files(ledger_paths: Iterable[pathlib.Path]) -> LedgerSummary:
         except OSError:
             continue
         section = ""
-        gap_idx = 1
-        op_idx = 2
-        status_idx = 7
-        class_idx = 10
+        in_table = False
+        first_col_is_key = False
+        gap_idx = -1
+        op_idx = -1
+        status_idx = -1
+        class_idx = -1
+        detail_idxs: list[int] = []
+
+        def _reset_table() -> None:
+            nonlocal in_table, first_col_is_key
+            nonlocal gap_idx, op_idx, status_idx, class_idx, detail_idxs
+            in_table = False
+            first_col_is_key = False
+            gap_idx = -1
+            op_idx = -1
+            status_idx = -1
+            class_idx = -1
+            detail_idxs = []
+
         for raw in lines:
             line = raw.strip()
             if line.startswith("## "):
                 section = line[3:].strip().lower()
+                _reset_table()
                 continue
             if section.startswith("now"):
                 m_step = _BLOCKED_STEP_RE.match(line)
@@ -337,42 +409,54 @@ def parse_ledger_files(ledger_paths: Iterable[pathlib.Path]) -> LedgerSummary:
                 if m_blk and _is_nonempty_blocked_reason(m_blk.group(1)):
                     summary.is_blocked = True
                 continue
-            is_list_section = (section.startswith("the list")
-                               or section.startswith("sol_gaps")
-                               or section.startswith("sol gaps"))
-            if not is_list_section or not line.startswith("|"):
+            in_list = (section.startswith("the list")
+                       or section.startswith("sol_gaps")
+                       or section.startswith("sol gaps"))
+            in_detail = any(
+                section.startswith(p) for p in _LEDGER_DETAIL_SECTIONS)
+            if not in_detail:
+                continue
+            if not line.startswith("|"):
+                if line:
+                    _reset_table()
                 continue
             cols = [c.strip() for c in line.strip("|").split("|")]
-            if len(cols) < 3:
+            if len(cols) < 2:
                 continue
             c0 = cols[0].lower()
-            if c0 in ("rank", "key", "gap", "op"):
-                gap_idx = 0 if c0 in ("key", "gap", "op") else 1
-                op_idx = -1 if c0 in ("key", "gap", "op") else 2
-                status_idx = -1
-                class_idx = -1
+            if c0 in ("rank", "round", "#", "gap", "op", "key"):
+                _reset_table()
+                in_table = True
+                first_col_is_key = c0 in ("gap", "op", "key")
                 for i, col in enumerate(cols):
                     cl = col.lower()
-                    if cl in ("gap", "key"):
+                    if cl in ("gap", "gap key", "row", "key"):
                         gap_idx = i
-                    elif cl.startswith("op"):
+                    elif cl.startswith("op") or cl == "target":
                         op_idx = i
                     elif cl == "status":
                         status_idx = i
                     elif "class" in cl:
                         class_idx = i
+                        detail_idxs.append(i)
+                    elif any(k in cl for k in _DETAIL_COL_KEYWORDS):
+                        detail_idxs.append(i)
+                if not detail_idxs and len(cols) >= 3:
+                    detail_idxs = [len(cols) - 1]
+                continue
+            if not in_table:
                 continue
             if set(cols[0]) <= {"-", ":", " "}:
                 continue
-            is_key_first = gap_idx == 0 and op_idx == -1
             is_rank_token = bool(
                 re.match(
                     r"^(?:\d+(?:\.\d+)?|[a-z]\d*(?:\.\d+)?|r\d+(?:[.-]\d+)?)$",
                     c0,
                 ))
-            if not is_key_first and not is_rank_token:
+            if not first_col_is_key and not is_rank_token:
                 continue
-            summary.found_any = True
+            if first_col_is_key and not c0:
+                continue
             gap_slug = cols[gap_idx] if 0 <= gap_idx < len(cols) else ""
             op_desc = cols[op_idx] if 0 <= op_idx < len(cols) else ""
             status = cols[status_idx] if 0 <= status_idx < len(cols) else ""
@@ -381,8 +465,39 @@ def parse_ledger_files(ledger_paths: Iterable[pathlib.Path]) -> LedgerSummary:
             is_terminal = bool(
                 _TERMINAL_STATUS_RE.match(status)
                 or _TERMINAL_CLASS_PREFIX_RE.match(class_col))
-            if is_terminal:
-                summary.terminal_keys.update(keys)
-            else:
-                summary.open_gaps.append(gap_slug or cols[0])
+            status_low = status.strip().lower()
+            is_unattacked_list_row = (in_list and not is_terminal
+                                      and status_low
+                                      in _UNATTACKED_LEDGER_STATUSES)
+            if not is_unattacked_list_row:
+                details = [
+                    cols[i] for i in detail_idxs
+                    if 0 <= i < len(cols) and cols[i]
+                    and cols[i].lower() not in ("-", "—", "n/a", "none")
+                ]
+                detail_str = " · ".join(details)
+                summary_note = (f"{status}: {detail_str}".strip(": ")
+                                if status and detail_str else
+                                (detail_str
+                                 or f"{gap_slug}: {status}".strip(": ")))
+                for k in keys:
+                    if status or summary_note:
+                        prev = summary.statuses.get(k)
+                        if prev and prev[1] and summary_note:
+                            if summary_note not in prev[1]:
+                                summary.statuses[k] = (
+                                    status or prev[0],
+                                    f"{prev[1]}; {summary_note}",
+                                )
+                        else:
+                            summary.statuses[k] = (
+                                status or "attacked",
+                                summary_note,
+                            )
+            if in_list and (first_col_is_key or is_rank_token):
+                summary.found_any = True
+                if is_terminal:
+                    summary.terminal_keys.update(keys)
+                else:
+                    summary.open_gaps.append(gap_slug or op_desc or cols[0])
     return summary

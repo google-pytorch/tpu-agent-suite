@@ -171,6 +171,11 @@
       "type": "boolean",
       "description": "False when the metric is throughput and no TTFT limit was stated."
     },
+    "sol_sweep": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional path to a `sol_analyzer --e2e_sweep` JSON report (`sol_e2e_sweep.json`). When provided, `propose.py --sol-sweep` ranks vLLM-expressible same-precision `(TP x DP [x EP])` meshes monotonically by modeled E2E SoL throughput instead of flat sharding heuristics, and can still emit mesh candidates even if trace events parquets are absent."
+    },
     "max_candidates": {
       "type": "integer",
       "minimum": 1,

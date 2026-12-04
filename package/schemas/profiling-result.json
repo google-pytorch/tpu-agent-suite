@@ -420,6 +420,171 @@
         }
       }
     },
+    "sol_gaps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact",
+        "stopping_signal"
+      ],
+      "description": "Optional summary of `sol_analyzer --e2e_gaps` HLO-DAG roofline-gap attribution produced when prefill and decode `.xplane.pb` sessions and `sol_context` (or HF `config.json`) were available.",
+      "properties": {
+        "artifact": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to the full `sol_e2e_gaps.json` artifact."
+        },
+        "sharding": {
+          "type": "string",
+          "minLength": 1
+        },
+        "coverage_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "current_config_sol_tps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "current_sol_tps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "target_sol_tps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "predicted_e2e_tps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "achieved_pct_current_sol": {
+          "type": "number",
+          "minimum": 0
+        },
+        "achieved_pct_target_sol": {
+          "type": "number",
+          "minimum": 0
+        },
+        "stopping_signal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "continue_recommended",
+            "top_gap_pct"
+          ],
+          "properties": {
+            "continue_recommended": {
+              "type": "boolean"
+            },
+            "top_gap_pct": {
+              "type": "number",
+              "minimum": 0
+            },
+            "below_2pct_floor": {
+              "type": "boolean"
+            },
+            "top_decode_gap_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "top_decode_gap_pct": {
+              "type": "number",
+              "minimum": 0
+            },
+            "top_actionable_gap_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "top_actionable_gap_pct": {
+              "type": "number",
+              "minimum": 0
+            },
+            "recommended_route": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "kernel",
+                "code",
+                "config",
+                null
+              ]
+            },
+            "low_coverage_guard": {
+              "type": "boolean"
+            },
+            "coverage_pct": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "unmodeled_upper_bound_pct": {
+              "type": "number",
+              "minimum": 0
+            },
+            "sol_violation_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "moe_decode_routing_scale": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "top_gaps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "e2e_delta_pct"
+            ],
+            "properties": {
+              "rank": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "e2e_delta_ms": {
+                "type": "number"
+              },
+              "e2e_delta_pct": {
+                "type": "number"
+              },
+              "lever_hint": {
+                "type": "string"
+              },
+              "route": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "kernel",
+                  "code",
+                  "config",
+                  null
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "failure_reason": {
       "type": "string",
       "enum": [

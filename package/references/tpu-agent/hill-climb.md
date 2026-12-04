@@ -65,7 +65,17 @@ Check these before step 0, in order; each failure stops `blocked` with the reaso
    Read `backend` and `status` from its JSON. Read only; it starts nothing. No source edits, no xprof CLI, no raw XPlane reads, no floors.
 3. **The model has a microbenchmark adapter:** model-specific, else generic, else written per
    'When no adapter fits' ({{agent:tpu-forward-bench}} does this). Only an unreviewed adapter that
-   fails validation stops the climb, with the `blocked` reason tpu-forward-bench returns.
+   fails validation stops a standalone climb, with the `blocked` reason tpu-forward-bench returns.
+   When invoked as Phase 2b of an onboard-and-optimize session and `tpu-forward-bench` returns
+   `blocked` here, stay inside this climb with the same `LEDGER-TEMPLATE.md` ledger,
+   `tpu-code-stack` init/branching, **Resume**, and review/accept rules, but run in **serving-bench
+   fallback mode**: skip microbenchmark-only Steps 0, 1, 4.1, and 5, reuse the source job's served
+   baseline and `tpu-diagnostics` traces/`sol_gaps` (`>= 2%` E2E) to seed Step 2 (`## The list`)
+   directly, and run each Step 4.4 A/B (`stack` vs `hyp/<rank>-<slug>`) as a served plugin-arm A/B
+   via {{agent:tpu-serving-bench}} before Steps 6–7 (using Step 6's `sol_gaps` refresh to seed any
+   next round). Serving-flag / precision arms never substitute for code/kernel gaps: once the
+   winning serving flags settle, initialize `tpu-code-stack` and attack open `"code"` / `"kernel"`
+   rows in `## The list` via `tpu-code-arm` / `tpu-pallas` before running Steps 6–7.
 4. **An earlier ledger exists** at `./.work/<MODEL_DIR>/hill-climb/<job-id>/ledger.md`: go to
    **Resume**. Otherwise create it from {{reference:tpu-agent/hill-climb/LEDGER-TEMPLATE.md}}.
 
@@ -121,7 +131,13 @@ while ledger.step != blocked:
   tpu-diagnostics for no separate capture of the running server.
 - **Stop.** Only `blocked` (auth or quota a human must fix, the baseline failing twice), written
   with the exact resume condition once you hold no slot. A queued job is waiting, not blocked.
-  Every gap blocked or closed ends the round, not the climb: go to step 5.
+  Every gap blocked or closed ends the round, not the climb: go to step 5. When invoked as Phase 2b
+  of a bounded onboard-and-optimize session, exit cleanly into final deliverables once
+  `sol_gaps.stopping_signal.continue_recommended` is `false`, every ranked gap has a verified
+  terminal class, or only the session's final-deliverables reserve remains (an explicit numeric
+  launch or wall-clock limit stated in the ask or environment with `< 2h` left for steps 5–7 /
+  final E2E sweep, accuracy gate, and deliverables — never guess or assume a wall-clock timeout
+  when none was stated).
 
 ## Slots
 
@@ -205,7 +221,11 @@ later step reads its floors from that roofline result. `failed`: send it once mo
 Copy one row per `gaps` entry into the ledger in rank order, and park the `no_floor` ops with
 their reasons and the decomposition's "examined, not selected" ops. Write each row's hypotheses
 in `gaps/<rank>-<slug>.md` beside the ledger, with its diagnosis, neighbours and evidence paths.
-Drop a row only by rule (already accepted, or e2e ceiling under 0.5%) and write why.
+Drop a row only by rule (already accepted, or e2e ceiling under 0.5%) and write why. When
+{{agent:tpu-diagnostics}} also produced `sol_gaps` (`sol_e2e_gaps.json`), carry its `artifact`
+path and `stopping_signal` into the setup block and seed/cross-check every actionable E2E SoL gap
+(`>= 2%` E2E from `sol_gaps.top_gaps` / `sol_gaps.artifact`, mapping `route` `"kernel"` to
+`tpu-pallas` and `"code"` to `tpu-code-arm`) alongside the Step 1 gap list.
 
 ## Step 3 — Review
 
@@ -360,7 +380,10 @@ with only the `plugin` changed between arms, and save it and its result as
    `blocked` with its outcome. `failed`: re-send its `replay` (or the request) once as `e2e-r2`,
    then stop `blocked`.
 2. **Profiles** came back as each arm's `traces`, captured by tpu-diagnostics in the delegate, with
-   their `ml_diagnostics_urls`; record the links. The capture is never a measurement.
+   their `ml_diagnostics_urls`; record the links. For Hugging Face decoder LLMs, also delegate a
+   `tpu-diagnostics` read of Step 6's captured served prefill/decode traces with `sol_context` so
+   `sol_gaps` (`sol_e2e_gaps.json` and `stopping_signal`) refreshes after each kept E2E stack. The
+   capture is never a measurement.
 3. **Compare** the stack per cell against the last verified stack's step-6 `summary_json` (round 1:
    the entry baseline): `output_tokens_per_s`, `ttft_p50_ms` and `tpot_p50_ms`, beside the step-5
    projection. A miss over ~30% names what the microbenchmark missed. Report the same cells against
@@ -385,7 +408,10 @@ config's baseline for every later round. Save both as `bench/accuracy.request.js
    `blocked` with the evidence; the stack is kept, and nothing is bisected.
 2. Otherwise record the result under `{{runs}}/<run_id>/artifacts/hill-climb/<job-id>/` and write
    `FINAL.md` beside the ledger: each row's class and closed %, projected vs measured gain, the image
-   digest, the `base` and `stack` commits, and what is still open.
+   digest, the `base` and `stack` commits, and what is still open. When `sol_e2e_gaps*.json` passes
+   exist under `{{runs}}/<run_id>/artifacts/`, `e2e_gap_closure.{json,md}` is refreshed there
+   automatically (and preserves any `--action <op_key>="<note>"` annotations passed via
+   `sol_analyzer --gap_ledger`).
 
 ## Step 8 — Image
 

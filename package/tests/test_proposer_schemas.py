@@ -139,6 +139,11 @@ class TestProposerSchemas(unittest.TestCase):
         self.assertEqual(
             self._result_errors(dict(proposed, candidates=[cand])), [])
 
+    def test_request_accepts_optional_sol_sweep(self):
+        req = dict(self.request["examples"][0],
+                   sol_sweep="/runs/x/artifacts/roofline/sol_e2e_sweep.json")
+        self.assertEqual(utils.validate_instance(req, self.request), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
 ---
 references:
 - references/tpu-roofline
+- references/common/sol-analyzer.md
 scripts:
 - scripts/tpu-roofline/roofline.py
 - scripts/tpu-roofline/serving.py
@@ -35,10 +36,38 @@ Every number you produce is **modelled**. The scripts are plain arithmetic under
 | --- | --- |
 | a block of code, a kernel, a fused region | Path A |
 | one named op — "MLA QK", "the MoE down-projection" | Path A |
-| a whole model on a slice | Path B |
+| a whole model on a slice (per-layer op floors / `roofline_data.json`) | Path B |
+| whole-model `(TP × DP) × Precision` sharding sweep or dual SoL ceilings for an HF decoder LLM | `sol_analyzer --e2e_sweep` (below) |
 | `rows` at `cells` — the rows a gap affects | Path B, rows only |
 
 If it is ambiguous, prefer A. It is cheap, and a model roofline needs inputs you may not have.
+
+### Whole-model `(TP × DP) × Precision` sweep (`sol_analyzer --e2e_sweep`)
+
+For a Hugging Face decoder LLM `config.json`, run `sol_analyzer --e2e_sweep`
+per {{reference:common/sol-analyzer.md}} (analytic only — never `--e2e_gaps`,
+which reads traces and belongs strictly to `tpu-diagnostics`).
+
+How this interacts with `## The hardware block` and Path B:
+- **Hardware provenance stays mandatory:** still look up the TPU generation
+  specs via {{agent:tpu-knowledge-base}} (step 2 below) and cite them in the
+  report's Inputs table.
+- **Downstream `roofline_data.json` contract:** whenever the caller asks for
+  per-layer op floors, `rows` at `cells`, or `roofline_data.json` (e.g.
+  `tpu-performance-optimization` Step 2), run Path B (`roofline.py` +
+  `roofline_data.py`) so `roofline_data.json` is emitted; do **not** run
+  `serving.py` redundantly if `sol_e2e_sweep.json` already provides the
+  sharding × precision and KV-capacity frontier.
+- Report `same_precision_sol_tps`, `quantized_target_sol_tps`,
+  `recommended_sharding`, `sharding_changes_with_precision`, `peak_capacity`,
+  and `capacity_frontier` (including `ep_overlap_gain_pct` when `>= 15%`), and
+  include `sol_e2e_sweep.json` in `artifacts` so callers can pass it to
+  `tpu-optimization-proposer` via `proposer-request.sol_sweep`. Even when
+  invoked at low baseline concurrency (e.g. `c=32`), inspect `peak_capacity`
+  and `capacity_frontier` to identify HBM-saturating concurrency and batching
+  caps. Re-run `--e2e_sweep` whenever target precision or concurrency changes.
+  For architectures that raise `UnsupportedModelFamilyError`, fall back to
+  Path B.
 
 ---
 

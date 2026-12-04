@@ -467,6 +467,36 @@ class ComposerTest(absltest.TestCase):
         self.assertIn('duplicate', text)
         self.assertIn('same as the baseline mesh', text)
 
+    def test_sol_scored_oss_mesh_sets_sol_provenance(self):
+        oss = {
+            'prefill_collective_bound':
+            False,
+            'candidates': [{
+                'rank': 1,
+                'mesh': {
+                    'tp': 2,
+                    'dp': 4,
+                    'ep': 1
+                },
+                'label': 'TP2xDP4',
+                'target_regime': 'prefill_heavy',
+                'score': 2.14,
+                'rationale': 'sol_analyzer (bf16): 8400.9 vs 5796.6 tok/s',
+                'sol_scored': True,
+            }],
+        }
+        plan = composer.compose_plan(None,
+                                     oss_meshes=oss,
+                                     baseline_mesh={
+                                         'tp': 4,
+                                         'dp': 2
+                                     })
+        self.assertLen(plan.candidates, 1)
+        c = plan.candidates[0]
+        self.assertEqual(c.findings, ['SOL_e2e_sweep'])
+        self.assertEqual(c.tool,
+                         'oss_meshes.enumerate_oss_meshes+sol_analyzer')
+
 
 if __name__ == '__main__':
     absltest.main()

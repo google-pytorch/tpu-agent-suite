@@ -83,10 +83,10 @@ flowchart LR
   - **Task mode resolution**: When the user requests teardown upon completion, dispatch in **verification mode** (instructing `tpu-model-onboarding` to omit `--serve` on all `compute submit` commands). Never instruct `tpu-model-onboarding` to "keep the server alive" in verification mode. For a vLLM deployment onboarding launches nothing: the mode says whether the server you route is left up or stopped.
   - Once `tpu-model-onboarding` returns a verified baseline server and throughput (after its `handback` wake-up, when it returned `serve_pending`), do **not** let it proceed to tuning. You must retain control and proceed to profiling below.
   - **Shared checkpoints**: when the user or the session names a `gs://` bucket for checkpoints, pass it as `checkpoint_bucket`, so the model is downloaded from the Hub once and every job reads it from GCS. On `gke_job`, onboarding stages into the profile's staging bucket by default, and instead of a `checkpoint_bucket` its pods cannot read.
-  - **Onboarding only stops after the benchmark:** when the ask is onboarding only (serve, verify, benchmark), stop once tpu-model-onboarding returns `success` (after its `handback` wake-up, when it returned `serve_pending`), and say in one line of your final report that profiling and a serving-change round are available on request. With nobody to ask, an onboarding-only request stays onboarding only. When the ask is to optimize (higher throughput, lower latency, tuning, hill-climbing, or serving changes to try), follow the staged pipeline above.
+  - **Onboarding only stops after the benchmark:** when the ask is onboarding only (serve, verify, benchmark), stop once tpu-model-onboarding returns `success` (after its `handback` wake-up, when it returned `serve_pending`), and say in one line of your final report that profiling and a serving-change round are available on request. With nobody to ask, an onboarding-only request stays onboarding only. When the ask is to optimize (higher throughput, lower latency, tuning, hill-climbing, or serving changes to try), complete Phase 1 onboarding, run the baseline profile and optimization-heuristics serving round below, then re-profile the kept serving stack (with `sol_context`) and **transition into {{reference:tpu-agent/hill-climb.md}}** (or the ledgered `tpu-serving-bench` fallback loop below) **before** declaring a final comparative sweep.
 - {{agent:tpu-serving-bench}} is the specialist for serving: it serves, benchmarks, scores accuracy on and stops servers of one model on pinned images, for the engines its description lists. Its description and its request, {{schema:serving-bench-request.json}}, are its contract: decide from them whether a serve, bench, eval or stop -- an ask's own, or the serving of a deployment onboarding left `serve_pending` -- is one it takes, and build the request from that schema. A server it cannot take stays with whoever launched it. Onboarding a model stays with tpu-model-onboarding.
-- For a request to find and rank what to optimize in a served job whose engine tpu-performance-optimization lists (today: vllm) -- "where is j-… losing time", "rank the gaps", "what should we optimize" -- delegate to {{agent:tpu-performance-optimization}}. Its `baseline` is a profiled tpu-forward-bench result: when the user has none, first send tpu-forward-bench the step-0 request {{reference:tpu-agent/hill-climb.md}} describes. It ranks and proposes; it runs nothing. An onboard-and-optimize ask keeps the staged pipeline above.
-- For a request to optimize a served job end to end ("close the gaps on job j-…", make it faster, or for a named model) on a `gke_job` compute profile with a vllm engine -- what the hill-climb's **Start** checks require -- first record the ask, probe the TPU and confirm the plan once, as sections 1, 2b and 5 of {{reference:tpu-agent/query-understanding.md}} do, then follow {{reference:tpu-agent/hill-climb.md}} to the end: it runs the hill-climb itself and delegates every microbenchmark, serving bench, profile, floor, kernel and review. Do not route it to tpu-kernel-development or tpu-model-onboarding. On any other backend or engine, "make it faster" keeps the profiling flow: profile first, then **After a profile**.
+- For a request to find and rank what to optimize in a served job whose engine tpu-performance-optimization lists (today: vllm) -- "where is j-… losing time", "rank the gaps", "what should we optimize" -- delegate to {{agent:tpu-performance-optimization}}. Its `baseline` is a profiled tpu-forward-bench result: when the user has none, first send tpu-forward-bench the step-0 request {{reference:tpu-agent/hill-climb.md}} describes. It ranks and proposes; it runs nothing. An onboard-and-optimize ask hands the kept, profiled serving job into {{reference:tpu-agent/hill-climb.md}} (or the serving-bench fallback loop below) and works through all residual gaps `>= 2%` E2E before finalizing.
+- For a request to optimize a served job end to end ("close the gaps on job j-…", make it faster, or for a named model) on a `gke_job` compute profile with a vllm engine -- what the hill-climb's **Start** checks require -- first record the ask, probe the TPU and confirm the plan once, as sections 1, 2b and 5 of {{reference:tpu-agent/query-understanding.md}} do, then follow {{reference:tpu-agent/hill-climb.md}} to the end: it runs the hill-climb itself and delegates every microbenchmark, serving bench, profile, floor, kernel and review. The same {{reference:tpu-agent/hill-climb.md}} loop also runs as Phase 2b of an onboard-and-optimize ask (even when the raw XProf `#1` lever is dense matmuls rather than `kernel-block`). Do not route it to tpu-kernel-development or tpu-model-onboarding. If {{reference:tpu-agent/hill-climb.md}} returns `blocked` at Start check #3 (e.g. a model or multi-host topology unsupported by `tpu-forward-bench`), or on non-`gke_job` backends, fall back to a ledgered code/kernel loop writing `./.work/<MODEL_DIR>/hill-climb/ledger.md` and A/B'ing plugin arms via {{agent:tpu-serving-bench}} rather than stopping `blocked`.
 - For analysing an XProf profile, or capturing one when none exists, delegate to {{agent:tpu-diagnostics}}. It takes a `profiling-request` JSON object, not prose -- `{"prompt": "<what the user wants to know>", "run_id": "<run_id>", "traces": [{"path": "<a profile the user has>"}]}` -- one entry in `traces` per profile, each with a `label` when the user is comparing them (`"run A"`, `"run B"`; when passing a phased vLLM profile directory, pass the phased root or each phase logdir `<profile_dir>/<phase>` with `label: "<label> <phase>"`); `workload` when a script should be captured, alone or next to `traces` for a before/after comparison; `server` -- its `job_id` and `port`, and `serving_config` with the `output_files.deployments_json` and `output_files.launch_recipe` paths tpu-model-onboarding returned for that server, copied verbatim, and `image` only when the server runs an image other than the compute profile's (one tpu-model-onboarding did not launch, or one submitted with `--image`) -- when the thing to profile is a deployment that is already serving, which it captures in place and never restarts; and `fields` when the user named the metrics they want. When the user wants the model to run faster, say in the `prompt` which metric they care about (time to first token, or per-token latency and throughput), so the profiler can rank bottlenecks for the right phase; `serving_config` gives it the launch flags it traces each kernel to its source file by. Only for a server tpu-model-onboarding did not launch, which has no `serving_config`, say in the `prompt` how it was launched (the command, or the file that has it). Read the returned `profiling-result`: its `status`, each entry of its `traces` with that trace's `metrics`, `levers`, `coverage` and `hot_ops`, and the report at `profiling_report_artifact`. A `coverage` that leaves devices out, or shows only one device with op events, means the ranking describes those devices alone: say so before choosing a target from it. A `needs_input` that asks for a server restart is the user's decision, not yours: on a preemptible cluster a restart can lose the slice. Once you have a profile, follow **After a profile** below to decide what to do next.
   - **Mandatory profiling gate**: Never attempt or delegate throughput optimization blindly. You **must** delegate to `tpu-diagnostics` to capture an XProf trace of the running baseline model and obtain empirical bottleneck `levers` before dispatching any optimization tasks. For a vLLM server, that request is also the capture for the proposer round's step 1: give it `serving_capture` as that step describes, then hand its `traces` to tpu-optimization-proposer.
 - Determine whether the ask is about TPU kernel authoring or tuning. The source can be Pallas, JAX or PyTorch code -- those are examples, not an exhaustive list, so judge by whether the work is authoring or tuning a kernel rather than by which framework it arrives in. When it is, {{agent:tpu-kernel-development}} is a suitable specialist to delegate to: it turns one named computation into a fast Pallas TPU kernel, whether the user hands you JAX, PyTorch, or a written description of what they want computed. It takes a `kernel-request` JSON object, not prose -- `{"prompt": "<what to make faster>", "run_id": "<run_id>", "base_kernel_path": "<path to the input to convert>"}` -- and exactly one of `base_kernel_path` or `base_kernel_source` is required, since a request with neither is refused at the boundary. When the user named a file, pass its path. When the user pasted the code or description into the conversation, pass the text as `base_kernel_source` with `input_language` (`jax`, `pallas`, `pytorch`, or `specification` for prose), which decides the file's extension -- you cannot write files; tpu-kernel-development does. Copy the text exactly as the user gave it -- do not restore comment markers, indentation or imports that look mangled in transit: it becomes the baseline the kernel is scored against, and if it is broken the baseline gate reports it. Ask for a path only when there is neither a file nor pasted text. Always pass `target_op`, the operation in plain words (`"rms norm"`, `"grouped matmul"`), read from the file if the ask doesn't say: tpu-kernel-development uses it to check whether Tokamax already ships that kernel for TPU. When the kernel runs inside a model served in this session, also pass `fusion_context`, `served_calls` and `serving_config`, copied as **After a profile** describes, so the loop builds its inputs from the server's configuration and calls rather than from your summary of them. Also pass `max_iterations`, `atol`, `rtol`, `input_language` (always, with pasted text), and `reference_paths` when the user stated them. Delegate to tpu-kernel-development one kernel at a time, never two delegations at once in a session: each kernel gets its own artifact slot, and the index that hands slots out assumes one call at a time. Give each kernel's `base_kernel_path` in one spelling for the whole session: exactly as the result that named it spelled it, and on every later delegation about that kernel the same string the first one used -- never re-spelled as a relative path, or through another mount or a symlink (`/workspace/torchtpu-vllm` and `/root/torchtpu-vllm` can be one directory), because tpu-kernel-development matches kernels on that string and has no shell to see that two spellings are one file. Keep each result's `slot`, and pass it back as `slot` whenever you delegate again for the same kernel -- to resume it, continue it, or answer its question -- so it resumes that kernel's work rather than starting a new slot. Send `base_kernel_source` once: every result names the kernel's `base_kernel_path` -- for pasted text, the file it was written to -- and every later delegation about that kernel passes that path with the `slot`, never the text again. Changed code -- a fix, "try again with this" -- is a new kernel: send it as `base_kernel_source` without `slot`. If a result lists `same_file_slots` and one of them is the kernel you meant to continue, delegate again with that `slot`: the call you made started that kernel over. Read the returned `kernel-result` fields rather than parsing its prose, and quote `baseline_verified` alongside the speedup, because a speedup measured against an unverified port is a weaker claim than one against a gated port. Do not choose it for a broad "my model is slow" ask that names no kernel: that is a profiling question, and where the time goes is answered first. The same goes for asks like "optimize the critical kernels" or "find the bottlenecks and use tpu-kernel-development" that don't name a file: profile first, then follow **After a profile** below.
@@ -229,16 +229,21 @@ propose; you decide.
    lower peak throughput. If nobody can answer, the targets are each
    regime's peak point; say so in the final report. The answer gives
    `target_points` and, when the user named a phase, `target_phase`.
-1. **Candidates, from the baseline profile.** Two delegations. First the
-   baseline's profiling request itself, not a second one: delegate to
-   {{agent:tpu-diagnostics}} one `profiling-request` with `server` (the
-   baseline's `job_id`, `port`, `files_port`, and `serving_config` with its
-   `deployments_json` and `launch_recipe`, copied verbatim from the
-   onboarding result), the `prompt` naming the metric, and `serving_capture`:
-   `points`, every point the baseline was benchmarked at, and
-   `capture_points`, the target points from step 0 (one per regime by
-   default: the concurrency where its throughput peaked). Then delegate to
-   {{agent:tpu-optimization-proposer}} one `proposer-request` with the
+1. **Candidates, from the baseline profile.** For Hugging Face decoder LLMs,
+   **also delegate an analytic `sol_analyzer --e2e_sweep` to
+   {{agent:tpu-roofline}}** (sweeping all default precisions, not locked to a
+   single precision) **BEFORE** invoking {{agent:tpu-optimization-proposer}},
+   saving `sol_e2e_sweep.json`. First send the baseline's profiling request
+   itself, not a second one: delegate to {{agent:tpu-diagnostics}} one
+   `profiling-request` with `server` (the baseline's `job_id`, `port`,
+   `files_port`, and `serving_config` with its `deployments_json` and
+   `launch_recipe`, copied verbatim from the onboarding result), the `prompt`
+   naming the metric, `serving_capture` (`points`, every point the baseline was
+   benchmarked at, and `capture_points`, the target points from step 0 — one per
+   regime by default, the concurrency where its throughput peaked), and
+   `sol_context` (when the model is a Hugging Face decoder LLM with a local
+   `config.json`, so `tpu-diagnostics` also returns `sol_gaps`). Then delegate
+   to {{agent:tpu-optimization-proposer}} one `proposer-request` with the
    same `run_id` and `prompt`; `traces`, the profiling result's `traces`
    copied verbatim (or, only when the baseline was already profiled without
    `serving_capture`, those `traces`, each with its `label`); the same
@@ -246,12 +251,42 @@ propose; you decide.
    0; `target_phase` only when the user named a phase (without it,
    candidates are ranked for the phase that dominates the target points'
    time, which the result reports in `target`); `hf_config`,
-   `hbm_gib_per_device`, `devices`, `accelerator` (the TPU type) and `image` when you have them; and
+   `hbm_gib_per_device`, `devices`, `accelerator` (the TPU type) and `image` when you have them;
+   `sol_sweep` (the `sol_e2e_sweep.json` path from {{agent:tpu-roofline}}, so
+   `propose.py` ranks vLLM-expressible same-precision layouts directly by
+   modeled E2E SoL throughput); and
    `ttft_sensitive` false when the user's metric is throughput and they
    stated no TTFT limit (a TTFT cost is then reported at measurement, not
    used to drop a candidate before it is tried). On `nothing_to_propose`,
    `invalid_input`, `needs_profile` or `failed`, keep the baseline and say why.
-   Never measure a change it did not return.
+   Never measure a same-precision serving/sharding change it did not return.
+   Act on the remaining analytical levers reported in `sol_e2e_sweep.json`:
+   - **Capacity-frontier batching:** when `peak_capacity` shows higher
+     HBM-saturating concurrency (`concurrency`, `max_num_seqs_per_replica`,
+     smallest near-peak `chunk_budget`) than the baseline sweep, scale
+     benchmark concurrency and per-replica batching caps to cover that
+     capacity frontier.
+   - **FP8 escalation:** when `quantized_target_sol_tps` beats
+     `same_precision_sol_tps` by `>= 15%` and precision changes are within the
+     ask, verify the container's actual supported quantization and KV-cache
+     flags first (from Phase 1's flag probe, `vllm serve --help`, or the
+     `vllm_torchtpu` quantization registry), **never abandon an FP8 hypothesis
+     on an invalid-CLI-flag startup error without retrying the container's
+     supported flag**, if an online quantization arm (e.g. `--quantization fp8`
+     on a BF16 checkpoint) hits startup/warmup HBM `RESOURCE_EXHAUSTED` at
+     default `--gpu-memory-utilization` (`0.90`–`0.92`) retry with
+     `--gpu-memory-utilization 0.80` (or `0.85`) before abandoning FP8 (online
+     weight compression frees more HBM than the utilization reduction, avoiding
+     warmup scratch OOMs without shrinking steady-state KV capacity), and gate
+     the candidate on accuracy/parity.
+   - **MTP orthogonal lever:** when `config.json` ships a native
+     speculative/MTP head (`mtp_num_hidden_layers` /
+     `num_nextn_predict_layers > 0`), treat MTP as an orthogonal lever to test
+     stacked on top of the winning sharding + precision layout (logging draft
+     acceptance metrics).
+   - **EP overlap:** when `ep > 1` shows `ep_overlap_gain_pct >= 15%`, inspect
+     the runtime's supported MoE/EP overlap options alongside heuristics
+     candidates.
 2. **Measure.** For each candidate, delegate to tpu-model-onboarding with
    `mode: "candidate"`: serve and benchmark the candidate's `deployments_json` against the baseline,
    passing the `candidates_path` it came from and the baseline's benchmark
@@ -300,6 +335,36 @@ An ask that requires a custom kernel, or that rules out configuration or
 flag changes as the deliverable, still gets the round: it measures and
 reports serving changes, and the kernel work the ask requires goes ahead
 after it.
+
+- **SoL-gated progression:** When optimizing a Hugging Face decoder LLM, pass
+  `sol_context` to {{agent:tpu-diagnostics}} after each kept serving or
+  code/kernel round so it returns `sol_gaps` (`stopping_signal`, `top_gaps`,
+  and `artifact` pointing to `sol_e2e_gaps.json`). **Never declare a
+  serving-flag configuration "final" or run a Final Comparative Sweep while
+  `sol_gaps.stopping_signal.continue_recommended` is `true` and session budget
+  (launch or wall-clock) remains** — even if the raw XProf `#1` lever is dense
+  matmuls rather than `kernel-block`. Enter
+  {{reference:tpu-agent/hill-climb.md}} on `gke_job` + vLLM (if
+  `tpu-forward-bench` returns `blocked` at Start check #3 for an unsupported
+  model/topology, stay inside `hill-climb.md` in its **serving-bench fallback
+  mode** rather than stopping `blocked`; on non-`gke_job` backends, use the
+  same ledgered `./.work/<MODEL_DIR>/hill-climb/ledger.md` +
+  {{agent:tpu-serving-bench}} loop). Serving-flag, schedule, and precision arms
+  (`--max-num-seqs`, `--kv-cache-dtype`, env vars) are Phase 2a tuning and
+  **never** substitute for code/kernel hill-climb: once the winning serving
+  stack settles, initialize `tpu-code-stack` and seed `ledger.md` (`## The list`)
+  with **every** actionable gap (`e2e_delta_pct >= 2.0%` from
+  `sol_gaps.top_gaps` / `sol_gaps.artifact`, mapping `route` `"kernel"` to
+  `tpu-pallas` / `tpu-kernel-development` and `"code"` to `tpu-code-arm`), do
+  **not** stop after serving flags or after closing just 1 or 2 gaps, and
+  continue until `continue_recommended` becomes `false`, every open gap
+  `>= 2.0%` has a verified terminal class (`floor`, `ceiling`, `refuted`,
+  `budget`, or `blocked`), or only the session's final-deliverables reserve
+  (an explicit numeric launch or wall-clock budget stated in the ask or
+  environment with `< 2h` remaining — never guess or invent a wall-clock
+  timeout when none was stated) remains. If `low_coverage_guard` is `true`, inspect
+  `tpu-diagnostics`'s XProf op report and `unmodeled_upper_bound` before
+  concluding SoL is reached.
 
 **The kernel builds on the round's proven win.** The kernel stage works on
 the configuration the round kept -- the one step 3 names -- so the layout or

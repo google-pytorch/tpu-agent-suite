@@ -32,6 +32,47 @@ _CONFIGS = os.path.join(os.path.dirname(_ROOT), "common", "testdata",
                         "oss_configs")
 
 
+def _qwen38_sol_sweep() -> dict[str, object]:
+    return {
+        "hardware": {
+            "devices": 8
+        },
+        "workload": {
+            "isl": 8192,
+            "osl": 1024,
+            "concurrency": 256
+        },
+        "ceilings": {
+            "same_precision": "bf16",
+            "same_precision_sol_tps": 8400.9,
+        },
+        "grid": [
+            {
+                "precision": "bf16",
+                "tp": 2,
+                "dp": 4,
+                "ep": 1,
+                "output_tok_s": 8400.9,
+                "mem_gib": 47.8,
+                "avail_gib": 86.4,
+                "fits_hbm": True,
+                "meets_slo": True,
+            },
+            {
+                "precision": "bf16",
+                "tp": 4,
+                "dp": 2,
+                "ep": 1,
+                "output_tok_s": 5796.6,
+                "mem_gib": 35.3,
+                "avail_gib": 86.4,
+                "fits_hbm": True,
+                "meets_slo": True,
+            },
+        ],
+    }
+
+
 class CliTest(unittest.TestCase):
 
     def test_analyze_then_propose_writes_manifests(self):
@@ -104,6 +145,102 @@ class CliTest(unittest.TestCase):
     def test_bad_events_option(self):
         with self.assertRaises(ValueError):
             analyze.parse_events("x.parquet,role=warmup")
+
+    def test_propose_with_sol_sweep_without_findings(self):
+        d = os.path.join(_DATA, "deployments", "qwen38")
+        dep_path = os.path.join(d, "deployments.json")
+        recipe = os.path.join(d, "launch_vllm.sh")
+        with tempfile.TemporaryDirectory() as out:
+            sweep_path = os.path.join(out, "sol_e2e_sweep.json")
+            with open(sweep_path, "w", encoding="utf-8") as f:
+                json.dump(_qwen38_sol_sweep(), f)
+            rc = propose.main([
+                "--sol-sweep", sweep_path, "--deployments", dep_path,
+                "--launch-recipe", recipe, "--points",
+                "1024:1024:32,8192:1024:256", "--image", "sha256:51a392f6",
+                "--hf-config",
+                os.path.join(_CONFIGS,
+                             "Qwen3.8-27B.json"), "--hbm-gib-per-device",
+                "94.75", "--accelerator", "tpu7x", "--out",
+                os.path.join(out, "candidates.json"), "--changes-dir",
+                os.path.join(out, "changes")
+            ])
+            self.assertEqual(rc, 0)
+            with open(os.path.join(out, "candidates.json"),
+                      encoding="utf-8") as f:
+                payload = json.load(f)
+            self.assertEqual(payload["candidates"][0]["cand_id"], "m-tp2xdp4")
+            self.assertTrue(payload["candidates"][0]["target_phase_match"])
+            self.assertIn("SOL_e2e_sweep",
+                          payload["candidates"][0]["provenance"]["findings"])
+            self.assertTrue(
+                os.path.exists(payload["candidates"][0]["deployments_json"]))
+
+    def test_propose_ranks_higher_score_ahead_of_workload_dependent(self):
+        # When D7 fires across an 8k/1k concurrency ladder, TP2xDP4 is positive
+        # at every point (`status="unmeasured"`) and scores higher via SoL than
+        # TP1xPP4xDP2 (which regresses at low c and is `workload_dependent`).
+        # `status` is measurement-scope metadata, not a superiority tier, so
+        # TP2xDP4 must rank #1 while TP1xPP4xDP2 keeps its exploratory slot.
+        d = os.path.join(_DATA, "deployments", "qwen38")
+        dep_path = os.path.join(d, "deployments.json")
+        recipe = os.path.join(d, "launch_vllm.sh")
+        findings = {
+            "profiles": [{
+                "role": "prefill",
+                "point": [8192, 1024, 256],
+                "result": {
+                    "phase_stats": [{
+                        "phase": "prefill_or_mixed",
+                        "mean_dur_ms": 100.0,
+                        "mean_bucket": 2048,
+                    }],
+                    "findings": [{
+                        "detector_id": "D7_collective_bound",
+                        "phase": "prefill_or_mixed",
+                    }],
+                },
+            }],
+        }
+        with tempfile.TemporaryDirectory() as out:
+            findings_path = os.path.join(out, "findings.json")
+            sweep_path = os.path.join(out, "sol_e2e_sweep.json")
+            with open(findings_path, "w", encoding="utf-8") as f:
+                json.dump(findings, f)
+            with open(sweep_path, "w", encoding="utf-8") as f:
+                json.dump(_qwen38_sol_sweep(), f)
+            rc = propose.main([
+                "--findings",
+                findings_path,
+                "--sol-sweep",
+                sweep_path,
+                "--deployments",
+                dep_path,
+                "--launch-recipe",
+                recipe,
+                "--points",
+                "8192:1024:1,8192:1024:32,8192:1024:256",
+                "--image",
+                "sha256:51a392f6",
+                "--hf-config",
+                os.path.join(_CONFIGS, "Qwen3.8-27B.json"),
+                "--hbm-gib-per-device",
+                "94.75",
+                "--accelerator",
+                "tpu7x",
+                "--out",
+                os.path.join(out, "candidates.json"),
+            ])
+            self.assertEqual(rc, 0)
+            with open(os.path.join(out, "candidates.json"),
+                      encoding="utf-8") as f:
+                payload = json.load(f)
+            cands = payload["candidates"]
+            self.assertGreaterEqual(len(cands), 2)
+            self.assertEqual(cands[0]["cand_id"], "m-tp2xdp4")
+            self.assertEqual(cands[0]["status"], "unmeasured")
+            self.assertEqual(cands[1]["cand_id"], "m-tp1xpp4xdp2")
+            self.assertEqual(cands[1]["status"], "workload_dependent")
 
 
 class KnobProbeTest(unittest.TestCase):

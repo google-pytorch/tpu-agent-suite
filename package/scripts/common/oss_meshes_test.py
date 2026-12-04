@@ -586,7 +586,7 @@ class OssMeshesTest(unittest.TestCase):
                     'dp': 2
                 },
                 serving=_D7_PREFILL,
-                image='sha256:11899987',
+                image='sha256:107753fc',
                 input_len=input_len,
                 output_len=1024,
                 concurrency=16,
@@ -957,6 +957,157 @@ class OssMeshesTest(unittest.TestCase):
         ]
         self.assertLessEqual(len(unverified),
                              oss_meshes.MAX_UNVERIFIED_CANDIDATES)
+
+    def test_gdn_v3_triangular_block_is_image_scoped(self):
+        for image, rejected in (
+            ('sha256:107753fc', True),
+            ('sha256:51a392f6', False),
+            (None, False),
+        ):
+            with self.subTest(image=image):
+                r = oss_meshes.enumerate_oss_meshes(
+                    _config('Qwen3.8-27B.json'),
+                    devices=8,
+                    hbm_gib=_HBM,
+                    baseline={
+                        'tp': 4,
+                        'dp': 2
+                    },
+                    image=image,
+                )
+                rec = _by_label(r)['TP2xDP4']
+                self.assertEqual(rec['feasible'], not rejected)
+                where = 'rejected_by' if rejected else 'warnings'
+                self.assertIn('gdn_v3_triangular_block',
+                              [x['id'] for x in rec[where]])
+
+    def test_tp1_with_ep_allowed_on_tpu7x_while_dense_tp1_refused(self):
+        m = oss_meshes.ModelShape(num_heads=64,
+                                  num_kv_heads=64,
+                                  head_dim=192,
+                                  num_experts=256,
+                                  use_mla=True,
+                                  kv_lora_rank=512,
+                                  qk_rope_head_dim=64)
+        dense_tp1 = oss_meshes.evaluate_mesh(m,
+                                             oss_meshes.Mesh(tp=1, dp=16),
+                                             hbm_gib=_HBM,
+                                             framework='vllm_torchtpu',
+                                             image='sha256:51a392f6',
+                                             accelerator='tpu7x')
+        self.assertIn('torchtpu_tp1_no_layout',
+                      [r['id'] for r in dense_tp1['rejected_by']])
+        ep_tp1 = oss_meshes.evaluate_mesh(m,
+                                          oss_meshes.Mesh(tp=1, dp=16, ep=16),
+                                          hbm_gib=_HBM,
+                                          framework='vllm_torchtpu',
+                                          image='sha256:51a392f6',
+                                          accelerator='tpu7x')
+        self.assertNotIn('torchtpu_tp1_no_layout',
+                         [r['id'] for r in ep_tp1['rejected_by']])
+
+    def test_fp8_moe_mla_hbm_fits_lower_tp_ep_meshes(self):
+        # GLM-5.2-FP8 style shape: dtype=bfloat16 + quantization_config fp8,
+        # 78 layers (3 dense + 75 MoE with 256 routed + 1 shared expert), MLA.
+        glm52_cfg = {
+            'model_type': 'glm_moe_dsa',
+            'dtype': 'bfloat16',
+            'quantization_config': {
+                'quant_method': 'fp8',
+                'fmt': 'e4m3',
+            },
+            'hidden_size': 6144,
+            'intermediate_size': 12288,
+            'moe_intermediate_size': 2048,
+            'num_hidden_layers': 78,
+            'num_attention_heads': 64,
+            'num_key_value_heads': 64,
+            'head_dim': 192,
+            'n_routed_experts': 256,
+            'n_shared_experts': 1,
+            'first_k_dense_replace': 3,
+            'moe_layer_freq': 1,
+            'kv_lora_rank': 512,
+            'qk_rope_head_dim': 64,
+            'index_head_dim': 128,
+            'index_topk': 2048,
+            'tie_word_embeddings': False,
+            'vocab_size': 154880,
+        }
+        m = oss_meshes.ModelShape.from_hf_config(glm52_cfg)
+        self.assertEqual((m.linear_weight_bytes, m.expert_weight_bytes),
+                         (1.0, 1.0))
+        self.assertEqual(m.num_moe_layers, 75)
+        self.assertTrue(m.use_mla)
+        est = oss_meshes.hbm_estimate(m,
+                                      oss_meshes.Mesh(tp=2, dp=8, ep=16),
+                                      _HBM,
+                                      max_len=9216,
+                                      concurrency=64,
+                                      kv_dtype_bytes=1)
+        self.assertTrue(est.fits_weights)
+        self.assertTrue(est.kv_ok)
+        self.assertLess(est.weights_gib_per_device, 65.0)
+        est_tp1 = oss_meshes.hbm_estimate(m,
+                                          oss_meshes.Mesh(tp=1, dp=16, ep=16),
+                                          _HBM,
+                                          max_len=9216,
+                                          concurrency=64,
+                                          kv_dtype_bytes=1)
+        self.assertTrue(est_tp1.fits_weights)
+        self.assertTrue(est_tp1.kv_ok)
+
+    def test_quantized_weight_bytes_and_aligned_mla_kv(self):
+        self.assertEqual(
+            oss_meshes.quantized_weight_bytes({'quant_method': 'fp8'}),
+            (1.0, 1.0))
+        self.assertEqual(
+            oss_meshes.quantized_weight_bytes({'quant_method': 'fbgemm_fp8'}),
+            (1.0, 1.0))
+        lin_mx, exp_mx = oss_meshes.quantized_weight_bytes(
+            {'quant_method': 'mxfp4'})
+        self.assertIsNone(lin_mx)
+        self.assertAlmostEqual(exp_mx, 0.5 + 1 / 32)
+        self.assertEqual(
+            oss_meshes.quantized_weight_bytes({
+                'quant_method': 'awq',
+                'bits': 4
+            }), (0.5, 0.5))
+        self.assertEqual(
+            oss_meshes.quantized_weight_bytes({
+                'quant_method': 'gptq',
+                'bits': 8
+            }), (1.0, 1.0))
+        lin_ct, exp_ct = oss_meshes.quantized_weight_bytes({
+            'quant_method': 'compressed-tensors',
+            'config_groups': {
+                'g0': {
+                    'weights': {
+                        'num_bits': 4
+                    }
+                }
+            },
+        })
+        self.assertAlmostEqual(lin_ct, 0.5 + 1 / 32)
+        self.assertAlmostEqual(exp_ct, 0.5 + 1 / 32)
+        self.assertEqual(oss_meshes.quantized_weight_bytes(None), (None, None))
+
+        # MLA KV bytes/token matches sol_analyzer formula:
+        # (kv_lora_rank + rope_pad) * kv_b + (index_head_dim + 4).
+        m_mla = oss_meshes.ModelShape(use_mla=True,
+                                      kv_lora_rank=512,
+                                      qk_rope_head_dim=64,
+                                      index_head_dim=128)
+        self.assertEqual(
+            oss_meshes.mla_kv_bytes_per_token(m_mla, kv_dtype_bytes=1),
+            (512 + 64) * 1 + (128 + 4))
+        m_nope = oss_meshes.ModelShape(use_mla=True,
+                                       kv_lora_rank=512,
+                                       qk_rope_head_dim=0,
+                                       index_head_dim=0)
+        self.assertEqual(
+            oss_meshes.mla_kv_bytes_per_token(m_nope, kv_dtype_bytes=2),
+            (512 + 64) * 2)
 
 
 if __name__ == '__main__':

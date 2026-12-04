@@ -152,9 +152,15 @@ class ModelShape:
     tie_word_embeddings: bool = True
     num_experts: int | None = None
     moe_intermediate_size: int | None = None
+    num_moe_layers: int | None = None
+    num_shared_experts: int = 0
+    shared_expert_intermediate_size: int | None = None
     linear_num_value_heads: int | None = None
     # Multi-head latent attention (DeepSeek-style `kv_lora_rank`).
     use_mla: bool = False
+    kv_lora_rank: int = 0
+    qk_rope_head_dim: int = 0
+    index_head_dim: int = 0
     # Multimodal wrapper (vision / audio towers): vLLM PCP does not support it.
     is_multimodal: bool = False
     # Per-layer attention type: 'full_attention' | 'sliding_attention' |
@@ -197,6 +203,18 @@ class ModelShape:
         ]
         dtype = str(g('torch_dtype', 'dtype') or cfg.get('torch_dtype') or '')
         experts = g('num_experts', 'num_local_experts', 'n_routed_experts')
+        num_experts = int(experts) if experts else None
+        num_moe_layers: int | None = None
+        if num_experts and num_experts > 1 and num_layers:
+            first_k_dense = int(g('first_k_dense_replace') or 0)
+            moe_freq = int(g('moe_layer_freq') or 1)
+            mlp_only = set(g('mlp_only_layers') or ())
+            if first_k_dense or moe_freq > 1 or mlp_only:
+                num_moe_layers = sum(
+                    1 for i in range(num_layers)
+                    if i >= first_k_dense and i not in mlp_only and
+                    (i - first_k_dense) % max(moe_freq, 1) == 0)
+        shared_experts = int(g('n_shared_experts', 'num_shared_experts') or 0)
         linear_b, expert_b = quantized_weight_bytes(
             g('quantization_config') or cfg.get('quantization_config'))
         return cls(
@@ -206,7 +224,9 @@ class ModelShape:
             num_layers=num_layers,
             num_heads=heads,
             num_kv_heads=int(g('num_key_value_heads') or heads),
-            head_dim=int(g('head_dim') or (hidden // heads if heads else 0)),
+            head_dim=int(
+                g('head_dim') or g('v_head_dim')
+                or (hidden // heads if heads else 0)),
             num_global_kv_heads=g('num_global_key_value_heads')
             or (full[0].get('num_key_value_heads') if full else None),
             global_head_dim=g('global_head_dim')
@@ -216,11 +236,19 @@ class ModelShape:
             tie_word_embeddings=bool(
                 cfg.get('tie_word_embeddings',
                         t.get('tie_word_embeddings', True))),
-            num_experts=int(experts) if experts else None,
+            num_experts=num_experts,
             moe_intermediate_size=g('moe_intermediate_size',
                                     'expert_intermediate_size'),
+            num_moe_layers=num_moe_layers,
+            num_shared_experts=shared_experts,
+            shared_expert_intermediate_size=g(
+                'shared_expert_intermediate_size'),
             linear_num_value_heads=g('linear_num_value_heads'),
             use_mla=bool(g('kv_lora_rank')),
+            kv_lora_rank=int(g('kv_lora_rank') or 0),
+            qk_rope_head_dim=int(g('qk_rope_head_dim') or 0),
+            index_head_dim=(int(g('index_head_dim') or 0)
+                            if g('index_topk') else 0),
             is_multimodal=any(
                 cfg.get(k) for k in ('vision_config', 'audio_config')),
             layer_types=layer_types,
@@ -465,7 +493,10 @@ KERNEL_CONSTRAINTS: tuple[KernelConstraint, ...] = (
         check=_gdn_v3_block,
         failure_signature='array split does not result in an equal division',
         observed_on=('sha256:107753fc', ),
-        source='Qwen3.8-27B TP2 serve, image sha256:107753fc, 2026-10-14',
+        # Seen on sha256:107753fc; TP2xDP4 served on sha256:51a392f6.
+        structural=False,
+        source=('Qwen3.8-27B TP2 serve, image sha256:107753fc, 2026-10-14;'
+                ' Qwen3.5/3.6-27B TP2xDP4 served on sha256:51a392f6'),
     ),
     KernelConstraint(
         id='qwen38_tp8_engine_init',
@@ -663,8 +694,10 @@ def head_divisibility(m: ModelShape, mesh: Mesh) -> list[str]:
     errors = []
     if m.num_heads and m.num_heads % mesh.tp:
         errors.append(f'num_attention_heads={m.num_heads} % tp={mesh.tp} != 0')
+    # MLA caches one latent vector per token on every TP rank (vLLM's
+    # get_num_kv_heads is 1 under MLA): its KV heads set no TP limit.
     for name, kv in (
-        ('num_key_value_heads', m.num_kv_heads),
+        ('num_key_value_heads', 0 if m.use_mla else m.num_kv_heads),
         ('num_global_key_value_heads', m.num_global_kv_heads),
     ):
         if kv and kv % mesh.tp and mesh.tp % kv:
@@ -730,10 +763,16 @@ def weight_bytes(m: ModelShape) -> tuple[float, float]:
     experts = 0
     mlp = 3 * m.hidden_size * m.intermediate_size * m.num_layers
     if m.is_moe:
-        inter = m.moe_intermediate_size or m.intermediate_size
-        experts = 3 * m.hidden_size * int(inter) * int(m.num_experts or 0)
-        experts *= m.num_layers
-        mlp = 0
+        inter = int(m.moe_intermediate_size or m.intermediate_size)
+        moe_layers = (m.num_moe_layers
+                      if m.num_moe_layers is not None else m.num_layers)
+        dense_layers = max(0, m.num_layers - moe_layers)
+        experts = 3 * m.hidden_size * inter * int(m.num_experts or 0)
+        experts *= moe_layers
+        shared_inter = int(m.shared_expert_intermediate_size or inter)
+        shared = (3 * m.hidden_size * shared_inter * m.num_shared_experts *
+                  moe_layers)
+        mlp = 3 * m.hidden_size * m.intermediate_size * dense_layers + shared
     b = m.dtype_bytes
     linear_b = m.linear_weight_bytes if m.linear_weight_bytes is not None else b
     expert_b = m.expert_weight_bytes if m.expert_weight_bytes is not None else b
@@ -741,50 +780,68 @@ def weight_bytes(m: ModelShape) -> tuple[float, float]:
             float(experts * expert_b))
 
 
-def kv_bytes_per_token_per_device(m: ModelShape, mesh: Mesh) -> float:
+def mla_kv_bytes_per_token(m: ModelShape,
+                           kv_dtype_bytes: int | None = None) -> int:
+    """Bytes one MLA layer caches per token on every TP rank.
+
+    Matches `sol_analyzer/hf_model.py` + `hf_blocks.py`:
+    `(kv_lora_rank + rope_pad) * kv_b + (index_head_dim + 4 if index_head_dim > 0 else 0)`.
+    """
+    kv_b = kv_dtype_bytes if kv_dtype_bytes is not None else m.dtype_bytes
+    rope_pad = m.qk_rope_head_dim if m.qk_rope_head_dim > 0 else 64
+    index_key = (m.index_head_dim + 4) if m.index_head_dim > 0 else 0
+    return (m.kv_lora_rank + rope_pad) * kv_b + index_key
+
+
+def _layer_kv_bytes_per_token(m: ModelShape, lt: str, mesh: Mesh,
+                              kv_b: int) -> float:
+    """KV-cache bytes per token for one layer before PP/DCP sharding."""
+    if lt == 'linear_attention':
+        return 0.0  # Fixed-size recurrent state, not per token.
+    if m.use_mla and m.kv_lora_rank:
+        return float(mla_kv_bytes_per_token(m, kv_dtype_bytes=kv_b))
+    if lt == 'full_attention' and m.num_global_kv_heads:
+        kv, hd = m.num_global_kv_heads, m.global_head_dim or m.head_dim
+    else:
+        kv, hd = m.num_kv_heads, m.head_dim
+    return 2.0 * max(1.0, kv / mesh.tp) * hd * kv_b
+
+
+def kv_bytes_per_token_per_device(m: ModelShape,
+                                  mesh: Mesh,
+                                  *,
+                                  kv_dtype_bytes: int | None = None) -> float:
     """KV-cache bytes per token on one device, as if every layer kept it.
 
   PP splits the layers over the stages; DCP shards the (otherwise
   replicated) KV heads by token; PCP does not shard the KV cache.
-
-  Args:
-    m: Model shape.
-    mesh: Candidate mesh.
   """
     layer_types = m.layer_types or ('full_attention', ) * m.num_layers
-    total = 0.0
-    for lt in layer_types:
-        if lt == 'linear_attention':
-            continue  # Fixed-size recurrent state, not per token.
-        if lt == 'full_attention' and m.num_global_kv_heads:
-            kv, hd = m.num_global_kv_heads, m.global_head_dim or m.head_dim
-        else:
-            kv, hd = m.num_kv_heads, m.head_dim
-        local = max(1.0, kv / mesh.tp)
-        total += 2 * local * hd * m.dtype_bytes
+    kv_b = kv_dtype_bytes if kv_dtype_bytes is not None else m.dtype_bytes
+    total = sum(
+        _layer_kv_bytes_per_token(m, lt, mesh, kv_b) for lt in layer_types)
     return total / (mesh.pp * mesh.dcp)
 
 
-def kv_bytes_per_sequence(m: ModelShape, mesh: Mesh, seq_len: int) -> float:
+def kv_bytes_per_sequence(m: ModelShape,
+                          mesh: Mesh,
+                          seq_len: int,
+                          *,
+                          kv_dtype_bytes: int | None = None) -> float:
     """KV-cache bytes one sequence of `seq_len` tokens takes on one device.
 
     A sliding-window layer keeps only its window, as vLLM's hybrid KV-cache
     manager allocates it; every other attention layer keeps the whole
-    sequence. Linear-attention layers hold a fixed-size state instead.
+    sequence. Linear-attention layers hold a fixed-size state instead. An MLA
+    layer keeps `mla_kv_bytes_per_token` per token.
     """
     layer_types = m.layer_types or ('full_attention', ) * m.num_layers
+    kv_b = kv_dtype_bytes if kv_dtype_bytes is not None else m.dtype_bytes
     total = 0.0
     for lt in layer_types:
-        if lt == 'linear_attention':
-            continue
-        if lt == 'full_attention' and m.num_global_kv_heads:
-            kv, hd = m.num_global_kv_heads, m.global_head_dim or m.head_dim
-        else:
-            kv, hd = m.num_kv_heads, m.head_dim
-        tokens = seq_len
-        if lt == 'sliding_attention' and m.sliding_window:
-            tokens = min(seq_len, m.sliding_window)
-        total += 2 * max(1.0, kv / mesh.tp) * hd * m.dtype_bytes * tokens
+        tokens = (min(seq_len, m.sliding_window) if lt == 'sliding_attention'
+                  and m.sliding_window else seq_len)
+        total += _layer_kv_bytes_per_token(m, lt, mesh, kv_b) * tokens
     return total / (mesh.pp * mesh.dcp)
 
 
@@ -812,6 +869,7 @@ def hbm_estimate(
     reserve_gib: float = DEFAULT_RESERVE_GIB,
     max_len: int | None = None,
     concurrency: int | None = None,
+    kv_dtype_bytes: int | None = None,
 ) -> HbmEstimate:
     """Weight bytes per device and KV tokens per replica vs. the need.
 
@@ -824,6 +882,7 @@ def hbm_estimate(
     reserve_gib: Per-device runtime reserve.
     max_len: Tokens per sequence (input + output) at the target point.
     concurrency: Concurrent sequences at the target point (all replicas).
+    kv_dtype_bytes: Override bytes per KV-cache element (e.g. 1 for fp8).
   """
     dense, experts = weight_bytes(m)
     if weights_gib is not None:
@@ -842,13 +901,16 @@ def hbm_estimate(
                (mesh.tp * mesh.pcp * mesh.dp)) / mesh.pp
     w_gib = per_dev / 2**30
     free = hbm_gib * gpu_memory_utilization - w_gib - reserve_gib
-    kv_tok = kv_bytes_per_token_per_device(m, mesh)
+    kv_tok = kv_bytes_per_token_per_device(m,
+                                           mesh,
+                                           kv_dtype_bytes=kv_dtype_bytes)
     cap = int(max(free, 0.0) * 2**30 / kv_tok) if kv_tok else 0
     need = need_gib = None
     if max_len and concurrency:
         seqs = math.ceil(concurrency / mesh.dp)
         need = seqs * max_len
-        need_gib = seqs * kv_bytes_per_sequence(m, mesh, max_len) / 2**30
+        need_gib = (seqs * kv_bytes_per_sequence(
+            m, mesh, max_len, kv_dtype_bytes=kv_dtype_bytes) / 2**30)
     return HbmEstimate(
         weights_gib_per_device=round(w_gib, 2),
         kv_bytes_per_token_per_device=kv_tok,
@@ -1036,6 +1098,17 @@ def _unverified_risks(mesh: Mesh) -> list[str]:
     ]
 
 
+def decode_weight_risk(mesh: Mesh, baseline: Mesh) -> str | None:
+    """Risk note when a mesh increases per-device weight bytes vs baseline."""
+    weight_ratio = (baseline.tp * baseline.pp) / (mesh.tp * mesh.pp)
+    if weight_ratio > 1:
+        return (
+            f'decode-regressing: per-device weight bytes x{weight_ratio:.0f}'
+            ' on an HBM-bound decode step; low-concurrency and decode-heavy'
+            ' points may slow down')
+    return None
+
+
 @dataclasses.dataclass(frozen=True)
 class _Context:
     """Inputs to the ranking that do not depend on the candidate."""
@@ -1061,6 +1134,9 @@ class _Context:
     # Full-attention layers' own KV heads (Gemma-3/4), when the model has them.
     global_kv_heads: int = 0
     global_head_dim: int = 0
+    # Optional SoL scoring adapter (e.g. `sol_scoring.SolScorer`); consulted
+    # for EP-dominance penalties during heuristic fallback.
+    sol_scorer: Any = None
 
 
 def _kv_row_waste(kv_heads: int, tp: int, packing: int,
@@ -1170,12 +1246,15 @@ def _score(
                 ' or replicas), so attention reads no padded KV rows')
     # Per-device weight bytes scale with 1 / (TP x PP).
     weight_ratio = (base.tp * base.pp) / (mesh.tp * mesh.pp)
-    if weight_ratio > 1:
-        risks.append(
-            f'decode-regressing: per-device weight bytes x{weight_ratio:.0f} on'
-            ' an HBM-bound decode step; low-concurrency and decode-heavy points'
-            ' may slow down')
-    if mesh.ep > base.ep:
+    dec_risk = decode_weight_risk(mesh, base)
+    if dec_risk:
+        risks.append(dec_risk)
+    ep_dom = (ctx.sol_scorer.ep_dominance(mesh)
+              if ctx.sol_scorer is not None else None)
+    if ep_dom is not None:
+        score += ep_dom[0]
+        whys.append(ep_dom[1])
+    elif mesh.ep > base.ep:
         score += 0.5
         whys.append('expert parallelism removes per-expert TP splits')
 
@@ -1219,6 +1298,11 @@ def _score(
                 f'DCP{mesh.dcp} shards the replicated KV heads by token: more KV'
                 ' cache and smaller per-device KV reads for long-context decode'
             )
+        else:
+            score -= 1.0
+            whys.append(
+                f'DCP{mesh.dcp} adds nothing without a KV-cache limit or'
+                f' {LONG_CONTEXT_TOKENS}-token decode context')
         risks.append(
             f'DCP{mesh.dcp}: extra all-gather / reduce-scatter per attention'
             ' layer on decode')
@@ -1306,6 +1390,7 @@ def _assess_point(
     no_tpdp_alternative: bool,
     eval_kwargs: Mapping[str, Any],
     kv_packing: int | None = None,
+    sol_scorer: Any = None,
 ) -> dict[str, Any]:
     """Regime, score, expected direction and rationale of `mesh` at `point`.
 
@@ -1314,17 +1399,8 @@ def _assess_point(
   balanced / decode-heavy points a mesh that grows per-device weight bytes
   (lower TP x PP) loses log2(growth) (half of that above
   DECODE_HBM_BOUND_SEQS sequences per replica), since the HBM-bound decode
-  step dominates there.
-
-  Args:
-    m: Model shape.
-    mesh: Candidate mesh.
-    base: Baseline mesh.
-    point: Benchmark point.
-    prefill_bound: D7 fired on a prefill / mixed profile.
-    no_tpdp_alternative: No feasible non-baseline TP x DP mesh exists.
-    eval_kwargs: evaluate_mesh keyword arguments (HBM, framework, image).
-    kv_packing: D8's KV packing factor when it fired, else None.
+  step dominates there. When `sol_scorer` matches this point's `(isl, osl, c)`,
+  its E2E throughput score is used directly.
   """
     regime = regime_from_lengths(point.isl, point.osl)
     max_len = point.isl + point.osl
@@ -1339,38 +1415,49 @@ def _assess_point(
                              concurrency=point.c,
                              **eval_kwargs)
     applies_d7 = prefill_bound and regime == 'prefill_heavy'
-    ctx = _Context(
-        baseline=base,
-        regime=regime,
-        prefill_bound=applies_d7,
-        trust_kv=base_rec['hbm']['kv_ok'] is not False,
-        baseline_kv_short=base_rec['hbm']['kv_ok'] is False,
-        no_tpdp_alternative=no_tpdp_alternative,
-        max_len=max_len,
-        input_len=point.isl,
-        concurrency=point.c,
-        kv_packing=kv_packing,
-        kv_heads=m.num_kv_heads,
-        head_dim=m.head_dim,
-        global_kv_heads=int(m.num_global_kv_heads or 0),
-        global_head_dim=int(m.global_head_dim or 0),
-    )
-    score, why, _ = _score(mesh, ctx, rec['warnings'])
-    whys = [why] if why else []
-    if prefill_bound and not applies_d7:
-        whys.insert(
-            0,
-            f'D7 not credited: a {regime} point spends most step time in decode',
+    matches_sol = bool(
+        sol_scorer is not None
+        and sol_scorer.matches_workload(point.isl, point.osl, point.c))
+    sol_res = (sol_scorer.score_mesh(mesh, base, rec['warnings'])
+               if matches_sol else None)
+    sol_priced = sol_res is not None
+    if sol_res is not None:
+        score, why, _ = sol_res
+    else:
+        ctx = _Context(
+            baseline=base,
+            regime=regime,
+            prefill_bound=applies_d7,
+            trust_kv=base_rec['hbm']['kv_ok'] is not False,
+            baseline_kv_short=base_rec['hbm']['kv_ok'] is False,
+            no_tpdp_alternative=no_tpdp_alternative,
+            max_len=max_len,
+            input_len=point.isl,
+            concurrency=point.c,
+            kv_packing=kv_packing,
+            kv_heads=m.num_kv_heads,
+            head_dim=m.head_dim,
+            global_kv_heads=int(m.num_global_kv_heads or 0),
+            global_head_dim=int(m.global_head_dim or 0),
+            sol_scorer=sol_scorer,
         )
-    weight_ratio = (base.tp * base.pp) / (mesh.tp * mesh.pp)
-    if regime != 'prefill_heavy' and weight_ratio > 1:
-        per_replica = point.c / mesh.dp
-        hbm_bound = per_replica <= DECODE_HBM_BOUND_SEQS
-        score -= math.log2(weight_ratio) * (1.0 if hbm_bound else 0.5)
-        whys.append(f'per-device weight bytes x{weight_ratio:.0f} slow the'
-                    f' {"HBM-bound " if hbm_bound else ""}decode step'
-                    f' ({per_replica:g} sequences per replica)')
-    return {
+        score, why, _ = _score(mesh, ctx, rec['warnings'])
+    whys = [why] if why else []
+    if not sol_priced:
+        if prefill_bound and not applies_d7:
+            whys.insert(
+                0,
+                f'D7 not credited: a {regime} point spends most step time in decode',
+            )
+        weight_ratio = (base.tp * base.pp) / (mesh.tp * mesh.pp)
+        if regime != 'prefill_heavy' and weight_ratio > 1:
+            per_replica = point.c / mesh.dp
+            hbm_bound = per_replica <= DECODE_HBM_BOUND_SEQS
+            score -= math.log2(weight_ratio) * (1.0 if hbm_bound else 0.5)
+            whys.append(f'per-device weight bytes x{weight_ratio:.0f} slow the'
+                        f' {"HBM-bound " if hbm_bound else ""}decode step'
+                        f' ({per_replica:g} sequences per replica)')
+    out = {
         'isl': point.isl,
         'osl': point.osl,
         'c': point.c,
@@ -1381,6 +1468,9 @@ def _assess_point(
         'feasible': rec['feasible'],
         'warnings': [w['reason'] for w in rec['warnings']],
     }
+    if sol_priced:
+        out['sol_scored'] = True
+    return out
 
 
 def enumerate_oss_meshes(
@@ -1403,6 +1493,8 @@ def enumerate_oss_meshes(
     points: Sequence[Mapping[str, Any]] | None = None,
     accelerator: str | None = None,
     max_candidates: int = MAX_CANDIDATES,
+    kv_dtype_bytes: int | None = None,
+    sol_scorer: Any = None,
 ) -> dict[str, Any]:
     """Enumerates every vLLM mesh (TP/PP/PCP/DP, DCP, EP); proposes up to
     `max_candidates` (3 by default), at most MAX_UNVERIFIED_CANDIDATES of them
@@ -1434,6 +1526,9 @@ def enumerate_oss_meshes(
       chip-specific constraints. Unknown keeps them.
     max_candidates: Most meshes proposed; the caller's candidate budget
       (propose.py's --max), so a larger ask is not cut to 3 here.
+    kv_dtype_bytes: Override bytes per KV-cache element (e.g. 1 for fp8).
+    sol_scorer: Optional `SolScorer` adapter from `sol_scoring.py` that prices
+      vLLM-expressible same-precision layouts by modeled E2E throughput.
 
   Returns:
     JSON-serializable dict with `meshes`, `candidates` and the constraint
@@ -1441,8 +1536,13 @@ def enumerate_oss_meshes(
   """
     m = ModelShape.from_hf_config(config)
     pts = [Point.from_dict(p) for p in points or []]
-    if pts and not (input_len or output_len or concurrency):
-        input_len, output_len, concurrency = pts[0].isl, pts[0].osl, pts[0].c
+    if not (input_len or output_len or concurrency):
+        if (sol_scorer is not None and sol_scorer.workload and (not pts or any(
+            (p.isl, p.osl) == sol_scorer.workload[:2] for p in pts))):
+            input_len, output_len, concurrency = sol_scorer.workload
+        elif pts:
+            input_len, output_len, concurrency = pts[0].isl, pts[0].osl, pts[
+                0].c
     regime = regime or regime_from_lengths(input_len, output_len)
     prefill_bound = prefill_collective_bound(serving)
     kv_packing = kv_head_padding(serving)
@@ -1471,6 +1571,7 @@ def enumerate_oss_meshes(
             reserve_gib=reserve_gib,
             max_len=max_len,
             concurrency=concurrency,
+            kv_dtype_bytes=kv_dtype_bytes,
         )
         rec['is_baseline'] = mesh == base
         records.append(rec)
@@ -1480,6 +1581,9 @@ def enumerate_oss_meshes(
     # recorded crash on this image.
     if baseline and base_rec and not base_rec['feasible']:
         _serving_baseline_is_legal(base_rec)
+    top_matches_sol = bool(
+        sol_scorer is not None
+        and sol_scorer.matches_workload(input_len, output_len, concurrency))
     ctx = _Context(
         baseline=base,
         regime=regime,
@@ -1497,6 +1601,7 @@ def enumerate_oss_meshes(
         head_dim=m.head_dim,
         global_kv_heads=int(m.num_global_kv_heads or 0),
         global_head_dim=int(m.global_head_dim or 0),
+        sol_scorer=sol_scorer,
     )
     eval_kwargs = dict(
         hbm_gib=hbm_gib,
@@ -1507,13 +1612,20 @@ def enumerate_oss_meshes(
         weights_gib=weights_gib,
         gpu_memory_utilization=gpu_memory_utilization,
         reserve_gib=reserve_gib,
+        kv_dtype_bytes=kv_dtype_bytes,
     )
     scored, not_argued = [], []
     for rec in records:
         if not rec['feasible'] or rec['is_baseline']:
             continue
         mesh = Mesh(**rec['mesh'])
-        score, why, risks = _score(mesh, ctx, rec['warnings'])
+        sol_res = (sol_scorer.score_mesh(mesh, base, rec['warnings'])
+                   if top_matches_sol else None)
+        sol_priced = sol_res is not None
+        if sol_res is not None:
+            score, why, risks = sol_res
+        else:
+            score, why, risks = _score(mesh, ctx, rec['warnings'])
         per_point = {
             p.label:
             _assess_point(
@@ -1525,20 +1637,55 @@ def enumerate_oss_meshes(
                 no_tpdp_alternative=ctx.no_tpdp_alternative,
                 eval_kwargs=eval_kwargs,
                 kv_packing=kv_packing,
+                sol_scorer=sol_scorer,
             )
             for p in pts
         }
-        best = max([score] + [a['score'] for a in per_point.values()])
+        if sol_priced:
+            # Never let a non-SoL heuristic score on a secondary point
+            # override a SoL-priced candidate's verdict or score.
+            if score <= 0:
+                best = score
+            else:
+                best = max([score] + [
+                    a['score']
+                    for a in per_point.values() if a.get('sol_scored')
+                ])
+        else:
+            best = max([score] + [a['score'] for a in per_point.values()])
         if best > 0:  # Only meshes the diagnosis argues for (at some point).
-            scored.append((best, mesh, why, risks, per_point))
+            scored.append((best, mesh, why, risks, per_point, sol_priced))
         else:
             not_argued.append({
                 'label': mesh.label,
                 'score': round(best, 3),
                 'rationale': why,
             })
-    # Ties go to the mesh with fewer unverified (PP / DCP / PCP) axes.
-    scored.sort(key=lambda x: (-x[0], len(x[1].unverified_axes)))
+
+    # When verified SoL-priced meshes have positive gains, cap unverified
+    # (PP/DCP/PCP) heuristic fallback scores below the lowest positive verified
+    # SoL score so unverified exploratory axes never outrank verified gains
+    # (either here or in downstream score-ordered rankers like `propose.py`).
+    # Preserve the pre-cap score as tie-breaker so the single exploratory slot
+    # always goes to the highest-scoring unverified mesh, not enumeration order.
+    scored_with_raw = [(item[0], item[0], *item[1:]) for item in scored]
+    pos_verified_sol = [
+        item[0] for item in scored_with_raw
+        if item[6] and not item[2].unverified_axes
+    ]
+    if pos_verified_sol:
+        unverified_cap = max(0.01, round(min(pos_verified_sol) - 0.01, 3))
+        scored_with_raw = [(min(item[0], unverified_cap), *item[1:]) if
+                           (item[2].unverified_axes and not item[6]) else item
+                           for item in scored_with_raw]
+
+    # Verified SoL-priced candidates rank ahead of unverified exploratory axes
+    # when SoL pricing is active; otherwise preserve score-first tie-breaking.
+    has_verified_sol = bool(pos_verified_sol)
+    scored_with_raw.sort(
+        key=lambda x: (has_verified_sol and bool(x[2].unverified_axes) and
+                       not x[6], -x[0], -x[1], len(x[2].unverified_axes)))
+    scored = [(x[0], *x[2:]) for x in scored_with_raw]
     # A mesh on an axis never served on torch_tpu takes at most
     # MAX_UNVERIFIED_CANDIDATES slots, so it cannot crowd out verified changes;
     # the rest are reported as not argued for.
@@ -1559,8 +1706,8 @@ def enumerate_oss_meshes(
             n_unverified += 1
         kept.append(item)
     candidates = []
-    for rank, (score, mesh, why, risks,
-               per_point) in enumerate(kept[:max_candidates], 1):
+    for rank, (score, mesh, why, risks, per_point,
+               sol_priced) in enumerate(kept[:max_candidates], 1):
         det = determinism_risk(mesh, base)
         cand = {
             'rank': rank,
@@ -1576,56 +1723,53 @@ def enumerate_oss_meshes(
             'unverified_on_torch_tpu': mesh.unverified_axes,
             'determinism_risk': det,
         }
+        if sol_priced:
+            cand['sol_scored'] = True
         if pts:
             dirs = {a['expected_direction'] for a in per_point.values()}
             cand['per_point_assessment'] = per_point
             cand['workload_dependent'] = {'positive', 'negative'} <= dirs
         candidates.append(cand)
+    notes = [
+        ('HBM: weights from config shapes (or --weights_gib); the KV'
+         ' need counts only the window of sliding-window layers, as'
+         " vLLM's hybrid KV-cache manager allocates them;"
+         ' kv_tokens_per_replica is a full-attention figure.'),
+        ('Candidates are meshes with a positive score: the diagnosis'
+         ' argues for the change. Empty means keep the baseline mesh.'),
+        ('With points: per_point_assessment scores each candidate per'
+         ' benchmark point (D7 credit only at prefill-heavy points;'
+         ' lower TP x PP is penalized at balanced / decode-heavy points);'
+         ' workload_dependent means the expected directions disagree, so'
+         ' measure every point before adopting the mesh.'),
+        ('Devices = TP x PP x PCP x DP (vLLM world size x DP); DCP re-uses'
+         ' TP ranks and EP = TP x PCP x DP, so neither adds devices. PP /'
+         ' DCP / PCP have never run on torch_tpu (see each `risks`).'),
+        'vLLM flags: ' + ', '.join(
+            (FLAG_TP, FLAG_DP, FLAG_PP, FLAG_DCP, FLAG_PCP, FLAG_EP)) + '.',
+    ]
+    frontier = (sol_scorer.precision_frontier()
+                if sol_scorer is not None else None)
+    if frontier and frontier.get('note'):
+        notes.append(frontier['note'])
     return {
-        'model_type':
-        m.model_type,
-        'devices':
-        devices,
-        'hbm_gib_per_device':
-        hbm_gib,
-        'framework':
-        framework,
-        'image':
-        image,
-        'baseline':
-        base.to_dict(),
-        'regime':
-        regime,
-        'prefill_collective_bound':
-        prefill_bound,
-        'kv_head_padding':
-        kv_packing,
+        'model_type': m.model_type,
+        'devices': devices,
+        'hbm_gib_per_device': hbm_gib,
+        'framework': framework,
+        'image': image,
+        'baseline': base.to_dict(),
+        'regime': regime,
+        'prefill_collective_bound': prefill_bound,
+        'kv_head_padding': kv_packing,
+        'sol_sweep_precision':
+        sol_scorer.precision if sol_scorer is not None else None,
+        'precision_frontier': frontier,
         'points': [p.to_dict() for p in pts],
-        'meshes':
-        records,
-        'candidates':
-        candidates,
+        'meshes': records,
+        'candidates': candidates,
         # Feasible meshes the diagnosis does not argue for, with why.
-        'not_argued_for':
-        sorted(not_argued, key=lambda x: -x['score']),
-        'notes': [
-            ('HBM: weights from config shapes (or --weights_gib); the KV'
-             ' need counts only the window of sliding-window layers, as'
-             " vLLM's hybrid KV-cache manager allocates them;"
-             ' kv_tokens_per_replica is a full-attention figure.'),
-            ('Candidates are meshes with a positive score: the diagnosis'
-             ' argues for the change. Empty means keep the baseline mesh.'),
-            ('With points: per_point_assessment scores each candidate per'
-             ' benchmark point (D7 credit only at prefill-heavy points;'
-             ' lower TP x PP is penalized at balanced / decode-heavy points);'
-             ' workload_dependent means the expected directions disagree, so'
-             ' measure every point before adopting the mesh.'),
-            ('Devices = TP x PP x PCP x DP (vLLM world size x DP); DCP re-uses'
-             ' TP ranks and EP = TP x PCP x DP, so neither adds devices. PP /'
-             ' DCP / PCP have never run on torch_tpu (see each `risks`).'),
-            'vLLM flags: ' + ', '.join(
-                (FLAG_TP, FLAG_DP, FLAG_PP, FLAG_DCP, FLAG_PCP, FLAG_EP)) +
-            '.',
-        ],
+        'not_argued_for': sorted(not_argued, key=lambda x: -x['score']),
+        'notes': notes,
         'kernel_constraints': [c.to_dict() for c in KERNEL_CONSTRAINTS],
     }

@@ -109,7 +109,7 @@ def parse_recipe(text: str) -> dict[str, Any]:
     return {"env": env, "patches": patches, "args": args}
 
 
-def _split_args(args: list[str]) -> list[tuple[str, str | None]]:
+def split_args(args: list[str]) -> list[tuple[str, str | None]]:
     out, i = [], 0
     while i < len(args):
         a = args[i]
@@ -155,7 +155,7 @@ def baseline(
         "patches": [],
         "args": []
     }
-    for f, v in _split_args(parsed["args"]):
+    for f, v in split_args(parsed["args"]):
         flags[f] = v
     env = dict(dep.get("env") or {})
     env.update(parsed["env"])
@@ -192,7 +192,7 @@ def apply_change(dep: dict[str, Any], change: dict[str, Any],
     for field, f in _FIELD_KEYS.items():
         if change.get(field) is not None:
             out[key(f)] = int(change[field])
-    for f, v in _split_args(change.get("vllm_args") or []):
+    for f, v in split_args(change.get("vllm_args") or []):
         out[key(f)] = True if v is None else _number(v)
     env = {
         k: v

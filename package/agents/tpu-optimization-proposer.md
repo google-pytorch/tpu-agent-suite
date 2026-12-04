@@ -24,6 +24,7 @@ delegates:
 scripts:
   - scripts/optimization-heuristics/analyze.py
   - scripts/optimization-heuristics/propose.py
+  - scripts/optimization-heuristics/sol_scoring.py
   - scripts/optimization-heuristics/deployment.py
   - scripts/optimization-heuristics/fetch_hf_config.py
   - scripts/optimization-heuristics/knob_probe.py
@@ -171,11 +172,15 @@ its `role` -- its phase, from the trace's `label`: `prefill_only` is prefill,
 `capture_points` (the request's `capture_points`, or its `target_points` when
 it names those and no capture points). Use the `traces` it returns, and copy
 its `status`, `summary` and `traces` into your result's `profiling_result`.
-With no `traces` and no `server`, or when that capture fails, return
-`needs_profile` and say what is missing. Never read a trace another way.
+Never read a trace another way.
 
-If a trace has no events parquet, run step 3 without it and say so; with no
-events parquet at all, return `needs_profile`.
+When no events parquet is available (no `traces` and no `server`, the capture
+failed, or no trace has an events parquet), return `needs_profile` and say what
+is missing **unless** the request provides `sol_sweep` (in which case skip
+capture and steps 2–3 and run step 4 with `--sol-sweep <sol_sweep>` and no
+`--findings` so SoL-ranked mesh candidates are still proposed). If only some
+traces lack an events parquet, run step 2 with the remaining parquets and say
+so.
 
 ## The steps
 
@@ -223,11 +228,11 @@ events parquet at all, return `needs_profile`.
 
    ```bash
    python3 {{script:optimization-heuristics/propose.py}} \
-       --findings <work>/findings.json \
+       [--findings <work>/findings.json] [--sol-sweep <sol_sweep>] \
        --deployments <deployments_json> --launch-recipe <launch_recipe> \
        --points <isl:osl:c,...> [--image <image>] --hf-config <hf_config> \
        --hbm-gib-per-device <hbm> [--devices <n>] [--accelerator <tpu type>] \
-       --knobs-present <work>/knobs_present.json \
+       [--knobs-present <work>/knobs_present.json] \
        [--target-points <isl:osl:c,...>] [--target-phase prefill|decode] \
        [--hypotheses <work>/hypotheses.json] [--ttft-insensitive] \
        --max <max_candidates, default 3> \
@@ -247,7 +252,13 @@ events parquet at all, return `needs_profile`.
    lever the script cannot read comes back `not_a_serving_change`, and that
    is the answer.
 
-   Pass `--accelerator` from the request's `accelerator` when it names one.
+   Pass `--sol-sweep` from the request's `sol_sweep` whenever provided:
+   `propose.py` ranks vLLM-expressible same-precision `(TP x DP [x EP])`
+   layouts monotonically by modeled `sol_analyzer` E2E throughput (preventing
+   flat sharding heuristics or unconditional EP bonuses from overriding the
+   SoL frontier), and can run without `--findings` if no events parquet was
+   available. Pass `--accelerator` from the request's `accelerator` when it
+   names one.
    Pass `--target-points` from the request's `target_points` and
    `--target-phase` from its `target_phase`, each only when the request names
    it. Candidates for the target phase rank first; with no `target_phase` the
@@ -267,10 +278,10 @@ events parquet at all, return `needs_profile`.
 A `proposer-result`: `proposed` with each candidate copied from
 `candidates.json` and its `deployments_json`, `target` copied from
 `candidates.json` (the points, the phase, where the phase came from, and the
-prefill share at each point), the paths of `findings.json`, `report.md` and
-`candidates.json`, and `reported_only`, `rejected_meshes`,
-`not_argued_for` and, when the request had `hypotheses`,
-`vetted_hypotheses` copied from it. Or `nothing_to_propose` with why (no finding
+prefill share at each point), the path of `candidates.json` (plus
+`findings.json` and `report.md` when step 2 ran and produced them), and
+`reported_only`, `rejected_meshes`, `not_argued_for` and, when the request had
+`hypotheses`, `vetted_hypotheses` copied from it. Or `nothing_to_propose` with why (no finding
 with a knob, knobs the image lacks, or every other layout ruled out: name the
 constraints in `rejected_meshes` and the scores in `not_argued_for`; when the
 request had `hypotheses`, copy `vetted_hypotheses` there too, since each

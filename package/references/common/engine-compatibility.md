@@ -1,4 +1,6 @@
 ---
+references:
+  - references/common/sol-analyzer.md
 scripts:
   - scripts/common/engine_compatibility_check.py
   - scripts/tpu-model-onboarding/fetch_weights.py
@@ -178,6 +180,25 @@ bandwidth downloading the model weights or compiling XLA graphs.
    `vllm-tp-dp-plan` in {{agent:tpu-knowledge-base}}. `reason` does not carry
    the caveats. Ask for that entry before you deploy a plan or pass `--tp` to
    change it, and cite it when you explain the plan.
+   - **Analytical E2E throughput sizing (`sol_analyzer --e2e_sweep`) for
+   multi-device decoder LLMs (when the user did not state `--tp`):** Before
+   finalizing `deployments.json` for a Hugging Face decoder LLM (`config.json`)
+   on `>= 2` devices when `--objective latency` was not requested, run
+   `sol_analyzer --e2e_sweep` per {{reference:common/sol-analyzer.md}} with
+   `--allowed_precisions current` and `--json_out <inference_work>/sol_e2e_sweep.json`.
+   Inspect `peak_capacity`, `recommended_sharding.baseline`, and the
+   same-precision `grid` rows that are vLLM-expressible (`ep in {1, tp * dp}` —
+   vLLM's `--enable-expert-parallel` runs global `EP = tp * dp`, never
+   intra-replica `1 < ep < tp * dp`): if the best vLLM-expressible
+   smaller-TP / higher-DP(+EP) layout that fits HBM yields `>= 1.5x` higher
+   modeled `output_tok_s` than the default single-engine (`TP = devices`)
+   layout and passes `engine_compatibility_check.py --tp <recommended_tp>`,
+   re-plan with `--tp <recommended_tp>` and adopt that layout (setting
+   `enable_expert_parallel: true` **only** when the adopted row has
+   `ep == tp * dp > 1` and `--enable-expert-parallel` appears in
+   `vllm_flags.txt`, and `peak_capacity`'s `max_num_seqs_per_replica` /
+   `chunk_budget` when compatible with HBM and target points). Record
+   `"source": "sol_analyzer"` in `parallelism` of `deployments.json`.
    - If `ok` is false, the model cannot be deployed as planned on this
    hardware; report `reason` to the user.
    - **A golden TP** (`source: "golden"`). From an `exact` or
