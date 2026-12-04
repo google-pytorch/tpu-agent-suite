@@ -1540,6 +1540,125 @@ class CalculateSpeedupTest(unittest.TestCase):
                 json.loads(canonical6.read_text(encoding="utf-8")),
                 manifest_payload)
 
+    def test_manifest_infers_regime_from_input_output_len_and_source_file(
+            self) -> None:
+        """Infers regime from input_len/output_len and accepts source_file alias."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw_base = root / "onboarding" / "bench_8k1k_c256.json"
+            raw_opt = root / "hillclimb" / "bench_8k1k_c512.json"
+            raw_base.parent.mkdir(parents=True, exist_ok=True)
+            raw_opt.parent.mkdir(parents=True, exist_ok=True)
+            raw_base.write_text(json.dumps({
+                "concurrency": 256,
+                "input_len": 8192,
+                "output_len": 1024,
+                "completed": 1024,
+                "failed": 0,
+                "output_tps": 1106.59,
+            }),
+                                encoding="utf-8")
+            raw_opt.write_text(json.dumps({
+                "concurrency": 512,
+                "input_len": 8192,
+                "output_len": 1024,
+                "completed": 2048,
+                "failed": 0,
+                "output_tps": 1949.66,
+            }),
+                               encoding="utf-8")
+            manifest = {
+                "baseline": [{
+                    "concurrency": 256,
+                    "input_len": 8192,
+                    "output_len": 1024,
+                    "num_chips": 4,
+                    "output_tps": 1106.59,
+                    "output_tps_per_chip": 276.65,
+                    "source_file": "onboarding/bench_8k1k_c256.json",
+                }],
+                "optimized": [{
+                    "concurrency": 512,
+                    "input_len": 8192,
+                    "output_len": 1024,
+                    "num_chips": 4,
+                    "output_tps": 1949.66,
+                    "output_tps_per_chip": 487.41,
+                    "source_file": "hillclimb/bench_8k1k_c512.json",
+                }],
+            }
+            (root / "benchmark_results.json").write_text(json.dumps(manifest),
+                                                         encoding="utf-8")
+            discovery = speedup_mod.discover_or_verify_runs(
+                root, per_chip=True, require_manifest=True)
+            self.assertFalse(discovery.inferred)
+            self.assertEqual(len(discovery.baseline_runs), 1)
+            self.assertEqual(len(discovery.optimized_runs), 1)
+            self.assertEqual(discovery.baseline_runs[0].regime, "8k/1k")
+            self.assertEqual(discovery.optimized_runs[0].regime, "8k/1k")
+            self.assertEqual(discovery.baseline_runs[0].num_chips, 4)
+            self.assertEqual(discovery.optimized_runs[0].num_chips, 4)
+            self.assertEqual(discovery.verification_errors, [])
+            tests_dir = root / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "verifier_params.json").write_text(
+                json.dumps({
+                    "speedup": {
+                        "target_speedup": 1.0,
+                        "primary_regime": "8k/1k",
+                        "per_chip": True,
+                        "require_manifest": True,
+                    }
+                }),
+                encoding="utf-8",
+            )
+            with patch.dict("os.environ", {"TESTS_DIR": str(tests_dir)}):
+                self.assertAlmostEqual(
+                    speedup_mod.tpu_speedup(root),
+                    1949.66 / 1106.59,
+                    places=4,
+                )
+
+            # Explicit unrecognized or falsy regime must stay rejected.
+            manifest["optimized"].extend([{
+                "regime":
+                "bogus",
+                "concurrency":
+                16,
+                "input_len":
+                8192,
+                "output_len":
+                1024,
+                "output_tps":
+                500.0,
+                "source_file":
+                "hillclimb/bench_8k1k_c512.json",
+            }, {
+                "regime":
+                0,
+                "concurrency":
+                32,
+                "input_len":
+                8192,
+                "output_len":
+                1024,
+                "output_tps":
+                600.0,
+                "source_file":
+                "hillclimb/bench_8k1k_c512.json",
+            }])
+            (root / "benchmark_results.json").write_text(json.dumps(manifest),
+                                                         encoding="utf-8")
+            bad = speedup_mod.discover_or_verify_runs(root,
+                                                      per_chip=True,
+                                                      require_manifest=True)
+            self.assertTrue(
+                any("unrecognized regime 'bogus'" in e
+                    for e in bad.verification_errors))
+            self.assertTrue(
+                any("missing 'regime'" in e and "'regime': 0" in e
+                    for e in bad.verification_errors))
+
 
 if __name__ == "__main__":
     unittest.main()

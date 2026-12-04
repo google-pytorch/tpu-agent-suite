@@ -1363,7 +1363,11 @@ def verify_and_load_manifest(
                 f"Manifest entry has invalid stage '{stage}': {entry}")
             continue
 
-        raw_regime = entry.get("regime") or entry.get("isl_osl")
+        raw_regime = entry.get("regime")
+        if raw_regime is None:
+            raw_regime = entry.get("isl_osl")
+        if raw_regime is None:
+            raw_regime = _infer_regime_from_sources((entry, ))
         if not raw_regime:
             errors.append(f"Rejected {stage} entry missing 'regime': {entry}")
             continue
@@ -1400,7 +1404,7 @@ def verify_and_load_manifest(
         raw_path_str = _first(
             (entry, ),
             ("raw_output_path", "raw_path", "raw_output", "file",
-             "output_file", "path"),
+             "output_file", "path", "source_file"),
         )
         if not raw_path_str or not str(raw_path_str).strip():
             errors.append(
