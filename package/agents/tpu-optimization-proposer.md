@@ -42,12 +42,14 @@ scripts:
   - scripts/optimization-heuristics/serving_analysis/findings.py
   - scripts/optimization-heuristics/serving_analysis/guardrails.py
   - scripts/optimization-heuristics/serving_analysis/headroom_detectors.py
+  - scripts/optimization-heuristics/serving_analysis/hypotheses.py
   - scripts/optimization-heuristics/serving_analysis/intervals.py
   - scripts/optimization-heuristics/serving_analysis/limits.py
   - scripts/optimization-heuristics/serving_analysis/gates.py
   - scripts/optimization-heuristics/serving_analysis/knobs.py
   - scripts/optimization-heuristics/serving_analysis/op_classes.py
   - scripts/optimization-heuristics/serving_analysis/planner.py
+  - scripts/optimization-heuristics/serving_analysis/scope.py
   - scripts/optimization-heuristics/serving_analysis/segmenter.py
   - scripts/optimization-heuristics/serving_analysis/trace_table.py
   - scripts/common/oss_meshes.py
@@ -227,10 +229,23 @@ events parquet at all, return `needs_profile`.
        --hbm-gib-per-device <hbm> [--devices <n>] [--accelerator <tpu type>] \
        --knobs-present <work>/knobs_present.json \
        [--target-points <isl:osl:c,...>] [--target-phase prefill|decode] \
+       [--hypotheses <work>/hypotheses.json] [--ttft-insensitive] \
        --max <max_candidates, default 3> \
        --out <work>/candidates.json \
        --changes-dir <work>/changes
    ```
+
+   When the request has `hypotheses`, write them verbatim to
+   `<work>/hypotheses.json` (the array, unedited) and pass `--hypotheses`;
+   pass `--ttft-insensitive` when the request's `ttft_sensitive` is false.
+   The script vets each one as it vets its own candidates -- the layout's
+   legality and the failures recorded on this image and accelerator, the
+   one exploratory slot, the guardrails, the image's knobs and the gates --
+   and ranks the ones that pass with the rest, inside `--max`. It writes
+   what became of each in `vetted_hypotheses`. You never rewrite a lever,
+   fill a missing value, or drop, keep or promote a hypothesis yourself: a
+   lever the script cannot read comes back `not_a_serving_change`, and that
+   is the answer.
 
    Pass `--accelerator` from the request's `accelerator` when it names one.
    Pass `--target-points` from the request's `target_points` and
@@ -253,10 +268,13 @@ A `proposer-result`: `proposed` with each candidate copied from
 `candidates.json` and its `deployments_json`, `target` copied from
 `candidates.json` (the points, the phase, where the phase came from, and the
 prefill share at each point), the paths of `findings.json`, `report.md` and
-`candidates.json`, and `reported_only`, `rejected_meshes` and
-`not_argued_for` copied from it. Or `nothing_to_propose` with why (no finding
+`candidates.json`, and `reported_only`, `rejected_meshes`,
+`not_argued_for` and, when the request had `hypotheses`,
+`vetted_hypotheses` copied from it. Or `nothing_to_propose` with why (no finding
 with a knob, knobs the image lacks, or every other layout ruled out: name the
-constraints in `rejected_meshes` and the scores in `not_argued_for`). For a
+constraints in `rejected_meshes` and the scores in `not_argued_for`; when the
+request had `hypotheses`, copy `vetted_hypotheses` there too, since each
+refusal's `kind`, `rule` and `reason` is often the why). For a
 `workload_dependent` mesh candidate, name the points it is expected to win
 and lose. Every expectation here is a rule's, not a measurement: say so in
 `summary`.

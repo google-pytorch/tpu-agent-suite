@@ -26,6 +26,7 @@ servers on tpu7x 2x2x1 (8 devices), one device each:
 
 import json
 import os
+import re
 import sys
 import unittest
 
@@ -306,6 +307,33 @@ class TargetPhaseTest(unittest.TestCase):
                               _HBM,
                               target_phase="decode")
         self.assertFalse(out["candidates"][0]["target_phase_match"])
+
+    def test_max_candidates_reaches_the_mesh_enumeration(self):
+        # A collective-bound prefill trace read against gpt-oss-20b's
+        # config: four layouts are argued for, more than the default three.
+        # --max 5 must reach oss_meshes, not stop at its default.
+        payload, bench = _findings(
+            "gemma4",
+            ("gemma4_8k1k_prefill.parquet", "prefill", "8192:1024:128"))
+        cfg = _load(_CONFIGS, "gpt-oss-20b.json")
+        three = propose.propose(payload, bench, cfg, _HBM, devices=8)
+        five = propose.propose(payload,
+                               bench,
+                               cfg,
+                               _HBM,
+                               devices=8,
+                               max_candidates=5)
+        self.assertEqual(len(three["candidates"]), 3)
+        self.assertEqual(len(five["candidates"]), 4)
+        self.assertEqual([c["cand_id"] for c in five["candidates"][:3]],
+                         [c["cand_id"] for c in three["candidates"]])
+        # One exploratory slot still: a single mesh on an axis torch_tpu
+        # never served (PP / PCP / DCP), whatever the budget.
+        explore = [
+            c["cand_id"] for c in five["candidates"]
+            if re.search(r"(?:^|[-x])(pp|pcp|dcp)\d", c["cand_id"])
+        ]
+        self.assertEqual(explore, ["m-tp1xpp4xdp2-ep2"])
 
 
 class BatchedRpaDecodeTest(unittest.TestCase):

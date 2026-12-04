@@ -1296,8 +1296,11 @@ def enumerate_oss_meshes(
     ignore_constraints: Sequence[str] = (),
     points: Sequence[Mapping[str, Any]] | None = None,
     accelerator: str | None = None,
+    max_candidates: int = MAX_CANDIDATES,
 ) -> dict[str, Any]:
-    """Enumerates every vLLM mesh (TP/PP/PCP/DP, DCP, EP); proposes up to 3.
+    """Enumerates every vLLM mesh (TP/PP/PCP/DP, DCP, EP); proposes up to
+    `max_candidates` (3 by default), at most MAX_UNVERIFIED_CANDIDATES of them
+    on an axis never served on torch_tpu.
 
   Args:
     config: HF config.json.
@@ -1323,6 +1326,8 @@ def enumerate_oss_meshes(
       concurrency, or the first point if unset.
     accelerator: TPU type the deployment runs on (e.g. tpu7x); scopes
       chip-specific constraints. Unknown keeps them.
+    max_candidates: Most meshes proposed; the caller's candidate budget
+      (propose.py's --max), so a larger ask is not cut to 3 here.
 
   Returns:
     JSON-serializable dict with `meshes`, `candidates` and the constraint
@@ -1444,7 +1449,7 @@ def enumerate_oss_meshes(
         kept.append(item)
     candidates = []
     for rank, (score, mesh, why, risks,
-               per_point) in enumerate(kept[:MAX_CANDIDATES], 1):
+               per_point) in enumerate(kept[:max_candidates], 1):
         det = determinism_risk(mesh, base)
         cand = {
             'rank': rank,

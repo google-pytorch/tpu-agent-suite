@@ -138,7 +138,7 @@
           },
           "provenance": {
             "type": "object",
-            "description": "Detector findings, tool and tool version the candidate came from."
+            "description": "Detector findings, tool and tool version the candidate came from. A candidate from a request hypothesis also has `source` and `hypotheses` (its ids); one the proposer made and a hypothesis repeated lists both in `sources`."
           },
           "per_point_assessment": {
             "type": "object",
@@ -201,6 +201,28 @@
           },
           "needs_patches": {
             "type": "array"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "mesh",
+              "serving"
+            ],
+            "description": "Whether the change moves a parallel axis (`mesh`) or not (`serving`)."
+          },
+          "expected_gain_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "A hypothesis candidate's own expected gain, copied from the request."
+          },
+          "gate_warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Gate and guardrail warnings that did not block the change."
           }
         }
       }
@@ -225,6 +247,63 @@
         "type": "object"
       },
       "description": "Feasible layouts the findings do not argue for, each with its score and rationale."
+    },
+    "vetted_hypotheses": {
+      "type": "array",
+      "description": "One entry per request hypothesis, in request order: what the proposer's checks made of it. Copied from candidates.json.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "hypothesis",
+          "source",
+          "outcome"
+        ],
+        "properties": {
+          "hypothesis": {
+            "type": "string",
+            "description": "The request entry's id."
+          },
+          "source": {
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "candidate",
+              "merged",
+              "reported_only",
+              "rejected"
+            ],
+            "description": "candidate: in `candidates` at `rank`. merged: the same change as the proposer's own `cand_id`, which now lists both sources. reported_only: passed every check but did not fit max_candidates (or repeated a change), in `reported_only`. rejected: a check refused it, `kind` and `rule` say which."
+          },
+          "cand_id": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {
+            "enum": [
+              "not_a_serving_change",
+              "legality",
+              "recorded_failure",
+              "unverified_cap",
+              "no_change",
+              "guardrail",
+              "not_in_image",
+              "gate"
+            ]
+          },
+          "rule": {
+            "type": "string",
+            "description": "The rule that refused it: a constraint id, a gate id, guardrails.apply, knobs_present or parse."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
     },
     "failure_reason": {
       "type": "string"

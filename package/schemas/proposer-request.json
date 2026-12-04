@@ -176,6 +176,125 @@
       "minimum": 1,
       "default": 3
     },
+    "hypotheses": {
+      "type": "array",
+      "description": "Propose mode only. Serving changes another agent argues for (the hill-climb copies its gap triage's flag-env hypotheses here). Each goes through the same checks as the proposer's own candidates -- the layout's legality and recorded failures on this image and accelerator, the one exploratory slot, the guardrails, the serving image's knobs and the gates -- and then the same ranking, inside max_candidates. One the proposer already makes is merged into that candidate. vetted_hypotheses in the result says what became of each.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "id"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "serving_change"
+            ]
+          },
+          {
+            "required": [
+              "lever"
+            ]
+          }
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The agent that argues for it, e.g. tpu-performance-optimization."
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Its id in the caller's list (e.g. the gap rank and hypothesis index), echoed in vetted_hypotheses and the candidate's provenance."
+          },
+          "serving_change": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The change as a delta against the baseline, in a candidate's keys: env vars to set, vLLM flags to set, and the layout axes it moves. Axes left out keep the baseline's, except that the one of tp / dp left out fills the devices.",
+            "properties": {
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Env vars to set."
+              },
+              "vllm_args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "vLLM flags as argv, e.g. [\"--async-scheduling\", \"--max-num-batched-tokens\", \"4096\"]. Parallel-size flags here count as the layout."
+              },
+              "tp": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Tensor parallel size."
+              },
+              "dp": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Data parallel size."
+              },
+              "ep": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Expert parallelism: 0 or more than 1 turns it on over every TP x PCP x DP rank; 1 leaves it off."
+              },
+              "pp": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Pipeline parallel size."
+              },
+              "dcp": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Decode context parallel size."
+              },
+              "pcp": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Prefill context parallel size."
+              },
+              "max_num_seqs": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "vLLM --max-num-seqs."
+              }
+            }
+          },
+          "lever": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The change as the caller wrote it, copied verbatim (a triage hypothesis's `lever`). Read by fixed rules: the backticked spans if any, else the whole text, each token `NAME=value`, `--flag`, `--flag=value` or `--flag value`. Anything else comes back rejected as not_a_serving_change."
+          },
+          "rationale": {
+            "type": "string",
+            "description": "Why the caller expects it to help (a triage hypothesis's `claim`)."
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Paths and citations behind it."
+          },
+          "expected_gain_pct": {
+            "type": "number",
+            "description": "The caller's modelled gain; copied to the candidate, never used to rank it."
+          },
+          "phase": {
+            "enum": [
+              "prefill",
+              "decode"
+            ],
+            "description": "The phase it targets, when the caller names one: it then ranks with the candidates for that phase."
+          }
+        }
+      }
+    },
     "plan": {
       "type": "object",
       "additionalProperties": false,

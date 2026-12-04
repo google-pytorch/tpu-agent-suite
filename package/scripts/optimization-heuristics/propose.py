@@ -19,6 +19,8 @@
         --points 1024:1024:128,8192:1024:128 --image <digest> \\
         --hf-config <model>/config.json --hbm-gib-per-device 94.75 \\
         [--knobs-present <work>/knobs_present.json] --max 3 \\
+        [--hypotheses <work>/hypotheses.json] [--ttft-insensitive] \\
+        [--scope mesh|serving|all] \\
         --out <work>/candidates.json --changes-dir <work>/changes
 
 Two kinds of candidate, each tested alone against the baseline:
@@ -36,6 +38,20 @@ on this deployment; no earlier result on another model keeps one from being
 tried. Knobs the serving image does not have (`--knobs-present`, from
 `knob_probe.py`) are reported, never launched.
 Ranking and selection are fixed rules; nothing is chosen by a model.
+
+`--scope` splits the candidates between the two agents this engine serves
+(`serving_analysis/scope.py`): `mesh` keeps the changes that move a parallel
+axis (tpu-optimization-proposer), `serving` keeps every other setting
+(tpu-serving-tuning), `all` (the default) keeps both. `--max` counts only the
+candidates in scope; the rest are listed in `out_of_scope` with the agent that
+owns them, and a hypothesis outside the scope comes back `out_of_scope`, not
+rejected.
+
+`--hypotheses` adds serving changes another agent argues for (the hill-climb's
+gap triage). Each is vetted as `serving_analysis/hypotheses.py` describes,
+then dedup, image, gates and ranking treat it as one more candidate; one the
+proposer already makes is merged into it, and `vetted_hypotheses` reports
+what became of each.
 
 Each candidate carries `serving_change`: the `env`, `vllm_args`, `tp`, `dp`,
 `max_num_seqs` and `patches` of the server that runs it, already merged with
@@ -62,6 +78,8 @@ import oss_meshes  # noqa: E402
 from serving_analysis import composer  # noqa: E402
 from serving_analysis import gates  # noqa: E402
 from serving_analysis import knobs  # noqa: E402
+from serving_analysis import hypotheses as hypotheses_lib  # noqa: E402
+from serving_analysis import scope as scope_lib  # noqa: E402
 
 # Candidate status: a mesh whose benchmark points disagree, or neither.
 TIERS = ("workload_dependent", "unmeasured")
@@ -284,14 +302,28 @@ def propose(findings: dict[str, Any],
             max_candidates: int = 3,
             target_points: list[tuple[int, int, int]] | None = None,
             target_phase: str | None = None,
-            accelerator: str | None = None) -> dict[str, Any]:
+            accelerator: str | None = None,
+            hypotheses: list[dict[str, Any]] | None = None,
+            ttft_sensitive: bool = True,
+            scope: str = "all") -> dict[str, Any]:
     """The candidates.json payload.
 
     `target_points` default to the points the profiles were captured at (each
     regime's peak unless the user named traffic), else every point. Candidates whose findings fired in the target
     phase rank first; with no `target_phase`, it is the phase that dominates
     the target points' time (`phase_mix`).
+
+    `hypotheses` are serving changes another agent argues for (the request's
+    `hypotheses`). Each is vetted by `serving_analysis.hypotheses.vet`, then
+    goes through the same dedup, image, gate and ranking steps as the
+    detectors' candidates; `vetted_hypotheses` says what became of each.
+
+    `scope` (`mesh`, `serving` or `all`) keeps only the candidates and
+    hypotheses of that scope (`serving_analysis.scope`); `max_candidates`
+    counts those alone.
     """
+    if scope not in scope_lib.SCOPES:
+        raise ValueError(f"scope must be one of {scope_lib.SCOPES}: {scope}")
     tp, dp = int(bench.get("tp") or 1), int(bench.get("dp") or 1)
     devices = devices or tp * dp
     image = image_digest(bench.get("image"))
@@ -307,7 +339,8 @@ def propose(findings: dict[str, Any],
                                              },
                                              serving=findings,
                                              points=points or None,
-                                             accelerator=accelerator)
+                                             accelerator=accelerator,
+                                             max_candidates=max_candidates)
     labels = [oss_meshes.Point.from_dict(p).label for p in points]
     plan = composer.compose_plan(findings,
                                  target_points=labels,
@@ -336,14 +369,59 @@ def propose(findings: dict[str, Any],
     phase = (next(iter(phases))
              if len(phases) == 1 else "mixed" if phases else None)
     fired = _finding_phases(findings, targets)
-    ranked, reported, seen = [], [], []
-    for c in plan.candidates:
+    ranked, reported, seen, outside = [], [], [], []
+    vetted_log: dict[str, dict[str, Any]] = {}
+
+    def consider(c: composer.Candidate,
+                 hyp: hypotheses_lib.Hypothesis | None = None,
+                 warnings: list[str] | None = None) -> None:
         tier = ("workload_dependent" if c.mesh is not None and not c.env_set
                 and c.workload_dependent else "unmeasured")
         entry = c.to_json(0)
         entry["status"] = tier
         entry["kind"] = "mesh" if c.mesh is not None else "knob"
+        entry["scope"] = scope_lib.of_candidate(c)
         entry["serving_change"] = serving_change(c, bench)
+        # A hypothesis was scoped before it was vetted; the detectors' own
+        # candidates are scoped here, and one outside the request's scope is
+        # the other agent's to propose.
+        if hyp is None and not scope_lib.in_scope(entry["scope"], scope):
+            outside.append({
+                "cand_id": entry["cand_id"],
+                "scope": entry["scope"],
+                "owner": scope_lib.owner(entry["scope"]),
+            })
+            return
+        if hyp is not None:
+            entry["provenance"].update({
+                "source": hyp.source,
+                "sources": [hyp.source],
+                "hypotheses": [hyp.id],
+            })
+            if hyp.expected_gain_pct is not None:
+                entry["expected_gain_pct"] = hyp.expected_gain_pct
+            # A hypothesis the proposer already makes is one candidate with
+            # both sources, not two measurements of the same change.
+            # Only into an entry still in the running: one a gate or the
+            # image already refused will not be measured.
+            same = next((e for e in seen + reported
+                         if e["serving_change"] == entry["serving_change"]
+                         and not e.get("refused")), None)
+            if same is not None:
+                prov = same["provenance"]
+                prov.setdefault(
+                    "sources",
+                    [prov.get("source") or "tpu-optimization-proposer"])
+                prov["sources"] = list(
+                    dict.fromkeys(prov["sources"] + [hyp.source]))
+                prov["hypotheses"] = prov.get("hypotheses", []) + [hyp.id]
+                vetted_log[hyp.id] = {
+                    "hypothesis": hyp.id,
+                    "source": hyp.source,
+                    "outcome": "merged",
+                    "cand_id": same["cand_id"],
+                }
+                return
         # One detector can fire at several target points with different
         # values (D45 / D46 block sizes per context length): give each its
         # own id so its manifest is not overwritten, and drop exact repeats.
@@ -353,16 +431,19 @@ def propose(findings: dict[str, Any],
             if twin["serving_change"] == entry["serving_change"]:
                 entry["reason"] = f"same change as {twin['cand_id']}"
                 reported.append(entry)
-                continue
+                return
             n = sum(e["cand_id"].startswith(entry["cand_id"]) for e in seen)
             entry["cand_id"] = f"{entry['cand_id']}-{n + 1}"
         seen.append(entry)
-        cand_phases = set().union(*[
-            fired.get(fid, set())
-            for fid in (entry.get("provenance") or {}).get("findings") or []
-        ] or [set()])
-        entry["target_phase_match"] = bool(
-            phases and (phases & cand_phases or "all" in cand_phases))
+        if hyp is not None:
+            entry["target_phase_match"] = bool(phases and hyp.phase in phases)
+        else:
+            cand_phases = set().union(*[
+                fired.get(fid, set()) for fid in
+                (entry.get("provenance") or {}).get("findings") or []
+            ] or [set()])
+            entry["target_phase_match"] = bool(
+                phases and (phases & cand_phases or "all" in cand_phases))
         absent, patches = _knobs_absent(c, knobs_present)
         if patches and not absent:
             entry["serving_change"]["patches"] += [
@@ -376,28 +457,105 @@ def propose(findings: dict[str, Any],
                                 sc.get("vllm_args") or (), sc),
             "vllm_torchtpu")
         blocked = [i for i in issues if i.severity == gates.ERROR]
-        warned = [i for i in issues if i.severity == gates.WARNING]
+        warned = [
+            f"{i.rule}: {i.message}"
+            for i in issues if i.severity == gates.WARNING
+        ] + list(warnings or [])
         if warned:
-            entry["gate_warnings"] = [f"{i.rule}: {i.message}" for i in warned]
+            entry["gate_warnings"] = warned
         if absent:
             entry["reason"] = f"not in the serving image: {', '.join(absent)}"
+            entry["refused"] = True
             reported.append(entry)
+            if hyp is not None:
+                vetted_log[hyp.id] = {
+                    "hypothesis": hyp.id,
+                    "source": hyp.source,
+                    "outcome": "rejected",
+                    "kind": "not_in_image",
+                    "rule": "knobs_present",
+                    "reason": entry["reason"],
+                }
         elif blocked:
             entry["reason"] = "; ".join(f"gate {i.rule}: {i.message}"
                                         for i in blocked)
+            entry["refused"] = True
             reported.append(entry)
+            if hyp is not None:
+                vetted_log[hyp.id] = {
+                    "hypothesis": hyp.id,
+                    "source": hyp.source,
+                    "outcome": "rejected",
+                    "kind": "gate",
+                    "rule": blocked[0].rule,
+                    "reason": entry["reason"],
+                }
         else:
             ranked.append((TIERS.index(tier), -c.score, entry))
+
+    for c in plan.candidates:
+        consider(c)
+    to_vet = []
+    for h in hypotheses or []:
+        norm = hypotheses_lib.normalize(h)
+        if isinstance(norm, hypotheses_lib.Hypothesis):
+            h_scope = scope_lib.of_hypothesis(norm)
+            if not scope_lib.in_scope(h_scope, scope):
+                vetted_log[norm.id] = {
+                    "hypothesis":
+                    norm.id,
+                    "source":
+                    norm.source,
+                    "outcome":
+                    "out_of_scope",
+                    "owner":
+                    scope_lib.owner(h_scope),
+                    "reason":
+                    f"a {h_scope} change; this request's scope"
+                    f" is {scope}",
+                }
+                continue
+        to_vet.append(h)
+    passed, refused = hypotheses_lib.vet(to_vet,
+                                         bench=bench,
+                                         meshes=meshes,
+                                         devices=devices,
+                                         ttft_sensitive=ttft_sensitive)
+    for v in passed:
+        consider(v.candidate, v.hypothesis, v.warnings)
+    for r in refused:
+        vetted_log[r["hypothesis"]] = r
     # Candidates for the target phase first; then evidence tier and score.
     ranked.sort(key=lambda x: (not x[2]["target_phase_match"], x[0], x[1]))
-    ranked = select_kinds(ranked, max_candidates)
+    if scope == "all":
+        ranked = select_kinds(ranked, max_candidates)
     chosen = [e for _, _, e in ranked[:max_candidates]]
     for rank, e in enumerate(chosen, 1):
         e["rank"] = rank
     for _, _, e in ranked[max_candidates:]:
         e["reason"] = f"beyond the first {max_candidates} candidates"
         reported.append(e)
+    for e in chosen + reported:
+        for hid in (e.get("provenance") or {}).get("hypotheses") or []:
+            log = vetted_log.setdefault(
+                hid, {
+                    "hypothesis": hid,
+                    "source": e["provenance"].get("source", ""),
+                })
+            log["cand_id"] = e["cand_id"]
+            if any(e is x for x in chosen):
+                log.setdefault("outcome", "candidate")
+                log["rank"] = e["rank"]
+            elif log.get("outcome") in (None, "merged"):
+                # Merged into an entry the cap or a gate left out: nothing
+                # measures it, so it is reported, not merged.
+                log["outcome"] = "reported_only"
+                log["reason"] = e.get("reason", "")
+    for e in reported:
+        e.pop("refused", None)
     return {
+        "scope":
+        scope,
         "baseline": {
             "tp": tp,
             "dp": dp,
@@ -418,7 +576,8 @@ def propose(findings: dict[str, Any],
         "rejected_meshes": [{
             "label": m["label"],
             "rejected_by": m["rejected_by"]
-        } for m in meshes["meshes"] if not m["feasible"]],
+        } for m in meshes["meshes"]
+                            if not m["feasible"] and scope != "serving"],
         "rejected":
         plan.rejected,
         "notes":
@@ -428,7 +587,13 @@ def propose(findings: dict[str, Any],
         "kv_head_padding":
         meshes.get("kv_head_padding"),
         "not_argued_for":
-        meshes.get("not_argued_for", []),
+        meshes.get("not_argued_for", []) if scope != "serving" else [],
+        "out_of_scope":
+        outside,
+        "vetted_hypotheses": [
+            vetted_log[str(h.get("id") or "")] for h in hypotheses or []
+            if str(h.get("id") or "") in vetted_log
+        ],
     }
 
 
@@ -463,6 +628,23 @@ def main(argv: list[str] | None = None) -> int:
                         help="Phase to optimize (default: the one that"
                         " dominates the target points)")
     parser.add_argument("--max", type=int, default=3)
+    parser.add_argument(
+        "--hypotheses",
+        help="JSON file: the request's `hypotheses` (a list, or an object"
+        " with that key), serving changes another agent argues for; each is"
+        " vetted like a candidate and reported in vetted_hypotheses")
+    parser.add_argument(
+        "--ttft-insensitive",
+        action="store_true",
+        help="The request's ttft_sensitive is false: the guardrails a"
+        " hypothesis passes allow changes that trade TTFT for throughput")
+    parser.add_argument(
+        "--scope",
+        choices=scope_lib.SCOPES,
+        default="all",
+        help="mesh: only changes that move a parallel axis"
+        " (tpu-optimization-proposer); serving: every other setting"
+        " (tpu-serving-tuning); all: both")
     parser.add_argument("--out", required=True)
     parser.add_argument("--changes-dir",
                         help="Also write each candidate's deployments.json"
@@ -487,6 +669,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.knobs_present:
         with open(args.knobs_present, encoding="utf-8") as f:
             present = json.load(f)
+    hyps = None
+    if args.hypotheses:
+        with open(args.hypotheses, encoding="utf-8") as f:
+            hyps = json.load(f)
+        if isinstance(hyps, dict):
+            hyps = hyps.get("hypotheses") or []
     payload = propose(
         findings,
         bench,
@@ -500,7 +688,10 @@ def main(argv: list[str] | None = None) -> int:
             for p in (args.target_points or "").split(",") if p.strip()
         ] or None,
         target_phase=args.target_phase,
-        accelerator=args.accelerator)
+        accelerator=args.accelerator,
+        hypotheses=hyps,
+        ttft_sensitive=not args.ttft_insensitive,
+        scope=args.scope)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=1, default=str)
     if args.changes_dir:

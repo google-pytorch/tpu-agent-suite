@@ -126,6 +126,19 @@ class TestProposerSchemas(unittest.TestCase):
         cand = dict(proposed["candidates"][0], unexpected=1)
         self.assertTrue(self._result_errors(dict(proposed, candidates=[cand])))
 
+    def test_candidates_carry_the_keys_propose_writes(self):
+        # propose.py adds scope on every candidate, expected_gain_pct on a
+        # hypothesis candidate and gate_warnings when a gate warns; the agent
+        # copies candidates verbatim, so the closed schema must allow them.
+        proposed = next(e for e in self.result["examples"]
+                        if e["status"] == "proposed")
+        cand = dict(proposed["candidates"][0],
+                    scope="mesh",
+                    expected_gain_pct=4.0,
+                    gate_warnings=["w4a8_requires_fused_ep: warning"])
+        self.assertEqual(
+            self._result_errors(dict(proposed, candidates=[cand])), [])
+
 
 if __name__ == "__main__":
     unittest.main()

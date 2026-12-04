@@ -799,6 +799,37 @@ class OssMeshesTest(unittest.TestCase):
         self.assertFalse(oss_meshes._image_matches('sha256:5', digests))
         self.assertFalse(oss_meshes._image_matches('sha256:581b', digests))
 
+    def test_max_candidates_is_the_callers_budget(self):
+        # gpt-oss-20b on 16 devices from TP8xDP2: six meshes are argued for.
+        kwargs = dict(devices=16,
+                      hbm_gib=_HBM,
+                      baseline={
+                          'tp': 8,
+                          'dp': 2
+                      },
+                      serving=_D7_PREFILL,
+                      input_len=8192,
+                      output_len=1024,
+                      concurrency=128)
+        cfg = _config('gpt-oss-20b.json')
+        default = oss_meshes.enumerate_oss_meshes(cfg, **kwargs)
+        self.assertEqual(len(default['candidates']), oss_meshes.MAX_CANDIDATES)
+        five = oss_meshes.enumerate_oss_meshes(cfg, max_candidates=5, **kwargs)
+        self.assertEqual(len(five['candidates']), 5)
+        self.assertEqual([c['rank'] for c in five['candidates']],
+                         [1, 2, 3, 4, 5])
+        # The first three are the default's: a larger budget only appends.
+        self.assertEqual([c['label'] for c in five['candidates'][:3]],
+                         [c['label'] for c in default['candidates']])
+        everything = oss_meshes.enumerate_oss_meshes(cfg,
+                                                     max_candidates=99,
+                                                     **kwargs)
+        unverified = [
+            c for c in everything['candidates'] if c['unverified_on_torch_tpu']
+        ]
+        self.assertLessEqual(len(unverified),
+                             oss_meshes.MAX_UNVERIFIED_CANDIDATES)
+
 
 if __name__ == '__main__':
     unittest.main()
