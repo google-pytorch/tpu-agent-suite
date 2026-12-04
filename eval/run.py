@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import copy
+import dataclasses
 import fnmatch
 import hashlib
 import json
@@ -38,7 +40,6 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import yaml
-from harbor.constants import HARBOR_VIEWER_JOBS_URL
 
 from eval.agents.installer_staging import collect_task_environment_answers
 from eval.job_naming import (check_version_drift, load_verifier_versions,
@@ -46,8 +47,9 @@ from eval.job_naming import (check_version_drift, load_verifier_versions,
                              stamp_job_verifier_provenance)
 from eval.mount_advisor import (DEFAULT_AGENT_PERSONA, MountUpdates,
                                 SkillMountAdvisor)
-from eval.staging import stage_composite_package
-from eval.suite_to_harbor import suite_index, suite_to_harbor
+from eval.staging import (KB_BLACKOUT_MANIFEST, kb_blackout_key,
+                          stage_composite_package, stage_kb_blackout_variant)
+from eval.suite_to_harbor import schema, suite_index, suite_to_harbor
 from eval.utils import (RELEASE_MANIFEST, find_repo_root, harness_for_config,
                         installs_at_user_scope, is_control_arm,
                         manifest_agents, package_identity, package_label,
@@ -926,8 +928,13 @@ def get_harbor_hub_url(job_dir: Path) -> str | None:
     if not job_id:
         return None
     viewer_jobs_url = (os.environ.get("HARBOR_VIEWER_JOBS_URL")
-                       or os.environ.get("HARBOR_VIEWER_URL")
-                       or HARBOR_VIEWER_JOBS_URL).rstrip("/")
+                       or os.environ.get("HARBOR_VIEWER_URL"))
+    if not viewer_jobs_url:
+        # Imported here, not at module level: the eval tests import run.py
+        # in CI, which does not install harbor.
+        from harbor.constants import HARBOR_VIEWER_JOBS_URL
+        viewer_jobs_url = HARBOR_VIEWER_JOBS_URL
+    viewer_jobs_url = viewer_jobs_url.rstrip("/")
     return f"{viewer_jobs_url}/{job_id}"
 
 
@@ -1775,10 +1782,16 @@ def apply_mount_updates(config: dict[str, Any],
     return config
 
 
-def stage_package_if_needed(config: dict[str, Any],
-                            config_path: Path,
-                            skills: list[str] | None = None) -> MountUpdates:
+def stage_package_if_needed(
+        config: dict[str, Any],
+        config_path: Path,
+        skills: list[str] | None = None,
+        kb_blackout: dict[str, Any] | None = None) -> MountUpdates:
     """Stage the whole package, `skills` alone, or nothing for a control arm.
+
+    The package is staged once (the base); with a `kb_blackout` spec, the
+    mounts point at the base's blacked-out copy for that spec instead
+    (stage_kb_blackout_variant), and the updates carry its manifest.
 
     Does not modify the input config dict. Call apply_mount_updates(config, updates)
     at the call site to apply the returned mounts and environment variables.
@@ -1823,6 +1836,16 @@ def stage_package_if_needed(config: dict[str, Any],
         repo_root=REPO_ROOT,
         manifest=manifest,
     )
+    if kb_blackout is not None:
+        staging_result = stage_kb_blackout_variant(
+            staging_result,
+            kb_blackout,
+            harness=harness,
+            compute_answers=compute,
+            skills=skills,
+            repo_root=REPO_ROOT,
+            manifest=manifest,
+        )
 
     # Dynamically inject mounts and environment variables (session supervisor by default)
     pkg_name, pkg_version = package_identity(manifest, REPO_ROOT)
@@ -1839,7 +1862,159 @@ def stage_package_if_needed(config: dict[str, Any],
         answers_file=staging_result.staged_root / "answers.json",
         agent_persona=persona,
     )
-    return advisor.get_updates()
+    return dataclasses.replace(
+        advisor.get_updates(),
+        kb_blackout_manifest=staging_result.kb_blackout_manifest)
+
+
+def task_kb_blackout(task_dir: Path) -> dict[str, Any] | None:
+    """The blackout spec a compiled task declares in task.toml, or None.
+
+    A spec with mode `none` means the full KB, so it is None too. The spec is
+    re-validated: a hand-written task.toml gets the suite schema's checks.
+    """
+    import tomllib
+
+    task_toml = task_dir / "task.toml"
+    if not task_toml.is_file():
+        return None
+    metadata = tomllib.loads(task_toml.read_text(encoding="utf-8")).get(
+        "metadata", {})
+    raw = metadata.get(schema.KB_BLACKOUT_METADATA_KEY)
+    if raw is None:
+        return None
+    try:
+        spec = schema.KbBlackoutSpec.model_validate(raw)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{_task_label(task_dir)}: invalid [metadata."
+            f"{schema.KB_BLACKOUT_METADATA_KEY}]: {exc}") from exc
+    return None if spec.mode == "none" else spec.canonical()
+
+
+def split_by_kb_blackout(
+        config: dict[str, Any]) -> list[tuple[dict[str, Any] | None, dict]]:
+    """Split a config's selection into one config per distinct blackout spec.
+
+    Harbor mounts the staged package per job, not per task, so the cases of
+    one spec run as their own job, on that spec's copy of the package. The
+    full-KB group (no spec) comes first and keeps the config as it is; the
+    others follow in spec order. Dataset entries are narrowed with
+    `exclude_task_names`, the way unrunnable tasks are skipped; task entries
+    are filtered. A dataset entry with no local tasks (a registry or remote
+    dataset) cannot declare a spec and stays in the full-KB group. A
+    selection with no spec returns the config alone; otherwise the cases on
+    the full KB are listed, so a case that lost its spec is seen.
+    """
+    tasks = config.get("tasks") or []
+    datasets = config.get("datasets") or []
+    spec_of: dict[Path, dict[str, Any] | None] = {}
+    for entry in tasks:
+        task_dir = _task_path(entry)
+        if task_dir is not None:
+            spec_of[task_dir] = task_kb_blackout(task_dir)
+    for entry in datasets:
+        if isinstance(entry, dict):
+            for task_dir in _selected_dataset_task_dirs(entry):
+                spec_of[task_dir] = task_kb_blackout(task_dir)
+
+    specs: dict[str, dict[str, Any] | None] = {}
+    for spec in spec_of.values():
+        specs.setdefault("" if spec is None else kb_blackout_key(spec), spec)
+    if set(specs) <= {""}:
+        return [(None, config)]
+    remote = [
+        str(e.get("name") or e.get("path") or e) for e in datasets
+        if isinstance(e, dict) and not _selected_dataset_task_dirs(e)
+    ]
+    if remote:
+        specs.setdefault("", None)
+    full_kb = sorted(
+        _task_label(d) for d, spec in spec_of.items() if spec is None)
+    if full_kb or remote:
+        print("==> kb_blackout: on the full KB (no spec): " +
+              ", ".join(full_kb + [f"{r} (no local tasks)" for r in remote]))
+
+    groups: list[tuple[dict[str, Any] | None, dict]] = []
+    for key in sorted(specs):
+        spec = specs[key]
+        group = copy.deepcopy(config)
+
+        def in_group(task_dir: Path, key: str = key) -> bool:
+            own = spec_of.get(task_dir)
+            return ("" if own is None else kb_blackout_key(own)) == key
+
+        if tasks:
+            group["tasks"] = [
+                e for e in group["tasks"]
+                if (d := _task_path(e)) is not None and in_group(d)
+            ]
+        if datasets:
+            kept_entries = []
+            for entry in group["datasets"]:
+                if not isinstance(entry, dict):
+                    kept_entries.append(entry)
+                    continue
+                dirs = _selected_dataset_task_dirs(entry)
+                if not dirs:
+                    # Nothing local to read a spec from: the full KB.
+                    if key == "":
+                        kept_entries.append(entry)
+                    continue
+                if not any(in_group(d) for d in dirs):
+                    continue
+                others = [d.name for d in dirs if not in_group(d)]
+                if others:
+                    entry.setdefault("exclude_task_names", []).extend(others)
+                kept_entries.append(entry)
+            group["datasets"] = kept_entries
+        for selection in ("tasks", "datasets"):
+            if selection in group and not group[selection]:
+                del group[selection]
+        groups.append((spec, group))
+    return groups
+
+
+def _selected_dataset_task_dirs(entry: dict[str, Any]) -> list[Path]:
+    """_dataset_task_dirs, narrowed by the entry's `task_names` patterns too."""
+    names = entry.get("task_names") or []
+    return [
+        d for d in _dataset_task_dirs(entry)
+        if not names or any(fnmatch.fnmatch(d.name, pat) for pat in names)
+    ]
+
+
+def kb_blackout_slug(spec: dict[str, Any]) -> str:
+    """A short job-name tag for a blackout spec: mode, family, spec hash."""
+    digest = hashlib.sha256(kb_blackout_key(spec).encode("utf-8")).hexdigest()
+    parts = ["kbb", spec.get("mode", ""), spec.get("family", ""), digest[:6]]
+    return re.sub(r"[^a-zA-Z0-9\-]", "-",
+                  "-".join(p for p in parts if p).replace("_", "-"))
+
+
+def write_trial_kb_blackout_manifests(job_dir: Path,
+                                      manifest: Path | None) -> int:
+    """Copy a blacked-out package's manifest into each trial's artifacts/.
+
+    Written on the host after the job, never mounted: the manifest names the
+    held-out content, which the agent must not read. Returns how many trials
+    got it.
+    """
+    if manifest is None or not manifest.is_file() or not job_dir.is_dir():
+        return 0
+    written = 0
+    for trial_dir in sorted(job_dir.iterdir()):
+        if not trial_dir.is_dir() or trial_dir.name.startswith("."):
+            continue
+        if not any((trial_dir / marker).exists()
+                   for marker in ("result.json", "config.json", "trial.log",
+                                  "agent", "artifacts")):
+            continue
+        artifacts = trial_dir / "artifacts"
+        artifacts.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(manifest, artifacts / KB_BLACKOUT_MANIFEST)
+        written += 1
+    return written
 
 
 _TEMPLATE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
@@ -2455,10 +2630,15 @@ def generate_job_name(
     timestamp: str | None = None,
     max_length: int = 128,
     skills: list[str] | None = None,
+    kb_blackout: dict[str, Any] | None = None,
 ) -> str:
     """Generate a clean, descriptive Harbor job name: {target}_{sut}_{env}_{timestamp}."""
     ts = timestamp or datetime.now().strftime("%Y%m%d-%H%M%S")
     if getattr(args, "job_name", None):
+        if kb_blackout:
+            # Each blackout spec runs as its own job from the same config; the
+            # slug keeps their names (and job dirs) apart.
+            return f"{args.job_name}-{kb_blackout_slug(kb_blackout)}_{ts}"
         return f"{args.job_name}_{ts}"
 
     target = resolve_target_slug(config, args)
@@ -2472,6 +2652,10 @@ def generate_job_name(
         # A subset is not the system the agent-suite arm measures; say so where the
         # dashboards key on it.
         sut += "-subset-" + "-".join(s.removeprefix("tpu-") for s in skills)
+    if kb_blackout:
+        # A blacked-out KB is another system under test, and its cases run
+        # as their own job beside the full-KB one (split_by_kb_blackout).
+        sut += f"-{kb_blackout_slug(kb_blackout)}"
     accel = resolve_accelerator_slug(config)
     if accel and not sut.endswith(f"-{accel}"):
         sut += f"-{accel}"
@@ -2958,27 +3142,37 @@ def main() -> None:
             if not args.cloud_build:
                 prebuild_images_locally(config)
             check_gemini_api_key(config)
-            updates = stage_package_if_needed(config, config_path, subset)
-            job_name = generate_job_name(
-                config=config,
-                config_path=config_path,
-                args=args,
-                skills=subset,
-            )
-            apply_mount_updates(config, updates)
-            setup_vertex_if_needed(config)
-            # Each config's own subset: it was checked against its package.
-            loaded_configs.append((config_path, config, job_name, subset))
+            # One job per blackout spec among the selected cases, each on its
+            # own copy of the staged package. A control arm installs no KB.
+            groups = ([(None, config)] if is_control_arm(config_path) else
+                      split_by_kb_blackout(config))
+            for kb_spec, group_config in groups:
+                updates = stage_package_if_needed(group_config,
+                                                  config_path,
+                                                  subset,
+                                                  kb_blackout=kb_spec)
+                job_name = generate_job_name(
+                    config=group_config,
+                    config_path=config_path,
+                    args=args,
+                    skills=subset,
+                    kb_blackout=kb_spec,
+                )
+                apply_mount_updates(group_config, updates)
+                setup_vertex_if_needed(group_config)
+                # Each config's own subset: it was checked against its package.
+                loaded_configs.append(
+                    (config_path, group_config, job_name, subset, kb_spec))
 
         results_summary: list[dict[str, Any]] = []
         summary_jobs = results_summary
         overall_success = True
 
-        for idx, (config_path, config, job_name,
-                  subset) in enumerate(loaded_configs, 1):
+        for idx, (config_path, config, job_name, subset,
+                  kb_spec) in enumerate(loaded_configs, 1):
 
-            prefix = f"[{idx}/{len(config_paths)}] " if len(
-                config_paths) > 1 else ""
+            prefix = f"[{idx}/{len(loaded_configs)}] " if len(
+                loaded_configs) > 1 else ""
             print(
                 f"\n{prefix}Running Harbor Evaluation ({config_path}) as '{job_name}'..."
             )
@@ -2998,7 +3192,10 @@ def main() -> None:
             )
 
             with tempfile.TemporaryDirectory() as scratch_dir:
-                updates = stage_package_if_needed(config, config_path, subset)
+                updates = stage_package_if_needed(config,
+                                                  config_path,
+                                                  subset,
+                                                  kb_blackout=kb_spec)
                 apply_mount_updates(config, updates)
                 setup_vertex_if_needed(config)
                 if metadata_auth:
@@ -3143,6 +3340,13 @@ def main() -> None:
                             "EVAL_TASK_SEARCH_ROOTS",
                     ):
                         harbor_env.pop(_env_key, None)
+                # The adapter copies the manifest into each trial as it ends,
+                # before Harbor streams the trial to the Hub.
+                if updates.kb_blackout_manifest is not None:
+                    harbor_env["EVAL_KB_BLACKOUT_MANIFEST"] = str(
+                        updates.kb_blackout_manifest)
+                else:
+                    harbor_env.pop("EVAL_KB_BLACKOUT_MANIFEST", None)
 
                 interrupted = False
                 if args.stream_logs:
@@ -3182,6 +3386,13 @@ def main() -> None:
 
                 if job_dir.is_dir():
                     print(f"==> Results in {job_dir}")
+                    # A sweep for trials the adapter missed (e.g. one cut
+                    # short). Streamed trials reached the Hub with the
+                    # adapter's copy; a later `harbor upload` skips them.
+                    if write_trial_kb_blackout_manifests(
+                            job_dir, updates.kb_blackout_manifest):
+                        print(f"==> {KB_BLACKOUT_MANIFEST} written to each "
+                              "trial's artifacts")
                     if v_info is not None:
                         explicit_verifier_flags = bool(
                             getattr(args, "verifier_version", None)

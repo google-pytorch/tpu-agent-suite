@@ -19,6 +19,7 @@ with multi-factor SHA-256 cache invalidation and empty-set bypass.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -26,12 +27,31 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from eval.utils import RELEASE_MANIFEST, find_repo_root, package_identity
 from framework.compute.drivers import external as external_drivers
+
+# Overrides the kb_blackout.py a blackout runs, e.g. a stub in tests.
+KB_BLACKOUT_SCRIPT_ENV = "EVAL_KB_BLACKOUT_SCRIPT"
+KB_BLACKOUT_SCRIPT = Path("package/scripts/tpu-knowledge-base/kb_blackout.py")
+# Written into a blacked-out staging root, and copied into each trial's
+# artifacts by eval/run.py.
+KB_BLACKOUT_MANIFEST = "kb_blackout_manifest.json"
+KB_BLACKOUT_PLAN = "kb_blackout_plan.json"
+# Hand-written patches for content that cannot be tagged yet
+# (`kb_blackout.py plan --hand-patches`), relative to the repository root.
+KB_BLACKOUT_HAND_PATCHES = Path("eval/kb-blackout")
+# The package subtrees `kb_blackout.py apply` may write (its contract: only
+# package-relative paths under data/ and references/). A blacked-out copy gets
+# its own copy of these; every other file is a hard link to the base.
+KB_BLACKOUT_PACKAGE_SUBTREES = ("data", "references")
+SENTINEL = ".staging_complete"
+# The workspace state directory trials mount writable.
+WORKSPACE_STATE_DIRNAME = ".tpu-agent-suite"
 
 
 @dataclass(frozen=True)
@@ -42,6 +62,8 @@ class StagingResult:
     staged_dist: Path
     central_pkg_dir: Path
     is_empty: bool
+    # Set on a blacked-out copy (stage_kb_blackout_variant) only.
+    kb_blackout_manifest: Path | None = None
 
 
 def get_git_commit_hash(repo_root: Path) -> str:
@@ -71,12 +93,28 @@ def get_git_commit_hash(repo_root: Path) -> str:
         return "unknown"
 
 
+def _clean_run_ids(ws: Path) -> None:
+    """Drop the run id the last trial left in a staged workspace."""
+    try:
+        (ws / WORKSPACE_STATE_DIRNAME /
+         "current_run_id").unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def kb_blackout_key(spec: Mapping[str, Any]) -> str:
+    """Canonical text of a blackout spec: equal specs give equal keys."""
+    return json.dumps(dict(spec), sort_keys=True, separators=(",", ":"))
+
+
 def compute_staging_digest(
     repo_root: Path,
     harness: str,
     compute_answers: dict[str, Any],
     skills: list[str] | None = None,
     manifest: str = RELEASE_MANIFEST,
+    kb_blackout: Mapping[str, Any] | None = None,
+    kb_blackout_plan_digest: str | None = None,
 ) -> str:
     """Generate fast multi-factor cache digest.
 
@@ -86,6 +124,7 @@ def compute_staging_digest(
       - Resolved compute answers
       - The skill subset, when one was chosen
       - The package manifest built
+      - For a blacked-out copy, the blackout spec and its plan's digest
     """
     commit_hash = get_git_commit_hash(repo_root)
     answers_str = json.dumps(compute_answers, sort_keys=True)
@@ -108,6 +147,9 @@ def compute_staging_digest(
     ext_sig = ",".join(ext_sig_parts)
     raw_key = (f"{repo_root}:{commit_hash}:{harness}:{answers_str}:{subset}:"
                f"{manifest}:{ext_sig}")
+    if kb_blackout is not None:
+        raw_key += (f":kb_blackout={kb_blackout_key(kb_blackout)}"
+                    f":plan={kb_blackout_plan_digest or ''}")
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
 
 
@@ -162,13 +204,6 @@ def stage_composite_package(
     os.environ["HOST_CENTRAL_PKG_TARGET"] = (
         f"/root/.tpu-agent-suite/packages/{pkg_name}@{pkg_version}")
 
-    def _clean_run_ids(ws: Path) -> None:
-        try:
-            (ws / ".tpu-agent-suite" /
-             "current_run_id").unlink(missing_ok=True)
-        except Exception:
-            pass
-
     packages_dir = staged_root / "packages"
     if packages_dir.is_dir():
         matches = sorted(packages_dir.glob(f"{pkg_name}@*"))
@@ -179,7 +214,7 @@ def stage_composite_package(
                 f"/root/.tpu-agent-suite/packages/{central_pkg_dir.name}")
 
     # Check cache freshness via sentinel file and directory structure
-    sentinel = staged_root / ".staging_complete"
+    sentinel = staged_root / SENTINEL
     fresh = (sentinel.is_file() and (staged_dist / "skills").is_dir()
              and ((staged_workspace / ".agents").is_dir() or
                   (staged_workspace / ".claude").is_dir())
@@ -354,3 +389,356 @@ def stage_composite_package(
         central_pkg_dir=central_pkg_dir,
         is_empty=False,
     )
+
+
+def resolve_kb_blackout_script(repo_root: Path,
+                               script: Path | str | None = None) -> Path:
+    """The kb_blackout.py to run: `script`, $EVAL_KB_BLACKOUT_SCRIPT, or the repo's."""
+    chosen = script or os.environ.get(KB_BLACKOUT_SCRIPT_ENV)
+    path = Path(chosen) if chosen else repo_root / KB_BLACKOUT_SCRIPT
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"kb_blackout script not found: {path} (set {KB_BLACKOUT_SCRIPT_ENV}"
+            " to use another)")
+    return path
+
+
+def _private_paths(base: StagingResult) -> list[Path]:
+    """Staging-root-relative paths a blacked-out copy must not share with the base.
+
+    The data/ and references/ trees of each package root `apply` edits (the
+    central store, and the harness build a user-scope arm installs from), and
+    the workspace's .tpu-agent-suite/, which trials mount writable.
+    """
+    root = base.staged_root
+    private = [
+        (base.staged_workspace / WORKSPACE_STATE_DIRNAME).relative_to(root),
+    ]
+    for pkg_root in (base.central_pkg_dir, base.staged_dist):
+        if pkg_root.is_relative_to(root):
+            rel = pkg_root.relative_to(root)
+            private.extend(rel / sub for sub in KB_BLACKOUT_PACKAGE_SUBTREES)
+    return private
+
+
+def link_tree(source: Path, destination: Path, private: list[Path]) -> None:
+    """Mirror source at destination, sharing files by hard link.
+
+    Files under a `private` path (relative to source) are copied instead, so
+    an in-place write to them in the mirror never reaches source through a
+    shared inode. Symlinks are recreated as symlinks; a file that cannot be
+    hard-linked (another filesystem) is copied.
+    """
+
+    def is_private(rel: Path) -> bool:
+        return any(rel == p or rel.is_relative_to(p) for p in private)
+
+    for dirpath, dirnames, filenames in os.walk(source):
+        here = Path(dirpath)
+        rel_dir = here.relative_to(source)
+        (destination / rel_dir).mkdir(parents=True, exist_ok=True)
+        for name in [
+                *filenames, *(d for d in dirnames if (here / d).is_symlink())
+        ]:
+            src = here / name
+            dst = destination / rel_dir / name
+            rel = rel_dir / name
+            if rel == Path(SENTINEL):
+                continue
+            if src.is_symlink():
+                os.symlink(os.readlink(src), dst)
+            elif is_private(rel):
+                shutil.copy2(src, dst)
+            else:
+                try:
+                    os.link(src, dst)
+                except OSError:
+                    shutil.copy2(src, dst)
+
+
+def _rebase(base: StagingResult, root: Path,
+            manifest: Path | None) -> StagingResult:
+    """The base's StagingResult with every path moved under root."""
+
+    def moved(path: Path) -> Path:
+        return root / path.relative_to(base.staged_root)
+
+    return StagingResult(
+        staged_root=root,
+        staged_workspace=moved(base.staged_workspace),
+        staged_dist=moved(base.staged_dist),
+        central_pkg_dir=moved(base.central_pkg_dir),
+        is_empty=False,
+        kb_blackout_manifest=manifest,
+    )
+
+
+def export_staging_env(result: StagingResult) -> None:
+    """Point the mount variables configs substitute at a staging result."""
+    os.environ["STAGED_WORKSPACE"] = str(result.staged_workspace)
+    os.environ["HOST_CENTRAL_PKG"] = str(result.central_pkg_dir)
+    os.environ["HOST_CENTRAL_PKG_TARGET"] = (
+        f"/root/.tpu-agent-suite/packages/{result.central_pkg_dir.name}")
+
+
+def stage_kb_blackout_variant(
+    base: StagingResult,
+    spec: Mapping[str, Any],
+    *,
+    harness: str,
+    compute_answers: dict[str, Any] | None = None,
+    skills: list[str] | None = None,
+    repo_root: Path | None = None,
+    manifest: str = RELEASE_MANIFEST,
+    script: Path | str | None = None,
+) -> StagingResult:
+    """Derive a copy of a staged package with one blackout spec's content removed.
+
+    Install copies files and generates no knowledge-base content anywhere
+    else (no index cache, no copied KB: the KB reaches the agent only through
+    the package's data/ and references/), so the plan is applied after
+    install, to a copy of the shared base. `kb_blackout.py plan` reads the
+    base's installed package -- the same rendered files the copy holds, so
+    the plan's line ranges match -- and `apply` edits the copy's central
+    package and harness build. The copy shares every file `apply` cannot
+    write with the base by hard link (link_tree). The repository's package/
+    is never touched.
+
+    A spec with mode `none`, or a base with nothing staged (a control arm),
+    returns the base unchanged.
+
+    The workspace (the compiled skills, agents and memory file, hard-linked
+    from the base) carries no knowledge-base page: those files come from the
+    package's skills/ and agents/, not from data/ or references/. They do use
+    model ids such as GLM-5.2 in their message-shape examples (paths, model
+    fields), which, like other code knowledge, the plan leaves in place.
+
+    Once applied, each edited root is checked with `kb_blackout.py verify`.
+    A finding in the knowledge base (data/, or an index row) fails staging;
+    one elsewhere is reported loudly. The files outside the knowledge base
+    that still name the held-out models (the plan's `code_knowledge`) are
+    left in place by design and recorded in the manifest; staging warns with
+    their count.
+
+    The plan is computed once per base and spec in a process (the preflight
+    and the run loop both stage each job).
+    """
+    if base.is_empty or spec.get("mode") == "none":
+        return base
+    repo = repo_root or find_repo_root()
+    compute = compute_answers or {"backend": "local"}
+    kb_blackout = resolve_kb_blackout_script(repo, script)
+
+    plan_text = _kb_blackout_plan(kb_blackout, spec, base, repo)
+    plan = json.loads(plan_text)
+    _warn_code_knowledge(spec, plan)
+
+    digest = compute_staging_digest(
+        repo_root=repo,
+        harness=harness,
+        compute_answers=compute,
+        skills=skills,
+        manifest=manifest,
+        kb_blackout=spec,
+        kb_blackout_plan_digest=str(plan.get("digest", "")),
+    )
+    user = os.environ.get("USER", "user")
+    root = base.staged_root.parent / f"eval_staged_{user}_{digest}"
+    result = _rebase(base, root, root / KB_BLACKOUT_MANIFEST)
+
+    if (root / SENTINEL).is_file() and (root / KB_BLACKOUT_MANIFEST).is_file():
+        # The copy's .tpu-agent-suite/ is its own, not the base's: clear it
+        # the way the base's cache hit does.
+        _clean_run_ids(result.staged_workspace)
+        export_staging_env(result)
+        print(f"==> kb_blackout copy cache hit: {root}")
+        return result
+
+    # Built beside its final name and renamed into place, so a run that dies
+    # half way leaves no copy that looks complete.
+    building = root.with_name(f"{root.name}.building-{os.getpid()}")
+    shutil.rmtree(building, ignore_errors=True)
+    print(f"==> kb_blackout {kb_blackout_key(spec)}: deriving {root}...")
+    try:
+        _build_kb_blackout_copy(base, building, plan_text, kb_blackout, repo,
+                                spec)
+    except BaseException:
+        shutil.rmtree(building, ignore_errors=True)
+        raise
+
+    _move_into_place(building, root)
+    export_staging_env(result)
+    return result
+
+
+def _build_kb_blackout_copy(base: StagingResult, building: Path,
+                            plan_text: str, kb_blackout: Path, repo: Path,
+                            spec: Mapping[str, Any]) -> None:
+    """Link the base into building, apply the plan there and verify it."""
+    link_tree(base.staged_root, building, _private_paths(base))
+    built = _rebase(base, building, building / KB_BLACKOUT_MANIFEST)
+    plan_copy = building / KB_BLACKOUT_PLAN
+    plan_copy.write_text(plan_text, encoding="utf-8")
+
+    for pkg_root, manifest_out in ((built.central_pkg_dir,
+                                    built.kb_blackout_manifest),
+                                   (built.staged_dist, None)):
+        if not pkg_root.is_dir():
+            continue
+        cmd = [
+            sys.executable,
+            str(kb_blackout),
+            "apply",
+            "--plan",
+            str(plan_copy),
+            "--root",
+            str(pkg_root),
+        ]
+        if manifest_out is not None:
+            cmd.extend(["--manifest-out", str(manifest_out)])
+        _run_kb_blackout(cmd, repo, "apply", spec)
+    if not (building / KB_BLACKOUT_MANIFEST).is_file():
+        raise RuntimeError(
+            f"{kb_blackout} apply wrote no manifest to {building}")
+    for pkg_root in (built.central_pkg_dir, built.staged_dist):
+        if pkg_root.is_dir():
+            _verify_kb_blackout(kb_blackout, plan_copy, pkg_root, base, repo,
+                                spec)
+    _clean_run_ids(built.staged_workspace)
+    (building / SENTINEL).write_text("ok\n", encoding="utf-8")
+
+
+# (script, central package, spec key) -> plan text, for this process.
+_PLAN_CACHE: dict[tuple[str, str, str], str] = {}
+
+
+def _run_kb_blackout(cmd: list[str], repo: Path, step: str, spec: Mapping[str,
+                                                                          Any],
+                     **kwargs: Any) -> subprocess.CompletedProcess:
+    """Run a kb_blackout.py step; a failure stops staging, naming the spec."""
+    try:
+        return subprocess.run(cmd, cwd=repo, check=True, **kwargs)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or "").strip() if isinstance(exc.stderr,
+                                                          str) else ""
+        raise RuntimeError(
+            f"kb_blackout {step} failed (exit {exc.returncode}) for "
+            f"{kb_blackout_key(spec)}" +
+            (f": {detail}" if detail else "")) from exc
+
+
+def _kb_blackout_plan(kb_blackout: Path, spec: Mapping[str, Any],
+                      base: StagingResult, repo: Path) -> str:
+    """The plan for spec against the base's installed package, as text."""
+    key = (str(kb_blackout), str(base.central_pkg_dir), kb_blackout_key(spec))
+    if key in _PLAN_CACHE:
+        return _PLAN_CACHE[key]
+    with tempfile.TemporaryDirectory(prefix="kb_blackout_plan_") as tmp:
+        spec_file = Path(tmp) / "spec.json"
+        spec_file.write_text(json.dumps(dict(spec), indent=2),
+                             encoding="utf-8")
+        plan_file = Path(tmp) / KB_BLACKOUT_PLAN
+        _run_kb_blackout([
+            sys.executable,
+            str(kb_blackout),
+            "plan",
+            "--spec",
+            str(spec_file),
+            "--package",
+            str(base.central_pkg_dir),
+            "--hand-patches",
+            str(repo / KB_BLACKOUT_HAND_PATCHES),
+            "--out",
+            str(plan_file),
+        ], repo, "plan", spec)
+        _PLAN_CACHE[key] = plan_file.read_text(encoding="utf-8")
+    return _PLAN_CACHE[key]
+
+
+def _warn_code_knowledge(spec: Mapping[str, Any], plan: Mapping[str,
+                                                                Any]) -> None:
+    """Say loudly how many files outside the KB still name the held-out models.
+
+    They stay by design (the plan's `code_knowledge`, recorded in the
+    manifest): skills, references and scripts the agent needs as code.
+    """
+    kept = plan.get("code_knowledge") or []
+    if kept:
+        print(
+            f"WARNING: kb_blackout {kb_blackout_key(spec)}: {len(kept)} "
+            "file(s) outside the knowledge base still name the held-out "
+            "models and stay visible (code_knowledge in the manifest), e.g. " +
+            ", ".join(kept[:3]),
+            file=sys.stderr)
+
+
+def _in_knowledge_base(finding: Mapping[str, Any]) -> bool:
+    """A verify finding about data/: a path under it, or an index row."""
+    path = finding.get("path")
+    return not isinstance(path, str) or path.startswith("data/")
+
+
+def _verify_kb_blackout(kb_blackout: Path, plan_file: Path, pkg_root: Path,
+                        base: StagingResult, repo: Path,
+                        spec: Mapping[str, Any]) -> None:
+    """Run `kb_blackout.py verify` on an applied root; fail on a KB leak."""
+    cmd = [
+        sys.executable,
+        str(kb_blackout),
+        "verify",
+        "--plan",
+        str(plan_file),
+        "--root",
+        str(pkg_root),
+        # The registry the plan was made from.
+        "--package",
+        str(base.central_pkg_dir),
+    ]
+    res = subprocess.run(cmd,
+                         cwd=repo,
+                         check=False,
+                         capture_output=True,
+                         text=True)
+    if res.returncode not in (0, 1):
+        raise RuntimeError(
+            f"kb_blackout verify failed (exit {res.returncode}) for "
+            f"{kb_blackout_key(spec)} on {pkg_root}: {res.stderr.strip()}")
+    try:
+        findings = json.loads(res.stdout or "{}").get("findings") or []
+    except (json.JSONDecodeError, AttributeError) as exc:
+        raise RuntimeError(f"kb_blackout verify on {pkg_root} printed no "
+                           f"findings JSON: {res.stdout[:200]!r}") from exc
+    if res.returncode == 1 and not findings:
+        raise RuntimeError(f"kb_blackout verify on {pkg_root} failed with "
+                           f"no findings: {res.stderr.strip()}")
+    leaks = [f for f in findings if _in_knowledge_base(f)]
+    others = [f for f in findings if not _in_knowledge_base(f)]
+    if others:
+        print(f"WARNING: kb_blackout verify {kb_blackout_key(spec)} on "
+              f"{pkg_root}: {len(others)} finding(s) outside data/: " +
+              json.dumps(others[:5]),
+              file=sys.stderr)
+    if leaks:
+        raise RuntimeError(
+            f"kb_blackout verify {kb_blackout_key(spec)} on {pkg_root}: "
+            f"{len(leaks)} finding(s) in the knowledge base: " +
+            json.dumps(leaks[:10]))
+
+
+def _move_into_place(building: Path, root: Path) -> None:
+    """Rename a finished copy to root, never deleting a finished root.
+
+    Several runs may derive the same copy at once; they take turns here
+    under a lock file beside root. A copy is only ever renamed into place
+    with its sentinel already written, so a root with a sentinel is another
+    run's finished copy, which may be mounted: ours is discarded and theirs
+    is used. A root without one is a leftover no run uses, and is replaced.
+    """
+    with open(root.with_name(f"{root.name}.lock"), "w",
+              encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if (root / SENTINEL).is_file():
+            shutil.rmtree(building, ignore_errors=True)
+            return
+        shutil.rmtree(root, ignore_errors=True)
+        os.rename(building, root)

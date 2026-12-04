@@ -857,5 +857,178 @@ evaluation:
                     schema.EvalSuite.from_yaml(yaml_text)
 
 
+# GLM-5.2, the first worked example of a KB blackout.
+_GLM_SPEC = {
+    "mode": "new_version",
+    "family": "glm",
+    "model_id": "zai-org/GLM-5.2-FP8",
+    "tpu_gen": "tpu7x",
+    "engine": "vllm-torchtpu",
+}
+
+
+class KbBlackoutSpecTest(unittest.TestCase):
+
+    def test_glm_example_round_trips_on_a_case(self) -> None:
+        case = schema.TestCase(name="c", prompt="p", kb_blackout=_GLM_SPEC)
+        assert case.kb_blackout is not None
+        self.assertEqual(case.kb_blackout.canonical(), {
+            **_GLM_SPEC, "siblings": "drop"
+        })
+
+    def test_siblings_default_is_canonical(self) -> None:
+        # Spelled out or not, the default is one spec: one job, one copy.
+        self.assertEqual(
+            schema.KbBlackoutSpec.model_validate(_GLM_SPEC).canonical(),
+            schema.KbBlackoutSpec.model_validate({
+                **_GLM_SPEC, "siblings":
+                "drop"
+            }).canonical())
+        self.assertEqual(
+            "drop",
+            schema.KbBlackoutSpec.model_validate({
+                **_GLM_SPEC, "siblings": None
+            }).siblings)
+
+    def test_a_case_without_a_spec_has_none(self) -> None:
+        self.assertIsNone(schema.TestCase(name="c", prompt="p").kb_blackout)
+
+    def test_mode_none_needs_no_family(self) -> None:
+        spec = schema.KbBlackoutSpec(mode="none")
+        self.assertEqual(spec.canonical(), {
+            "mode": "none",
+            "siblings": "drop"
+        })
+
+    def test_invalid_specs_are_refused(self) -> None:
+        for bad in (
+            {
+                "family": "glm"
+            },  # no mode
+            {
+                "mode": "new_version"
+            },  # no family
+            {
+                "mode": "new_family",
+                "family": "  "
+            },
+            {
+                "mode": "sideways",
+                "family": "glm"
+            },
+            {
+                **_GLM_SPEC, "siblings": "maybe"
+            },
+            {
+                **_GLM_SPEC, "unknown": 1
+            },
+                # The planner's (kb_scope.load_spec) per-mode requirements.
+            {
+                "mode": "new_version",
+                "family": "glm"
+            },  # no model_id
+            {
+                **_GLM_SPEC, "mode": "new_tpu",
+                "tpu_gen": None
+            },
+            {
+                "mode": "new_workload",
+                "family": "glm",
+                "model_id": "zai-org/GLM-5.2-FP8"
+            },  # neither workload nor engine
+            {
+                **_GLM_SPEC, "mode": "incremental"
+            },  # no start_from
+            {
+                **_GLM_SPEC, "cutoff_date": "Sept 2026"
+            },
+            {
+                **_GLM_SPEC, "cutoff_date": "2026-02-30"
+            },
+        ):
+            with self.subTest(spec=bad), self.assertRaises(
+                    pydantic.ValidationError):
+                schema.KbBlackoutSpec.model_validate(bad)
+
+    def test_mode_specific_fields(self) -> None:
+        schema.KbBlackoutSpec.model_validate({**_GLM_SPEC, "siblings": "keep"})
+        schema.KbBlackoutSpec.model_validate({
+            **_GLM_SPEC, "mode": "incremental",
+            "start_from": "glm-5-2-tpu7x"
+        })
+        schema.KbBlackoutSpec.model_validate({
+            "mode": "new_family",
+            "family": "glm"
+        })
+        schema.KbBlackoutSpec.model_validate({
+            "mode": "new_workload",
+            "family": "glm",
+            "model_id": "zai-org/GLM-5.2-FP8",
+            "workload": "8k/1k"
+        })
+        # As load_spec, keys another mode uses are accepted, not refused.
+        schema.KbBlackoutSpec.model_validate({
+            **_GLM_SPEC, "mode": "new_tpu",
+            "start_from": "glm-5-2-tpu7x"
+        })
+
+    def test_cutoff_date(self) -> None:
+        import datetime
+
+        for raw, want in (("2026-09-01", "2026-09-01"), ("2026-11-24/25",
+                                                         "2026-11-24"),
+                          (datetime.date(2026, 9, 1), "2026-09-01")):
+            with self.subTest(raw=raw):
+                spec = schema.KbBlackoutSpec.model_validate({
+                    **_GLM_SPEC, "cutoff_date":
+                    raw
+                })
+                self.assertEqual(want, spec.cutoff_date)
+
+    def test_no_suite_level_default(self) -> None:
+        with self.assertRaises(pydantic.ValidationError):
+            schema.EvalSuite.from_yaml("""
+name: s
+evaluation:
+  kb_blackout: {mode: new_family, family: glm}
+  cases:
+    - name: c
+      prompt: "p"
+""")
+
+    def test_metadata_cannot_carry_the_spec(self) -> None:
+        with self.assertRaisesRegex(pydantic.ValidationError, "kb_blackout"):
+            schema.TestCase(name="c",
+                            prompt="p",
+                            metadata={"kb_blackout": _GLM_SPEC})
+
+    def test_evaluation_metadata_cannot_carry_the_spec(self) -> None:
+        with self.assertRaisesRegex(pydantic.ValidationError, "kb_blackout"):
+            schema.EvalSuite.from_yaml("""
+name: s
+evaluation:
+  metadata:
+    kb_blackout: {mode: new_family, family: glm}
+  cases:
+    - name: c
+      prompt: "p"
+""")
+
+    def test_spec_reaches_task_toml_metadata(self) -> None:
+        import tomllib
+
+        from eval.suite_to_harbor import template_generators
+
+        for spec, expected in ((_GLM_SPEC, {
+                **_GLM_SPEC, "siblings": "drop"
+        }), (None, None)):
+            case = schema.TestCase(name="c", prompt="p", kb_blackout=spec)
+            doc = tomllib.loads(
+                template_generators.generate_task_toml(
+                    case, "s", schema.EnvironmentConfig()))
+            with self.subTest(spec=spec):
+                self.assertEqual(doc["metadata"].get("kb_blackout"), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

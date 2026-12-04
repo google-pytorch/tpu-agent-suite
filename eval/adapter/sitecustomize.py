@@ -1093,6 +1093,64 @@ def _patch_hub_upload_plugin_provenance(plugin_cls: object) -> None:
 _patch_trial_verifier_provenance(_HarborTrial, TrialEvent)
 _patch_hub_upload_plugin_provenance(_HarborHubUploadPlugin)
 
+# ------------------------------------------------------------------------------
+# Trial KB Blackout Manifest Adapter (Streaming Hub Upload)
+# ------------------------------------------------------------------------------
+# A trial run on a blacked-out knowledge base records what was held out in
+# artifacts/kb_blackout_manifest.json. `harbor run --upload` archives each trial
+# on `TrialEvent.END`, and a later `harbor upload` skips trials already
+# uploaded, so eval/run.py's copy after the job never reaches the Hub. The
+# manifest is copied here, on the host, once the trial's container is gone;
+# the agent never sees it. eval/run.py sets the variable per job.
+KB_BLACKOUT_MANIFEST_ENV = "EVAL_KB_BLACKOUT_MANIFEST"
+# eval/staging.py's KB_BLACKOUT_MANIFEST.
+KB_BLACKOUT_MANIFEST_NAME = "kb_blackout_manifest.json"
+
+
+def _patch_trial_kb_blackout_manifest(
+    trial_cls: object,
+    trial_event_cls: object,
+) -> None:
+    if (trial_cls is None or trial_event_cls is None
+            or getattr(trial_cls, "_eval_kb_blackout_patched", False)
+            or not callable(getattr(trial_cls, "_emit", None))):
+        return
+    import logging as _logging
+    import shutil as _shutil
+
+    orig_trial_emit = trial_cls._emit
+
+    @functools.wraps(orig_trial_emit)
+    async def _kb_blackout_trial_emit(self, event: object) -> None:
+        manifest = os.environ.get(KB_BLACKOUT_MANIFEST_ENV, "").strip()
+        if event == trial_event_cls.END and manifest:
+            trial_dir = getattr(getattr(self, "paths", None), "trial_dir",
+                                None)
+            trial_cfg = getattr(self, "config", None)
+            if trial_dir is None and trial_cfg is not None:
+                trials_dir = getattr(trial_cfg, "trials_dir", None)
+                t_name = getattr(trial_cfg, "trial_name", None)
+                if trials_dir is not None and t_name:
+                    trial_dir = Path(trials_dir) / str(t_name)
+            if trial_dir is not None:
+                try:
+                    artifacts = Path(trial_dir) / "artifacts"
+                    artifacts.mkdir(parents=True, exist_ok=True)
+                    _shutil.copy2(manifest,
+                                  artifacts / KB_BLACKOUT_MANIFEST_NAME)
+                except Exception as exc:
+                    (getattr(self, "logger", None)
+                     or _logging.getLogger(__name__)).warning(
+                         "[KB-Blackout-Adapter] Failed to copy the kb_blackout"
+                         f" manifest into the trial: {exc}")
+        await orig_trial_emit(self, event)
+
+    trial_cls._emit = _kb_blackout_trial_emit
+    trial_cls._eval_kb_blackout_patched = True
+
+
+_patch_trial_kb_blackout_manifest(_HarborTrial, TrialEvent)
+
 
 # ------------------------------------------------------------------------------
 # Trial Non-Root Agent User Adapter

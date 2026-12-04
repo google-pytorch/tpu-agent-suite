@@ -20,6 +20,7 @@ Defines data models for evaluating AI agents:
 
 from __future__ import annotations
 
+import datetime
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -399,6 +400,143 @@ class CaseEnvironmentOverride(StrictModel):
         return self
 
 
+KbBlackoutMode = Literal[
+    "new_family",
+    "new_version",
+    "new_tpu",
+    "incremental",
+    "new_workload",
+    "none",
+]
+
+# The task.toml [metadata] key a compiled case carries its blackout spec under;
+# eval/run.py reads it back to pick the case's staged package.
+KB_BLACKOUT_METADATA_KEY = "kb_blackout"
+
+
+class KbBlackoutSpec(StrictModel):
+    """Knowledge-base content held out of the package one case runs with.
+
+    Staging builds the case a copy of the staged package with this content
+    removed (`kb_blackout.py plan` / `apply`); a case without a spec runs on
+    the full knowledge base. There is no suite-level default: each case that
+    needs a blackout declares its own.
+
+    Accepts the specs the planner's `kb_scope.load_spec` accepts, and only
+    those, so a bad spec fails at compile time rather than at staging.
+    """
+
+    mode: KbBlackoutMode = pydantic.Field(
+        ...,
+        description=("What the case's CUJ says the agent must not know: a new "
+                     "model family, a new version of a known family, a new "
+                     "TPU generation, an incremental climb from a golden "
+                     "config, a new workload, or none (the full KB)."),
+    )
+    family: str | None = pydantic.Field(
+        default=None,
+        description="Model family, e.g. `glm`. Required unless mode is none.",
+    )
+    model_id: str | None = pydantic.Field(
+        default=None,
+        description=("Hugging Face id of the target model. Required unless "
+                     "mode is new_family or none."),
+    )
+    tpu_gen: str | None = pydantic.Field(
+        default=None,
+        description=
+        "Target TPU generation, e.g. `tpu7x`. Required for new_tpu.",
+    )
+    engine: str | None = pydantic.Field(
+        default=None,
+        description=(
+            "Serving engine, e.g. `vllm-torchtpu`. new_workload needs "
+            "this or workload."),
+    )
+    workload: str | None = pydantic.Field(
+        default=None,
+        description=("Target workload, e.g. `8k/1k`. new_workload needs this "
+                     "or engine."),
+    )
+    siblings: Literal["drop", "keep"] = pydantic.Field(
+        default="drop",
+        description=(
+            "Whether other versions of the family are held out too "
+            "(new_version); the planner's default, drop, when unset."),
+    )
+    start_from: str | None = pydantic.Field(
+        default=None,
+        description=("The golden config id the climb starts from, which stays "
+                     "in the KB. Required for incremental."),
+    )
+    cutoff_date: str | None = pydantic.Field(
+        default=None,
+        description=("Knowledge cutoff, YYYY-MM-DD: content dated after it is "
+                     "held out. Defaults to the model's release date."),
+    )
+
+    @pydantic.field_validator("family",
+                              "model_id",
+                              "tpu_gen",
+                              "engine",
+                              "workload",
+                              "start_from",
+                              mode="before")
+    @classmethod
+    def _strip(cls, v: Any) -> Any:
+        return _strip_nonempty(v)
+
+    @pydantic.field_validator("siblings", mode="before")
+    @classmethod
+    def _siblings_default(cls, v: Any) -> Any:
+        return "drop" if v is None else v
+
+    @pydantic.field_validator("cutoff_date", mode="before")
+    @classmethod
+    def _cutoff_date(cls, v: Any) -> Any:
+        # As load_spec reads it: a date, or a string that starts with one
+        # (`2026-11-24/25` -> 2026-11-24); YAML reads a bare date as a date.
+        if v is None:
+            return None
+        if isinstance(v, datetime.date):
+            return v.isoformat()
+        if isinstance(v, str) and re.match(r"^\d{4}-\d{2}-\d{2}", v):
+            try:
+                return datetime.date.fromisoformat(v[:10]).isoformat()
+            except ValueError:
+                pass
+        raise ValueError(f"kb_blackout cutoff_date {v!r} is not a date, "
+                         "YYYY-MM-DD")
+
+    @pydantic.model_validator(mode="after")
+    def _validate_mode_fields(self) -> KbBlackoutSpec:
+        # The checks of kb_scope.load_spec, in its order.
+        mode = self.mode
+        if mode == "none":
+            return self
+        if not self.family:
+            raise ValueError(f"kb_blackout mode {mode!r} needs a family")
+        if mode != "new_family" and not self.model_id:
+            raise ValueError(f"kb_blackout mode {mode!r} needs a model_id")
+        if mode == "new_tpu" and not self.tpu_gen:
+            raise ValueError("kb_blackout mode 'new_tpu' needs a tpu_gen")
+        if mode == "new_workload" and not (self.workload or self.engine):
+            raise ValueError(
+                "kb_blackout mode 'new_workload' needs a workload or engine")
+        if mode == "incremental" and not self.start_from:
+            raise ValueError("kb_blackout mode 'incremental' needs start_from")
+        return self
+
+    def canonical(self) -> dict[str, Any]:
+        """The spec as a plain mapping, unset fields left out.
+
+        `siblings` is always there (default drop, as the planner reads an
+        unset one), so a spec that spells out the default and one that does
+        not share one job and one staged copy.
+        """
+        return self.model_dump(exclude_none=True)
+
+
 class TestCase(StrictModel):
     """Individual test case in an evaluation suite."""
 
@@ -508,6 +646,21 @@ class TestCase(StrictModel):
             "Case-level RewardKit aggregation strategy override for generated "
             "tests/reward.toml."),
     )
+    kb_blackout: KbBlackoutSpec | None = pydantic.Field(
+        default=None,
+        description=(
+            "Knowledge-base content held out of this case's package. Unset, "
+            "the case runs on the full KB. Written to task.toml "
+            "[metadata.kb_blackout]."),
+    )
+
+    @pydantic.model_validator(mode="after")
+    def _validate_kb_blackout_metadata(self) -> TestCase:
+        if self.metadata and KB_BLACKOUT_METADATA_KEY in self.metadata:
+            raise ValueError(
+                f"TestCase '{self.name}': set kb_blackout on the case, not "
+                f"under metadata.{KB_BLACKOUT_METADATA_KEY}")
+        return self
 
     @pydantic.model_validator(mode="after")
     def _validate_prompt_present(self) -> TestCase:
@@ -785,6 +938,17 @@ class EvaluationConfig(StrictModel):
         ...,
         description="List of test cases.",
     )
+
+    @pydantic.model_validator(mode="after")
+    def _validate_kb_blackout_metadata(self) -> EvaluationConfig:
+        # The metadata is merged into every case's [metadata], so a spec here
+        # would black out the KB for the whole suite; there is no suite-level
+        # default.
+        if self.metadata and KB_BLACKOUT_METADATA_KEY in self.metadata:
+            raise ValueError(
+                "evaluation.metadata cannot carry "
+                f"{KB_BLACKOUT_METADATA_KEY}: set kb_blackout on each case")
+        return self
 
     def normalized_script_verifiers(self) -> list[ScriptCheck]:
         """Returns suite-level verifiers coerced to ScriptCheck objects."""

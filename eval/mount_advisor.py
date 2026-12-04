@@ -35,6 +35,9 @@ class MountUpdates:
 
     mounts: list[dict[str, Any]]
     env: dict[str, str]
+    # The staged package's kb_blackout manifest, when the package is a
+    # blacked-out copy; run.py copies it into each trial's artifacts.
+    kb_blackout_manifest: Path | None = None
 
 
 class SkillMountAdvisor:

@@ -301,6 +301,9 @@ def generate_task_toml(
             {"category": suite_name},
             eval_cfg.metadata if eval_cfg is not None else None,
             case.metadata,
+            ({
+                schema.KB_BLACKOUT_METADATA_KEY: case.kb_blackout.canonical()
+            } if case.kb_blackout is not None else None),
         ),
         "agent": {
             "timeout_sec": float(agent_timeout),
