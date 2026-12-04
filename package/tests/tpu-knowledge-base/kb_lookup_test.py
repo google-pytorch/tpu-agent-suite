@@ -373,6 +373,13 @@ class ShapeTest(Isolated):
                     self.assertEqual(set(one) - set(item["properties"]), set())
                     self.assertEqual(set(item["required"]) - set(one), set())
 
+    def test_a_scoped_row_is_served_and_its_scope_is_not(self):
+        scoped = dict(PAGE, scope={"kind": "guide", "model_family": "toy"})
+        out = lookup.route([scoped, FETCHED], ["vpu"], None)
+        self.assertEqual(out["status"], "cached")
+        self.assertMatchesSchema(out)
+        self.assertNotIn("toy", json.dumps(out))
+
     def test_a_result_with_reading_left_matches_the_schema(self):
         with self.failing():
             out = lookup.route([ON_GITHUB, FETCHED],

@@ -19,9 +19,15 @@ ids, not text. `template` names a file and is left that way; `prompt`
 names a record in `prompts/prompt_table.jsonl`, and resolving it to the
 instructions it holds is the one lookup this file does.
 
+A row may carry `scope`: what its content is about (kind, model family,
+models, TPU generations, engines, workloads), so an evaluation can build a
+knowledge base without it. `scope_errors` checks one against
+`schemas/kb-scope.json`; nothing here filters on it.
+
 Nothing in this file fetches or writes anything.
 """
 
+import datetime
 import functools
 import json
 import pathlib
@@ -32,6 +38,7 @@ PACKAGE_DIR = HERE.parent.parent
 DATA_DIR = PACKAGE_DIR / "data" / "tpu-knowledge-base"
 INDEX_DIR = DATA_DIR / "index"
 PAGE_DIR = DATA_DIR / "pages"
+SCOPE_SCHEMA = PACKAGE_DIR / "schemas" / "kb-scope.json"
 
 # Rows that are not entries: a watchlist of repos, and a grouping table.
 NOT_ENTRIES = {"pending.jsonl", "subjects.jsonl"}
@@ -85,6 +92,66 @@ def rows() -> list[dict]:
                 except json.JSONDecodeError as exc:
                     raise ValueError(f"{path.name}:{lineno}: {exc}") from exc
     return found
+
+
+@functools.cache
+def scope_schema() -> dict:
+    """`schemas/kb-scope.json`, the shape of a `scope` tag."""
+    return json.loads(SCOPE_SCHEMA.read_text("utf-8"))
+
+
+_TYPES = {"object": dict, "array": list, "string": str}
+
+
+def scope_errors(scope, where: str = "scope") -> list[str]:
+    """What is wrong with a `scope` tag, against `schemas/kb-scope.json`.
+
+    One tag shape for an index row, a golden config block and a page
+    section marker. The schema is flat, so this checks the parts of JSON
+    Schema it uses -- type, required, enum, pattern, minLength, minItems,
+    `format: date` (a real calendar date), items and closed properties --
+    rather than pulling in a validator.
+    """
+    return _schema_errors(scope, scope_schema(), where)
+
+
+def _schema_errors(value, schema: dict, where: str) -> list[str]:
+    kind = schema.get("type")
+    if kind and not isinstance(value, _TYPES[kind]):
+        return [f"{where}: expected {kind}, got {type(value).__name__}"]
+    errs = []
+    if "enum" in schema and value not in schema["enum"]:
+        errs.append(f"{where}: {value!r} is not one of {schema['enum']}")
+    if "pattern" in schema and isinstance(
+            value, str) and not re.search(schema["pattern"], value):
+        errs.append(f"{where}: {value!r} does not match {schema['pattern']}")
+    elif schema.get("format") == "date" and isinstance(value, str):
+        try:
+            datetime.date.fromisoformat(value)
+        except ValueError:
+            errs.append(f"{where}: {value!r} is not a date")
+    if isinstance(value, str) and len(value.strip()) < schema.get(
+            "minLength", 0):
+        errs.append(f"{where}: is empty")
+    if isinstance(value, list) and len(value) < schema.get("minItems", 0):
+        errs.append(f"{where}: needs at least {schema['minItems']} item(s)")
+    if isinstance(value, list) and "items" in schema:
+        for i, item in enumerate(value):
+            errs += _schema_errors(item, schema["items"], f"{where}[{i}]")
+    if isinstance(value, dict):
+        props = schema.get("properties") or {}
+        errs += [
+            f"{where}: missing `{k}`" for k in schema.get("required") or []
+            if k not in value
+        ]
+        if schema.get("additionalProperties") is False:
+            errs += [
+                f"{where}: unknown key `{k}`" for k in value if k not in props
+            ]
+        for k, sub in props.items():
+            if k in value:
+                errs += _schema_errors(value[k], sub, f"{where}.{k}")
+    return errs
 
 
 PROMPT_TABLE = DATA_DIR / "prompts" / "prompt_table.jsonl"

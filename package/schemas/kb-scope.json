@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "KB scope tag",
+  "description": "What a piece of knowledge-base content is about, so an evaluation can remove it. Carried by an index row (`scope`), a golden config block (`scope`), or a `kb-scope` section marker in a page.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind"],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": ["arch_spec", "model_card", "recipe", "golden_config", "measured_result", "hc_outcome", "guide"],
+      "description": "What the content is. `guide` with only `model_family` is generic and kept by every mode."
+    },
+    "model_family": {
+      "type": "string",
+      "description": "Model family slug as in the model pages' `model.family` (for example `glm`, `gemma`, `qwen`). On a golden config block, the page's family.",
+      "minLength": 1
+    },
+    "model_ids": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Models the content is about: Hugging Face ids or registry aliases. Version, size and release date come from the model registry.",
+      "minItems": 1
+    },
+    "model_version": {
+      "type": "string",
+      "description": "Version within the family, only when `model_ids` can't name the models (for example `5.2`).",
+      "minLength": 1
+    },
+    "tpu_gen": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "TPU generations the content is specific to (for example `tpu7x`, `v6e`).",
+      "minItems": 1
+    },
+    "engine": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Serving or training engines the content is specific to (for example `vllm-torchtpu`).",
+      "minItems": 1
+    },
+    "workload": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Workloads the content is specific to, as input/output lengths (for example `8k/1k`).",
+      "minItems": 1
+    },
+    "knowledge_date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "Optional. When the knowledge was produced, only where it is known (a measured date, a source date). Used only to narrow a cut.",
+      "format": "date"
+    }
+  }
+}

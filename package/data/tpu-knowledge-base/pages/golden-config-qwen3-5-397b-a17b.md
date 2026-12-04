@@ -24,9 +24,18 @@ generator: authored
 model:
   hf_id: Qwen/Qwen3.5-397B-A17B-FP8
   hf_revision: ea5b4f81096f3901c91dea97f81324302495781d
-  family: qwen3.5
+  family: qwen
   license: apache-2.0
   gated: false
+  aliases:
+  - Qwen/Qwen3.5-397B-A17B
+  - Qwen3.5-397B-A17B-FP8
+  - Qwen3.5-397B-A17B
+  - qwen3.5-397b
+  - qwen3.5-397b-fp8
+  - qwen3-5-397b
+  version: '3.5'
+  size: 397B-A17B
 architecture:
   kind: moe
   layers: 60
@@ -869,4 +878,5 @@ Retrieved 2026-11-24.
   - `https://inferencex.semianalysis.com/api/v1/benchmarks?model=Qwen-3.5-397B-A17B` (metrics), `reproduce?id=N` (engine args, image, run) and `server-log?id=N` (placement files, env warnings) for ids 444956-444964.
   - Not covered yet: the AgentX (agentic trace) rows, ids 444945-444955 (vLLM aggregated, MTP, 2026-10-13) and 447345-447349 (llm-d prefill/decode, 2026-10-28).
 - Hugging Face: `Qwen/Qwen3.5-397B-A17B-FP8` @ ea5b4f8 (config.json, README.md); API `gated: false`, last modified 2026-04-24.
+- Hugging Face: `Qwen/Qwen3.5-397B-A17B` @ 8472618112abcbd45acbcdc58436aff4233c23f7 (`config.json`: `Qwen3_5MoeForConditionalGeneration`, `text_config.dtype` bfloat16, no `quantization_config`; Apache-2.0, API `gated: false`), retrieved 2026-12-03; the unquantized checkpoint, listed as an alias only.
 - Docker Hub tags (checked 2026-11-24): `vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0`, `vllm/vllm-torchtpu:v0.29.0`, `vllm/vllm-tpu:nightly-20260626-c539adc-cc79815`.

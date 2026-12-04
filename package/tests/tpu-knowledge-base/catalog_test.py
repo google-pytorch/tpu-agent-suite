@@ -53,6 +53,59 @@ TABLE = [
 ]
 
 
+class ScopeTest(unittest.TestCase):
+
+    GLM = {
+        "kind": "golden_config",
+        "model_family": "glm",
+        "model_ids": ["zai-org/GLM-5.2-FP8"],
+        "tpu_gen": ["tpu7x"],
+        "engine": ["vllm-torchtpu"],
+        "knowledge_date": "2026-11-24",
+    }
+
+    def test_every_shipped_rows_scope_matches_the_schema(self):
+        for row in catalog.rows():
+            if "scope" in row:
+                with self.subTest(row=row["id"]):
+                    self.assertEqual(
+                        catalog.scope_errors(row["scope"], row["id"]), [])
+
+    def test_the_first_tagged_rows_are_glm52s(self):
+        tagged = {r["id"] for r in catalog.rows() if "scope" in r}
+        self.assertIn("golden-config-glm-5-2", tagged)
+
+    def test_a_good_scope_passes(self):
+        self.assertEqual(catalog.scope_errors(self.GLM), [])
+        self.assertEqual(catalog.scope_errors({"kind": "guide"}), [])
+
+    def test_a_bad_scope_is_rejected(self):
+        for bad, why in (
+            ("glm", "expected object"),
+            ({
+                "model_family": "glm"
+            }, "missing `kind`"),
+            ({
+                "kind": "blog"
+            }, "not one of"),
+            (dict(self.GLM, tpu_gen="tpu7x"), "scope.tpu_gen: expected array"),
+            (dict(self.GLM, model_ids=["a", 2]), "scope.model_ids[1]"),
+            (dict(self.GLM, knowledge_date="2026-11"), "does not match"),
+            (dict(self.GLM, family="glm"), "unknown key `family`"),
+            (dict(self.GLM, tpu_gen=[]), "scope.tpu_gen: needs at least 1"),
+            (dict(self.GLM, model_ids=[]), "scope.model_ids: needs at least"),
+            (dict(self.GLM, model_ids=[""]), "scope.model_ids[0]: is empty"),
+            (dict(self.GLM, model_family=""), "scope.model_family: is empty"),
+            (dict(self.GLM, knowledge_date="2026-13-45"), "is not a date"),
+        ):
+            errs = catalog.scope_errors(bad)
+            self.assertTrue(any(why in e for e in errs), (bad, errs))
+
+    def test_a_row_with_a_scope_still_resolves(self):
+        table = [dict(TABLE[0], scope=self.GLM)] + TABLE[1:]
+        self.assertEqual(catalog.find(table, "vpu")[0]["id"], "page-row")
+
+
 class FoldingTest(unittest.TestCase):
 
     def test_case_spaces_underscores_and_dashes_fold(self):

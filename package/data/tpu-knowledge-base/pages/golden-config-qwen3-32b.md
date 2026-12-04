@@ -24,9 +24,13 @@ generator: authored
 model:
   hf_id: Qwen/Qwen3-32B
   hf_revision: 9216db5781bf21249d130ec9da846c4624c16137
-  family: qwen3
+  family: qwen
   license: apache-2.0
   gated: false
+  aliases:
+  - Qwen3-32B
+  version: '3'
+  size: 32B
 architecture:
   kind: dense
   layers: 64

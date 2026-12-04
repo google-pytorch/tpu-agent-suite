@@ -24,9 +24,17 @@ generator: authored
 model:
   hf_id: google/gemma-4-31B-it
   hf_revision: 842da3794eaa0b77d5f08bae87a17459d91ff475
-  family: gemma4
+  family: gemma
   license: apache-2.0
   gated: false
+  aliases:
+  - RedHatAI/gemma-4-31B-it-FP8-Dynamic
+  - gemma-4-31B-it
+  - gemma-4-31b
+  - gemma4-31b
+  - gemma-4-31b-fp8
+  version: '4'
+  size: 31B
 architecture:
   kind: dense
   layers: 60

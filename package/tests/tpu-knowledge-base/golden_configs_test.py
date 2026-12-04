@@ -14,6 +14,7 @@
 """Golden Config pages: each model page holds its facts once, and holds them
 in a shape an agent can deploy from or compare against."""
 
+import datetime
 import importlib.util
 import io
 import json
@@ -803,10 +804,211 @@ class SelectRulesTest(unittest.TestCase):
         self.assertIn("max_model_len 9216", res["reason"])
 
 
+class RegistryTest(unittest.TestCase):
+    """The model pages are the model registry; a page may have no configs."""
+
+    def write(self, tmp: pathlib.Path, text: str) -> pathlib.Path:
+        path = tmp / "golden-config-toy.md"
+        path.write_text(text)
+        return path
+
+    def test_a_page_without_configs_is_valid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(pathlib.Path(tmp), _page("No configs yet.\n"))
+            self.assertEqual(gc.check_page(path), [])
+
+    def test_the_index_lists_a_page_without_configs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            self.write(tmp, _page("No configs yet.\n"))
+            with mock.patch.object(gc, "PAGE_DIR", tmp):
+                index = gc.render_index()
+        row = next(ln for ln in index.splitlines() if "org/Toy-8B" in ln)
+        cells = [c.strip() for c in row.strip("|").split("|")]
+        self.assertEqual(cells[5], "")  # Configs on
+        self.assertEqual(cells[6], "`index.py get golden-config-toy`")
+
+    def test_select_ignores_a_page_without_configs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            self.write(tmp, _page("No configs yet.\n"))
+            with mock.patch.object(gc, "PAGE_DIR", tmp), \
+                    mock.patch.dict(os.environ,
+                                    {"TPU_AGENT_SUITE_KNOWLEDGE_BASE_HOME": ""}):
+                self.assertEqual(gc.load_configs(), [])
+                res = gc.select("org/Toy-8B", "tpu7x", 8, 1, "vllm")
+        self.assertEqual(res["match"], "none")
+
+    def test_the_registry_fields_are_read(self):
+        front = FRONT.replace(
+            "gated: false}",
+            "gated: false, aliases: [org/Toy-8B-FP8, toy-8b], "
+            "version: '1.5', size: 8B, release_date: 2026-01-02}")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            path = self.write(tmp, front + "\n" + PARTIAL)
+            self.assertEqual(gc.check_page(path), [])
+            registry = gc.models(tmp)
+        self.assertEqual(
+            registry, {
+                "toy": [{
+                    "page": "golden-config-toy",
+                    "hf_id": "org/Toy-8B",
+                    "aliases": ["org/Toy-8B-FP8", "toy-8b"],
+                    "version": "1.5",
+                    "size": "8B",
+                    "release_date": "2026-01-02",
+                    "config_ids": ["toy-partial"],
+                }]
+            })
+
+    def test_a_config_checkpoint_is_an_alias(self):
+        body = PARTIAL.replace("id: toy-partial\n",
+                               "id: toy-partial\nhf_id: org/Toy-8B-FP8\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            self.write(tmp, _page(body))
+            self.assertEqual(
+                gc.models(tmp)["toy"][0]["aliases"], ["org/Toy-8B-FP8"])
+
+    def test_bad_registry_fields_are_rejected(self):
+        for model, why in (
+            ({
+                "aliases": "toy-8b"
+            }, "list of names"),
+            ({
+                "aliases": ["toy", ""]
+            }, "list of names"),
+            ({
+                "aliases": ["toy", "toy"]
+            }, "repeat"),
+            ({
+                "aliases": ["org/Toy-8B"]
+            }, "repeat"),
+            ({
+                "version": 1.5
+            }, "`version` is a string"),
+            ({
+                "size": 8
+            }, "`size` is a string"),
+            ({
+                "release_date": "2026-13-01"
+            }, "release_date"),
+            ({
+                "release_date": "Jan 2026"
+            }, "release_date"),
+            ({
+                "release_date": datetime.datetime(2026, 1, 2, 12, 0)
+            }, "release_date"),
+            ({
+                "aliases": None
+            }, "list of names"),
+            ({
+                "alias": ["toy"]
+            }, "unknown model key `alias`"),
+            ({
+                "aliases": ["Toy-8B", "toy-8b"]
+            }, "repeat"),
+            ({
+                "aliases": ["org/toy-8b"]
+            }, "repeat"),
+        ):
+            errs = gc.model_errors(dict({"hf_id": "org/Toy-8B"}, **model))
+            self.assertTrue(any(why in e for e in errs), (model, errs))
+
+    def test_check_page_reports_a_bad_registry_field(self):
+        front = FRONT.replace("gated: false}", "gated: false, version: 1.5}")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(pathlib.Path(tmp), front + "\n" + PARTIAL)
+            errs = gc.check_page(path)
+        self.assertTrue(any("model `version` is a string" in e for e in errs),
+                        errs)
+
+    def test_the_index_lists_a_page_without_architecture(self):
+        front = "".join(ln for ln in FRONT.splitlines(keepends=True)
+                        if not ln.startswith("architecture:"))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            self.write(tmp, front + "\nNo configs yet.\n")
+            with mock.patch.object(gc, "PAGE_DIR", tmp):
+                index = gc.render_index()
+        self.assertIn("`index.py get golden-config-toy`", index)
+
+    def test_a_scope_is_checked_and_stays_out_of_the_command(self):
+        scope = ("scope: {kind: golden_config, model_family: toy, "
+                 "model_ids: [org/Toy-8B], tpu_gen: [tpu7x]}\n")
+        body = FULL.replace("backend: vllm-torchtpu\n",
+                            "backend: vllm-torchtpu\n" + scope)
+        front, configs = gc.parse_page(_page(body))
+        cfg = configs[0]["config"]
+        cmd = gc.render_run_it(front, cfg)
+        self.assertNotIn("scope", cmd)
+        self.assertNotIn("golden_config", cmd)
+        self.assertNotIn("scope", gc.engine_args(cfg))
+        front, configs = gc.parse_page(_page(body +
+                                             f"\n```bash\n{cmd}\n```\n"))
+        self.assertEqual(gc.check_config(front, configs[0]), [])
+
+    def test_a_scope_family_must_be_the_pages(self):
+        scope = "scope: {kind: golden_config, model_family: glm}"
+        body = PARTIAL.replace("backend: vllm-torchtpu\n",
+                               f"backend: vllm-torchtpu\n{scope}\n")
+        front, configs = gc.parse_page(_page(body))
+        errs = gc.check_config(front, configs[0])
+        self.assertTrue(any("not the page's family 'toy'" in e for e in errs),
+                        errs)
+
+    def test_a_page_without_a_family_is_not_in_the_registry(self):
+        front = FRONT.replace(" family: toy,", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            path = self.write(tmp, front + "\nNo configs yet.\n")
+            self.assertIn(f"{path.name}: missing model `family`",
+                          gc.check_page(path))
+            self.assertEqual(gc.models(tmp), {})
+
+    def test_check_reports_a_bad_row_scope(self):
+        rows = [{
+            "id": "r1",
+            "scope": {
+                "kind": "golden_config",
+                "tpu_gen": []
+            }
+        }]
+        errs = gc.row_scope_errors(rows)
+        self.assertEqual(len(errs), 1)
+        self.assertIn("row r1: scope.tpu_gen: needs at least 1", errs[0])
+
+    def test_a_bad_scope_is_rejected(self):
+        for scope, why in (
+            ("scope: golden_config", "expected object"),
+            ("scope: {model_family: toy}", "missing `kind`"),
+            ("scope: {kind: config}", "not one of"),
+            ("scope: {kind: golden_config, tpu_gen: tpu7x}", "expected array"),
+            ("scope: {kind: golden_config, model: toy}", "unknown key"),
+        ):
+            body = PARTIAL.replace("backend: vllm-torchtpu\n",
+                                   f"backend: vllm-torchtpu\n{scope}\n")
+            front, configs = gc.parse_page(_page(body))
+            errs = gc.check_config(front, configs[0])
+            self.assertTrue(
+                any("toy-partial: scope" in e and why in e for e in errs),
+                (scope, errs))
+
+
 class ShippedPagesTest(unittest.TestCase):
 
     def test_every_golden_config_page_and_the_index_check_clean(self):
         self.assertEqual(gc.check_all(), [])
+
+    def test_glm52_configs_carry_their_scope(self):
+        _, configs = gc.parse_page(
+            (gc.PAGE_DIR / "golden-config-glm-5-2.md").read_text())
+        self.assertEqual(len(configs), 4)
+        for item in configs:
+            scope = item["config"].get("scope") or {}
+            self.assertEqual(scope.get("model_family"), "glm")
+            self.assertEqual(scope.get("model_ids"), ["zai-org/GLM-5.2-FP8"])
 
     def test_the_index_renders_from_a_page(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -24,9 +24,15 @@ generator: authored
 model:
   hf_id: meta-llama/Llama-3.3-70B-Instruct
   hf_revision: 6f6073b423013f6a7d4d9f39144961bfbfbc386b
-  family: llama3
+  family: llama
   license: llama3.3
   gated: true
+  aliases:
+  - Llama-3.3-70B-Instruct
+  - llama-3.3-70b
+  - llama3.3-70b
+  version: '3.3'
+  size: 70B
 architecture:
   kind: dense
   layers: 80

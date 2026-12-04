@@ -41,6 +41,7 @@ One table per `*.jsonl` file, one entry per line:
 | `verified` | when this URL was last fetched and seen to return 200 |
 | `summary` | what the page covers, in a caller's words; for a reader of this file, never served |
 | `note` | optional, for a reader of this file; never sent to a model |
+| `scope` | optional: what the entry is about (`kind`, `model_family`, `model_ids`, `tpu_gen`, `engine`, ...), as `package/schemas/kb-scope.json` defines it, so an evaluation can build a knowledge base without it; never served |
 
 Read it with `../scripts/index.py`, which resolves keywords and adds the one
 column that is not in here — whether the answer is already cached.

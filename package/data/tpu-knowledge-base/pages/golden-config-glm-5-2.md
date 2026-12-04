@@ -24,9 +24,15 @@ generator: authored
 model:
   hf_id: zai-org/GLM-5.2-FP8
   hf_revision: f33c6dc501ee5a2c7e35155653b1b1abbc320951
-  family: glm5
+  family: glm
   license: mit
   gated: false
+  aliases:
+  - zai-org/GLM-5.2
+  - GLM-5.2-FP8
+  - GLM-5.2
+  - glm5.2
+  version: '5.2'
 architecture:
   kind: moe
   layers: 78
@@ -78,6 +84,7 @@ vllm-torchtpu CI layout for single-turn 8k/1k throughput, and the tpu-recipes de
 id: glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx
 slice: {chip_gen: tpu7x, topology: 2x2x2, chips: 8, devices: 16, hosts: 2}
 backend: vllm-torchtpu
+scope: {kind: golden_config, model_family: glm, model_ids: [zai-org/GLM-5.2-FP8], tpu_gen: [tpu7x], engine: [vllm-torchtpu], knowledge_date: '2026-11-24'}
 completeness: full
 image: vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0
 image_digest: sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047
@@ -233,6 +240,7 @@ prefix-cached input, which is typical of AgentX; output tok/s is the generation 
 id: glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx
 slice: {chip_gen: tpu7x, topology: 2x2x2, chips: 8, devices: 16, hosts: 2}
 backend: vllm-torchtpu
+scope: {kind: golden_config, model_family: glm, model_ids: [zai-org/GLM-5.2-FP8], tpu_gen: [tpu7x], engine: [vllm-torchtpu], knowledge_date: '2026-11-24'}
 completeness: full
 image: vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0
 image_digest: sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047
@@ -365,6 +373,7 @@ Measured for this page on the public nightly, 2026-11-24/25; one run per point.
 id: glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci
 slice: {chip_gen: tpu7x, topology: 2x2x2, chips: 8, devices: 16, hosts: 2}
 backend: vllm-torchtpu
+scope: {kind: golden_config, model_family: glm, model_ids: [zai-org/GLM-5.2-FP8], tpu_gen: [tpu7x], engine: [vllm-torchtpu], knowledge_date: '2026-09-01'}
 completeness: full
 image: vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0
 required:
@@ -470,6 +479,7 @@ requests completed.
 id: glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe
 slice: {chip_gen: tpu7x, topology: 2x2x2, chips: 8, devices: 16, hosts: 2}
 backend: vllm-torchtpu
+scope: {kind: golden_config, model_family: glm, model_ids: [zai-org/GLM-5.2-FP8], tpu_gen: [tpu7x], engine: [vllm-torchtpu], knowledge_date: '2026-10-22'}
 completeness: full
 image: vllm/vllm-torchtpu:v0.29.0
 required:
@@ -603,4 +613,5 @@ reaches about half its p90 interactivity. These numbers are a reference, not a c
 - AI-Hypercomputer/tpu-recipes@09a37a1: `inference/ironwood/vLLM/vLLM-TorchTPU/GLM-5.2/glm52-server.yaml`, `README.md` (last changed c12caa2, 2026-10-22).
 - InferenceX Data API, `benchmarks?model=GLM-5.2` (ids 447311-447317, `p90_intvty`), retrieved 2026-11-24.
 - Hugging Face `zai-org/GLM-5.2-FP8` at f33c6dc501ee5a2c7e35155653b1b1abbc320951 (`config.json`, `README.md`), retrieved 2026-11-25.
+- Hugging Face `zai-org/GLM-5.2` at cf457fa734ab149ffef225f80893eb38c6ff5cdc (`config.json`: `GlmMoeDsaForCausalLM`, `torch_dtype` bfloat16, no `quantization_config`; MIT, not gated), retrieved 2026-12-02; the unquantized checkpoint, listed as an alias only.
 - Not covered yet: llm-d `guides/models/glm-5-2` (tpu7x 2x2x2 DP16), sglang-torchtpu (GLM-5.2 listed as experimental, no recipe).

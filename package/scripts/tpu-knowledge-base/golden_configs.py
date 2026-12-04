@@ -20,6 +20,16 @@ a fenced `yaml` block with `id` and `slice`, followed, for complete configs,
 by a `bash` Run-it block this module renders from the config, and then by
 one or more `workload` blocks, each followed by its performance table.
 
+The model pages are also the model registry: `model` names the family, and
+optionally the model's `aliases` (other Hugging Face ids and names),
+`version`, `size` and `release_date`. `size` is the nominal size in the
+model's name (`31B`, `397B-A17B`), not the parameter count in
+`architecture`. Any other `model` key is an error. A page with no configs
+is valid; it registers a model that has no golden config yet. `models()`
+reads the registry. A config block may carry a `scope` tag
+(`schemas/kb-scope.json`) so an evaluation can remove it; it never reaches a
+command or engine args.
+
 Only the model index, `pages/golden-configs.md`, is generated, from the
 model pages' frontmatter and config slices.
 
@@ -36,6 +46,9 @@ JSON object, with `match` `exact`, `different_image`, `compatible` or `none`.
 """
 
 import argparse
+import datetime
+import functools
+import importlib.util
 import json
 import math
 import os
@@ -51,6 +64,23 @@ PAGE_DIR = KB_DIR / "pages"
 TABLE = KB_DIR / "index" / "golden-configs.jsonl"
 INDEX_PAGE = PAGE_DIR / "golden-configs.md"
 MODEL_PAGE_GLOB = "golden-config-*.md"
+
+
+@functools.cache
+def _catalog():
+    """catalog.py, loaded only by `check`: `select` ships to agents that
+    carry this file without the rest of the knowledge base."""
+    spec = importlib.util.spec_from_file_location("kb_catalog",
+                                                  HERE / "catalog.py")
+    catalog = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(catalog)
+    return catalog
+
+
+def scope_errors(scope, where: str = "scope") -> list[str]:
+    """What is wrong with a `scope` tag (`catalog.scope_errors`)."""
+    return _catalog().scope_errors(scope, where)
+
 
 LICENSE_HEADER = """<!--
 Copyright 2026 Google LLC
@@ -99,6 +129,10 @@ COMPLETENESS = {"full", "partial"}
 FRONT_KEYS = ("entry", "keyword", "url", "authority", "retrieved",
               "source_updated", "generator", "model", "architecture")
 MODEL_KEYS = ("hf_id", "hf_revision", "family", "license", "gated")
+# Optional `model` keys: the registry's names and facts for the model; a
+# `model` key in neither tuple is an error.
+MODEL_OPTIONAL = ("aliases", "version", "size", "release_date")
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CONFIG_KEYS = ("id", "slice", "backend", "completeness", "source",
                "runnable_as_written", "verification_state")
 WORKLOAD_KEYS = ("tool", "dataset", "isl", "osl")
@@ -278,6 +312,14 @@ def check_config(front: dict, item: dict) -> list[str]:
     errs = [f"{where}: missing `{k}`" for k in CONFIG_KEYS if k not in cfg]
     if errs:
         return errs
+    if "scope" in cfg:
+        errs += scope_errors(cfg["scope"], f"{where}: scope")
+        family = (front.get("model") or {}).get("family")
+        stated = (cfg["scope"].get("model_family") if isinstance(
+            cfg["scope"], dict) else None)
+        if stated and family and str(stated) != str(family):
+            errs.append(f"{where}: scope model_family {stated!r} is not the "
+                        f"page's family {family!r}")
     sl = cfg["slice"]
     chip = CHIPS.get(sl.get("chip_gen"))
     if chip is None:
@@ -461,8 +503,7 @@ def check_page(path: pathlib.Path) -> list[str]:
     ]
     if front.get("keyword") != path.stem:
         errs.append(f"keyword should be {path.stem}")
-    if not configs:
-        errs.append("no configs")
+    errs += model_errors(front.get("model") or {})
     ids = [c["config"].get("id") for c in configs]
     if len(ids) != len(set(ids)):
         errs.append("config ids repeat")
@@ -495,6 +536,85 @@ def check_page(path: pathlib.Path) -> list[str]:
                     errs.append(f"{tag} recommended_workloads of {a['id']} "
                                 f"and {b['id']} share {shared}")
     return [f"{path.name}: {e}" for e in errs]
+
+
+def model_errors(model: dict) -> list[str]:
+    """The optional registry keys of a page's `model`, when present."""
+    errs = [
+        f"unknown model key `{k}`" for k in model
+        if k not in MODEL_KEYS + MODEL_OPTIONAL
+    ]
+    if "aliases" in model:
+        aliases = model["aliases"]
+        if not (isinstance(aliases, list)
+                and all(isinstance(a, str) and a.strip() for a in aliases)):
+            errs.append("model `aliases` is a list of names")
+        elif len(
+            {a.lower()
+             for a in aliases}) != len(aliases) or str(
+                 model.get("hf_id")).lower() in {a.lower()
+                                                 for a in aliases}:
+            errs.append("model `aliases` repeat a name or the hf_id")
+    for key in ("version", "size"):
+        if key in model and not (isinstance(model[key], str)
+                                 and model[key].strip()):
+            errs.append(f"model `{key}` is a string; quote it")
+    if "release_date" in model and _date(model["release_date"]) is None:
+        errs.append("model `release_date` is a date, YYYY-MM-DD")
+    return errs
+
+
+def _date(value) -> str | None:
+    """A YYYY-MM-DD date as written (YAML reads an unquoted one as a date),
+    or None; a timestamp is not a date."""
+    if isinstance(value,
+                  datetime.date) and not isinstance(value, datetime.datetime):
+        return value.isoformat()
+    if isinstance(value, str) and DATE.match(value):
+        try:
+            return datetime.date.fromisoformat(value).isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def models(page_dir: pathlib.Path | None = None) -> dict[str, list[dict]]:
+    """The model registry: family -> its models, from the model pages.
+
+    Each model is {page, hf_id, aliases, version, size, release_date,
+    config_ids}; an absent key is None (aliases and config_ids: empty).
+    `aliases` holds the page's other names for the model and any other
+    checkpoint its configs name, never the hf_id itself. A page with no
+    `family` is left out; `check` reports it.
+    """
+    out: dict[str, list[dict]] = {}
+    for path in sorted((page_dir or PAGE_DIR).glob(MODEL_PAGE_GLOB)):
+        front, configs = parse_page(path.read_text())
+        model = front.get("model") or {}
+        if not model.get("family"):
+            continue  # check_page reports it; the registry can't place it
+        hf_id = model.get("hf_id")
+        aliases = list(model.get("aliases") or [])
+        for item in configs:
+            other = item["config"].get("hf_id")
+            if other and other != hf_id and other not in aliases:
+                aliases.append(other)
+        out.setdefault(str(model.get("family")), []).append({
+            "page":
+            path.stem,
+            "hf_id":
+            hf_id,
+            "aliases":
+            aliases,
+            "version":
+            model.get("version"),
+            "size":
+            model.get("size"),
+            "release_date":
+            _date(model.get("release_date")),
+            "config_ids": [c["config"].get("id") for c in configs],
+        })
+    return out
 
 
 def _group(front: dict, cfg: dict) -> tuple:
@@ -601,7 +721,8 @@ def render_index() -> str:
     rows = []
     for path in sorted(PAGE_DIR.glob(MODEL_PAGE_GLOB)):
         front, configs = parse_page(path.read_text())
-        kind, attention, special, size = _describe(front["architecture"])
+        kind, attention, special, size = _describe(
+            front.get("architecture") or {})
         rows.append(f"| `{front['model']['hf_id']}` | {kind} | {attention} "
                     f"| {special} | {size} | {_coverage(configs)} "
                     f"| `index.py get {path.stem}` |")
@@ -652,6 +773,17 @@ def check_all() -> list[str]:
                         f"{TABLE.name}, has {len(found)}")
         elif path.stem not in found[0].get("keywords", []):
             errs.append(f"{path.name}: its row lacks keyword {path.stem}")
+    errs += row_scope_errors()
+    return errs
+
+
+def row_scope_errors(rows: list[dict] | None = None) -> list[str]:
+    """The `scope` tags on every index row (or `rows`), against the
+    schema."""
+    errs = []
+    for row in _catalog().rows() if rows is None else rows:
+        if "scope" in row:
+            errs += scope_errors(row["scope"], f"row {row.get('id')}: scope")
     return errs
 
 

@@ -24,9 +24,16 @@ generator: authored
 model:
   hf_id: deepseek-ai/DeepSeek-V4-Flash
   hf_revision: 60d8d70770c6776ff598c94bb586a859a38244f1
-  family: deepseek-v4
+  family: deepseek
   license: mit
   gated: false
+  aliases:
+  - deepseek-ai/DeepSeek-V4-Flash-0731
+  - DeepSeek-V4-Flash
+  - deepseek-v4-flash-0731
+  - dsv4-flash
+  version: '4'
+  size: 284B-A13B
 architecture:
   kind: moe
   layers: 43
