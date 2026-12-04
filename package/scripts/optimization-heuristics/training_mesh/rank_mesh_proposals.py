@@ -196,8 +196,8 @@ def rank_mesh_proposals(
     if baseline and set(baseline) <= SERVING_AXES:
         raise ValueError(
             "rank_mesh_proposals ranks trainer meshes; a vLLM serving mesh"
-            f" ({', '.join(sorted(baseline))}) is tpu-optimization-proposer"
-            " plan / propose mode's (oss_meshes.py)")
+            f" ({', '.join(sorted(baseline))}) belongs to"
+            " tpu-optimization-proposer's vllm workload (oss_meshes.py)")
 
     parsed_ops = xprof_parsers.parse_hlo_op_profile(ops)
     breakdown = collective_breakdown.summarize(parsed_ops,

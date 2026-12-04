@@ -89,6 +89,9 @@ scripts:
   - scripts/optimization-heuristics/training_mesh/sharding_adapter.py
   - scripts/optimization-heuristics/training_mesh/tpu_specs.py
   - scripts/optimization-heuristics/training_mesh/xprof_parsers.py
+  - scripts/optimization-heuristics/detector_registry.py
+  - scripts/optimization-heuristics/training_mesh/trainer_detectors.py
+  - scripts/optimization-heuristics/training_mesh/trainer_optimize.py
 references:
   - references/optimization-heuristics/training-mesh/workflow.md
   - references/optimization-heuristics/training-mesh/analyzer.md

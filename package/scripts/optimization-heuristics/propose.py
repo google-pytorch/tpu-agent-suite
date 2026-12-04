@@ -59,6 +59,13 @@ the baseline. With `--changes-dir`, each also gets
 `<changes-dir>/<cand_id>/deployments.json`: the baseline manifest with the
 change applied, which tpu-model-onboarding launches the way it launched the
 baseline (its `env` and `vllm_patches` go into the launch recipe).
+
+`--workload trainer --findings <work>/findings.json [--max N] --out
+<work>/candidates.json` turns a trainer findings.json (analyze.py
+`--workload trainer`) into mesh moves instead: the portfolio prices every
+legal move, the findings decide which ones they argue for, and the
+registry's trainer gates refuse what they must
+(`training_mesh/trainer_optimize.py`).
 """
 
 import argparse
@@ -666,8 +673,54 @@ def propose(findings: dict[str, Any] | None,
     }
 
 
+def main_trainer(argv: list[str]) -> int:
+    """`--workload trainer`: mesh moves from a trainer findings.json."""
+    from training_mesh import \
+        trainer_optimize  # pylint: disable=g-import-not-at-top
+    parser = argparse.ArgumentParser(description="Trainer mesh candidates")
+    parser.add_argument("--workload", choices=("trainer", ))
+    parser.add_argument("--findings", required=True)
+    parser.add_argument("--max", type=int, default=3)
+    parser.add_argument("--hypotheses")
+    parser.add_argument("--out", required=True)
+    args = parser.parse_args(argv)
+    with open(args.findings, encoding="utf-8") as f:
+        findings = json.load(f)
+    hyps = None
+    if args.hypotheses:
+        with open(args.hypotheses, encoding="utf-8") as f:
+            hyps = json.load(f)
+        if isinstance(hyps, dict):
+            hyps = hyps.get("hypotheses") or []
+    payload = trainer_optimize.propose(findings, args.max, hyps)
+    with open(args.out, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=1, default=str)
+    priced = (len(payload["candidates"]) + len(payload["reported_only"]) +
+              len(payload["not_argued_for"]) + len(payload["rejected_meshes"]))
+    print(f"Trainer mesh portfolio: {priced} moves priced,"
+          f" {len(payload['candidates']) + len(payload['reported_only'])}"
+          f" argued for, {len(payload['rejected_meshes'])} refused")
+    for e in payload["candidates"]:
+        print(f"#{e['rank']} {e['cand_id']}"
+              f" ~{e.get('estimated_gain_pct')}% (modelled)"
+              f" [{', '.join(e['provenance']['findings'])}]")
+    if not payload["candidates"]:
+        print("No candidate to launch: keep the baseline mesh.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--workload" in argv and argv[argv.index("--workload") + 1:][:1] == [
+            "trainer"
+    ] or "--workload=trainer" in argv:
+        return main_trainer(argv)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--workload",
+                        choices=("vllm", "trainer"),
+                        default="vllm",
+                        help="vllm (default): a served engine; trainer: see"
+                        " main_trainer")
     parser.add_argument(
         "--findings",
         help=

@@ -16,8 +16,13 @@
 Every `*.py` module beside this file is imported, in name order. A module may
 define either or both of:
 
-- `DETECTORS`: detector callables, the same signature as the entries of
-  `detectors.ALL_DETECTORS` (`(features, ctx, session_id) -> list[Finding]`);
+- `DETECTORS`: detector callables. An entry applies to the workloads its
+  `workloads` attribute names (`detector_registry.for_workloads`): a `vllm`
+  one takes `(features, ctx, session_id)` like `detectors.ALL_DETECTORS`, a
+  `trainer` one takes `(tctx)` like `training_mesh/trainer_detectors.py`.
+  An untagged entry is a `vllm` detector;
+- `CANDIDATE_GATES`: callables `(candidate, ctx) -> (errors, notes)`, tagged
+  the same way; an error refuses the candidate (trainer candidates today);
 - `KNOBS`: `knobs.Knob` entries, each with its own `framework` so it only
   applies to the serving stack it names;
 - `STEP_FRAMEWORKS`: serving engines the segmenter should recognize, each

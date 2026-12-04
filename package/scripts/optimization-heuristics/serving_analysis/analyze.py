@@ -23,14 +23,14 @@ import dataclasses
 import json
 from typing import Any
 
+import detector_registry
 import pandas as pd
-from serving_analysis import catalog_detectors, code_locations
+from serving_analysis import code_locations
 from serving_analysis import context as context_lib
-from serving_analysis import detectors, extensions
+from serving_analysis import detectors
 from serving_analysis import features as features_lib
 from serving_analysis import findings as findings_lib
-from serving_analysis import (guardrails, headroom_detectors, op_classes,
-                              planner, segmenter)
+from serving_analysis import guardrails, op_classes, planner, segmenter
 from serving_analysis import trace_table as trace_table_lib
 
 # Hot code locations per phase in the Markdown report.
@@ -228,9 +228,7 @@ def analyze(
         feats,
         ctx,
         sid,
-        detectors=(detectors.ALL_DETECTORS + catalog_detectors.ALL_DETECTORS +
-                   headroom_detectors.ALL_DETECTORS +
-                   extensions.collect('DETECTORS')),
+        detectors=detector_registry.detectors('vllm'),
     )
     found, guard_notes = guardrails.apply(found, ctx)
     fw = ctx.framework if ctx.framework != 'auto' else seg.framework

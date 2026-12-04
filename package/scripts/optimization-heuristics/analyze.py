@@ -31,6 +31,12 @@ Writes `findings.json` (one entry per profile, each the analyzer's summary:
 findings with their evidence, knob changes and status tier, phase step
 stats and notes) and `report.md`. Nothing here is a model's judgement: every
 finding is a fixed detector rule over the trace.
+
+The detectors are the ones `detector_registry.py` lists for the profile's
+workload. The default, `--workload vllm`, is the above. `--workload trainer
+--trainer <trainer.json> --out-dir <dir>` runs the trainer detectors over a
+training job's exported XProf tables (the request's `trainer` object) and
+writes the same two files.
 """
 
 import argparse
@@ -48,8 +54,18 @@ import deployment  # noqa: E402
 from serving_analysis import analyze as analyze_lib
 from serving_analysis import context as context_lib
 from serving_analysis import trace_table
+from training_mesh import trainer_optimize
 
 _ROLES = ("prefill", "decode", "mixed", "auto")
+
+
+def _workload(argv: list[str]) -> str:
+    for i, a in enumerate(argv):
+        if a == "--workload" and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith("--workload="):
+            return a.split("=", 1)[1]
+    return "vllm"
 
 
 def parse_point(text: str) -> tuple[int, int, int]:
@@ -160,8 +176,36 @@ def run(events: list[dict[str, Any]],
     return {"serve_command": command, "profiles": profiles}
 
 
+def main_trainer(argv: list[str]) -> int:
+    """`--workload trainer`: the trainer detectors over one training profile."""
+    parser = argparse.ArgumentParser(description="Trainer detectors")
+    parser.add_argument("--workload", choices=("trainer", ))
+    parser.add_argument("--trainer",
+                        required=True,
+                        help="JSON file: the request's `trainer` object")
+    parser.add_argument("--out-dir", required=True)
+    args = parser.parse_args(argv)
+    with open(args.trainer, encoding="utf-8") as f:
+        inputs = json.load(f)
+    payload = trainer_optimize.write_analysis(inputs, args.out_dir)
+    ids = [
+        x["detector_id"] for x in payload["profiles"][0]["result"]["findings"]
+    ]
+    print(f"trainer: {', '.join(ids) or 'no findings'}")
+    print(f"Wrote {args.out_dir}/findings.json and report.md")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if _workload(argv) == "trainer":
+        return main_trainer(argv)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--workload",
+                        choices=("vllm", "trainer"),
+                        default="vllm",
+                        help="vllm (default): a served engine's profiles;"
+                        " trainer: see main_trainer")
     parser.add_argument("--events",
                         action="append",
                         required=True,
