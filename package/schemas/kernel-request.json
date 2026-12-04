@@ -262,7 +262,7 @@
       "required": [
         "status"
       ],
-      "description": "What the optimization-heuristics round -- the serving-change round tpu-agent runs on the baseline's traces before any kernel work when the ask is to optimize a vLLM server -- concluded, as tpu-agent recorded it. Required with `serving_config`, so a kernel for a served model is never tuned without that round having run or a stated reason why not: in a held-out A/B the orchestrator skipped the round on two of three models, once without a word, by treating a required kernel as a frozen layout. The loop does not act on it beyond recording it with the run.",
+      "description": "What the proposer round -- the serving-change round tpu-agent runs on the baseline's traces before any kernel work when the ask is to optimize a vLLM server -- concluded, as tpu-agent recorded it. Required with `serving_config`, so a kernel for a served model is never tuned without that round having run or a stated reason why not: in a held-out A/B the orchestrator skipped the round on two of three models, once without a word, by treating a required kernel as a frozen layout. The loop does not act on it beyond recording it with the run.",
       "properties": {
         "status": {
           "type": "string",

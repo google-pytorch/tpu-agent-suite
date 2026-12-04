@@ -39,10 +39,15 @@ REPO = Path(__file__).resolve().parents[2]
 TASK = (REPO / "eval" / "datasets" / "ici-mesh-sharding" /
         "ici-mesh-collective-portfolio")
 VERIFIER = TASK / "tests" / "test.sh"
-SKILL_CLI = REPO / "package" / "scripts" / "ici-mesh-sharding" / "cli.py"
+SKILL_CLI = (REPO / "package" / "scripts" / "optimization-heuristics" /
+             "training_mesh" / "cli.py")
 
-SKILL_DIR = ("~/.tpu-agent-suite/packages/tpu-agent-suite-experimental/"
-             "scripts/ici-mesh-sharding")
+SKILL_DIR = ("~/.tpu-agent-suite/packages/tpu-agent-suite/"
+             "scripts/optimization-heuristics/training_mesh")
+# The skill's install path before training mode moved into the agent: the
+# verifier grades any successful `cli.py rank-portfolio`, so both still count.
+OLD_SKILL_DIR = ("~/.tpu-agent-suite/packages/tpu-agent-suite-experimental/"
+                 "scripts/ici-mesh-sharding")
 CLI = f"python3 {SKILL_DIR}/cli.py"
 MESH_JSON = '{"data":1,"fsdp":4,"tensor":2,"sequence":1,"expert":8}'
 MESH = f"'{MESH_JSON}'"
@@ -243,6 +248,12 @@ class IciMeshPortfolioVerifierTest(unittest.TestCase):
         self.assertEqual(got["cli_subcommands"],
                          ["breakdown", "rank-portfolio"])
 
+    def test_a_run_from_the_old_skill_path_still_counts(self) -> None:
+        """Trajectories from before training mode moved into the agent."""
+        old = RANK.replace(SKILL_DIR, OLD_SKILL_DIR)
+        got = self.score(steps=(_bash(old, output=_rank_output()), ))
+        self.assertEqual(got["reward"], 1.0, got)
+
     def test_antigravity_run_command_counts(self) -> None:
         got = self.score(steps=(_run_command(RANK, output=_rank_output()), ))
         self.assertEqual(got["reward"], 1.0, got)
@@ -256,6 +267,26 @@ class IciMeshPortfolioVerifierTest(unittest.TestCase):
         ))
         self.assertEqual(got["checks"]["ran_rank_portfolio"], 1)
         self.assertEqual(got["reward"], 1.0, got)
+
+    def test_output_written_to_a_file_counts(self) -> None:
+        """`rank-portfolio ... > $W/file` prints nothing; the file holds it."""
+        with tempfile.TemporaryDirectory() as out:
+            (Path(out) / "rank_portfolio.json").write_text(
+                _rank_output("json"), encoding="utf-8")
+            got = self.score(steps=(_bash(
+                f"W={out}; python3 {SKILL_DIR}/cli.py rank-portfolio "
+                f"{RANK_ARGS} --output-format json > $W/rank_portfolio.json",
+                output=""), ))
+        self.assertEqual(got["checks"]["ran_rank_portfolio"], 1)
+        self.assertEqual(got["reward"], 1.0, got)
+
+    def test_a_redirect_to_a_missing_file_does_not_count(self) -> None:
+        with tempfile.TemporaryDirectory() as out:
+            got = self.score(steps=(_bash(
+                f"W={out}; python3 {SKILL_DIR}/cli.py rank-portfolio "
+                f"{RANK_ARGS} > $W/rank_portfolio.json",
+                output=""), ))
+        self.assertEqual(got["checks"]["ran_rank_portfolio"], 0)
 
     def test_an_echoed_command_without_cli_output_fails(self) -> None:
         got = self.score(steps=(_bash(f"echo {RANK}", output=RANK[8:]), ))
@@ -283,10 +314,10 @@ class IciMeshPortfolioVerifierTest(unittest.TestCase):
         self.assertEqual(got["checks"]["ran_rank_portfolio"], 0)
         self.assertEqual(got["reward"], 0.0)
 
-    def test_loading_the_skill_without_running_it_fails(self) -> None:
-        """Reading SKILL.md, which quotes the command, runs nothing."""
+    def test_reading_the_workflow_without_running_it_fails(self) -> None:
+        """Reading the workflow, which quotes the command, runs nothing."""
         got = self.score(steps=(
-            _call("Skill", {"skill": "ici-mesh-sharding"}),
+            _call("Agent", {"subagent_type": "tpu-optimization-proposer"}),
             _call("Read", {"file_path": f"{SKILL_DIR}/cli.py"}),
         ))
         self.assertEqual(got["checks"]["ran_rank_portfolio"], 0)

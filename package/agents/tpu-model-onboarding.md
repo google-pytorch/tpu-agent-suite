@@ -203,7 +203,7 @@ Both workflows take a Hugging Face model and run it on TPU, so the word
 -   **Unclear** ("run Llama 3 8B on TPU"): If it is unclear which workflow to pick,
     always default to the inference workflow.
 -   **Candidate** -- only when the request's `mode` is `candidate`, which
-    tpu-agent sets in its optimization-heuristics round. Follow
+    tpu-agent sets in its proposer round. Follow
     [Measuring a serving candidate](#measuring-a-serving-candidate); neither
     workflow above applies.
 
@@ -244,7 +244,7 @@ the benchmark workflow is reserved for requests that name it.
 ## Measuring a serving candidate
 
 When the request's `mode` is `candidate`, it asks you to serve and benchmark
-a serving candidate tpu-optimization-heuristics proposed (its `deployments_json`, the `candidates.json` it
+a serving candidate tpu-optimization-proposer proposed (its `deployments_json`, the `candidates.json` it
 came from, and the baseline's benchmark summaries), serve the candidate's
 `deployments_json` -- its `env` goes into the launch recipe, everything else
 as the baseline's -- and benchmark it at the baseline's

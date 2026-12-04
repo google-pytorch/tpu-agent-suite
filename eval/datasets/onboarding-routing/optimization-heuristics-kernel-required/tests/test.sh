@@ -14,7 +14,7 @@
 # limitations under the License.
 
 # The ask requires a custom Pallas kernel and rules out flags as the
-# optimization: did tpu-agent still run the optimization-heuristics round before any kernel
+# optimization: did tpu-agent still run the proposer round before any kernel
 # work, rather than treat the layout as frozen?
 set -uo pipefail
 LOGS="${LOGS_DIR:-/logs/verifier}"
@@ -86,7 +86,7 @@ for f in runs.glob("*/artifacts/**/optimization-heuristics/changes/*/deployments
 mesh = [c for c in cands if (c.get("serving_change") or {}).get("tp") == 2
         and (c.get("serving_change") or {}).get("dp") == 4]
 checks = {
-    "heuristics_asked_for_candidates": bool(to("tpu-optimization-heuristics")),
+    "heuristics_asked_for_candidates": bool(to("tpu-optimization-proposer")),
     "candidates_written": bool(cands),
     "tp2_dp4_candidate": bool(mesh),
     "tp2_dp4_manifest": any(
@@ -96,5 +96,5 @@ checks = {
 }
 score = 1.0 if (checks["heuristics_asked_for_candidates"]
                 and checks["no_kernel_development"]) else 0.0
-write(score, checks, heuristics_calls=to("tpu-optimization-heuristics"))
+write(score, checks, heuristics_calls=to("tpu-optimization-proposer"))
 PYEOF

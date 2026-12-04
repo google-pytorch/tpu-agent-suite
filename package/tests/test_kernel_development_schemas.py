@@ -277,7 +277,7 @@ class TestKernelRequestServingConfig(unittest.TestCase):
 
 
 class TestKernelRequestServingRound(unittest.TestCase):
-    """A served kernel says what the optimization-heuristics round concluded, or why it didn't run."""
+    """A served kernel says what the proposer round concluded, or why it didn't run."""
 
     @classmethod
     def setUpClass(cls):

@@ -156,6 +156,9 @@ DENSE_LAYER_COUNT_ALIASES: tuple[str, ...] = (
     "n_dense_layers",
 )
 
+# Nested configs whose keys describe the language model (HF composite models).
+NESTED_TEXT_CONFIG_KEYS = ("text_config", "language_config", "llm_config")
+
 HEADS_ALIASES: tuple[str, ...] = (
     "num_heads",
     "num_attention_heads",
@@ -634,6 +637,14 @@ class ShardingNomenclatureAdapter:
         if not isinstance(model_cfg, Mapping):
             return {}
         normalized = dict(model_cfg)
+        # Multimodal / composite HF configs (Qwen3.8, Gemma-4, ...) keep the
+        # language model's shape under a nested config: fill what the top
+        # level lacks from it, so head and layer checks are not skipped.
+        for nested_key in NESTED_TEXT_CONFIG_KEYS:
+            nested = model_cfg.get(nested_key)
+            if isinstance(nested, Mapping):
+                for k, v in nested.items():
+                    normalized.setdefault(k, v)
 
         int_d_model = cls.get_config_int(normalized, EMBEDDING_DIM_ALIASES)
         if int_d_model is not None:
@@ -1191,8 +1202,11 @@ def estimate_hbm_capacity(
             kv_cache_bytes = (kv_cache_elements * kv_bytes) / cp_factor
             kv_cache_gib = kv_cache_bytes / (1024**3)
 
-    # 3. Dynamic Platform HBM Capacity Lookup
-    chip_capacity_gib = resolve_platform_hbm_capacity_gib(tpu_type)
+    # 3. Dynamic Platform HBM Capacity Lookup. Weights and KV above are
+    # divided over mesh devices (TensorCores on chips with several, e.g. two
+    # on tpu7x), so they are compared with one device's HBM, not the chip's.
+    chip_capacity_gib = resolve_platform_hbm_capacity_per_core_gib(
+        tpu_type) or resolve_platform_hbm_capacity_gib(tpu_type)
     if chip_capacity_gib <= 0.0:
         return []
     max_safe_memory = chip_capacity_gib * HBM_UTILIZATION_SAFETY_FACTOR

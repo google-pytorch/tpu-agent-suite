@@ -1,14 +1,14 @@
 ---
-name: ici-mesh-sharding-analyzer
+name: training-mesh-analyzer
 description: Collective attribution, role classification, memory headroom, and DCN stall parsing for ICI mesh sharding analysis.
 scripts:
-- scripts/ici-mesh-sharding/collective_breakdown.py
-- scripts/ici-mesh-sharding/xprof_parsers.py
+- scripts/optimization-heuristics/training_mesh/collective_breakdown.py
+- scripts/optimization-heuristics/training_mesh/xprof_parsers.py
 ---
 
-# ICI Mesh Sharding — Profile & Collective Attribution Reference
+# Training mode — Profile & Collective Attribution Reference
 
-This reference documents how {{script:ici-mesh-sharding/collective_breakdown.py}} and {{script:ici-mesh-sharding/xprof_parsers.py}} turn exported XProf JSON tables into collective time per mesh axis and role, HBM headroom, and cross-slice (DCN) stall evidence. Names in `code` are the keys and strings the scripts emit.
+This reference documents how {{script:optimization-heuristics/training_mesh/collective_breakdown.py}} and {{script:optimization-heuristics/training_mesh/xprof_parsers.py}} turn exported XProf JSON tables into collective time per mesh axis and role, HBM headroom, and cross-slice (DCN) stall evidence. Names in `code` are the keys and strings the scripts emit.
 
 ## 1. Collective Axis Attribution
 

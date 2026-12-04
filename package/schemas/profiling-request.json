@@ -143,7 +143,7 @@
       "required": [
         "capture_points"
       ],
-      "description": "For a vLLM server with serving_config: capture one trace per traffic point and export each phase trace's events parquet in its tool_outputs (see 'Serving capture'), for tpu-optimization-heuristics to read. Measurement only: no candidates are proposed here.",
+      "description": "For a vLLM server with serving_config: capture one trace per traffic point and export each phase trace's events parquet in its tool_outputs (see 'Serving capture'), for tpu-optimization-proposer to read. Measurement only: no candidates are proposed here.",
       "properties": {
         "points": {
           "type": "array",

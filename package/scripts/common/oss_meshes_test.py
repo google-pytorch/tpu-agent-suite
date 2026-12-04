@@ -378,6 +378,48 @@ class OssMeshesTest(unittest.TestCase):
             base['hbm']['kv_bytes_per_token_per_device'],
         )
 
+    def test_weight_bytes_follow_the_quantization_config(self):
+        # mxfp4 experts (4 bits + a scale per 32), attention left in bf16:
+        # gpt-oss-20b is ~12.8 GiB on disk, not the bf16 ~39 GiB.
+        cfg = _config('gpt-oss-20b.json')
+        dense, experts = oss_meshes.weight_bytes(
+            oss_meshes.ModelShape.from_hf_config(cfg))
+        self.assertAlmostEqual((dense + experts) / 2**30, 12.8, delta=1.0)
+        bf16 = dict(cfg)
+        bf16.pop('quantization_config')
+        d16, e16 = oss_meshes.weight_bytes(
+            oss_meshes.ModelShape.from_hf_config(bf16))
+        self.assertEqual(dense, d16)  # attention / embeddings unconverted
+        self.assertGreater(e16 / experts, 3.5)
+        q = oss_meshes.quantized_weight_bytes
+        self.assertEqual(q({'quant_method': 'fp8'}), (1.0, 1.0))
+        self.assertEqual(
+            q({
+                'quant_method': 'compressed-tensors',
+                'config_groups': {
+                    'group_0': {
+                        'weights': {
+                            'num_bits': 8
+                        }
+                    }
+                }
+            }), (1.0, 1.0))
+        self.assertEqual(q({'quant_method': 'gptq', 'bits': 4}), (0.5, 0.5))
+        self.assertEqual(q(None), (None, None))
+        self.assertEqual(q({'quant_method': 'unknown'}), (None, None))
+
+    def test_moe_experts_split_over_tp_pcp_dp_without_ep(self):
+        # vLLM's FusedMoEParallelConfig flattens tp * pcp * dp for the experts
+        # whether or not expert parallelism is on.
+        m = oss_meshes.ModelShape.from_hf_config(_config('gpt-oss-20b.json'))
+        no_ep = oss_meshes.hbm_estimate(m, oss_meshes.Mesh(2, 4), _HBM)
+        ep = oss_meshes.hbm_estimate(m, oss_meshes.Mesh(2, 4, 8), _HBM)
+        self.assertEqual(no_ep.weights_gib_per_device,
+                         ep.weights_gib_per_device)
+        dp1 = oss_meshes.hbm_estimate(m, oss_meshes.Mesh(2, 1), _HBM)
+        self.assertLess(no_ep.weights_gib_per_device,
+                        dp1.weights_gib_per_device)
+
     def test_torchtpu_pcp_limits(self):
         # vllm-torchtpu's own PCP limits, not upstream's MLA-only GPU runner.
         m = oss_meshes.ModelShape.from_hf_config(_config('gpt-oss-20b.json'))

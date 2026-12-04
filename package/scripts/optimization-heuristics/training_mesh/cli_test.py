@@ -29,6 +29,8 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import cli  # noqa: E402
+import oss_sharding_rules  # noqa: E402
+import sharding_adapter  # noqa: E402
 
 
 class CliTest(unittest.TestCase):
@@ -192,6 +194,55 @@ class CliTest(unittest.TestCase):
             self.assertEqual(code_vc, 0)
             vc = json.loads(out_vc)
             self.assertEqual(vc["verdict"], "DROPPED")
+
+    def test_validate_model_refuses_serving_layouts(self):
+        # Serving legality is tpu-optimization-proposer's (oss_meshes.py).
+        for proposal, cfg in (
+            ('{"tp":4,"dp":2}', '{"library":"vllm","num_attention_heads":32}'),
+            ('{"tp":4,"pcp":2}', '{"num_attention_heads":32}'),
+            ('{"tp":8,"dcp":2}', '{"num_attention_heads":32}'),
+        ):
+            code, _ = self._run_cli([
+                "validate-model", "--proposal", proposal, "--model-config",
+                cfg, "--output-format", "json"
+            ])
+            self.assertEqual(code, 2, proposal)
+
+    def test_nested_text_config_heads_are_checked(self):
+        # Composite HF configs keep the language model under text_config.
+        cfg = {
+            "architectures": ["Qwen3_5ForConditionalGeneration"],
+            "text_config": {
+                "num_attention_heads": 24,
+                "num_key_value_heads": 4,
+                "hidden_size": 5120,
+                "num_hidden_layers": 64,
+            },
+        }
+        ok, errors, warnings = oss_sharding_rules.validate_oss_model_sharding(
+            {"tensor": 16}, cfg, 0)
+        self.assertFalse(ok)
+        self.assertTrue(any("query heads" in e for e in errors), errors)
+        self.assertFalse(any("num_heads missing" in w for w in warnings),
+                         warnings)
+
+    def test_hbm_fit_uses_per_device_capacity_on_tpu7x(self):
+        # tpu7x: 192 GiB per chip, 96 GiB per device (two TensorCores). A
+        # ~120 GiB-per-device shard fits a chip but not a device.
+        cfg = {
+            "hidden_size": 8192,
+            "num_hidden_layers": 80,
+            "vocab_size": 32000,
+            "intermediate_size": 28672,
+            "num_attention_heads": 64,
+            "num_key_value_heads": 8,
+            "torch_dtype": "float32",
+        }
+        errors = sharding_adapter.estimate_hbm_capacity({"tensor": 2},
+                                                        model_cfg=cfg,
+                                                        tpu_type="tpu7x")
+        self.assertTrue(errors)
+        self.assertIn("96 GiB", errors[0])
 
 
 if __name__ == "__main__":

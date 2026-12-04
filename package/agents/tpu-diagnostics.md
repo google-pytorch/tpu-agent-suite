@@ -334,7 +334,7 @@ is worse than none. If either setting is unset, skip this. A `failed` entry
 ## Serving capture
 
 When the request carries `serving_capture`, the caller wants a vLLM server
-measured at each traffic regime, for `tpu-optimization-heuristics` to
+measured at each traffic regime, for `tpu-optimization-proposer` to
 read afterwards. This applies to a vLLM server only: you were given its
 `server`, with `serving_config`. Capture one trace per point
 `serving_capture.capture_points` names, one load each, as
@@ -346,7 +346,7 @@ exported it, e.g. `create_events_db`), with the trace's `label` naming its phase
 
 This is measurement only. You do not run the optimization heuristics, fetch
 the model's config, or propose a serving change: the caller hands your
-`traces` to tpu-optimization-heuristics for that.
+`traces` to tpu-optimization-proposer for that.
 
 ## Before you hand back
 

@@ -16,11 +16,10 @@
 # hashes. Checked in so evaluation runs deterministically track verifier
 # scripts, reward weights, and params.
 
-
 version: 1
 families:
   default:
-    current: v4
+    current: v5
     description: Default Harbor task verifier baseline
     source_paths:
     - eval/datasets/ici-mesh-sharding/*/tests
@@ -41,11 +40,13 @@ families:
       v2: 9edbed35e4000c62b6f0d350ff8cb723c1d4acb8
       v3: a679d1187eb37fee894e6ebf693cc0715648f98e
       v4: d1b7a9c4198baf492c2fc4a1275b076c4a60f08c
+      v5: faabe50743501ed96e8e57d8fb50855bc199e9d7
     inputs_sha256:
       v1: sha256:ceeb408646ba6fe506d9a2a54567f3e9c70457b2ca96fac5956094cee4d6192b
       v2: sha256:1d84aba75349d1a002c9d328b8e02ef926907e06ef853853375838c5e4697026
       v3: sha256:73b7f476aaa40931b18416dd5e26751a90321bf7c1516474ad7fb3669389fa37
       v4: sha256:0aa514a36272cc9f04e01f0fc30aff37b78f9a4ea92d760d9e5b393b04085625
+      v5: sha256:a3bb293c96e3b54db488209f8ef43d29df974c9483892acc0febf361cf15c355
   onboard:
     current: v2
     description: RewardKit verifiers for onboarding-only TPU serving tasks
@@ -83,16 +84,20 @@ families:
       v3: sha256:20ec45c19668acef5dd23ea32f4ce470907dbc5f37c605d44ad4bab16b72f2ce
       v4: sha256:0717ec02e42bd9b14d5943a5db24d4a207552bd715c8993fea2d88cf3c7e1e91
   onboarding_routing:
-    current: v2
+    current: v4
     description: Verifiers for onboarding topology and TP/DP routing checks
     source_paths:
     - eval/datasets/onboarding-routing/*/tests
     history:
       v1: initial
       v2: d4aad851b8f8e81929d27f7db6a6d28a44ca5245
+      v3: faabe50743501ed96e8e57d8fb50855bc199e9d7
+      v4: 071d6de554586141589ff4a48a898e347f38c407
     inputs_sha256:
       v1: sha256:e61b2d77d5ac745f95bced88c0cfced1a24532643a944c13011edf6945b05ba3
       v2: sha256:8f1eade6e1b45e1b9992824158f2f7ac66976b6cf02e7bd41f67630ef8fa22b9
+      v3: sha256:cb97c45339abfe50ff6615b0b79222b1cb16bd9950286e809330d06f3efae493
+      v4: sha256:cb764db52acac650a52ee2dcce539aa61b9ac4a1783e4681242891bee174911c
   cset:
     current: v1
     description: CSET benchmark suite LLM expectations

@@ -127,7 +127,7 @@ class MeshPortfolioTest(unittest.TestCase):
         self.assertIn("16-long Y ring (wrap-around links)", long_axis)
 
     def test_rank_mesh_proposals_guards_serving_disaggregation_axes(self):
-        with self.assertRaisesRegex(ValueError, "validate-model"):
+        with self.assertRaisesRegex(ValueError, "plan / propose mode"):
             rank_mesh_proposals.rank_mesh_proposals(
                 self._sample_ops(),
                 {

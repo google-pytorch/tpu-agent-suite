@@ -1,23 +1,23 @@
 ---
-name: ici-mesh-sharding-proposal
+name: training-mesh-proposal
 description: Pairwise factor moves, analytical communication-volume scaling, portfolio ranking, torus topology fit, OSS/serving rules, and AOT compile verification.
 scripts:
-- scripts/ici-mesh-sharding/mesh_search.py
-- scripts/ici-mesh-sharding/mesh_portfolio.py
-- scripts/ici-mesh-sharding/mesh_topology.py
-- scripts/ici-mesh-sharding/tpu_specs.py
-- scripts/ici-mesh-sharding/sharding_adapter.py
-- scripts/ici-mesh-sharding/oss_sharding_rules.py
-- scripts/ici-mesh-sharding/compile_verdict.py
+- scripts/optimization-heuristics/training_mesh/mesh_search.py
+- scripts/optimization-heuristics/training_mesh/mesh_portfolio.py
+- scripts/optimization-heuristics/training_mesh/mesh_topology.py
+- scripts/optimization-heuristics/training_mesh/tpu_specs.py
+- scripts/optimization-heuristics/training_mesh/sharding_adapter.py
+- scripts/optimization-heuristics/training_mesh/oss_sharding_rules.py
+- scripts/optimization-heuristics/training_mesh/compile_verdict.py
 ---
 
-# ICI Mesh Sharding — Candidate Enumeration, Portfolio Ranking & Compile Verification
+# Training mode — Candidate Enumeration, Portfolio Ranking & Compile Verification
 
-This reference documents the candidate generation, analytical cost model, portfolio template, topology checks, OSS serving rules, and AOT compile verdicts implemented in `ici-mesh-sharding`. Names in `code` are the keys and strings the scripts emit.
+This reference documents the candidate generation, analytical cost model, portfolio template, topology checks, OSS serving rules, and AOT compile verdicts implemented in training mode's `training_mesh` scripts. Names in `code` are the keys and strings the scripts emit.
 
 ## 1. Pairwise Power-of-Two Factor Moves
 
-{{script:ici-mesh-sharding/mesh_search.py}} (`cli.py enumerate`) lists every mesh one pairwise move away from the baseline (`--max-moves` allows up to `MAX_MOVES_LIMIT = 3`). A move divides a donor axis by a power of two `k` and multiplies a receiver axis by `k` (`donor/k -> receiver xk`), so the device count is unchanged.
+{{script:optimization-heuristics/training_mesh/mesh_search.py}} (`cli.py enumerate`) lists every mesh one pairwise move away from the baseline (`--max-moves` allows up to `MAX_MOVES_LIMIT = 3`). A move divides a donor axis by a power of two `k` and multiplies a receiver axis by `k` (`donor/k -> receiver xk`), so the device count is unchanged.
 
 - **Bracket points** (`bracketed_pairs`): each (donor, receiver) pair at its first step (normally `k = 2`), at its boundary (the largest legal `k`; the donor collapses to 1 when legal), and, for sibling axes such as `data` and `data2`, at the size swap.
 - **Legality**: a changed axis must stay a power of two; `--batch-size` must be divisible by the batch shards (`replica`, `data`, `data2`, `fsdp`, `dp`), `--sequence-length` by the sequence shards (`seq`, `seq1` to `seq4`, `sp`, `pcp`, `dcp`, `sequence`, `context`), and `--num-heads` by the query-head shards (the tensor axes except `model2`).
@@ -26,7 +26,7 @@ This reference documents the candidate generation, analytical cost model, portfo
 
 ## 2. Analytical Per-Device Communication-Volume Model
 
-{{script:ici-mesh-sharding/mesh_portfolio.py}} estimates each candidate's step-time change without hardware. It scales every baseline collective group's share of the step by the change in its per-device communication volume:
+{{script:optimization-heuristics/training_mesh/mesh_portfolio.py}} estimates each candidate's step-time change without hardware. It scales every baseline collective group's share of the step by the change in its per-device communication volume:
 
 | Collective group | Volume scales with |
 | --- | --- |
@@ -56,13 +56,13 @@ A proposal's `role` is one of these strings, and `hypothesis` names the hypothes
 
 ## 4. Physical Torus Fit & Target Slice Planning
 
-- **`check-topology`** (`check_mesh_topology_fit` in {{script:ici-mesh-sharding/mesh_topology.py}}) follows `jax.experimental.mesh_utils.create_device_mesh` with its default `allow_split_physical_axes=False`: every physical axis must go whole to one mesh axis. `--platform` sets the devices per chip (`devices_per_chip` in {{script:ici-mesh-sharding/tpu_specs.py}}: 2 on `tpu7x`, 1 elsewhere). It returns `device_count_matches`, `buildable`, `fits_without_split`, `allow_split_physical_axes` (true when the mesh can be built only with split axes), `assignment` and `reason`. With `--partition-config`, it also says where a stacked `RING` / `GRID` partition config places each axis (`partition_layout`).
+- **`check-topology`** (`check_mesh_topology_fit` in {{script:optimization-heuristics/training_mesh/mesh_topology.py}}) follows `jax.experimental.mesh_utils.create_device_mesh` with its default `allow_split_physical_axes=False`: every physical axis must go whole to one mesh axis. `--platform` sets the devices per chip (`devices_per_chip` in {{script:optimization-heuristics/training_mesh/tpu_specs.py}}: 2 on `tpu7x`, 1 elsewhere). It returns `device_count_matches`, `buildable`, `fits_without_split`, `allow_split_physical_axes` (true when the mesh can be built only with split axes), `assignment` and `reason`. With `--partition-config`, it also says where a stacked `RING` / `GRID` partition config places each axis (`partition_layout`).
 - **Wrap-around links**: `torus_mapping` and `partition_layout` call an axis that owns a whole dimension a ring, and say whether that dimension has wrap-around links by `mesh_search.wraparound_dims`: every dimension of a 3D slice made of whole 4x4x4 cubes (documented for v4 and v5p, assumed for `tpu7x`), and only the 16-chip dimensions of a 2D slice (v5e, v6e).
 - **`plan-topology`** (`plan_target_topology`) sizes a target slice from `--source-chips`, `--source-platform`, `--target-platform` and optionally `--memory-per-chip-gib`. It takes the larger of the chips needed for peak BF16 FLOP/s parity and the chips whose HBM, at 85% (`HBM_UTILIZATION_SAFETY_FACTOR = 0.85`), holds the source's memory, rounded up to a power of two. It recommends a balanced 3D shape (`v4`, `v5p`, `tpu7x`) or a near-square 2D shape (`v5e`, `v6e`; above 256 chips, several 256-chip slices) and reports both chip counts.
 
 ## 5. OSS / Serving Parallelism Rules (`TP`, `DP`, `EP`, `PCP`, `DCP`, `PP`)
 
-{{script:ici-mesh-sharding/sharding_adapter.py}} and {{script:ici-mesh-sharding/oss_sharding_rules.py}} validate serving and OSS framework sharding configurations before launch:
+{{script:optimization-heuristics/training_mesh/sharding_adapter.py}} and {{script:optimization-heuristics/training_mesh/oss_sharding_rules.py}} validate serving and OSS framework sharding configurations before launch:
 
 - **World size (vLLM)**: `TP * DP * PCP * PP`, where `DP` includes `fsdp`. `DCP` reuses TP (or PCP) ranks, and `EP` is derived.
 - **Derived `EP` (vLLM)**: vLLM sets `EP = TP * DP * PCP` when expert parallelism is on, so a proposal with `ep > 1` must use exactly that value. On every engine, `EP` must divide the number of experts.
@@ -71,7 +71,7 @@ A proposal's `role` is one of these strings, and `hypothesis` names the hypothes
 
 ## 6. AOT Compile Landing Verification (`verify-compile`)
 
-Changing a mesh setting in a training or serving launcher can silently do nothing (a config parser ignores the flag) or fail to compile. {{script:ici-mesh-sharding/compile_verdict.py}} reads the compile log and the `--xla_dump_to` artifacts (`*after_optimizations*` HLO and `*-memory-usage-report.pb`, parsed with the standard library) and returns `verdict`, `error_class`, `evidence` and per-module evidence:
+Changing a mesh setting in a training or serving launcher can silently do nothing (a config parser ignores the flag) or fail to compile. {{script:optimization-heuristics/training_mesh/compile_verdict.py}} reads the compile log and the `--xla_dump_to` artifacts (`*after_optimizations*` HLO and `*-memory-usage-report.pb`, parsed with the standard library) and returns `verdict`, `error_class`, `evidence` and per-module evidence:
 
 - **`LANDED`**: compiled, and the optimized HLO differs from the baseline in sharding, mesh devices, instruction or collective counts, or peak HBM. Without a baseline dump to compare against, the evidence says `(unverified)`.
 - **`NO_OP`**: compiled to the same program as the baseline: the optimized HLO is byte-identical, or its sharding, mesh devices, op counts and peak HBM equal the baseline's.

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "heuristics-result.json",
-  "title": "tpu-optimization-heuristics Result",
-  "description": "Output of the tpu-optimization-heuristics agent: the serving changes fixed rules argue for, at most max_candidates, each with the deployments.json that runs it. Every expectation here is a rule's, not a measurement.",
+  "$id": "proposer-result.json",
+  "title": "tpu-optimization-proposer Result",
+  "description": "Output of the tpu-optimization-proposer agent: the serving changes fixed rules argue for, at most max_candidates, each with the deployments.json that runs it. Every expectation here is a rule's, not a measurement.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -21,6 +21,9 @@
     ],
     "planned": [
       "plan"
+    ],
+    "training_proposed": [
+      "training"
     ]
   },
   "properties": {
@@ -29,12 +32,13 @@
       "enum": [
         "proposed",
         "planned",
+        "training_proposed",
         "nothing_to_propose",
         "needs_profile",
         "invalid_input",
         "failed"
       ],
-      "description": "'proposed': at least one candidate to measure; 'nothing_to_propose': keep the baseline (summary says why); 'needs_profile': no traces were given and none could be captured, so send the profiling-result traces; 'invalid_input' names every missing input in `missing`; 'failed' says why in failure_reason."
+      "description": "'proposed': at least one candidate to measure; 'nothing_to_propose': keep the baseline (summary says why); 'needs_profile': no traces were given and none could be captured, so send the profiling-result traces; 'invalid_input' names every missing input in `missing`; 'failed' says why in failure_reason. 'training_proposed': training mode's mesh moves, in `training`."
     },
     "summary": {
       "type": "string",
@@ -335,6 +339,78 @@
         }
       }
     },
+    "training": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Training mode's answer: model outputs and parses, never measurements.",
+      "required": [
+        "subcommands_run"
+      ],
+      "properties": {
+        "subcommands_run": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Each subcommand's JSON output path."
+        },
+        "proposals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mesh"
+            ],
+            "properties": {
+              "mesh": {
+                "type": "object"
+              },
+              "slot": {
+                "type": "string"
+              },
+              "evidence": {
+                "type": "string"
+              },
+              "estimated_gain_pct": {
+                "type": "number"
+              },
+              "rank": {
+                "type": "integer"
+              },
+              "torus_mapping": {},
+              "legality": {},
+              "rationale": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "compile_verdict": {
+          "type": "string",
+          "enum": [
+            "LANDED",
+            "NO_OP",
+            "DROPPED"
+          ]
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "missing": {
       "type": "array",
       "items": {
@@ -412,6 +488,30 @@
               "torchtpu_tp1_no_layout"
             ],
             "feasible": false
+          }
+        ]
+      }
+    },
+    {
+      "status": "training_proposed",
+      "run_id": "20261118T120000Z-abcdef012345",
+      "summary": "Modelled, not measured: moving the FSDP axis onto the fast ICI ring cuts exposed all-gather time.",
+      "training": {
+        "subcommands_run": [
+          "breakdown",
+          "portfolio"
+        ],
+        "outputs": {
+          "breakdown": "/runs/20261118T120000Z-abcdef012345/artifacts/optimization-heuristics/training/breakdown.json"
+        },
+        "proposals": [
+          {
+            "mesh": {
+              "fsdp": 8,
+              "tensor": 1
+            },
+            "slot": "ici",
+            "evidence": "all-gather on the fsdp axis is 31% of the step"
           }
         ]
       }

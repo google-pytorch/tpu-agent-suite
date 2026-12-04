@@ -68,6 +68,9 @@ def validate_oss_model_sharding(
     errors: list[str] = []
     warnings: list[str] = []
     adapter_cls = sharding_adapter.ShardingNomenclatureAdapter
+    # Reads nested `text_config` shapes too (composite HF configs).
+    model_cfg = adapter_cls.normalize_model_config(model_cfg) or dict(model_cfg
+                                                                      or {})
 
     std_proposal = adapter_cls.standardize_proposal(proposal)
     tp = std_proposal.get("tensor", 1)

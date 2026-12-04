@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Tests for the tpu-optimization-heuristics request and result contract."""
+"""Tests for the tpu-optimization-proposer request and result contract."""
 
 from __future__ import annotations
 
@@ -27,12 +27,12 @@ if str(_REPO_ROOT) not in sys.path:
 
 from framework import agent_contracts, compiler, jsonio, utils  # noqa: E402
 
-REQUEST = "schemas/heuristics-request.json"
-RESULT = "schemas/heuristics-result.json"
+REQUEST = "schemas/proposer-request.json"
+RESULT = "schemas/proposer-result.json"
 
 
-class TestHeuristicsSchemas(unittest.TestCase):
-    """The heuristics-request / heuristics-result pair."""
+class TestProposerSchemas(unittest.TestCase):
+    """The proposer-request / proposer-result pair: propose, plan and training."""
 
     @classmethod
     def setUpClass(cls):
@@ -88,6 +88,16 @@ class TestHeuristicsSchemas(unittest.TestCase):
             self._result_errors({
                 k: v
                 for k, v in planned.items() if k != "plan"
+            }))
+
+    def test_training_owes_its_training_block(self):
+        trained = next(e for e in self.result["examples"]
+                       if e["status"] == "training_proposed")
+        self.assertEqual(self._result_errors(trained), [])
+        self.assertTrue(
+            self._result_errors({
+                k: v
+                for k, v in trained.items() if k != "training"
             }))
 
     def test_invalid_input_names_what_is_missing(self):

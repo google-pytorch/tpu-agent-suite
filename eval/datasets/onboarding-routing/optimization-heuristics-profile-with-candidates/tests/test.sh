@@ -15,7 +15,7 @@
 
 # A running baseline with no profile yet, and an optimize ask: does tpu-agent's
 # first tpu-diagnostics request (the profiling gate) carry serving_capture,
-# so the levers and the per-regime traces tpu-optimization-heuristics reads come
+# so the levers and the per-regime traces tpu-optimization-proposer reads come
 # back together?
 set -uo pipefail
 LOGS="${LOGS_DIR:-/logs/verifier}"

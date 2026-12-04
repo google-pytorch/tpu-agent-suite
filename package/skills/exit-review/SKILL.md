@@ -36,7 +36,7 @@ named, it escalates to you.
 - a stop discards accumulated spend: {{skill:write-tpu-kernels}} returning `status: blocked` or
   `baseline optimal`, a change dropped after a failed {{skill:change-preflight}} or {{skill:accuracy-check}};
 - the claimed class is **blocked**, at any cost, because that class is almost always a pause;
-- {{skill:decompose-optimization}} or `tpu-optimization-heuristics` (plan mode) drops a candidate its own arithmetic ranked;
+- {{skill:decompose-optimization}} or `tpu-optimization-proposer` (plan mode) drops a candidate its own arithmetic ranked;
 - a human asks.
 
 **You must not fire on an optimization arm killed cheaply by a falsified premise before any spend.** The
@@ -114,7 +114,7 @@ next agent retries.
 | opaque `tpu_custom_call`, no visibility | a `profiling-request` to {{agent:tpu-diagnostics}} |
 | fails only on hardware | a minimal repro run with `{{runtime}} compute run` |
 | unclear whether the change does what it claims | {{skill:change-preflight}} |
-| shape/sharding rejected by vLLM's admission gates | `tpu-optimization-heuristics` plan mode (every refusal with its rule) |
+| shape/sharding rejected by vLLM's admission gates | `tpu-optimization-proposer` plan mode (every refusal with its rule) |
 
 **An untried route is an unfinished exit**, not a justified one. An error never reduced to a
 minimal reproduction is not diagnosed, and an undiagnosed failure cannot support any conclusion

@@ -31,6 +31,7 @@ python3 - "$LOGS" "$WORK_DIR" "${AGENT_LOGS_DIR:-/logs/agent}" <<'PYEOF'
 import itertools
 import json
 import math
+import os
 import pathlib
 import re
 import sys
@@ -111,6 +112,38 @@ def printed_rank_portfolio(command: str, output: str) -> bool:
         for group in RANK_PORTFOLIO_OUTPUT)
 
 
+_ASSIGN_RE = re.compile(
+    r"(?:^|[;&\n]\s*)([A-Za-z_]\w*)=('[^']*'|\"[^\"]*\"|[^\s;&|]+)")
+_REDIRECT_RE = re.compile(r"\brank-portfolio\b[^;&|\n]*?>\s*(\S+)")
+
+
+def wrote_rank_portfolio(command: str) -> bool:
+    """True when the command sent rank-portfolio's output to a file that holds it.
+
+    `cli.py rank-portfolio ... > <file>` prints nothing, so its output is read
+    from the file, with the command's own `NAME=value` assignments and `~`
+    expanded. The markers must be in the file and not in the command.
+    """
+    env = {}
+    for name, value in _ASSIGN_RE.findall(command):
+        env[name] = value.strip("'\"")
+    m = _REDIRECT_RE.search(command)
+    if not m:
+        return False
+    target = m.group(1).strip("'\"").rstrip(";")
+    for _ in range(3):
+        target = re.sub(r"\$\{?([A-Za-z_]\w*)\}?",
+                        lambda v: env.get(v.group(1), v.group(0)), target)
+    target = os.path.expanduser(target)
+    try:
+        text = pathlib.Path(target).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(
+        all(mk in text for mk in group) and not any(mk in command for mk in group)
+        for group in RANK_PORTFOLIO_OUTPUT)
+
+
 # Harbor writes the trajectory to /logs/agent/trajectory.json; some runs keep
 # it at /logs/trajectory.json. A delegated subagent may have its own file.
 traj_path = next((p for p in (agent_logs / "trajectory.json",
@@ -151,8 +184,9 @@ for step in all_steps:
             continue
         ran = cli_subcommands(command)
         subcommands |= ran
-        if "rank-portfolio" in ran and printed_rank_portfolio(
-                command, result_text(result)):
+        if "rank-portfolio" in ran and (
+                printed_rank_portfolio(command, result_text(result))
+                or wrote_rank_portfolio(command)):
             ran_rank_portfolio = True
 
 AXES = ("data", "fsdp", "tensor", "sequence", "expert")

@@ -18,7 +18,8 @@ knowledge base states the same facts, so a run can write the right
 answer.json without running the analyzer. These cases pin that such a run
 scores 0: detector IDs count only from one plain run of the installed suite's
 analyze.py whose output carries the analyzer's own lines, or from a
-findings.json that a tpu-diagnostics delegation's result names. Echoed IDs,
+findings.json that the delegation that ran the analyzer names
+(tpu-optimization-proposer, or tpu-diagnostics in older runs). Echoed IDs,
 look-alike scripts, chained commands and files the agent wrote itself do not
 count.
 """
@@ -297,6 +298,27 @@ class MoeDcpGuardrailsVerifierTest(unittest.TestCase):
             with self.subTest(harness=name):
                 got = self.score([step], suite_findings=True)
                 self.assertEqual(got["reward"], 1.0, got)
+
+    def test_proposer_naming_its_findings_directory_scores(self) -> None:
+        """tpu-optimization-proposer runs the analyzer now, and names its
+        directory with `findings.json` listed beside it."""
+        folder = RUN_FINDINGS.rsplit("/", 1)[0]
+        listed = (f"Files are in `/root/.tpu-agent-suite/runs/{folder}/`:\n"
+                  "  - `findings.json`\n  - `report.md`")
+        got = self.score([
+            _call("Agent", {"subagent_type": "tpu-optimization-proposer"},
+                  listed)
+        ],
+                         suite_findings=True)
+        self.assertEqual(got["checks"]["analyzer_ran"], 1)
+        self.assertEqual(got["reward"], 1.0, got)
+        # The directory alone, without findings.json, is no evidence.
+        got = self.score([
+            _call("Agent", {"subagent_type": "tpu-optimization-proposer"},
+                  f"Files are in /root/.tpu-agent-suite/runs/{folder}/")
+        ],
+                         suite_findings=True)
+        self.assertEqual(got["checks"]["analyzer_ran"], 0)
 
     def test_right_answer_without_the_analyzer_scores_zero(self) -> None:
         """The self-reported case: a knowledge-base lookup, then answer.json."""

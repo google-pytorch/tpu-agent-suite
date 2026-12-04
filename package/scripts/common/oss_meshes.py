@@ -93,6 +93,46 @@ FLAG_EP = '--enable-expert-parallel'
 UNVERIFIED_AXES = ('pp', 'dcp', 'pcp')
 
 _BYTES = {'bfloat16': 2, 'float16': 2, 'float32': 4, 'fp8': 1, 'int8': 1}
+# MX formats keep one 8-bit shared scale per 32-element block.
+_MX_SCALE_BYTES_PER_PARAM = 1 / 32
+
+
+def quantized_weight_bytes(
+        qcfg: Mapping[str, Any] | None) -> tuple[float | None, float | None]:
+    """(linear, expert) bytes per weight from an HF `quantization_config`.
+
+    None for either means unquantized (the model dtype applies). Embeddings
+    and norms stay in the model dtype in every format handled here.
+    - fp8 / fbgemm_fp8: every linear layer and expert at 1 byte.
+    - mxfp4: experts at 4 bits plus one shared scale per 32 weights; the
+      layers it leaves unconverted (attention, router) stay in the dtype.
+    - compressed-tensors: the weights' num_bits (8 for the FP8 checkpoints,
+      4 for NVFP4/W4A16, plus a block scale at 4 bits).
+    - awq / gptq: their `bits`.
+    """
+    if not isinstance(qcfg, Mapping):
+        return None, None
+    method = str(qcfg.get('quant_method') or '').lower()
+    if method in ('fp8', 'fbgemm_fp8'):
+        return 1.0, 1.0
+    if method == 'mxfp4':
+        return None, 0.5 + _MX_SCALE_BYTES_PER_PARAM
+    if method in ('awq', 'gptq'):
+        b = float(qcfg.get('bits') or 4) / 8
+        return b, b
+    if method == 'compressed-tensors':
+        bits = []
+        for group in (qcfg.get('config_groups') or {}).values():
+            w = (group or {}).get('weights') if isinstance(group,
+                                                           Mapping) else None
+            if isinstance(w, Mapping) and w.get('num_bits'):
+                bits.append(int(w['num_bits']))
+        if bits:
+            b = max(bits) / 8
+            if b < 1:
+                b += _MX_SCALE_BYTES_PER_PARAM
+            return b, b
+    return None, None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -123,6 +163,10 @@ class ModelShape:
     # Tokens a 'sliding_attention' layer keeps per sequence.
     sliding_window: int | None = None
     dtype_bytes: int = 2
+    # Bytes per parameter of the quantized linear layers (attention
+    # projections and dense MLP) and of the MoE experts; None: dtype_bytes.
+    linear_weight_bytes: float | None = None
+    expert_weight_bytes: float | None = None
 
     @classmethod
     def from_hf_config(cls, cfg: Mapping[str, Any]) -> 'ModelShape':
@@ -153,6 +197,8 @@ class ModelShape:
         ]
         dtype = str(g('torch_dtype', 'dtype') or cfg.get('torch_dtype') or '')
         experts = g('num_experts', 'num_local_experts', 'n_routed_experts')
+        linear_b, expert_b = quantized_weight_bytes(
+            g('quantization_config') or cfg.get('quantization_config'))
         return cls(
             model_type=str(g('model_type') or cfg.get('model_type') or ''),
             hidden_size=hidden,
@@ -180,6 +226,8 @@ class ModelShape:
             layer_types=layer_types,
             sliding_window=int(g('sliding_window') or 0) or None,
             dtype_bytes=_BYTES.get(dtype, 2),
+            linear_weight_bytes=linear_b,
+            expert_weight_bytes=expert_b,
         )
 
     @property
@@ -578,7 +626,7 @@ def _attn_params_per_layer(m: ModelShape, kv_heads: int, head_dim: int) -> int:
 
 
 def weight_bytes(m: ModelShape) -> tuple[float, float]:
-    """(dense bytes, expert bytes) from config shapes (no quantization)."""
+    """(dense bytes, expert bytes) from config shapes and quantization."""
     layer_types = m.layer_types or ('full_attention', ) * m.num_layers
     attn = 0
     for lt in layer_types:
@@ -598,7 +646,10 @@ def weight_bytes(m: ModelShape) -> tuple[float, float]:
         experts *= m.num_layers
         mlp = 0
     b = m.dtype_bytes
-    return float((attn + mlp + emb) * b), float(experts * b)
+    linear_b = m.linear_weight_bytes if m.linear_weight_bytes is not None else b
+    expert_b = m.expert_weight_bytes if m.expert_weight_bytes is not None else b
+    return (float((attn + mlp) * linear_b + emb * b),
+            float(experts * expert_b))
 
 
 def kv_bytes_per_token_per_device(m: ModelShape, mesh: Mesh) -> float:
@@ -695,8 +746,11 @@ def hbm_estimate(
             # measured weights as dense, over TP.
             dense, experts = weights_gib * 2**30, 0.0
     # PP splits the layers (embedding / LM head approximated as evenly split).
+    # vLLM's FusedMoEParallelConfig (which vllm-torchtpu keeps) splits the
+    # experts over tp * pcp * dp ranks with or without expert parallelism:
+    # EP spreads whole experts over them, otherwise each expert is sliced.
     per_dev = (dense / mesh.tp + experts /
-               (mesh.ep if mesh.ep > 1 else mesh.tp)) / mesh.pp
+               (mesh.tp * mesh.pcp * mesh.dp)) / mesh.pp
     w_gib = per_dev / 2**30
     free = hbm_gib * gpu_memory_utilization - w_gib - reserve_gib
     kv_tok = kv_bytes_per_token_per_device(m, mesh)

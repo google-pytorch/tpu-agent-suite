@@ -56,7 +56,7 @@
         "both",
         "candidate"
       ],
-      "description": "Optional. Omit only when tpu-agent could not resolve the user's intent; tpu-model-onboarding cannot ask, so an unset mode is a question its caller still owes. `candidate` is set only by tpu-agent's optimization-heuristics round: serve and benchmark a serving candidate tpu-diagnostics proposed, the way the baseline was, and compare the two (tpu-model-onboarding's Measuring a serving candidate)."
+      "description": "Optional. Omit only when tpu-agent could not resolve the user's intent; tpu-model-onboarding cannot ask, so an unset mode is a question its caller still owes. `candidate` is set only by tpu-agent's proposer round: serve and benchmark a serving candidate tpu-diagnostics proposed, the way the baseline was, and compare the two (tpu-model-onboarding's Measuring a serving candidate)."
     },
     "compute_target": {
       "type": "string",

@@ -166,7 +166,7 @@ Both: one collective-permute per forward over the PP group, every stage; `overla
 2026-09-20): GLM-5.2-FP8, `pp16-tp1-dp1`, no EP, partition `6,4,4,4,4,8,4,4,4,8,4,4,4,4,8,4`,
 ISL 131072 / OSL 1024, 32 prompts at concurrency 16, `mnbt 1024`. **32/32; 2041.86 tok/s total,
 15.83 output; median TTFT 355 s, TPOT 430 ms.** Legality evidence and a calibration point; not a
-baseline and not an A/B (the plan-mode constraints table of `tpu-optimization-heuristics`).
+baseline and not an A/B (the plan-mode constraints table of `tpu-optimization-proposer`).
 
 **Priced against it (2026-09-23), `serving.py --concurrency 16 --mnbt 1024 --both`:**
 

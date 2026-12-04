@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "heuristics-request.json",
-  "title": "tpu-optimization-heuristics Request",
-  "description": "Input to the tpu-optimization-heuristics agent: the baseline's measured facts (the traces a tpu-diagnostics profiling-result returned, copied verbatim) and how it was served. The agent runs fixed rules over them and returns the serving changes they argue for; it captures nothing itself unless no traces are given, and it never measures or keeps a candidate. The caller measures and decides. In plan mode there is no server yet: the request names the model, the slice and one operating point, and the agent returns the legal meshes (priced through the roofline when a roofline config is given).",
+  "$id": "proposer-request.json",
+  "title": "tpu-optimization-proposer Request",
+  "description": "Input to the tpu-optimization-proposer agent: the baseline's measured facts (the traces a tpu-diagnostics profiling-result returned, copied verbatim) and how it was served. The agent runs fixed rules over them and returns the serving changes they argue for; it captures nothing itself unless no traces are given, and it never measures or keeps a candidate. The caller measures and decides. In plan mode there is no server yet: the request names the model, the slice and one operating point, and the agent returns the legal meshes (priced through the roofline when a roofline config is given).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -23,10 +23,11 @@
       "type": "string",
       "enum": [
         "propose",
-        "plan"
+        "plan",
+        "training"
       ],
       "default": "propose",
-      "description": "`propose` (default): serving changes from a served baseline's measured traces. `plan`: which mesh to start from, before anything is served. Propose mode needs `serving_config` and `points`; plan mode needs `plan`, `hf_config`, `devices` and `hbm_gib_per_device`. A request missing them gets `invalid_input` with `missing` naming each."
+      "description": "`propose` (default): serving changes from a served baseline's measured traces. `plan`: which mesh to start from, before anything is served. `training`: trainer mesh changes from a training job's exported profile; never serving rules. Propose mode needs `serving_config` and `points`; plan mode needs `plan`, `hf_config`, `devices` and `hbm_gib_per_device`. A request missing them gets `invalid_input` with `missing` naming each."
     },
     "traces": {
       "type": "array",
@@ -222,6 +223,103 @@
           "type": "boolean",
           "default": false,
           "description": "Apply the MoE dispatch cap (off unless the caller enables it)."
+        }
+      }
+    },
+    "training": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Training mode's inputs. Every field comes from the caller; a missing one gets invalid_input with `missing`, never a guess.",
+      "properties": {
+        "subcommands": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "breakdown",
+              "check-topology",
+              "plan-topology",
+              "enumerate",
+              "rank-portfolio",
+              "validate-model",
+              "verify-compile"
+            ]
+          },
+          "description": "Which steps to run; default: breakdown, check-topology, rank-portfolio."
+        },
+        "mesh": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Current trainer mesh, e.g. {\"fsdp\": 8, \"tensor\": 4, \"expert\": 2}."
+        },
+        "topology": {
+          "type": "string",
+          "description": "Slice topology in chips, e.g. 4x4x4."
+        },
+        "platform": {
+          "type": "string",
+          "description": "TPU generation, e.g. v5p, v6e, tpu7x."
+        },
+        "ops_json": {
+          "type": "string",
+          "description": "Exported XProf op_profile.json."
+        },
+        "memory_profile": {
+          "type": "string"
+        },
+        "memory_viewer": {
+          "type": "string"
+        },
+        "megascale_stats": {
+          "type": "string"
+        },
+        "overview_page": {
+          "type": "string"
+        },
+        "arch_json": {
+          "type": "string",
+          "description": "Model architecture JSON for portfolio legality."
+        },
+        "model_config": {
+          "type": "string",
+          "description": "Model config JSON for validate-model."
+        },
+        "batch_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sequence_length": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "num_heads": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "num_kv_heads": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "total_tpu_chips": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "candidate_dump_dir": {
+          "type": "string",
+          "description": "verify-compile: the candidate's XLA dump directory."
+        },
+        "baseline_dump_dir": {
+          "type": "string"
+        },
+        "compile_log": {
+          "type": "string"
+        },
+        "raw_capture": {
+          "type": "string",
+          "description": "A raw capture directory to have tpu-diagnostics export JSON tables from, when no ops_json is given."
         }
       }
     }

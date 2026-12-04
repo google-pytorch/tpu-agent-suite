@@ -878,7 +878,7 @@ def main() -> int:
         charts = None
         print(
             "matplotlib missing -- charts skipped. Install matplotlib (a host "
-            "dependency of tpu-optimization-heuristics) and re-run.")
+            "dependency of tpu-optimization-proposer) and re-run.")
     text = render(res, a.out, charts, fyi, cmd)
     path = os.path.join(a.out, "REPORT.md")
     with open(path, "w") as fh:

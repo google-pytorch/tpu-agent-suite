@@ -195,9 +195,9 @@ def rank_mesh_proposals(
     baseline = mesh_search.parse_mesh(mesh)
     if baseline and set(baseline) <= SERVING_AXES:
         raise ValueError(
-            "rank_mesh_proposals ranks trainer meshes; for a vLLM / OSS serving"
-            f" mesh ({', '.join(sorted(baseline))}) use `validate-model` and"
-            " follow references/ici-mesh-sharding/proposal.md instead")
+            "rank_mesh_proposals ranks trainer meshes; a vLLM serving mesh"
+            f" ({', '.join(sorted(baseline))}) is tpu-optimization-proposer"
+            " plan / propose mode's (oss_meshes.py)")
 
     parsed_ops = xprof_parsers.parse_hlo_op_profile(ops)
     breakdown = collective_breakdown.summarize(parsed_ops,

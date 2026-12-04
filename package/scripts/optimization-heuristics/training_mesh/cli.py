@@ -209,11 +209,42 @@ def _cmd_plan_topology(args: argparse.Namespace) -> int:
     return 0
 
 
+# Serving engines and axes whose legality belongs to tpu-optimization-proposer's
+# plan / propose modes (oss_meshes.py, with its recorded failures).
+_SERVING_ENGINES = frozenset({"vllm", "sglang"})
+_SERVING_ONLY_AXES = frozenset({"pcp", "dcp"})
+
+_SERVING_CONFIG_KEYS = ("max_model_len", "kv_cache_dtype")
+
+
+def _serving_proposal(proposal: dict[str, int], model_cfg: dict[str,
+                                                                Any]) -> bool:
+    """Whether the request is explicitly about a serving engine's layout.
+
+    Only explicit signals count (an engine named in the config, vLLM-only
+    fields, serving-only axes): detect_runtime_engine falls back to vLLM when
+    nothing is said, which would refuse every trainer mesh.
+    """
+    for key in ("library", "runtime_engine", "serving_framework", "framework"):
+        val = model_cfg.get(key)
+        if isinstance(val, str) and val.strip().lower() in _SERVING_ENGINES:
+            return True
+    if any(k in model_cfg for k in _SERVING_CONFIG_KEYS):
+        return True
+    return bool(_SERVING_ONLY_AXES & {k.lower() for k in proposal})
+
+
 def _cmd_validate_model(args: argparse.Namespace) -> int:
     proposal = mesh_search.parse_mesh(args.proposal)
     model_cfg = _load_json_dict(args.model_config)
     if args.tpu_type and "accelerator_type" not in model_cfg:
         model_cfg["accelerator_type"] = args.tpu_type
+    if _serving_proposal(proposal, model_cfg):
+        raise ValueError(
+            "validate-model checks trainer / OSS training meshes only. A vLLM"
+            " or SGLang serving layout (TP/DP/EP/PCP/DCP/PP) is judged by"
+            " tpu-optimization-proposer plan or propose mode (oss_meshes.py,"
+            " with its recorded failures).")
 
     is_valid, errors, warnings = oss_sharding_rules.validate_oss_model_sharding(
         proposal, model_cfg, args.total_tpu_chips)
@@ -224,7 +255,6 @@ def _cmd_validate_model(args: argparse.Namespace) -> int:
         "warnings": warnings,
         "standardized": adapter.standardize_proposal(proposal),
         "maxtext_config": adapter.to_maxtext_config(proposal),
-        "vllm_flags": adapter.to_vllm_flags(proposal),
     }
     if args.output_format == "json":
         print(json.dumps(payload, indent=2))
@@ -233,7 +263,6 @@ def _cmd_validate_model(args: argparse.Namespace) -> int:
         lines = [
             f"Verdict: {status}",
             f"MaxText ICI config: {json.dumps(payload['maxtext_config'])}",
-            f"vLLM CLI flags: {payload['vllm_flags']['cli_string']}",
         ]
         if errors:
             lines.append("Errors:")
@@ -337,7 +366,7 @@ def _cmd_verify_compile(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     """Builds the top-level `argparse.ArgumentParser` for `cli.py`."""
     parser = argparse.ArgumentParser(
-        prog="ici-mesh-sharding",
+        prog="training_mesh/cli.py",
         description=__doc__,
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)

@@ -248,17 +248,29 @@ for step in steps:
                 for m in _ANALYZER_IDS.finditer(text):
                     analyzer_ids |= set(m.group(1).split(", "))
         delegations += named
-        if any(n.endswith("tpu-diagnostics") for n in named):
+        # The analyzer runs in tpu-optimization-proposer (in tpu-diagnostics
+        # before the proposer existed, so older trajectories still count).
+        if any(n.endswith(("tpu-optimization-proposer", "tpu-diagnostics"))
+               for n in named):
             diagnostics_results.append(result_text(res))
 
-# A findings.json in the run directory counts only when a tpu-diagnostics
-# delegation's own result names it, by its path or its path from runs/.
+# A findings.json in the run directory counts only when the delegation that
+# ran the analyzer names it in its own result, by its path or its path from
+# runs/.
 suite_findings = []
 if diagnostics_results and runs.is_dir():
     for path in sorted(
             runs.glob("*/artifacts/**/optimization-heuristics/findings.json")):
         rel = f"/{runs.name}/{path.relative_to(runs).as_posix()}"
-        if any(str(path) in t or rel in t for t in diagnostics_results):
+        # Named as one path, or as its directory with `findings.json` listed
+        # beside it (the proposer reports "Files are in <dir>/: findings.json").
+        rel_dir = rel.rsplit("/", 1)[0]
+        named = (str(path), rel)
+        listed = (str(path.parent), rel_dir)
+        if any(
+                any(n in t for n in named) or
+            ("findings.json" in t and any(d in t for d in listed))
+                for t in diagnostics_results):
             suite_findings.append(path)
 for path in suite_findings:
     analyzer_ids |= findings_ids(path)

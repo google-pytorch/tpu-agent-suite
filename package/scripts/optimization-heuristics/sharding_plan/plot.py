@@ -17,7 +17,7 @@ contradict the table beside it.
 
     python3 search/plot.py <runs>/<run_id>/artifacts/optimization-heuristics/sharding-plan/<cell>
 
-matplotlib is a host dependency of tpu-optimization-heuristics. `report.py` calls `render()` itself when matplotlib imports.
+matplotlib is a host dependency of tpu-optimization-proposer. `report.py` calls `render()` itself when matplotlib imports.
 
 Palette
 =======

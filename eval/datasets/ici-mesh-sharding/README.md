@@ -1,7 +1,7 @@
-# ICI mesh sharding (`ici-mesh-sharding`)
+# ICI mesh sharding (`tpu-optimization-proposer` training mode)
 
-This dataset tests whether an agent with the `ici-mesh-sharding` skill uses
-it to attribute collective time to mesh axes and to rank mesh proposals. Its
+This dataset tests whether an agent uses `tpu-optimization-proposer`'s training
+mode (formerly the `ici-mesh-sharding` skill) to attribute collective time to mesh axes and to rank mesh proposals. Its
 one task runs on CPU from exported XProf JSON files: no TPU and no compute
 backend.
 
@@ -39,28 +39,28 @@ The mesh, slice and chip count are the fixture's, from
 
 Without a readable trajectory the last two checks fail, so the reward is 0.
 `eval/tests/test_ici_mesh_portfolio_verifier.py` runs the verifier on
-synthetic trials, including a right answer with no run of the skill and an
+synthetic trials, including a right answer with no run of the CLI and an
 echoed command.
 
 ## Arms
 
-`ici-mesh-sharding` ships only in `package.experimental.json`, so the
-agent-suite arm runs with `PACKAGE_MANIFEST=package.experimental.json`. See
+`tpu-optimization-proposer` ships in the release package, so the agent-suite
+arm needs no manifest override. See
 [`eval/README.md`](../../README.md#evaluation-configs-evalconfigs).
 
 | Config | Installs | Role |
 | :--- | :--- | :--- |
-| `claude-code/agent-suite` or `agy/agent-suite`, with `PACKAGE_MANIFEST=package.experimental.json` | the experimental package | the agent-suite arm |
+| `claude-code/agent-suite` or `agy/agent-suite` | the release package | the agent-suite arm |
 | `claude-code/baseline` or `agy/baseline` | nothing | the control |
 
 The control has no `cli.py` to run, so it scores 0 by construction. The task
-measures whether an agent with the skill uses it correctly.
+measures whether an agent with the package uses training mode correctly.
 
 ## Running
 
 ```bash
 # agent-suite arm
-PACKAGE_MANIFEST=package.experimental.json python3 eval/run.py -c claude-code/agent-suite -d ici-mesh-sharding
+python3 eval/run.py -c claude-code/agent-suite -d ici-mesh-sharding
 
 # control arm
 python3 eval/run.py -c claude-code/baseline -d ici-mesh-sharding
