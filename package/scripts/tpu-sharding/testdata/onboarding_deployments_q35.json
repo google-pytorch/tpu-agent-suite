@@ -1,0 +1,47 @@
+{
+ "deployments": [
+  {
+   "model_id": "gs://example-bucket/checkpoints/Qwen/Qwen3.5-397B-A17B-FP8/",
+   "served_model_name": "Qwen/Qwen3.5-397B-A17B-FP8",
+   "engine": "vllm",
+   "port": 8000,
+   "max_model_len": 10240,
+   "tensor_parallel_size": 1,
+   "data_parallel_size": 8,
+   "enable_expert_parallel": true,
+   "max_num_seqs": 144,
+   "max_num_batched_tokens": 2048,
+   "enable_prefix_caching": false,
+   "attention_backend": "CUSTOM",
+   "quantization": "fp8",
+   "kv_cache_dtype": "fp8",
+   "image": "example.registry/vllm-tpu@sha256:51aa3da5cb95707cf6edae0bce77c9de3b4a5502bf199fa5626c181b53eb4ebb",
+   "tpu": {
+    "accelerator": "tpu7x",
+    "topology": "2x2x1",
+    "chips": 4,
+    "devices": 8,
+    "hbm_gib_per_device": 96
+   },
+   "parallelism": {
+    "source": "verified line",
+    "reason": "Team line pr989-8k1k-v2-mb2 start-point job j-00000000-0000-0000-adbd at c=1024: DP8_EP layout from the PR's server.sh/points.sh. Every env var and flag is in launch_vllm.sh."
+   },
+   "source_job": {
+    "job_id": "j-00000000-0000-0000-adbd",
+    "recipe": "recipe.yaml",
+    "measured": {
+     "workload": "InferenceX benchmark_serving.py random, input 8192 / output 1024, --random-range-ratio 0.8 (uniform [0.8L, L]: mean 7374 in / 922 out), 10240 prompts, 2048 warmups, chat template, ignore-eos, concurrency 1024",
+     "total_token_throughput": 66481.2,
+     "total_tok_s_per_chip": 16620.3,
+     "output_throughput": 7386.9,
+     "p90_tpot_ms": 137.79,
+     "median_tpot_ms": 133.13,
+     "median_ttft_ms": 3147.0,
+     "p90_ttft_ms": 6070.3,
+     "result": "qwen3.5_fp8_singlehost_c1024_8192_1024.json"
+    }
+   }
+  }
+ ]
+}

@@ -29,6 +29,9 @@
 | engine | `<vllm>` — read from `<deployments.json / bench_request / recipe>`; passed on every bench request |
 | TPU slots | `<N>` — the `gke_job` profile's declared `slots`, from `tpu_slots.py show` after step 0 |
 | model / workload | `<MODEL_DIR>`, `<ISL/OSL or trace>`, `<concurrency>` |
+| target points | `<isl:osl:c, …>` — `<the user's / each regime's entry peak>`; metric `<output tok/s / median TTFT / median ITL>`; limits `<TTFT ≤ … ms, ITL ≤ … ms / none stated>` |
+| serving captures | round `<r>`: `<reused | onboarding server | served serve-r<r>>` — key `<stack sha or base>\|<deployments_json>\|<hardware>\|<target points>`, `serving/capture-r<r>.result.json`, server `<j-…>` |
+| serving candidates | round `<r>`: `serving/propose-r<r>.request.json`, `.result.json` — `<proposed n / nothing_to_propose: why>`; triage hypotheses sent `<k>`: `<c>` candidate, `<m>` merged, `<o>` not measured, `<x>` refused |
 | microbench plan | `<path>.steps.json` — mode `<scaled/mirror>`, top `<K>`, coverage `<x>%` of busy; replay `<base replay path>` |
 | baseline image | `<repo:tag@sha256:…>` (`compute.params.image`) |
 | baseline T_mix (served, modelled) | `<s>` ± `<spread %>` — jobs `<j-…>`, `<j-…>` |
@@ -43,6 +46,7 @@
 | image digest | `<repo:tag@sha256:…>` (the baseline image; never rebuilt) |
 | campaign repo | `plugin/` — `base` `<sha>` (image `<digest>`), `stack` `<sha>`; wins in order: `<hyp/1-<slug> @ <sha>>`, … or none |
 | last apply check | `<exit code>` — job `<j-…>` on `stack` `<sha>` |
+| serving config | `<source | row <rank> win>`: `deployments_json` `<path>`; `server_args` `<flags / none>`; forward-bench `overrides` `<tp=…, env.NAME=… / none>` |
 | slot hardware key | `<hardware>` — the key the baseline ran on; every later request uses it |
 | cumulative T_mix (served, modelled) | `<s>` (`<speedup>×` vs baseline) — job `<j-…>` |
 
@@ -50,8 +54,11 @@
 
 | rank | gap | op / block | gap ms (served, modelled) | e2e ceiling % | route | review | status | closed % | gain % | class + artifact | file |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| s1.1 | `<cand_id>` | `<serving_change>` | — | — | `<serving/mesh>` | `<pass / refuted / blocked:<check> — review path>` | `<open/bench/done>` | — | `<gain % at target>` | `<win / runner-up / not a win: KEEP·DISCARD·INCONCLUSIVE per point — bench/serving-r<r>.result.json, arm>` | `gaps/s1.1-<slug>.md` |
 | 1 | `<slug>` | `<op>` | `<before − floor>` | `<x>` | `<flag-env/kernel/code>` | `<pass / refuted — review path>` | `<open/digging/ab/done>` | | | | `gaps/1-<slug>.md` |
 | 1.1 | `<neighbour slug>` | `<op>` | | | | | | | | | |
+
+**Sent to 1b (triage flag-env hypotheses, round `<r>`):** `g<rank>.h<n>` → `<s<r>.<n> (candidate | merged) / not measured: reason / refused <kind>: <rule> / not_a_serving_change: stays on gap <rank>>`, …
 
 **Parked (no floor, or examined and not selected):** `<op — reason>`, …
 
@@ -59,6 +66,7 @@
 
 | gap | launches | relaunches | notes |
 | --- | --- | --- | --- |
+| serving r`<r>` | `<1 + N servers, + capture server, + layout-win forward-bench jobs>` | | counted on its own, not against a gap's 12 |
 
 ## Combined / E2E
 

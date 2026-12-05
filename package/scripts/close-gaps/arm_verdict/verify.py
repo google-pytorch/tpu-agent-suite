@@ -495,9 +495,14 @@ class Verdict:
     noise_band_rel: float
     comparison: Comparison
     mechanism: MechanismVerdict | None = None
+    # Latency metrics that worsened past the regression limit on a KEEP taken
+    # with `latency_cost="tradeoff"`: what the kept arm costs, to report.
+    tradeoffs: tuple[MetricChange, ...] = ()
+    # The stated limits checked, and each one's candidate value.
+    limits: Mapping[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "decision":
             self.decision,
             "reason":
@@ -509,6 +514,82 @@ class Verdict:
             "mechanism":
             (self.mechanism.to_dict() if self.mechanism is not None else None),
         }
+        if self.tradeoffs:
+            out["tradeoffs"] = [m.to_dict() for m in self.tradeoffs]
+        if self.limits:
+            out["limits"] = dict(self.limits)
+        return out
+
+
+LATENCY_COSTS = ("veto", "tradeoff")
+
+# Stated latency limits, each checked against the candidate's median: the
+# metric the serving round shows the user (median TTFT, median ITL).
+_LIMIT_METRICS = {
+    "ttft_ms": "median_ttft_ms",
+    "itl_ms": "median_itl_ms",
+}
+
+
+def check_limits(
+    candidate: Mapping[str, Any],
+    limits: Mapping[str, float | None],
+) -> tuple[dict[str, Any], list[str]]:
+    """Checks the candidate's metrics against stated limits.
+
+    `candidate` is its metrics dict (flat, or under `metrics`); `limits` has
+    `ttft_ms` and `itl_ms`, each None when not stated. Returns the record of
+    every limit given (its value, the candidate's and whether it held) and
+    one line per limit broken. A limit whose metric the benchmark did not
+    report is recorded as unchecked, never as held.
+    """
+    inner = candidate.get("metrics")
+    after = inner if isinstance(inner, Mapping) else candidate
+    record: dict[str, Any] = {}
+    broken: list[str] = []
+    for key, metric in _LIMIT_METRICS.items():
+        limit = limits.get(key)
+        if limit is None:
+            continue
+        value = _num(after, metric)
+        held = None if value is None else value <= limit
+        record[key] = {
+            "limit": limit,
+            "metric": metric,
+            "candidate": value,
+            "held": held,
+        }
+        if held is False:
+            broken.append(f"{metric} {value:.2f} > stated limit {limit:.2f}")
+    return record, broken
+
+
+def _unfinished_cell_verdict(
+    candidate_status: str | None,
+    baseline_status: str | None,
+) -> tuple[str, str] | None:
+    """The decision and reason when an arm's cell did not finish, else None.
+
+    None statuses (metrics that are not a serving-bench cell) never decide.
+    """
+    cand = None if candidate_status is None else str(candidate_status)
+    base = None if baseline_status is None else str(baseline_status)
+    if base not in (None, "ok"):
+        both = (f" (the candidate's is {cand!r})"
+                if cand not in (None, "ok") else "")
+        return INCONCLUSIVE, (
+            f"The stack arm's cell at this point is {base!r}, not 'ok'{both}: "
+            "re-measure before deciding.")
+    if cand == "failed":
+        return DISCARD, (
+            "The candidate's cell at this point failed: a replicate's server or "
+            "client failed, so its metrics cover only the replicates before "
+            "the failure.")
+    if cand not in (None, "ok"):
+        return INCONCLUSIVE, (
+            f"The candidate's cell at this point is {cand!r}, not 'ok': it "
+            "was not measured there.")
+    return None
 
 
 def decide_verdict(
@@ -522,9 +603,53 @@ def decide_verdict(
     max_latency_regression: float = _DEFAULT_LATENCY_REGRESSION,
     eval_drop: float | None = None,
     max_eval_drop: float = 0.015,
+    latency_cost: str = "veto",
+    ttft_limit_ms: float | None = None,
+    itl_limit_ms: float | None = None,
+    failed_requests: float | None = None,
+    candidate_metrics: Mapping[str, Any] | None = None,
+    candidate_status: str | None = None,
+    baseline_status: str | None = None,
 ) -> Verdict:
-    """Decides `KEEP`, `DISCARD`, or `INCONCLUSIVE` from `comparison`."""
+    """Decides `KEEP`, `DISCARD`, or `INCONCLUSIVE` from `comparison`.
+
+    `latency_cost` says what a throughput win that worsens latency past
+    `max_latency_regression` reads as. `veto` (the default): `INCONCLUSIVE`,
+    compare at matched interactivity first. `tradeoff`: `KEEP`, with the
+    worsened metrics in `tradeoffs` to report -- the serving round's rule
+    when the user stated no latency limit. Stated limits (`ttft_limit_ms`,
+    `itl_limit_ms`, on `candidate_metrics`' median TTFT and ITL) apply under
+    either policy: a candidate past one is `DISCARD`. `failed_requests` above zero on the
+    candidate is `DISCARD`.
+
+    `candidate_status` and `baseline_status` are the serving-bench cell
+    statuses at the point (`ok`, `failed`, `skipped`; None when the metrics
+    are not a summary cell). A cell's metrics cover only the replicates before
+    a failure, so a candidate cell that `failed` is `DISCARD` whatever those
+    replicates show. A candidate cell that did not run, or a stack cell that is
+    not `ok`, is `INCONCLUSIVE`: there is nothing to judge against.
+    """
+    if latency_cost not in LATENCY_COSTS:
+        raise ValueError(f"latency_cost must be one of {LATENCY_COSTS}, "
+                         f"got {latency_cost!r}")
     band = max(min_throughput_gain, 2.0 * max(0.0, noise_rel))
+    limit_record, limits_broken = check_limits(candidate_metrics or {}, {
+        "ttft_ms": ttft_limit_ms,
+        "itl_ms": itl_limit_ms,
+    })
+    limits_out = limit_record or None
+
+    unfinished = _unfinished_cell_verdict(candidate_status, baseline_status)
+    if unfinished is not None:
+        decision, reason = unfinished
+        return Verdict(
+            decision=decision,
+            reason=reason,
+            noise_band_rel=band,
+            comparison=comparison,
+            mechanism=mechanism,
+            limits=limits_out,
+        )
 
     if comparison.provenance_issues:
         return Verdict(
@@ -534,6 +659,7 @@ def decide_verdict(
             noise_band_rel=band,
             comparison=comparison,
             mechanism=mechanism,
+            limits=limits_out,
         )
 
     if eval_drop is not None and eval_drop > max_eval_drop:
@@ -545,6 +671,7 @@ def decide_verdict(
             noise_band_rel=band,
             comparison=comparison,
             mechanism=mechanism,
+            limits=limits_out,
         )
 
     if not comparison.throughput and not comparison.latency:
@@ -554,6 +681,29 @@ def decide_verdict(
             noise_band_rel=band,
             comparison=comparison,
             mechanism=mechanism,
+            limits=limits_out,
+        )
+
+    if failed_requests is not None and failed_requests > 0:
+        return Verdict(
+            decision=DISCARD,
+            reason=(f"{failed_requests:g} request(s) failed on the candidate "
+                    "at this point."),
+            noise_band_rel=band,
+            comparison=comparison,
+            mechanism=mechanism,
+            limits=limits_out,
+        )
+
+    if limits_broken:
+        return Verdict(
+            decision=DISCARD,
+            reason="Breaks a stated latency limit: " +
+            "; ".join(limits_broken) + ".",
+            noise_band_rel=band,
+            comparison=comparison,
+            mechanism=mechanism,
+            limits=limits_out,
         )
 
     # Check hard regressions first.
@@ -576,6 +726,7 @@ def decide_verdict(
             noise_band_rel=band,
             comparison=comparison,
             mechanism=mechanism,
+            limits=limits_out,
         )
 
     tp_win = [
@@ -599,6 +750,7 @@ def decide_verdict(
             noise_band_rel=band,
             comparison=comparison,
             mechanism=mechanism,
+            limits=limits_out,
         )
 
     if not tp_win and not lat_win:
@@ -623,6 +775,7 @@ def decide_verdict(
             noise_band_rel=band,
             comparison=comparison,
             mechanism=mechanism,
+            limits=limits_out,
         )
 
     best = tp_win[0] if tp_win else lat_win[0]
@@ -636,6 +789,26 @@ def decide_verdict(
             noise_band_rel=band,
             comparison=comparison,
             mechanism=mechanism,
+            limits=limits_out,
+        )
+
+    if lat_reg and latency_cost == "tradeoff":
+        # The caller's rule: with no stated limit, a latency cost is reported
+        # beside the win, not a veto on it.
+        worst_lat = min(lat_reg, key=lambda m: m.improved_fraction or 0.0)
+        return Verdict(
+            decision=KEEP,
+            reason=(
+                f"{best.name} improved {pct:+.2f}% "
+                f"({best.before:.2f} -> {best.after:.2f}), clearing "
+                f"±{band * 100:.2f}% band; trade-off: {worst_lat.name} "
+                f"worsened {(worst_lat.improved_fraction or 0.0) * 100:+.2f}%"
+                " (no stated limit)."),
+            noise_band_rel=band,
+            comparison=comparison,
+            mechanism=mechanism,
+            tradeoffs=tuple(lat_reg),
+            limits=limits_out,
         )
 
     if lat_reg:
@@ -652,6 +825,7 @@ def decide_verdict(
             noise_band_rel=band,
             comparison=comparison,
             mechanism=mechanism,
+            limits=limits_out,
         )
     return Verdict(
         decision=KEEP,
@@ -661,7 +835,109 @@ def decide_verdict(
         noise_band_rel=band,
         comparison=comparison,
         mechanism=mechanism,
+        limits=limits_out,
     )
+
+
+# serving_benchmark.py summary.json metric -> the flat key `compare` reads.
+_SUMMARY_METRICS: tuple[tuple[str, str], ...] = (
+    ("output_tokens_per_s", "output_throughput"),
+    ("total_tokens_per_s", "total_token_throughput"),
+    ("requests_per_s", "request_throughput"),
+    ("ttft_mean_ms", "mean_ttft_ms"),
+    ("ttft_p50_ms", "median_ttft_ms"),
+    ("ttft_p90_ms", "p90_ttft_ms"),
+    ("ttft_p99_ms", "p99_ttft_ms"),
+    ("itl_p50_ms", "median_itl_ms"),
+    ("itl_p90_ms", "p90_itl_ms"),
+    ("itl_p99_ms", "p99_itl_ms"),
+    ("e2el_mean_ms", "mean_e2el_ms"),
+)
+
+
+def parse_point(point: str) -> tuple[int, int, int]:
+    """`<isl>:<osl>:<concurrency>` -> integers; ValueError otherwise."""
+    parts = point.split(":")
+    if len(parts) != 3:
+        raise ValueError(f"point must be <isl>:<osl>:<concurrency>, got "
+                         f"{point!r}")
+    isl, osl, conc = (int(p) for p in parts)
+    return isl, osl, conc
+
+
+def _metric_mean(metric: Any) -> float | None:
+    if isinstance(metric, Mapping):
+        metric = metric.get("mean")
+    if isinstance(metric, bool) or not isinstance(metric, (int, float)):
+        return None
+    return float(metric) if math.isfinite(float(metric)) else None
+
+
+def _metric_rel_sd(metric: Any) -> float | None:
+    values = metric.get("values") if isinstance(metric, Mapping) else None
+    if not isinstance(values, list):
+        return None
+    nums = [
+        float(v) for v in values
+        if isinstance(v, (int, float)) and not isinstance(v, bool)
+    ]
+    if len(nums) < 2:
+        return None
+    mean = sum(nums) / len(nums)
+    if mean <= 0:
+        return None
+    var = sum((v - mean)**2 for v in nums) / (len(nums) - 1)
+    return math.sqrt(var) / mean
+
+
+def summary_cell(summary: Mapping[str, Any], point: str) -> dict[str, Any]:
+    """One cell of a serving_benchmark.py summary.json, as `compare` reads it.
+
+    The cell is the one whose isl, osl and concurrency match `point`
+    (`<isl>:<osl>:<concurrency>`). Returns the flat metrics (each metric's
+    mean over replicates), `input_len` / `output_len` / `concurrency` for the
+    provenance check, `failed` when the cell counts failures, `status`, and
+    `noise_rel`: the relative SD of output tokens/s over its replicates
+    (None with fewer than two). Raises KeyError when no cell matches, naming
+    the cells there are.
+    """
+    isl, osl, conc = parse_point(point)
+    cells = summary.get("cells")
+    if not isinstance(cells, list):
+        raise KeyError("not a serving_benchmark summary: no `cells` list")
+    for cell in cells:
+        if not isinstance(cell, Mapping):
+            continue
+        if (cell.get("isl"), cell.get("osl"),
+                cell.get("concurrency")) != (isl, osl, conc):
+            continue
+        metrics = cell.get("metrics")
+        metrics = metrics if isinstance(metrics, Mapping) else {}
+        flat: dict[str, Any] = {
+            "input_len": isl,
+            "output_len": osl,
+            "concurrency": conc,
+            "status": cell.get("status"),
+        }
+        for src, dst in _SUMMARY_METRICS:
+            val = _metric_mean(metrics.get(src))
+            if val is not None:
+                flat[dst] = val
+        if "median_itl_ms" not in flat:
+            # TPOT is ITL averaged per request: the closest stand-in.
+            val = _metric_mean(metrics.get("tpot_p50_ms"))
+            if val is not None:
+                flat["median_itl_ms"] = val
+        failed = _metric_mean(metrics.get("failed"))
+        if failed is None:
+            failed = _metric_mean(cell.get("failed"))
+        if failed is not None:
+            flat["failed"] = failed
+        flat["noise_rel"] = _metric_rel_sd(metrics.get("output_tokens_per_s"))
+        return flat
+    have = sorted(f"{c.get('isl')}:{c.get('osl')}:{c.get('concurrency')}"
+                  for c in cells if isinstance(c, Mapping))
+    raise KeyError(f"no cell {point} in the summary; cells: {', '.join(have)}")
 
 
 def render_verdict(verdict: Verdict) -> str:
@@ -674,6 +950,16 @@ def render_verdict(verdict: Verdict) -> str:
     ]
     if verdict.mechanism is not None:
         lines.append(f"- **Mechanism**: {verdict.mechanism.summary}")
+    for key, lim in (verdict.limits or {}).items():
+        held = {
+            True: "held",
+            False: "broken",
+            None: "not reported"
+        }[lim["held"]]
+        lines.append(f"- **Limit `{key}`**: {lim['limit']} -> {held}")
+    for m in verdict.tradeoffs:
+        rel = f"{m.rel_change * 100:+.2f}%" if m.rel_change is not None else "n/a"
+        lines.append(f"- **Trade-off**: `{m.name}` {rel}")
     all_metrics = (*verdict.comparison.throughput, *verdict.comparison.latency)
     if all_metrics:
         lines.extend([

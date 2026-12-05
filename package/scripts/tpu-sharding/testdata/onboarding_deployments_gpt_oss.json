@@ -1,0 +1,50 @@
+{
+  "deployments": [
+    {
+      "model_id": "openai/gpt-oss-20b",
+      "revision": "6cee5e81ee83917806bbde320786a8fb61efebee",
+      "engine": "vllm",
+      "port": 8000,
+      "max_model_len": 10240,
+      "tensor_parallel_size": 4,
+      "data_parallel_size": 2,
+      "max_num_seqs": 128,
+      "enable_prefix_caching": false,
+      "attention_backend": "CUSTOM",
+      "image": "example.registry/vllm-tpu@sha256:63137128193d5f6c7a4cfd41b91c45633d71e015f599c1ba6d75c1e9546f7aae",
+      "accelerator": "tpu7x 2x2x1 (4 chips, 8 devices x 96 GiB)",
+      "vllm_patches_applied": [
+        "gpt_oss_tpu_mxfp4.py r6 (written fresh in this run from the image's vllm/vllm_torchtpu source; not a registry patch). Edits 1-4: gpt_oss_mxfp4 quant-name alias + zero-filled combined MoE weight writes. Edit 5: GMM zero-init of unvisited rows. Edit 6: compile-cache re-key. Edit 7: host-side MoE weight reorder. Edit 9 (H15): MoE hidden axis zero-padded 2880 -> 2944 (w13 K rows, w2 output columns, w2 bias, x), output sliced back to 2880."
+      ],
+      "parallelism": {
+        "source": "recommended",
+        "reason": "engine_compatibility_check (run with this run's fresh gpt_oss_mxfp4 alias patch applied): TP 4 with 2 replicas instead of the largest fitting TP 8, because the target traffic includes long prompts at high concurrency (8192:1024:128, 8192:1024:256); 64 q / 8 kv heads split evenly at TP 4; checkpoint 21.16 GiB (MXFP4 experts dequantized to bf16 at load, ~2x in HBM) fits one device at TP>=2; torch_tpu has no layout for TP 1.",
+        "smallest_fitting_tp": 2,
+        "traffic_rule": {
+          "points": [
+            "8192:1024:128",
+            "8192:1024:256"
+          ],
+          "instead_of": {
+            "tensor_parallel_size": 8,
+            "data_parallel_size": 1
+          },
+          "tradeoff": "fewer tokens/s below about 32 users, and higher time to first token at long prompts up to about 128 users (above that, less queueing lowers it)"
+        },
+        "registry_skipped": "openai/gpt-oss-20b is listed in the package patch registry (validated TP8xDP1 on older vLLM); the user forbade applying that pre-written patch, so the registry's serving settings were not used and the plan's layout is served.",
+        "caveats": [
+          "vllm-tp-dp-plan: DP replicas hung (RPC timeout on first requests) on vLLM 0.22.1 and on a 2026-08-04 nightly with gpt-oss-20b; 0.29.0/0.31.0 serve replicas; behaviour on this vLLM 0.33.0 / torch_tpu 0.2.0 image is not established. If replicas hang, serve instead_of (TP 8 x DP 1).",
+          "vllm-tp-dp-plan: TP 4 x DP 2 measured 15-20% slower than TP 8 at 1-16 users on dense models; MoE-specific DP throughput not established.",
+          "TP 2 (smallest_fitting_tp) with 4 replicas also fits and may serve faster at long prompts / high concurrency; not measured here.",
+          "kv_warnings: none (KV fits every target point per the plan's estimate)."
+        ]
+      },
+      "revision_note": "r6: r4 edits 1-7 + edit 9 (hidden pad to 2944, H15) + USE_MOE_SPARSE_CORE=0 (at width 2944 the default SparseCore ragged_gather_reduce_v3 combine fails to compile on tpu7x, E3000 spmem). max_num_seqs 128 per replica. Validation: golden-gpt-8e3a9b-r6-validate3.",
+      "prefix_caching_note": "disabled (--disable-prefix-caching), as the benchmark requires.",
+      "env": {
+        "TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS": "false",
+        "USE_MOE_SPARSE_CORE": "0"
+      }
+    }
+  ]
+}

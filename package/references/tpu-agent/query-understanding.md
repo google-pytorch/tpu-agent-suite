@@ -112,7 +112,8 @@ chips. Onboarding does not inspect: it takes the per-chip specs for that
 accelerator from the knowledge base and the chips and hosts from these.
 
 When the plan turns on what is installed, read it the same way: `pip show`,
-or a version printed with `python3 -c`. Running the model, building or
+or a version printed with `python3 -I -c` (isolated, so nothing in the
+working directory is imported). Running the model, building or
 profiling is preflight's and the specialists' work, not this step's.
 
 ## 3. Ask what is already known
@@ -194,6 +195,10 @@ Show the user the plan, and put the questions to them with
   layout the user confirms here is one onboarding may not use. A recipe's
   TP is listed with the known facts, cited, as not applied unless the user
   picks it.
+- For a hill-climb: the TPU slot count, the user's number, else what the compute profile declares
+  (a `gke_job` profile's `slots` param); the target points (`<isl>:<osl>:<concurrency>`, default
+  each regime's peak in the entry baseline) and any TTFT or ITL limit the user states, both for
+  the hill-climb's serving lane.
 - The user questions, numbered, each with its default, and a line saying that
   replying "go" accepts every default.
 

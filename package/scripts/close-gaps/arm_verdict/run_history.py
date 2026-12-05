@@ -463,3 +463,51 @@ def render_noise_markdown(
         ]
         lines.append(f"- **Per-concurrency replicate SD**: {', '.join(parts)}")
     return "\n".join(lines) + "\n"
+
+
+def parse_kv_pairs(items: Sequence[str]) -> dict[str, str]:
+    """Parses `KEY=VALUE` strings into a flat knob mapping."""
+    out: dict[str, str] = {}
+    for item in items:
+        if "=" not in item:
+            raise ValueError(f"Expected KEY=VALUE, got {item!r}")
+        k, v = item.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
+
+
+def _merge_env_object(target: dict[str, str], env_obj: object) -> None:
+    if isinstance(env_obj, Mapping):
+        for k, v in env_obj.items():
+            if not isinstance(v, (Mapping, list)):
+                target[str(k)] = str(v)
+
+
+def load_knobs_input(
+    knob_items: Sequence[str],
+    config_file: str = "",
+) -> tuple[str, dict[str, str]]:
+    """Loads recipe and flat knobs from a JSON config file plus `--knob` items.
+
+    Supports both flat knob files and `serving_change` files carrying an `env`
+    mapping at top level or inside `knobs`. Precedence (low to high): top-level
+    `env`, `knobs.env`, scalar keys in `knobs` (or top level), `--knob`.
+    """
+    recipe = "1p1d_long_context"
+    merged: dict[str, str] = {}
+    if config_file:
+        with open(config_file, encoding="utf-8") as fh:
+            raw = json.load(fh)
+        if isinstance(raw, Mapping):
+            if "recipe" in raw:
+                recipe = str(raw["recipe"])
+            _merge_env_object(merged, raw.get("env"))
+            inner = raw.get("knobs", raw)
+            if isinstance(inner, Mapping):
+                if inner is not raw:
+                    _merge_env_object(merged, inner.get("env"))
+                for k, v in inner.items():
+                    if k != "recipe" and not isinstance(v, (Mapping, list)):
+                        merged[str(k)] = str(v)
+    merged.update(parse_kv_pairs(knob_items))
+    return recipe, merged

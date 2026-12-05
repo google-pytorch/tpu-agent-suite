@@ -29,9 +29,31 @@ import shlex
 from typing import Any
 
 # Manifest keys that are records, not `vllm serve` flags.
-RECORD_KEYS = frozenset(("model_id", "engine", "port", "parallelism", "name",
-                         "notes", "env", "vllm_patches", "checkpoint",
-                         "sizing", "history", "reason", "caveats", "source"))
+RECORD_KEYS = frozenset((
+    "model_id",
+    "engine",
+    "port",
+    "parallelism",
+    "name",
+    "notes",
+    "env",
+    "vllm_patches",
+    "checkpoint",
+    "sizing",
+    "history",
+    "reason",
+    "caveats",
+    "source",
+    # What onboarding records about where and from what
+    # the server runs: the image, the slice, the
+    # checkpoint revision and the job it reproduces.
+    "image",
+    "tpu",
+    "hf_revision",
+    "source_job",
+    "measured",
+    "accelerator",
+    "vllm_patches_applied"))
 
 
 def _is_record(k: str, v: Any) -> bool:
@@ -40,8 +62,9 @@ def _is_record(k: str, v: Any) -> bool:
     Onboarding writes notes into the manifest (how it sized the server, what
     it tried); a value with whitespace is prose, never a flag value.
     """
-    return k in RECORD_KEYS or (isinstance(v, str) and any(c.isspace()
-                                                           for c in v))
+    if k in RECORD_KEYS or k.endswith(("_note", "_notes")):
+        return True
+    return isinstance(v, str) and any(c.isspace() for c in v)
 
 
 # Flags kept as fields of the baseline rather than in `vllm_args`.

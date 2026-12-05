@@ -1304,6 +1304,210 @@ class VerdictAndScopeRulesTest(unittest.TestCase):
             verify.decide_verdict(clean, noise_rel=0.015).decision,
             verify.KEEP)
 
+    def test_tradeoff_keeps_a_win_that_costs_latency_and_lists_the_cost(self):
+        comp = verify.compare(self._bench(310.0, 950.0, 25.0),
+                              self._bench(345.0, 960.0, 29.0))
+        verdict = verify.decide_verdict(comp,
+                                        noise_rel=0.015,
+                                        latency_cost="tradeoff")
+        self.assertEqual(verdict.decision, verify.KEEP)
+        self.assertIn("trade-off", verdict.reason)
+        self.assertEqual([m.name for m in verdict.tradeoffs],
+                         ["median_itl_ms"])
+        self.assertIn("tradeoffs", verdict.to_dict())
+        # No throughput win: a latency cost is still a DISCARD.
+        flat = verify.compare(self._bench(310.0, 950.0, 25.0),
+                              self._bench(311.0, 960.0, 29.0))
+        self.assertEqual(
+            verify.decide_verdict(flat,
+                                  noise_rel=0.015,
+                                  latency_cost="tradeoff").decision,
+            verify.DISCARD)
+        with self.assertRaises(ValueError):
+            verify.decide_verdict(comp, latency_cost="ignore")
+
+    def test_stated_limits_apply_under_either_policy(self):
+        comp = verify.compare(self._bench(310.0, 950.0, 25.0),
+                              self._bench(345.0, 960.0, 29.0))
+        for cost in verify.LATENCY_COSTS:
+            broken = verify.decide_verdict(comp,
+                                           noise_rel=0.015,
+                                           latency_cost=cost,
+                                           itl_limit_ms=28.0,
+                                           candidate_metrics=self._bench(
+                                               345.0, 960.0, 29.0))
+            self.assertEqual(broken.decision, verify.DISCARD, cost)
+            self.assertIn("stated latency limit", broken.reason)
+            self.assertFalse(broken.limits["itl_ms"]["held"])
+        held = verify.decide_verdict(comp,
+                                     noise_rel=0.015,
+                                     latency_cost="tradeoff",
+                                     itl_limit_ms=30.0,
+                                     ttft_limit_ms=2000.0,
+                                     candidate_metrics=self._bench(
+                                         345.0, 960.0, 29.0))
+        self.assertEqual(held.decision, verify.KEEP)
+        # The bench has no median TTFT: unchecked, never "held".
+        self.assertIsNone(held.limits["ttft_ms"]["held"])
+        self.assertTrue(held.limits["itl_ms"]["held"])
+
+    def test_failed_requests_on_the_candidate_discard(self):
+        comp = verify.compare(self._bench(310.0, 950.0, 25.0),
+                              self._bench(345.0, 940.0, 24.5))
+        verdict = verify.decide_verdict(comp,
+                                        noise_rel=0.015,
+                                        failed_requests=3)
+        self.assertEqual(verdict.decision, verify.DISCARD)
+        self.assertIn("failed", verdict.reason)
+
+    @staticmethod
+    def _summary(tput: list[float],
+                 ttft: float,
+                 itl: float,
+                 failed: float = 0.0,
+                 status: str = "ok") -> dict[str, object]:
+        cell = {
+            "cell": "isl8192_osl1024_c128",
+            "isl": 8192,
+            "osl": 1024,
+            "concurrency": 128,
+            "status": status,
+            "metrics": {
+                "output_tokens_per_s": {
+                    "mean": sum(tput) / len(tput),
+                    "values": tput
+                },
+                "ttft_p50_ms": {
+                    "mean": ttft
+                },
+                "itl_p50_ms": {
+                    "mean": itl
+                },
+                "failed": {
+                    "mean": failed
+                },
+            },
+        }
+        other = dict(cell,
+                     isl=1024,
+                     concurrency=64,
+                     cell="isl1024_osl1024_c64")
+        return {"status": "ok", "cells": [other, cell]}
+
+    def test_summary_cell_reads_one_point_of_a_serving_summary(self):
+        flat = verify.summary_cell(
+            self._summary([1000.0, 1010.0], 900.0, 30.0), "8192:1024:128")
+        self.assertEqual(flat["output_throughput"], 1005.0)
+        self.assertEqual(flat["median_ttft_ms"], 900.0)
+        self.assertEqual(flat["median_itl_ms"], 30.0)
+        self.assertEqual(flat["concurrency"], 128)
+        self.assertEqual(flat["failed"], 0.0)
+        self.assertAlmostEqual(flat["noise_rel"], 0.00704, places=4)
+        with self.assertRaisesRegex(KeyError, "1024:1024:64"):
+            verify.summary_cell(self._summary([1.0], 1.0, 1.0), "8192:1024:64")
+        with self.assertRaises(ValueError):
+            verify.parse_point("8192:1024")
+
+    def test_verify_cli_point_and_tradeoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            base = root / "base.json"
+            cand = root / "cand.json"
+            base.write_text(json.dumps(
+                self._summary([1000.0, 1010.0], 900.0, 30.0)),
+                            encoding="utf-8")
+            cand.write_text(json.dumps(
+                self._summary([1190.0, 1200.0], 1100.0, 33.0)),
+                            encoding="utf-8")
+            args = [
+                "verify", "--baseline",
+                str(base), "--candidate",
+                str(cand), "--json"
+            ]
+            rc, out = _run_cli(args + ["--point", "8192:1024:128"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out)["decision"], "INCONCLUSIVE")
+            rc, out = _run_cli(
+                args +
+                ["--point", "8192:1024:128", "--latency-cost", "tradeoff"])
+            got = json.loads(out)
+            self.assertEqual(got["decision"], "KEEP")
+            # The summary has no mean TTFT, so the cost shows on ITL.
+            self.assertEqual({t["name"]
+                              for t in got["tradeoffs"]}, {"median_itl_ms"})
+            rc, out = _run_cli(args + [
+                "--point", "8192:1024:128", "--latency-cost", "tradeoff",
+                "--ttft-limit-ms", "1000"
+            ])
+            self.assertEqual(json.loads(out)["decision"], "DISCARD")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc, _ = _run_cli(args)
+            self.assertEqual(rc, 2)
+            self.assertIn("--point", err.getvalue())
+
+    def test_unfinished_cells_never_keep(self):
+        comp = verify.compare(self._bench(310.0, 950.0, 25.0),
+                              self._bench(345.0, 940.0, 24.5))
+        self.assertEqual(
+            verify.decide_verdict(comp, noise_rel=0.015).decision, verify.KEEP)
+        cases = {
+            ("failed", "ok"): verify.DISCARD,
+            ("failed", None): verify.DISCARD,
+            ("skipped", "ok"): verify.INCONCLUSIVE,
+            ("ok", "failed"): verify.INCONCLUSIVE,
+            ("ok", "skipped"): verify.INCONCLUSIVE,
+            ("failed", "failed"): verify.INCONCLUSIVE,
+            ("ok", "ok"): verify.KEEP,
+            (None, None): verify.KEEP,
+        }
+        for (cand, base), want in cases.items():
+            with self.subTest(candidate=cand, baseline=base):
+                got = verify.decide_verdict(comp,
+                                            noise_rel=0.015,
+                                            candidate_status=cand,
+                                            baseline_status=base)
+                self.assertEqual(got.decision, want, got.reason)
+
+    def test_verify_cli_point_discards_a_failed_candidate_cell(self):
+        # run_cell stops at the first bad replicate and keeps only the earlier
+        # ones, so `failed` is 0 and the kept replicates can still win.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            base = root / "base.json"
+            cand = root / "cand.json"
+            base.write_text(json.dumps(
+                self._summary([1000.0, 1010.0], 900.0, 30.0)),
+                            encoding="utf-8")
+            cand.write_text(json.dumps(
+                self._summary([1190.0, 1200.0], 880.0, 29.0, status="failed")),
+                            encoding="utf-8")
+            args = [
+                "verify", "--baseline",
+                str(base), "--candidate",
+                str(cand), "--point", "8192:1024:128", "--json"
+            ]
+            rc, out = _run_cli(args)
+            self.assertEqual(rc, 0)
+            got = json.loads(out)
+            self.assertEqual(got["decision"], "DISCARD", got["reason"])
+            self.assertIn("failed", got["reason"])
+            # The first replicate failed: no metrics at all, still DISCARD.
+            empty = self._summary([1.0], 1.0, 1.0, status="failed")
+            empty["cells"][1]["metrics"] = {}
+            cand.write_text(json.dumps(empty), encoding="utf-8")
+            rc, out = _run_cli(args)
+            self.assertEqual(json.loads(out)["decision"], "DISCARD")
+            # The stack arm's cell failed: nothing to judge against.
+            base.write_text(json.dumps(
+                self._summary([1000.0, 1010.0], 900.0, 30.0, status="failed")),
+                            encoding="utf-8")
+            cand.write_text(json.dumps(
+                self._summary([1190.0, 1200.0], 880.0, 29.0)),
+                            encoding="utf-8")
+            rc, out = _run_cli(args)
+            self.assertEqual(json.loads(out)["decision"], "INCONCLUSIVE")
+
     def test_extra_prefill_leg_only_where_calibrated(self):
         knobs = {
             "NUM_PREFILLS": "2",
@@ -1356,6 +1560,101 @@ class VerdictAndScopeRulesTest(unittest.TestCase):
         self.assertTrue(
             any(m.endswith("not these settings' alone.") for m in messages),
             messages)
+
+    def test_knobs_file_env_object_is_read_as_knobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "1.knobs.json"
+            path.write_text(json.dumps({
+                "env": {
+                    "NEW_MODEL_DESIGN": "1",
+                    "VLLM_TPU_MOE_EP_SIZE": 2
+                },
+                "tp": 2,
+                "dp": 4,
+            }),
+                            encoding="utf-8")
+            for loader in (preflight_cli._load_knobs_input,
+                           verdict_cli._load_knobs_input):
+                with self.subTest(loader=loader.__module__):
+                    _, knobs = loader([], str(path))
+                    self.assertEqual(
+                        knobs, {
+                            "NEW_MODEL_DESIGN": "1",
+                            "VLLM_TPU_MOE_EP_SIZE": "2",
+                            "tp": "2",
+                            "dp": "4",
+                        })
+            # Top-level `env` next to `knobs` is read too; `knobs.env`, scalar
+            # keys in `knobs`, and `--knob` each win in turn.
+            path.write_text(json.dumps({
+                "env": {
+                    "OUTER_ENV": "1",
+                    "SHARED_ENV": "outer",
+                    "tp": "8",
+                },
+                "knobs": {
+                    "env": {
+                        "SHARED_ENV": "inner",
+                    },
+                    "tp": 2,
+                },
+            }),
+                            encoding="utf-8")
+            _, loaded = preflight_cli._load_knobs_input([], str(path))
+            self.assertEqual(loaded["OUTER_ENV"], "1")
+            self.assertEqual(loaded["SHARED_ENV"], "inner")
+            self.assertEqual(loaded["tp"], "2")
+            self.assertEqual(
+                preflight_cli._load_knobs_input(["tp=1"], str(path))[1]["tp"],
+                "1")
+
+            # Direct env keys from `env` reach check_launch's env-registry,
+            # hbm_risk, gate_off, and vmem_absorb_q_head checks without falsely
+            # flagging CLI/layout keys like `tp` or Qwen's `TPU_TOKEN_BUCKET_EXTRA`.
+            flags = {
+                "NEW_MODEL_DESIGN":
+                code_gap.EnvFlag(
+                    name="NEW_MODEL_DESIGN",
+                    default="0",
+                    doc="Allocates extra HBM workspace buffers.",
+                ),
+                "VLLM_GATED_SWITCH":
+                code_gap.EnvFlag(
+                    name="VLLM_GATED_SWITCH",
+                    default="0",
+                    doc="Needs NEW_MODEL_DESIGN.",
+                ),
+            }
+            findings = preflight.check_launch(
+                "qwen35_single",
+                {
+                    "VLLM_TYPO_UNPORTED": "1",
+                    "NEW_MODEL_DESIGN": "0",
+                    "VLLM_GATED_SWITCH": "1",
+                    "TPU_MLA_ABSORB_Q_FROM_HEAD": "1",
+                    "TPU_TOKEN_BUCKET_EXTRA": "80",
+                    "tp": "2",
+                },
+                code_flags=flags,
+                recipe_defaults={"NEW_MODEL_DESIGN": "0"},
+                knob_map=preflight.QWEN35_SINGLE_KNOB_MAP,
+            )
+            by_check = {f.check: f for f in findings}
+            self.assertIn("unknown_env_flag", by_check)
+            self.assertIn("VLLM_TYPO_UNPORTED",
+                          by_check["unknown_env_flag"].message)
+            self.assertNotIn("TPU_TOKEN_BUCKET_EXTRA",
+                             by_check["unknown_env_flag"].message)
+            self.assertIn("gate_off", by_check)
+            self.assertIn("VLLM_GATED_SWITCH", by_check["gate_off"].message)
+            self.assertIn("vmem_absorb_q_head", by_check)
+            risk_findings = preflight.check_launch(
+                "qwen35_single",
+                {"NEW_MODEL_DESIGN": "1"},
+                code_flags=flags,
+                knob_map=preflight.QWEN35_SINGLE_KNOB_MAP,
+            )
+            self.assertTrue(any(f.check == "hbm_risk" for f in risk_findings))
 
     def test_plugin_aliases_resolve_to_their_knob_map(self):
         kmap, warning = hillclimb_cli._knob_map("qwen3_5_single")

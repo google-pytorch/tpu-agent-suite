@@ -53,6 +53,10 @@ class TestHillclimbCli(_hillclimb_test.HillclimbCliAllSubcommandsTest):
     """Wire HillclimbCliAllSubcommandsTest into package discovery."""
 
 
+class TestHillclimbVerdictAndScope(_hillclimb_test.VerdictAndScopeRulesTest):
+    """Wire VerdictAndScopeRulesTest into package discovery."""
+
+
 class TestPacksWatchdogsAndCalibrationGuards(
         _hillclimb_test.PacksWatchdogsAndCalibrationGuardsTest):
     """Wire PacksWatchdogsAndCalibrationGuardsTest into package discovery."""
@@ -69,6 +73,11 @@ try:
         """Wire OpClassesTest into package discovery."""
 except ImportError:
     pass
+
+
+class TestHillclimbPortedFixes(_hillclimb_test.PortedFixesTest):
+    """Wire PortedFixesTest into package discovery."""
+
 
 if __name__ == "__main__":
     unittest.main()

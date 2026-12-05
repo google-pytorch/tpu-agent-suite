@@ -62,34 +62,8 @@ class CliError(Exception):
     """Bad or missing input; `main` prints it and exits 2 without a traceback."""
 
 
-def _parse_kv_pairs(items: Sequence[str]) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for item in items:
-        if "=" not in item:
-            raise ValueError(f"Expected KEY=VALUE, got {item!r}")
-        k, v = item.split("=", 1)
-        out[k.strip()] = v.strip()
-    return out
-
-
-def _load_knobs_input(
-    knob_items: Sequence[str],
-    config_file: str = "",
-) -> tuple[str, dict[str, str]]:
-    recipe = "1p1d_long_context"
-    merged: dict[str, str] = {}
-    if config_file:
-        raw = json.loads(pathlib.Path(config_file).read_text(encoding="utf-8"))
-        if isinstance(raw, Mapping):
-            if "recipe" in raw:
-                recipe = str(raw["recipe"])
-            inner = raw.get("knobs", raw)
-            if isinstance(inner, Mapping):
-                for k, v in inner.items():
-                    if k != "recipe" and not isinstance(v, (Mapping, list)):
-                        merged[str(k)] = str(v)
-    merged.update(_parse_kv_pairs(knob_items))
-    return recipe, merged
+_parse_kv_pairs = run_history.parse_kv_pairs
+_load_knobs_input = run_history.load_knobs_input
 
 
 def _cmd_early_verdict(args: argparse.Namespace) -> int:
@@ -207,11 +181,32 @@ def _cmd_microbench(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_metrics(path: str, point: str) -> dict:
+    """A metrics JSON; with `point`, that cell of a serving summary.json."""
+    raw = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    if not point:
+        if isinstance(raw, Mapping) and isinstance(raw.get("cells"), list):
+            raise CliError(
+                f"{path} is a serving summary.json with several cells: "
+                "pass --point <isl>:<osl>:<concurrency>")
+        return raw
+    try:
+        return verify.summary_cell(raw, point)
+    except (KeyError, ValueError) as e:
+        raise CliError(f"{path}: {e.args[0]}") from e
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
-    before = json.loads(
-        pathlib.Path(args.baseline).read_text(encoding="utf-8"))
-    after = json.loads(
-        pathlib.Path(args.candidate).read_text(encoding="utf-8"))
+    before = _read_metrics(args.baseline, args.point)
+    after = _read_metrics(args.candidate, args.point)
+    noise_rel = args.noise_rel
+    if noise_rel is None:
+        # From the two cells' replicates when both have them, else 1%.
+        cell_noise = [
+            m.get("noise_rel") for m in (before, after)
+            if args.point and isinstance(m.get("noise_rel"), float)
+        ]
+        noise_rel = max(cell_noise) if len(cell_noise) == 2 else 0.01
     comp = verify.compare(before, after)
     mech = None
     if args.target_detector and args.before_findings and args.after_findings:
@@ -225,11 +220,19 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                                                             Mapping) else a_raw
         mech = verify.check_mechanism(args.target_detector, b_list, a_list)
 
+    failed = after.get("failed") if args.point else None
     verdict = verify.decide_verdict(
         comp,
-        noise_rel=args.noise_rel,
+        noise_rel=noise_rel,
         mechanism=mech,
         eval_drop=args.eval_drop,
+        latency_cost=args.latency_cost,
+        ttft_limit_ms=args.ttft_limit_ms,
+        itl_limit_ms=args.itl_limit_ms,
+        failed_requests=failed,
+        candidate_metrics=after,
+        candidate_status=after.get("status") if args.point else None,
+        baseline_status=before.get("status") if args.point else None,
     )
     if args.json:
         sys.stdout.write(json.dumps(verdict.to_dict(), indent=2) + "\n")
@@ -357,8 +360,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--candidate",
                        required=True,
                        help="Candidate metrics JSON.")
-    p_ver.add_argument("--noise-rel", type=float, default=0.01)
+    p_ver.add_argument(
+        "--noise-rel",
+        type=float,
+        default=None,
+        help=("Replicate noise SD (relative). Default: with --point, the "
+              "larger of the two cells' output tokens/s replicate SDs when "
+              "both have replicates; else 0.01."))
     p_ver.add_argument("--eval-drop", type=float, default=None)
+    p_ver.add_argument(
+        "--point",
+        default="",
+        help=("<isl>:<osl>:<concurrency>: read --baseline and --candidate as "
+              "serving_benchmark.py summary.json files and compare that "
+              "cell. A candidate cell with failed requests, or whose status "
+              "is failed, is DISCARD; a cell that is not ok on the stack arm, "
+              "or skipped on the candidate, is INCONCLUSIVE."))
+    p_ver.add_argument(
+        "--latency-cost",
+        choices=verify.LATENCY_COSTS,
+        default="veto",
+        help=("What a throughput win that worsens latency past 5%% reads as: "
+              "veto (default) = INCONCLUSIVE until compared at matched "
+              "interactivity; tradeoff = KEEP with the cost listed under "
+              "`tradeoffs` (the serving round's rule when no limit was "
+              "stated)."))
+    p_ver.add_argument("--ttft-limit-ms",
+                       type=float,
+                       default=None,
+                       help="Stated limit on the candidate's median TTFT.")
+    p_ver.add_argument("--itl-limit-ms",
+                       type=float,
+                       default=None,
+                       help="Stated limit on the candidate's median ITL.")
     p_ver.add_argument(
         "--target-detector",
         action="append",

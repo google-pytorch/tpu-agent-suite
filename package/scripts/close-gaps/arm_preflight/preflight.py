@@ -739,6 +739,81 @@ def absorb_q_block_sized(repo_dir: str | pathlib.Path | None) -> bool:
     return bool(_ABSORB_Q_SIZED_BLOCK_RE.search(text))
 
 
+def _known_recipe_knobs() -> frozenset[str]:
+    names: set[str] = {
+        "PREFILL_DCP_SIZE",
+        "DECODE_DCP_SIZE",
+        "DCP_SIZE",
+        "DECODE_INTERLEAVE",
+        "PREFILL_INTERLEAVE",
+        "DCP_INTERLEAVE",
+        "PREFILL_SLICES",
+        "DECODE_SLICES",
+        "SERVER_ARGS",
+        "PREFILL_SERVER_ARGS",
+        "DECODE_SERVER_ARGS",
+        "TENSOR_PARALLEL_SIZE",
+        "DATA_PARALLEL_SIZE",
+        "PIPELINE_PARALLEL_SIZE",
+        "EXPERT_PARALLEL_SIZE",
+        "PREFILL_TP_SIZE",
+        "DECODE_TP_SIZE",
+    }
+    for kmap in KNOB_MAPS.values():
+        for attr in (
+                kmap.decode_cap,
+                kmap.spec_on,
+                kmap.spec_tokens,
+                kmap.bucket_extra,
+                kmap.decode_moe,
+                kmap.concurrency,
+                kmap.compile_sizes,
+                kmap.token_budget,
+                *kmap.decode_dcp,
+                *kmap.decode_env,
+        ):
+            if attr:
+                names.add(attr)
+    return frozenset(names)
+
+
+_KNOWN_RECIPE_KNOBS = _known_recipe_knobs()
+
+
+def _is_direct_env_key(
+    key: str,
+    conventions: run_history.KnobConventions,
+    code_flags: Mapping[str, code_gap.EnvFlag] | None,
+) -> bool:
+    if (key in conventions.non_perf or key in conventions.extra_env
+            or key in conventions.kv_bytes or key == conventions.concurrency):
+        return False
+    if code_flags is not None and key in code_flags:
+        return True
+    return key not in _KNOWN_RECIPE_KNOBS and key.startswith(("VLLM_", "TPU_"))
+
+
+def _direct_env_knobs(
+    arm_knobs: Mapping[str, str],
+    defaults: Mapping[str, str],
+    conventions: run_history.KnobConventions,
+    code_flags: Mapping[str, code_gap.EnvFlag] | None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Extracts flat env variables changed by `arm_knobs` and stack `defaults`."""
+    base_env = {
+        k: v
+        for k, v in defaults.items()
+        if _is_direct_env_key(k, conventions, code_flags)
+    }
+    changed_env = {
+        k: v
+        for k, v in arm_knobs.items()
+        if (_is_direct_env_key(k, conventions, code_flags)
+            and defaults.get(k) != v)
+    }
+    return changed_env, base_env
+
+
 def _vmem_absorb_q_findings(
     arm_knobs: Mapping[str, str],
     knobs: Mapping[str, str],
@@ -747,17 +822,29 @@ def _vmem_absorb_q_findings(
     leg_envs: Mapping[str, Mapping[str, str]] | None,
     leg_commands: Mapping[str, str] | None,
     block_sized: bool = False,
+    defaults: Mapping[str, str] | None = None,
 ) -> list[Finding]:
     """Blocks `TPU_MLA_ABSORB_Q_FROM_HEAD=1` when 68 MiB > 64 MiB tpu7x VMEM."""
     out: list[Finding] = []
+    env_sources: list[tuple[str, Mapping[str, str],
+                            Mapping[str, str] | None]] = []
     for knob in conventions.extra_env:
-        if knob not in arm_knobs:
-            continue
-        turned_on = code_gap.parse_extra_env(arm_knobs[knob])
+        if knob in arm_knobs:
+            env_sources.append((
+                knob,
+                code_gap.parse_extra_env(arm_knobs[knob]),
+                leg_envs.get(knob) if leg_envs is not None else None,
+            ))
+    direct_changed, direct_base = _direct_env_knobs(arm_knobs,
+                                                    dict(defaults or {}),
+                                                    conventions, code_flags)
+    if direct_changed:
+        env_sources.append(("env", direct_changed, direct_base or None))
+
+    for knob, turned_on, base_leg_env in env_sources:
         val = turned_on.get("TPU_MLA_ABSORB_Q_FROM_HEAD", "")
         if not val or val in _OFF:
             continue
-        base_leg_env = leg_envs.get(knob) if leg_envs is not None else None
         eff_env = ({
             **base_leg_env,
             **turned_on
@@ -955,7 +1042,9 @@ def check_launch(
         if off_leg_msg:
             findings.append(Finding(ERROR, "off_leg", off_leg_msg))
 
-    arm_env: dict[str, str] = {}
+    direct_env, base_direct_env = _direct_env_knobs(arm_knobs, defaults,
+                                                    conventions, code_flags)
+    arm_env: dict[str, str] = dict(direct_env)
     for knob in conventions.extra_env:
         if knob in arm_knobs:
             arm_env.update(code_gap.parse_extra_env(arm_knobs[knob]))
@@ -993,18 +1082,32 @@ def check_launch(
     if code_flags is not None:
         shape = decode_shape(knobs, knob_map)
         inferred_ep = shape.moe_mode == "ep" if shape is not None else False
+        ep_knob = str(
+            knobs.get("ep", knobs.get("--enable-expert-parallel", "")))
+        direct_ep = (inferred_ep or (bool(ep_knob) and ep_knob not in _OFF
+                                     and ep_knob != "1"))
+        env_legs: list[tuple[str, Mapping[str, str], Mapping[str, str],
+                             str]] = []
         for knob in conventions.extra_env:
-            if knob not in arm_knobs:
-                continue
-            turned_on = code_gap.parse_extra_env(arm_knobs[knob])
-            base_leg_env = (leg_envs.get(knob) if leg_envs is not None
-                            and knob in leg_envs else {})
+            if knob in arm_knobs:
+                env_legs.append((
+                    knob,
+                    code_gap.parse_extra_env(arm_knobs[knob]),
+                    (leg_envs.get(knob)
+                     if leg_envs is not None and knob in leg_envs else {}),
+                    leg_commands.get(knob, "")
+                    if leg_commands is not None else "",
+                ))
+        if direct_env:
+            env_legs.append(("env", direct_env, base_direct_env, ""))
+        for knob, turned_on, base_leg_env, cmd in env_legs:
             eff_leg_env = {**base_leg_env, **turned_on}
-            cmd = leg_commands.get(knob,
-                                   "") if leg_commands is not None else ""
             if cmd:
                 ep_on = "--enable-expert-parallel" in cmd
                 check_moe = "vllm serve" in cmd or "--enable-expert-parallel" in cmd
+            elif knob == "env":
+                ep_on = direct_ep or ("--enable-expert-parallel" in knobs)
+                check_moe = True
             else:
                 ep_on = inferred_ep
                 check_moe = "DECODE" in knob.upper(
@@ -1034,9 +1137,14 @@ def check_launch(
                             ))
 
     findings.extend(
-        _vmem_absorb_q_findings(arm_knobs, knobs, conventions, code_flags,
-                                leg_envs, leg_commands,
-                                absorb_q_block_sized(repo_dir)))
+        _vmem_absorb_q_findings(arm_knobs,
+                                knobs,
+                                conventions,
+                                code_flags,
+                                leg_envs,
+                                leg_commands,
+                                absorb_q_block_sized(repo_dir),
+                                defaults=defaults))
 
     for flag, warn in risky:
         findings.append(

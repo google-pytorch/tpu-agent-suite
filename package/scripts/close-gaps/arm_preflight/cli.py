@@ -83,34 +83,8 @@ def _read_ledgers(
     return entries, missing
 
 
-def _parse_kv_pairs(items: Sequence[str]) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for item in items:
-        if "=" not in item:
-            raise ValueError(f"Expected KEY=VALUE, got {item!r}")
-        k, v = item.split("=", 1)
-        out[k.strip()] = v.strip()
-    return out
-
-
-def _load_knobs_input(
-    knob_items: Sequence[str],
-    config_file: str = "",
-) -> tuple[str, dict[str, str]]:
-    recipe = "1p1d_long_context"
-    merged: dict[str, str] = {}
-    if config_file:
-        raw = json.loads(pathlib.Path(config_file).read_text(encoding="utf-8"))
-        if isinstance(raw, Mapping):
-            if "recipe" in raw:
-                recipe = str(raw["recipe"])
-            inner = raw.get("knobs", raw)
-            if isinstance(inner, Mapping):
-                for k, v in inner.items():
-                    if k != "recipe" and not isinstance(v, (Mapping, list)):
-                        merged[str(k)] = str(v)
-    merged.update(_parse_kv_pairs(knob_items))
-    return recipe, merged
+_parse_kv_pairs = run_history.parse_kv_pairs
+_load_knobs_input = run_history.load_knobs_input
 
 
 def _cmd_preflight(args: argparse.Namespace) -> int:
