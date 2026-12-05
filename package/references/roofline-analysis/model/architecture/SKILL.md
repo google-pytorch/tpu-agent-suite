@@ -5,7 +5,7 @@ description: Guidelines and standard template for documenting model architecture
 
 # Model Architecture Documentation Guidelines
 
-When documenting a model's architecture for roofline analysis (e.g., in `skills/model/architecture/<family>/<model>.md`), please follow these brief guidelines:
+When documenting a model's architecture for roofline analysis (an `arch-spec-<model>.md` file, such as `arch-spec-glm-5-2.md`; the published specs are knowledge-base pages of that name, looked up by the keyword `<model>-architecture`, such as `glm-5.2-architecture`), please follow these brief guidelines:
 
 ## 1. Required References
 You **MUST** use the standard tensor dimension naming conventions defined in `../../NOTATION.md` (e.g., `D`, `F`, `H_q`, `D_h`, `L`, `P`). Do not invent your own ad-hoc variables.
@@ -29,4 +29,4 @@ You are **free** to describe the model's structure and tensor flow in whatever w
 If you need to introduce a new mathematical symbol or tensor dimension that is not currently covered, you **MUST** update `../../NOTATION.md` to define and document the new symbol appropriately.
 
 ## 5. Reference Existing Structures
-When creating new skills, reference existing subcomponents under the current directory and try to follow a similar structure.
+Follow the structure of an existing spec in the knowledge base (`<model>-architecture`), and reference the op docs under `../common/` for each subcomponent.

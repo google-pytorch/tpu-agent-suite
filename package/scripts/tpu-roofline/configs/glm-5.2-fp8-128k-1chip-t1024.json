@@ -1,6 +1,6 @@
 {
   "_provenance": {
-    "model_pins": "model/architecture/glm/5_2.md, read 2026-09-09",
+    "model_pins": "the knowledge-base page glm-5.2-architecture, read 2026-09-09",
     "hardware": {
       "gen": "cell choice",
       "slice_dims": "cell choice",

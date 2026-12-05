@@ -3,7 +3,7 @@
     "model_pins": "GLM-5.2-FP8 config.json @ gs generation 1785565055944226, read 2026-09-09",
     "hardware_pins": "tpu/V7X.md s2 (GhostFish P3 derated), tpu/V7X_2x2x2.md",
     "numerics": "user-supplied sheet 2026-09-17; NOT re-derived from the checkout",
-    "cell": "[256K/1K] 2x2x2, 16 cores, pure DP16 + EP16, no TP. Architecture from model/architecture/glm/5_2.md; numerics carried from the 8K cell (user-supplied sheet, not re-derived from the checkout).",
+    "cell": "[256K/1K] 2x2x2, 16 cores, pure DP16 + EP16, no TP. Architecture from the knowledge-base page glm-5.2-architecture; numerics carried from the 8K cell (user-supplied sheet, not re-derived from the checkout).",
     "chunking": "mnbt=1024 per engine, confirmed by the user for the 8K/1K cell. Prefill: an 8192-token prompt is 8 chunks of 1024. Decode: 1024 requests fleet-wide = 64 per core under DP16, 1 token each, well inside the budget. vLLM's token budget is per STEP and shared with decode -- README s3.1.",
     "assumptions": "mnbt=1024 -- NOT specified for this cell, carried from the 8K/1K one. decode batch = 2/core -- NOT specified; set by the KV gate, which admits 2.12 req/core at 257k context. Both are assumptions, not pins."
   },

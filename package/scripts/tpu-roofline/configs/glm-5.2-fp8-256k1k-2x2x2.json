@@ -1,6 +1,6 @@
 {
   "_provenance": {
-    "model_pins": "model/architecture/glm/5_2.md, read 2026-09-09",
+    "model_pins": "the knowledge-base page glm-5.2-architecture, read 2026-09-09",
     "hardware": {
       "gen": "cell choice",
       "slice_dims": "cell choice",
@@ -23,7 +23,7 @@
       "resident_overhead_gb": "assumed: estimate of compiled graphs and workspace beyond weights; not measured"
     },
     "numerics": "user-supplied sheet 2026-09-17; NOT re-derived from the checkout",
-    "cell": "[256K/1K] 2x2x2, 16 cores, pure DP16 + EP16, no TP. Architecture from model/architecture/glm/5_2.md; numerics carried from the 8K cell (user-supplied sheet, not re-derived from the checkout).",
+    "cell": "[256K/1K] 2x2x2, 16 cores, pure DP16 + EP16, no TP. Architecture from the knowledge-base page glm-5.2-architecture; numerics carried from the 8K cell (user-supplied sheet, not re-derived from the checkout).",
     "chunking": "mnbt=1024 per engine, carried from the 8K/1K cell (see assumptions). Prefill: a 262,144-token prompt is 256 chunks of 1024. Decode: 2 requests per core under DP16 (32 fleet-wide), 1 token each, well inside the budget. vLLM's token budget is per STEP and shared with decode -- README s0.",
     "assumptions": "mnbt=1024 -- NOT specified for this cell, carried from the 8K/1K one. decode batch = 2/core -- NOT specified; set by the KV gate, which admits 2.12 req/core at 257k context. Both are assumptions, not pins.",
     "serving": "workload.max_num_seqs 256 carried from the previous serving.py default; not verified against the server launch"

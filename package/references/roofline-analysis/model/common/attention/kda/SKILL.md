@@ -5,7 +5,6 @@ references:
 - references/roofline-analysis/COLLECTIVE.md
 - references/roofline-analysis/NOTATION.md
 - references/roofline-analysis/TYPE_PROMOTION.md
-- references/roofline-analysis/model/architecture/kimi/K3.md
 - references/roofline-analysis/model/common/REQUIREMENTs.md
 - references/roofline-analysis/model/common/conv1d/SKILL.md
 - references/roofline-analysis/parallelism/tp/SKILL.md
@@ -273,4 +272,4 @@ Under standard Tensor Parallelism:
 *   [TPU Specifications]({{reference:roofline-analysis/tpu/V7X.md}})
 *   [Collective Cost]({{reference:roofline-analysis/COLLECTIVE.md}})
 *   [Conv1D Roofline Skill]({{reference:roofline-analysis/model/common/conv1d/SKILL.md}})
-*   [Kimi K3 Architecture Specification]({{reference:roofline-analysis/model/architecture/kimi/K3.md}})
+*   Kimi K3 Architecture Specification: the knowledge-base page `kimi-k3-architecture` (look it up with `kb_lookup.py kimi-k3-architecture`, as the roofline-analysis skill's Path B, step 1 says)

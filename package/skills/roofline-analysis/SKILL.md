@@ -13,6 +13,10 @@ scripts:
 - scripts/roofline-analysis/configs/glm-5.2-fp8-128k-1chip-t1024.json
 - scripts/roofline-analysis/configs/glm-5.2-fp8-256k1k-2x2x2.json
 - scripts/roofline-analysis/configs/glm-5.2-fp8-8k1k-2x2x2.json
+- scripts/tpu-knowledge-base/kb_lookup.py
+- scripts/tpu-knowledge-base/catalog.py
+- scripts/tpu-knowledge-base/kb_summarize.py
+- scripts/tpu-knowledge-base/rank.py
 references:
 - references/roofline-analysis
 ---
@@ -125,19 +129,26 @@ Otherwise, two of the five inputs you should **go and read**, and three you have
 
 #### Read these yourself — do not ask
 
-**Start with [`model/architecture/<family>/<size>.md`]({{reference:roofline-analysis/model/architecture}}).** If the model has one,
-it already has the shapes, the layer structure and the per-op dimensions worked out in this skill's
-own conventions — that is what it is for. GLM-5.2, Qwen3.5-397B, DeepSeek-V3, Kimi K3 and two Gemmas
-are there today.
+**Start with the model's architecture spec, a knowledge-base page:**
+`python3 {{script:tpu-knowledge-base/kb_lookup.py}} --no-crawl <model>-architecture`. `<model>` is
+the model name in lower case as in its Hugging Face id, without the organisation (`glm-5.2`,
+`qwen3.5-397b-a17b`); for a model with no Hugging Face id, its common name in lower case with
+hyphens for spaces (`kimi-k3`). Read the file it names in `sources` only when the key comes back in
+`matched`. If the model has one, it already has the shapes, the layer structure and the per-op
+dimensions worked out in this skill's own conventions — that is what it is for.
 
-If there is no file for the model, build one from, in order:
+If there is no page for the model, build one. That is the case when the key is not in `matched`:
+the status is `near` (only near matches for other models, in `suggestions`), `uncited` or
+`cited-only`. Never read `sources` then: without `--no-crawl`, an `uncited` lookup puts a model's
+own answer there, which no source vouches for. Build the spec from, in order:
 
 | | |
 | --- | --- |
 | the checkpoint's `config.json` | layers, hidden, heads, MLA ranks or GQA head counts, FFN widths, experts and top-k, vocab |
 | `vllm/model_executor/models/<arch>.py` | only what the one above does not state |
 
-Then **write what you worked out to `<family>-<size>.md` in the output directory, in the format of
+Then **write what you worked out to `arch-spec-<model>.md` in the output directory (`<model>` as
+above, with dots as hyphens: `arch-spec-glm-5-2.md`), in the format of
 {{reference:roofline-analysis/model/architecture/SKILL.md}}**, so the next person reads it instead of
 deriving it again. The output directory is the one the caller names, or
 `{{runs}}/<run_id>/artifacts/roofline/` when the caller names none.
@@ -150,7 +161,7 @@ model dtype.
 Two things to watch, both worth several times the effort of looking them up:
 
 - **How many layers actually run a given sub-block.** GLM-5.2 has 78 layers but only **21** run the
-  indexer — the rest reuse the indices. `config.json` does not say 21; the architecture file gives
+  indexer — the rest reuse the indices. `config.json` does not say 21; the architecture spec gives
   the rule (`(max(layer_idx - 2, 0) % 4) == 0`, so layers 0,1,2,6,10,…,74) and that is where the
   number comes from. Assuming 78 overstates the indexer terms by nearly 4×.
 - **Activation dtypes** are the genuinely hard ones — precision is set at the quantization method's
@@ -365,7 +376,7 @@ selftest pins the code against itself, not against `model/common/`.
 | [`derivation.py`]({{script:roofline-analysis/derivation.py}}) | one operating point, step by step, each step checked against `serving.py` — what the worked examples of `tpu-optimization-proposer` plan mode print |
 | [`README.md`]({{reference:roofline-analysis/README.md}}) | how it works and what it gets wrong |
 | [`model/common/`]({{reference:roofline-analysis/model/common}}) | what ops a component has |
-| [`model/architecture/`]({{reference:roofline-analysis/model/architecture}}) | per-model shapes |
+| [`model/architecture/SKILL.md`]({{reference:roofline-analysis/model/architecture/SKILL.md}}) | the format of a per-model shapes file; the specs themselves are knowledge-base pages (`<model>-architecture`) |
 | [`parallelism/`]({{reference:roofline-analysis/parallelism}}) | which collectives a sharding issues |
 | [`COLLECTIVE.md`]({{reference:roofline-analysis/COLLECTIVE.md}}) | how to price a collective |
 | [`tpu/`]({{reference:roofline-analysis/tpu}}) | hardware numbers |

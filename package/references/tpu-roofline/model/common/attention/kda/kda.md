@@ -264,4 +264,4 @@ Under standard Tensor Parallelism:
 *   TPU Specifications: the TPU7x knowledge-base page `hw-tpu-7x`, obtained through tpu-knowledge-base
 *   [Collective Cost](../../../../COLLECTIVE.md)
 *   [Conv1D Roofline Skill](../../conv1d/conv1d.md)
-*   [Kimi K3 Architecture Specification](../../../architecture/kimi/K3.md)
+*   Kimi K3 Architecture Specification: the knowledge-base page `kimi-k3-architecture`, obtained through tpu-knowledge-base

@@ -474,6 +474,6 @@ For Kimi K3 (Layers 1 to 92):
 *   [Type Promotion Rules](../../../TYPE_PROMOTION.md)
 *   [Standard MoE Roofline Skill](../moe/moe.md)
 *   [FFN Roofline Skill](../ffn/ffn.md)
-*   [Kimi K3 Architecture Specification](../../architecture/kimi/K3.md)
+*   Kimi K3 Architecture Specification: the knowledge-base page `kimi-k3-architecture`, obtained through tpu-knowledge-base
 *   [Collective Cost Model](../../../COLLECTIVE.md)
 *   TPU v7x Specification: the TPU7x knowledge-base page `hw-tpu-7x`, obtained through tpu-knowledge-base

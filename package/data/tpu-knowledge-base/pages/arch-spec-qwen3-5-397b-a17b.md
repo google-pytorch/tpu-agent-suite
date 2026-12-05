@@ -1,15 +1,58 @@
+<!--
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+---
+entry: arch-spec-qwen3-5-397b-a17b
+keyword: qwen3.5-397b-a17b-architecture
+url: "not applicable -- authored, see the page"
+authority: first-party-verified
+retrieved: 2026-10-19
+source_updated: not applicable
+generator: authored
+scope:
+  kind: arch_spec
+  model_family: qwen
+  model_ids:
+  - Qwen/Qwen3.5-397B-A17B-FP8
+  - Qwen/Qwen3.5-397B-A17B
+---
 # Qwen3.5-397B-A17B Model Architecture Specification
+
+> Model shapes for roofline analysis, read by the `tpu-roofline` agent and
+> the `roofline-analysis` skill. A path named "in the roofline references" is
+> relative to their method docs (`references/tpu-roofline/` or
+> `references/roofline-analysis/`); an op doc is the `.md` file in the
+> directory named.
 
 This document details the architectural parameters, dimension shapes, and operation-level
 specifications for **`Qwen/Qwen3.5-397B-A17B-FP8`** — this repo's flagship benchmark model. All
-symbols follow [NOTATION.md](../../../NOTATION.md) for use in roofline performance estimation.
+symbols follow `NOTATION.md` in the roofline references for use in roofline performance estimation.
 
 **Sources.** Every hyperparameter below is read from the checkpoint's own `config.json`, fetched
-from `https://huggingface.co/Qwen/Qwen3.5-397B-A17B-FP8/raw/main/config.json`.
+from `https://huggingface.co/Qwen/Qwen3.5-397B-A17B-FP8/raw/main/config.json`. The copy of the
+checkpoint the benchmark recipes serve has a byte-identical `config.json`.
 Layer structure and fusion layout are read from the vLLM implementation:
 
 *   `vllm/model_executor/models/qwen3_5.py` — `Qwen3_5DecoderLayer`, `Qwen3_5Model`
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-Next-80B-A3B-Instruct -->
+
 *   `vllm/model_executor/models/qwen3_next.py` — `Qwen3NextAttention`, `Qwen3NextSparseMoeBlock`
+
+<!-- /kb-scope -->
+
 *   `vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py` — `QwenGatedDeltaNetAttention`
 
 > [!IMPORTANT]
@@ -56,7 +99,7 @@ Layer structure and fusion layout are read from the vLLM implementation:
 | **Shared Intermediate** | $F_{\text{shared}}$ | 1,024 | `shared_expert_intermediate_size`. |
 | **Dense FFN layers** | — | none | `mlp_only_layers = []` → **all 60 layers are MoE**. There is no dense-FFN layer 0. |
 
-**Workload symbols** used in every formula below, per [NOTATION.md](../../../NOTATION.md):
+**Workload symbols** used in every formula below, per `NOTATION.md` in the roofline references:
 $B$ (global batch), $B_{\text{local}} = B / \text{DP}$ (per device), $S$ (sequence length;
 $S = 1$ in decode), $S_{\text{kv}}$ (past KV cache length), and the parallelism degrees
 $\text{TP}, \text{DP}, \text{EP}, \text{PP}, \text{CP}, \text{SP}$.
@@ -118,7 +161,7 @@ Qwen3.5-397B is a **hybrid linear/softmax attention** model in which *every* lay
 
 ### 3.1. Gated Delta Network (GDN) Sub-Layer — 45 Layers
 
-Refer to the [GDN Roofline Skill](../../common/attention/gdn/gdn.md) for the full operational
+Refer to the GDN Roofline Skill (`model/common/attention/gdn/` in the roofline references) for the full operational
 formulas; that skill's worked example *is* this model. Note that here
 $D_k = D_v = 128$, so the skill's `H_v * D_h_qk` and $H_v D_v$ coincide numerically.
 
@@ -131,7 +174,7 @@ $D_k = D_v = 128$, so the skill's `H_v * D_h_qk` and $H_v D_v$ coincide numerica
 
 #### 2. Z / B / A Gate Projections (`in_proj_z`, `in_proj_b`, `in_proj_a`)
 
-Qwen3.5 ships these as **three separate checkpoint tensors** (Qwen3-Next pre-fuses them into
+Qwen3.5 ships these as **three separate checkpoint tensors** (other checkpoints pre-fuse them into
 `in_proj_qkvz` / `in_proj_ba`; `Qwen3_5Model.hf_to_vllm_mapper` fuses them at load time). For
 roofline purposes they are one column-parallel GEMM of combined width
 $H_v D_v + 2 H_v = 8{,}192 + 128 = 8{,}320$, matching the GDN skill's ZBA projection.
@@ -145,7 +188,7 @@ $H_v D_v + 2 H_v = 8{,}192 + 128 = 8{,}320$, matching the GDN skill's ZBA projec
 
 #### 3. Causal Depthwise 1D Convolution + SiLU
 
-Refer to the [Conv1D Roofline Skill](../../common/conv1d/conv1d.md).
+Refer to the Conv1D Roofline Skill (`model/common/conv1d/` in the roofline references).
 
 *   $D_{\text{conv}} = 12{,}288$, $K_{\text{conv}} = 4$, SiLU activation, depthwise
     (`groups = D_conv`). Weight $[D_{\text{conv}}, 1, K_{\text{conv}}]$ plus a bias
@@ -157,7 +200,7 @@ Refer to the [Conv1D Roofline Skill](../../common/conv1d/conv1d.md).
 #### 4. Gated Delta Rule Kernel
 
 Applied after **L2 normalization of $q$ and $k$** (`l2norm_fwd`, `use_qk_l2norm_in_kernel=True`).
-See the GDN skill [§4](../../common/attention/gdn/gdn.md) for prefill (chunk-wise) and decode
+See the GDN skill §4 (`model/common/attention/gdn/` in the roofline references) for prefill (chunk-wise) and decode
 (recurrent) formulas.
 
 *   **Recurrent state:** $[B_{\text{local}},\ H_v,\ D_k,\ D_v] = [B_{\text{local}}, 64, 128, 128]$,
@@ -180,7 +223,7 @@ See the GDN skill [§4](../../common/attention/gdn/gdn.md) for prefill (chunk-wi
 
 #### 6. Output Projection (`out_proj`)
 
-Refer to the [Output Projection Skill](../../common/attention/out_proj/out_proj.md).
+Refer to the Output Projection Skill (`model/common/attention/out_proj/` in the roofline references).
 
 *   Weight: $[H_v D_v,\ D] = [8192,\ 4096]$. Row-parallel → **TP All-Reduce** of payload
     $B_{\text{local}} S D \times \text{bytes}$.
@@ -194,9 +237,9 @@ Refer to the [Output Projection Skill](../../common/attention/out_proj/out_proj.
 
 ### 3.2. Gated Full Attention (GQA) Sub-Layer — 15 Layers
 
-Refer to the [QKV Projection](../../common/attention/qkv_proj/qkv_proj.md),
-[Global Attention](../../common/attention/global_attention/global_attention.md) and
-[Output Projection](../../common/attention/out_proj/out_proj.md) skills.
+Refer to the QKV Projection (`model/common/attention/qkv_proj/` in the roofline references),
+Global Attention (`model/common/attention/global_attention/` in the roofline references) and
+Output Projection (`model/common/attention/out_proj/` in the roofline references) skills.
 
 > [!WARNING]
 > **This layer deviates from the plain GQA the `qkv_proj` skill models.** Two differences change the
@@ -215,7 +258,7 @@ Refer to the [QKV Projection](../../common/attention/qkv_proj/qkv_proj.md),
 *   Weight: $[D,\ (A_{\text{gate}} H_q + 2 H_{kv}) D_h] = [4096,\ 17408]$. Column-parallel.
 *   Splits as `q` (8,192) | `gate` (8,192) | `k` (512) | `v` (512).
 *   **FLOPs:** $2 B_{\text{local}} S \cdot D \cdot (A_{\text{gate}} H_q + 2 H_{kv}) D_h$.
-*   Of which the gate ($W_{\text{gate}}$, per [NOTATION.md](../../../NOTATION.md)) accounts for
+*   Of which the gate ($W_{\text{gate}}$, per `NOTATION.md` in the roofline references) accounts for
     $2 B_{\text{local}} S \cdot D \cdot H_q D_h$ — $8{,}192$ of the $17{,}408$ output columns,
     i.e. **47.1%** of this GEMM.
 
@@ -249,7 +292,7 @@ Refer to the [QKV Projection](../../common/attention/qkv_proj/qkv_proj.md),
 
 ### 3.3. Sparse MoE Sub-Layer — All 60 Layers
 
-Refer to the [MoE Roofline Skill](../../common/moe/moe.md). Both branches consume the same
+Refer to the MoE Roofline Skill (`model/common/moe/` in the roofline references). Both branches consume the same
 `post_attention_layernorm` output; their outputs are summed.
 
 #### 1. Router (`mlp.gate`)
@@ -313,7 +356,7 @@ routed-expert and shared-expert weights** — is fp8 at 1 byte per parameter.
     (an $\approx 0.024\%$ byte overhead; usually ignorable, but state it if you include it).
 *   **Weights (bf16 path):** 2 B/param, per the table above.
 *   **Activations:** `bfloat16` (`dtype: "bfloat16"`), dynamically cast to fp8 at each quantized
-    GEMM. MXU accumulation is `float32` — see [TYPE_PROMOTION.md](../../../TYPE_PROMOTION.md).
+    GEMM. MXU accumulation is `float32` — see `TYPE_PROMOTION.md` in the roofline references.
 *   **GDN recurrent state:** **`float32`** (`mamba_ssm_dtype: "float32"`), 4 B/element.
 *   **GDN conv state:** `bfloat16`, 2 B/element.
 *   **GQA KV cache:** `KV_CACHE_DTYPE="fp8"` in every `qwen3.5-397b-*` benchmark config → **1
@@ -330,23 +373,41 @@ routed-expert and shared-expert weights** — is fp8 at 1 byte per parameter.
 The routed experts dominate both the parameter count and the HBM traffic, and their arithmetic
 intensity is set entirely by the *number* of local tokens — not by how those tokens split between
 batch and sequence, and not by $D$ or $F_{\text{expert}}$, which cancel. Using the
-[MoE skill](../../common/moe/moe.md)'s EP formulas with
+MoE skill (`model/common/moe/` in the roofline references)'s EP formulas with
 $N_{\text{local}} = B_{\text{local}} S$ local tokens:
 
 $$\text{AI} \;=\; \frac{6 N_{\text{local}} K D F_{\text{expert}}}{(E/\text{EP}) \cdot 3 D F_{\text{expert}} \cdot 1\text{ B}} \;=\; \frac{2 N_{\text{local}} K \cdot \text{EP}}{E}$$
 
-At $K = 10$, $E = 512$, $\text{EP} = 8$ this is $0.3125$ FLOP/byte per local token. Against the
-per-chiplet machine balance from the TPU7x knowledge-base page `hw-tpu-7x`, obtained through tpu-knowledge-base (per-chip figures / 2):
+At $K = 10$, $E = 512$, $\text{EP} = 8$ this is $0.3125$ FLOP/byte per local token. The
+crossover depends on which v7x figures you price against, and the two roofline methods use
+different ones, so both are given. Use the table of the method you are following, and say which
+in the result.
+
+**Vendor peak** (the `tpu-roofline` agent, which fills its hardware block from
+`index.py get hw-tpu-7x`; per-chip figures / 2 per chiplet):
 
 | Peak used | FLOPS | Balance point | Crossover $N_{\text{local}}$ |
 | :--- | ---: | ---: | ---: |
 | FP8 | $2{,}307\text{ TFLOPS}$ | $625.2$ FLOP/B | $\approx 2{,}001$ tokens |
 | BF16 | $1{,}153.5\text{ TFLOPS}$ | $312.6$ FLOP/B | $\approx 1{,}000$ tokens |
 
-(HBM $= 3{,}690\text{ GB/s}$ per chiplet. Weight bytes per device per layer are
-$(E/\text{EP}) \cdot 3 D F_{\text{expert}} = 805\text{ MB}$, giving a fixed $0.218\text{ ms}$
-HBM floor per layer regardless of token count; activation traffic is excluded, so these
-crossovers are an *upper* bound on AI and therefore a *lower* bound on the crossover.)
+(HBM $= 3{,}690\text{ GB/s}$ per chiplet; fixed HBM floor $0.218\text{ ms}$ per layer.)
+
+**P3-derated** (the `roofline-analysis` skill and its model configs, which price
+against the derated per-chiplet figures of `tpu/V7X.md` §2 in the roofline-analysis references,
+the baseline its simulator and validation benchmarks use):
+
+| Peak used | FLOPS | Balance point | Crossover $N_{\text{local}}$ |
+| :--- | ---: | ---: | ---: |
+| FP8 | $1{,}785.6\text{ TFLOPS}$ | $530.7$ FLOP/B | $\approx 1{,}698$ tokens |
+| BF16 | $892.8\text{ TFLOPS}$ | $265.3$ FLOP/B | $\approx 849$ tokens |
+
+(HBM $= 3{,}364.9\text{ GB/s}$ per chiplet; fixed HBM floor $0.239\text{ ms}$ per layer.)
+
+In both, the weight bytes per device per layer are
+$(E/\text{EP}) \cdot 3 D F_{\text{expert}} = 805\text{ MB}$, which gives the fixed HBM floor per
+layer regardless of token count; activation traffic is excluded, so these crossovers are an
+*upper* bound on AI and therefore a *lower* bound on the crossover.
 
 So a decode step at $S = 1$ needs $B_{\text{local}}$ in the **thousands** — not the hundreds —
 before the routed MoE stops being memory bound. Below that the GEMMs read the entire local expert
@@ -355,7 +416,7 @@ count says otherwise, and recompute the intensity for the actual $K$, $E$ and EP
 than reusing the table above.
 
 > [!NOTE]
-> **MXU contracting-dimension padding.** [REQUIREMENTs.md](../../common/REQUIREMENTs.md) requires
+> **MXU contracting-dimension padding.** `model/common/REQUIREMENTs.md` in the roofline references requires
 > ceil-padding any contracting dimension below the v7x minimum of **256**. Across the whole text
 > decoder the only dimensions that fall below it are the GDN kernel's $D_k = D_v = 128$
 > ([§3.1.4](#4-gated-delta-rule-kernel)); every other contraction is $\ge 256$ ($D = 4{,}096$ for
@@ -382,7 +443,7 @@ For one sequence at context length $S$:
 > it exceeds the fp8 KV cache. This is what bounds concurrency at short context, and it is the
 > opposite of the usual "KV cache dominates" intuition — do not carry that intuition into a
 > `max_num_seqs` estimate for this model. See the
-> [Memory Usage Skill](../../../memory_usage/memory_usage.md).
+> Memory Usage Skill (`memory_usage/` in the roofline references).
 
 --------------------------------------------------------------------------------
 
@@ -438,12 +499,12 @@ $\text{TP} \times \text{DP} = 8$ with `ENABLE_EP=true`, `QUANTIZATION="fp8"` and
 `KV_CACHE_DTYPE="fp8"`: `qwen3.5-397b-fp8-tp1-dp8-ep.sh` (**the golden layout**),
 `-tp2-dp4-ep.sh`, `-tp8-dp1-ep.sh`. A world size of 8 fits the single-node `tpu7x` 2x2x1 recipe
 (4 chips / 8 chiplets), but the config files set only TP and DP — the topology comes from the
-job recipe, not from them.
+compute target the job runs on, not from them. Check the slice with `compute inspect`.
 
 > [!IMPORTANT]
-> Read TP/DP/EP **and the topology** back from the job recipe for the job you are modelling
-> (`--tensor-parallel-size`, `--data-parallel-size`, `--enable-expert-parallel`). A typo'd recipe
-> key falls back to the recipe default silently.
+> Read TP/DP/EP back from the recipe of the job you are modelling
+> (`--tensor-parallel-size`, `--data-parallel-size`, `--enable-expert-parallel`), and the
+> topology from `compute inspect`. A typo'd recipe key falls back to the recipe default silently.
 
 ### 7.1. Tensor Parallelism (TP)
 
@@ -464,7 +525,7 @@ job recipe, not from them.
 *   512 routed experts partitioned evenly: $E_{\text{local}} = 512 / \text{EP}$ (64 per device at
     $\text{EP} = 8$), i.e. $805\text{ MB}$ of fp8 expert weights per device per layer.
 *   **Default collective strategy is Option B (Replicated-Input EP)** per the
-    [MoE skill](../../common/moe/moe.md): All-Gather of $B S D \times \text{bytes}$ before the
+    MoE skill (`model/common/moe/` in the roofline references): All-Gather of $B S D \times \text{bytes}$ before the
     experts, Reduce-Scatter (or All-Reduce) after. Dispatch-based All-to-All is for training or on
     explicit instruction only.
 
@@ -472,16 +533,16 @@ job recipe, not from them.
 
 ## References
 
-*   [Tensor Dimension Notation](../../../NOTATION.md)
-*   [Common Requirements](../../common/REQUIREMENTs.md)
-*   [Type Promotion Rules](../../../TYPE_PROMOTION.md)
-*   [GDN Roofline Skill](../../common/attention/gdn/gdn.md)
-*   [Conv1D Roofline Skill](../../common/conv1d/conv1d.md)
-*   [QKV Projection Skill](../../common/attention/qkv_proj/qkv_proj.md)
-*   [Global Attention Skill](../../common/attention/global_attention/global_attention.md)
-*   [Output Projection Skill](../../common/attention/out_proj/out_proj.md)
-*   [MoE Roofline Skill](../../common/moe/moe.md)
-*   [FFN Roofline Skill](../../common/ffn/ffn.md)
-*   [Memory Usage Skill](../../../memory_usage/memory_usage.md)
-*   [Collective Cost Model](../../../COLLECTIVE.md)
-*   TPU v7x Specification: the TPU7x knowledge-base page `hw-tpu-7x`, obtained through tpu-knowledge-base
+*   Tensor Dimension Notation (`NOTATION.md` in the roofline references)
+*   Common Requirements (`model/common/REQUIREMENTs.md` in the roofline references)
+*   Type Promotion Rules (`TYPE_PROMOTION.md` in the roofline references)
+*   GDN Roofline Skill (`model/common/attention/gdn/` in the roofline references)
+*   Conv1D Roofline Skill (`model/common/conv1d/` in the roofline references)
+*   QKV Projection Skill (`model/common/attention/qkv_proj/` in the roofline references)
+*   Global Attention Skill (`model/common/attention/global_attention/` in the roofline references)
+*   Output Projection Skill (`model/common/attention/out_proj/` in the roofline references)
+*   MoE Roofline Skill (`model/common/moe/` in the roofline references)
+*   FFN Roofline Skill (`model/common/ffn/` in the roofline references)
+*   Memory Usage Skill (`memory_usage/` in the roofline references)
+*   Collective Cost Model (`COLLECTIVE.md` in the roofline references)
+*   TPU v7x Specification: `index.py get hw-tpu-7x`

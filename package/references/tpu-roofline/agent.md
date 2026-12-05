@@ -178,14 +178,18 @@ field you change and why.
 
 Otherwise, read the model yourself:
 
-- **Shapes.** Start with [`model/architecture/<family>/<size>.md`]({{reference:tpu-roofline/model/architecture}}).
-  With no file for the model, build one from the checkpoint's `config.json`, then
-  `vllm/model_executor/models/<arch>.py` for what it does not state, and write it to
-  `<family>-<size>.md` in the output directory in the format of
-  {{reference:tpu-roofline/model/architecture/architecture.md}}.
+- **Shapes.** Start with the model's architecture spec, a knowledge-base page: ask
+  {{agent:tpu-knowledge-base}} for `<model>-architecture`. `<model>` is the model name in lower
+  case as in its Hugging Face id, without the organisation (`glm-5.2`); for a model with no
+  Hugging Face id, its common name in lower case with hyphens for spaces (`kimi-k3`). Use the page
+  only when the lookup serves one for the key. If it serves none (`near`, `uncited`, `cited-only`),
+  as for the hardware block, do not use what it returned: build the spec from the checkpoint's
+  `config.json`, then `vllm/model_executor/models/<arch>.py` for what it does not state, and write
+  it to `arch-spec-<model>.md` (dots as hyphens: `arch-spec-glm-5-2.md`) in the output directory
+  in the format of {{reference:tpu-roofline/model/architecture/architecture.md}}.
 - **Numerics.** Weight dtype from `quantization_config` (check `modules_to_not_convert`). KV cache
   dtype from the server's `--kv-cache-dtype` (`"auto"` means the model dtype).
-- **Layers per sub-block.** GLM-5.2 has 78 layers but only 21 run the indexer; the architecture file
+- **Layers per sub-block.** GLM-5.2 has 78 layers but only 21 run the indexer; the architecture spec
   gives the rule. Assuming 78 overstates the indexer terms by nearly 4×.
 - **Activation dtypes.** Pin what you can and name the sites you could not. An unpinned activation
   dtype is worth 2× on every GEMM that uses it.
@@ -326,6 +330,6 @@ either.
 | {{script:tpu-roofline/derivation.py}} | one operating point, step by step, checked against `serving.py` |
 | {{script:tpu-roofline/README.md}} | how it works and what it gets wrong |
 | [`model/common/`]({{reference:tpu-roofline/model/common}}) | what ops a component has |
-| [`model/architecture/`]({{reference:tpu-roofline/model/architecture}}) | per-model shapes |
+| {{reference:tpu-roofline/model/architecture/architecture.md}} | the format of a per-model shapes file; the specs themselves are knowledge-base pages (`<model>-architecture`) |
 | [`parallelism/`]({{reference:tpu-roofline/parallelism}}) | which collectives a sharding issues |
 | {{reference:tpu-roofline/COLLECTIVE.md}} | how to price a collective |

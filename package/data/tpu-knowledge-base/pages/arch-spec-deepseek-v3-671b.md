@@ -1,6 +1,41 @@
+<!--
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+---
+entry: arch-spec-deepseek-v3-671b
+keyword: deepseek-v3-architecture
+url: "not applicable -- authored, see the page"
+authority: first-party-verified
+retrieved: 2026-10-11
+source_updated: not applicable
+generator: authored
+scope:
+  kind: arch_spec
+  model_family: deepseek
+  model_ids:
+  - deepseek-ai/DeepSeek-V3
+---
 # DeepSeek V3 671B MoE Model Architecture Specification
 
-This document details the architectural parameters, dimension shapes, and operation-level specifications for the DeepSeek V3 671B Mixture-of-Experts (MoE) model. These details are standardized to follow the conventions in [NOTATION.md](../../../NOTATION.md) for conducting roofline performance estimations.
+> Model shapes for roofline analysis, read by the `tpu-roofline` agent and
+> the `roofline-analysis` skill. A path named "in the roofline references" is
+> relative to their method docs (`references/tpu-roofline/` or
+> `references/roofline-analysis/`); an op doc is the `.md` file in the
+> directory named.
+
+This document details the architectural parameters, dimension shapes, and operation-level specifications for the DeepSeek V3 671B Mixture-of-Experts (MoE) model. These details are standardized to follow the conventions in `NOTATION.md` in the roofline references for conducting roofline performance estimations.
 
 ## 1. Global Model Parameters
 

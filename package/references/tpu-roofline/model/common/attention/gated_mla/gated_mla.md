@@ -443,6 +443,6 @@ For Kimi K3 (24 MLA Layers):
 *   [Type Promotion Rules](../../../../TYPE_PROMOTION.md)
 *   [Standard MLA Roofline Skill](../mla/mla.md)
 *   [KDA Roofline Skill](../kda/kda.md)
-*   [Kimi K3 Architecture Specification](../../../architecture/kimi/K3.md)
+*   Kimi K3 Architecture Specification: the knowledge-base page `kimi-k3-architecture`, obtained through tpu-knowledge-base
 *   [Collective Cost Model](../../../../COLLECTIVE.md)
 *   TPU v7x Specification: the TPU7x knowledge-base page `hw-tpu-7x`, obtained through tpu-knowledge-base

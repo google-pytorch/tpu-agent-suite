@@ -814,3 +814,10 @@
 {"task": "golden-configs", "kind": "question", "query": "which models have published tpu serving configs", "want": ["golden-configs"]}
 {"task": "golden-configs", "kind": "question", "query": "find a serving config for a model similar to mine", "want": ["golden-configs"]}
 {"task": "golden-configs", "kind": "question", "query": "glm 5.2 serving config for agentic traffic on tpu7x", "want": ["golden-config-glm-5-2"]}
+{"task": "arch-specs", "kind": "term", "query": "glm-5.2-architecture", "want": ["arch-spec-glm-5-2"]}
+{"task": "arch-specs", "kind": "question", "query": "glm 5.2 layer shapes and indexer heads for a roofline", "want": ["arch-spec-glm-5-2"]}
+{"task": "arch-specs", "kind": "question", "query": "qwen3.5 397b architecture: how many gated deltanet layers and kv heads", "want": ["arch-spec-qwen3-5-397b-a17b"]}
+{"task": "arch-specs", "kind": "question", "query": "deepseek v3 671b mla dimensions for roofline analysis", "want": ["arch-spec-deepseek-v3-671b"]}
+{"task": "arch-specs", "kind": "question", "query": "kimi k3 kda and mla layer counts", "want": ["arch-spec-kimi-k3"]}
+{"task": "arch-specs", "kind": "question", "query": "gemma 4 26b a4b moe architecture shapes", "want": ["arch-spec-gemma-4-26b-a4b"]}
+{"task": "arch-specs", "kind": "question", "query": "gemma 4 31b architecture for a roofline", "want": ["arch-spec-gemma-4-31b"]}

@@ -5,7 +5,6 @@ references:
 - references/roofline-analysis/COLLECTIVE.md
 - references/roofline-analysis/NOTATION.md
 - references/roofline-analysis/TYPE_PROMOTION.md
-- references/roofline-analysis/model/architecture/kimi/K3.md
 - references/roofline-analysis/model/common/REQUIREMENTs.md
 - references/roofline-analysis/model/common/attention/kda/SKILL.md
 - references/roofline-analysis/model/common/attention/mla/SKILL.md
@@ -453,6 +452,6 @@ For Kimi K3 (24 MLA Layers):
 *   [Type Promotion Rules]({{reference:roofline-analysis/TYPE_PROMOTION.md}})
 *   [Standard MLA Roofline Skill]({{reference:roofline-analysis/model/common/attention/mla/SKILL.md}})
 *   [KDA Roofline Skill]({{reference:roofline-analysis/model/common/attention/kda/SKILL.md}})
-*   [Kimi K3 Architecture Specification]({{reference:roofline-analysis/model/architecture/kimi/K3.md}})
+*   Kimi K3 Architecture Specification: the knowledge-base page `kimi-k3-architecture` (look it up with `kb_lookup.py kimi-k3-architecture`, as the roofline-analysis skill's Path B, step 1 says)
 *   [Collective Cost Model]({{reference:roofline-analysis/COLLECTIVE.md}})
 *   [TPU v7x Specification]({{reference:roofline-analysis/tpu/V7X.md}})

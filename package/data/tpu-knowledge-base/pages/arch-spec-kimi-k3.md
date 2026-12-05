@@ -1,22 +1,41 @@
----
-references:
-- references/roofline-analysis/COLLECTIVE.md
-- references/roofline-analysis/NOTATION.md
-- references/roofline-analysis/TYPE_PROMOTION.md
-- references/roofline-analysis/model/common/REQUIREMENTs.md
-- references/roofline-analysis/model/common/attention/gated_mla/SKILL.md
-- references/roofline-analysis/model/common/attention/kda/SKILL.md
-- references/roofline-analysis/model/common/attention/mla/SKILL.md
-- references/roofline-analysis/model/common/conv1d/SKILL.md
-- references/roofline-analysis/model/common/ffn/SKILL.md
-- references/roofline-analysis/model/common/latent_moe/SKILL.md
-- references/roofline-analysis/model/common/moe/SKILL.md
-- references/roofline-analysis/tpu/V7X.md
----
+<!--
+Copyright 2026 Google LLC
 
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+---
+entry: arch-spec-kimi-k3
+keyword: kimi-k3-architecture
+url: "not applicable -- authored, see the page"
+authority: first-party-verified
+retrieved: 2026-10-11
+source_updated: not applicable
+generator: authored
+scope:
+  kind: arch_spec
+  model_family: kimi
+  model_ids:
+  - Kimi-K3
+---
 # Kimi K3 Model Architecture Specification
 
-This document details the architectural parameters, dimension shapes, and operation-level specifications for the **Kimi K3** model. These details are standardized to follow the conventions in [NOTATION.md]({{reference:roofline-analysis/NOTATION.md}}) for conducting roofline performance estimations.
+> Model shapes for roofline analysis, read by the `tpu-roofline` agent and
+> the `roofline-analysis` skill. A path named "in the roofline references" is
+> relative to their method docs (`references/tpu-roofline/` or
+> `references/roofline-analysis/`); an op doc is the `.md` file in the
+> directory named.
+
+This document details the architectural parameters, dimension shapes, and operation-level specifications for the **Kimi K3** model. These details are standardized to follow the conventions in `NOTATION.md` in the roofline references for conducting roofline performance estimations.
 
 ## 1. Global Model Parameters
 
@@ -95,7 +114,7 @@ Kimi K3 combines linear attention, latent compression, and sparse mixture-of-exp
 
 ### 3.1. Kimi Delta Attention (KDA) Sub-Layer (69 Layers)
 
-Refer to the [KDA Roofline Skill]({{reference:roofline-analysis/model/common/attention/kda/SKILL.md}}) for full operational formulas.
+Refer to the KDA Roofline Skill (`model/common/attention/kda/` in the roofline references) for full operational formulas.
 
 1.  **QKV Projections (`q_proj`, `k_proj`, `v_proj`):**
     *   Projects hidden dimension $D \to H_q D_k + H_s D_k + H_s D_v$ ($7,168 \to 36,864$).
@@ -124,7 +143,7 @@ Refer to the [KDA Roofline Skill]({{reference:roofline-analysis/model/common/att
 
 ### 3.2. Gated NoPE Multi-Head Latent Attention (MLA) Sub-Layer (24 Layers)
 
-Refer to the [Gated MLA Roofline Skill]({{reference:roofline-analysis/model/common/attention/gated_mla/SKILL.md}}) for full operational formulas.
+Refer to the Gated MLA Roofline Skill (`model/common/attention/gated_mla/` in the roofline references) for full operational formulas.
 
 
 1.  **Query Compression & Projection:**
@@ -148,7 +167,7 @@ Refer to the [Gated MLA Roofline Skill]({{reference:roofline-analysis/model/comm
 
 ### 3.3. Dense FFN Sub-Layer (Layer 0 Only)
 
-Refer to the [FFN Roofline Skill]({{reference:roofline-analysis/model/common/ffn/SKILL.md}}) for full operational formulas.
+Refer to the FFN Roofline Skill (`model/common/ffn/` in the roofline references) for full operational formulas.
 
 1.  **Gate / Up Projection (`W_gate`, `W_up`):**
     *   Projects $D \to 2 \times F_{\text{dense}}$ ($7,168 \to 2 \times 33,792 = 67,584$).
@@ -161,7 +180,7 @@ Refer to the [FFN Roofline Skill]({{reference:roofline-analysis/model/common/ffn
 
 ### 3.4. Stable LatentMoE Sub-Layers (Layers 1 to 92, 92 Layers Total)
 
-Refer to the [LatentMoE Roofline Skill]({{reference:roofline-analysis/model/common/latent_moe/SKILL.md}}) for full operational formulas.
+Refer to the LatentMoE Roofline Skill (`model/common/latent_moe/` in the roofline references) for full operational formulas.
 
 
 1.  **Latent Down-Projection (`W_down_lat`):**
@@ -249,16 +268,16 @@ When EP is enabled across $P_{\text{ep}}$ devices:
 
 ## References
 
-*   [Tensor Dimension Notation]({{reference:roofline-analysis/NOTATION.md}})
-*   [Common Requirements]({{reference:roofline-analysis/model/common/REQUIREMENTs.md}})
-*   [Type Promotion Rules]({{reference:roofline-analysis/TYPE_PROMOTION.md}})
-*   [KDA Roofline Skill]({{reference:roofline-analysis/model/common/attention/kda/SKILL.md}})
-*   [Gated MLA Roofline Skill]({{reference:roofline-analysis/model/common/attention/gated_mla/SKILL.md}})
-*   [Standard MLA Roofline Skill]({{reference:roofline-analysis/model/common/attention/mla/SKILL.md}})
-*   [LatentMoE Roofline Skill]({{reference:roofline-analysis/model/common/latent_moe/SKILL.md}})
-*   [Standard MoE Roofline Skill]({{reference:roofline-analysis/model/common/moe/SKILL.md}})
-*   [Conv1D Roofline Skill]({{reference:roofline-analysis/model/common/conv1d/SKILL.md}})
-*   [Collective Cost Model]({{reference:roofline-analysis/COLLECTIVE.md}})
-*   [TPU v7x Specification]({{reference:roofline-analysis/tpu/V7X.md}})
+*   Tensor Dimension Notation (`NOTATION.md` in the roofline references)
+*   Common Requirements (`model/common/REQUIREMENTs.md` in the roofline references)
+*   Type Promotion Rules (`TYPE_PROMOTION.md` in the roofline references)
+*   KDA Roofline Skill (`model/common/attention/kda/` in the roofline references)
+*   Gated MLA Roofline Skill (`model/common/attention/gated_mla/` in the roofline references)
+*   Standard MLA Roofline Skill (`model/common/attention/mla/` in the roofline references)
+*   LatentMoE Roofline Skill (`model/common/latent_moe/` in the roofline references)
+*   Standard MoE Roofline Skill (`model/common/moe/` in the roofline references)
+*   Conv1D Roofline Skill (`model/common/conv1d/` in the roofline references)
+*   Collective Cost Model (`COLLECTIVE.md` in the roofline references)
+*   TPU v7x Specification: `index.py get hw-tpu-7x`
 
 
