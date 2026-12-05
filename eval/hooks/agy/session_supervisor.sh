@@ -33,15 +33,31 @@ if [ -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" ] && [ -f /root/.config/gcloud/app
 fi
 export GOOGLE_CLOUD_QUOTA_PROJECT="${GOOGLE_CLOUD_QUOTA_PROJECT:-${VERTEXAI_PROJECT:-tpu-nexus-767207}}"
 
-SUPERVISOR_LOG="/logs/agent/session_supervisor.log"
+LOGS_DIR="${LOGS_AGENT_DIR:-/logs/agent}"
+SUPERVISOR_LOG="${LOGS_DIR}/session_supervisor.log"
+AGY_POLL_INTERVAL_SEC="${AGY_POLL_INTERVAL_SEC:-2}"
+if ! [[ "$AGY_POLL_INTERVAL_SEC" =~ ^([0-9]+(\.[0-9]+)?|\.[0-9]+)$ ]] \
+  || ! [[ "$AGY_POLL_INTERVAL_SEC" =~ [1-9] ]]; then
+  AGY_POLL_INTERVAL_SEC="2"
+fi
+# Opt-in quiescent all-idle fallback (0 = disabled by default to avoid
+# premature exit during >N-second in-process schedule or reparented waits).
+AGY_IDLE_QUIESCENCE_SEC="${AGY_IDLE_QUIESCENCE_SEC:-0}"
 
 log_supervisor() {
   local msg="$1"
   echo "$msg" >&2
-  if [ -d "/logs/agent" ] || mkdir -p "/logs/agent" 2>/dev/null; then
+  if [ -d "$LOGS_DIR" ] || mkdir -p -- "$LOGS_DIR" 2>/dev/null; then
     echo "$msg" >> "$SUPERVISOR_LOG" 2>/dev/null || true
   fi
 }
+
+if ! [[ "$AGY_IDLE_QUIESCENCE_SEC" =~ ^[0-9]+$ ]]; then
+  log_supervisor "[AgySupervisor] Warning: invalid AGY_IDLE_QUIESCENCE_SEC='${AGY_IDLE_QUIESCENCE_SEC}'; falling back to 0 (disabled)."
+  AGY_IDLE_QUIESCENCE_SEC="0"
+else
+  AGY_IDLE_QUIESCENCE_SEC="$((10#${AGY_IDLE_QUIESCENCE_SEC}))"
+fi
 
 if [ ! -x "$REAL_AGY" ]; then
   log_supervisor "[AgySupervisor] Error: Native Antigravity CLI binary not found at $REAL_AGY"
@@ -93,6 +109,7 @@ log_supervisor "[AgySupervisor] Launching native Antigravity CLI: $REAL_AGY ${CL
 RAW_STREAM="/tmp/agy_raw_stream_$$.jsonl"
 FIFO="/tmp/agy_stdin_$$"
 AGY_PID=""
+TEE_PID=""
 STITCHED=0
 
 # ==============================================================================
@@ -107,11 +124,10 @@ STITCHED=0
 # shellcheck disable=SC2317
 stage_harbor_trajectory() {
   local src="$1"
-  local logs_dir="${LOGS_AGENT_DIR:-/logs/agent}"
-  if mkdir -p "$logs_dir" 2>/dev/null; then
-    local tmp="${logs_dir}/.antigravity-cli.trajectory.jsonl.$$.tmp"
+  if mkdir -p "$LOGS_DIR" 2>/dev/null; then
+    local tmp="${LOGS_DIR}/.antigravity-cli.trajectory.jsonl.$$.tmp"
     if cp "$src" "$tmp" 2>/dev/null; then
-      mv -f "$tmp" "${logs_dir}/antigravity-cli.trajectory.jsonl" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+      mv -f "$tmp" "${LOGS_DIR}/antigravity-cli.trajectory.jsonl" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
     else
       rm -f "$tmp" 2>/dev/null || true
     fi
@@ -126,8 +142,7 @@ stage_harbor_trajectory() {
 # shellcheck disable=SC2317
 aggregate_conversation_usage() {
   command -v python3 &>/dev/null || return 0
-  local logs_dir="${LOGS_AGENT_DIR:-/logs/agent}"
-  local stream_target="${logs_dir}/antigravity-stream.jsonl"
+  local stream_target="${LOGS_DIR}/antigravity-stream.jsonl"
   local agg_line
   agg_line=$(python3 - "${HOME}/.gemini/antigravity-cli/conversations" "$RAW_STREAM" "$stream_target" "${HARBOR_RUN_MARKER:-/tmp/.harbor-antigravity-run-start}" <<'PY' 2>/dev/null || true
 import glob, json, os, sqlite3, sys
@@ -257,7 +272,7 @@ PY
   )
   if [ -n "$agg_line" ]; then
     printf '%s\n' "$agg_line" 2>/dev/null || true
-    if [ -d "$logs_dir" ] || mkdir -p "$logs_dir" 2>/dev/null; then
+    if [ -d "$LOGS_DIR" ] || mkdir -p "$LOGS_DIR" 2>/dev/null; then
       printf '%s\n' "$agg_line" >> "$stream_target" 2>/dev/null || true
     fi
   fi
@@ -267,13 +282,13 @@ PY
 synthesize_fallback_agy_trajectory() {
   local brain_dir="${HOME}/.gemini/antigravity-cli/brain"
   local stream_file=""
-  for candidate in "$RAW_STREAM" "/logs/agent/antigravity-stream.jsonl"; do
+  for candidate in "$RAW_STREAM" "${LOGS_DIR}/antigravity-stream.jsonl"; do
     if [ -s "$candidate" ]; then
       stream_file="$candidate"
       break
     fi
   done
-  local err_file="/logs/agent/antigravity-cli.err"
+  local err_file="${LOGS_DIR}/antigravity-cli.err"
   if [ -z "$PROMPT" ] && [ -z "$stream_file" ] && [ ! -s "$err_file" ]; then
     return 0
   fi
@@ -370,7 +385,7 @@ stitch_trajectories() {
   # Discover subagent conversation metadata from the stream logs or transcripts
   declare -A conv_meta=()
   local stream
-  for stream in "$RAW_STREAM" "/logs/agent/antigravity-stream.jsonl"; do
+  for stream in "$RAW_STREAM" "${LOGS_DIR}/antigravity-stream.jsonl"; do
     if [ -f "$stream" ]; then
       while IFS=$'\t' read -r cid tname; do
         if [ -n "$cid" ] && [ -n "$tname" ]; then
@@ -404,9 +419,30 @@ stitch_trajectories() {
     local agent_name=""
     local depth=0
 
-    if [ -f "$db_file" ]; then
+    if [ -f "$db_file" ] && command -v python3 &>/dev/null; then
       local meta
-      meta=$(sqlite3 -cmd ".timeout 2000" "$db_file" "SELECT COALESCE(NULLIF(agent_name, ''), NULLIF('${EFFECTIVE_PERSONA:-}', '')) || '|' || COALESCE(nesting_depth, 0) FROM conversation_summaries WHERE conversation_id = '$conv_id';" 2>/dev/null || true)
+      meta=$(python3 - "$db_file" "$conv_id" "${EFFECTIVE_PERSONA:-}" <<'PY' 2>/dev/null || true
+import sqlite3, sys
+db_path, conv_id, persona = sys.argv[1], sys.argv[2], sys.argv[3]
+with sqlite3.connect(db_path, timeout=2.0) as conn:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(conversation_summaries)")}
+    if "conversation_id" not in cols:
+        sys.exit(0)
+    depth_expr = "COALESCE(nesting_depth, 0)" if "nesting_depth" in cols else "0"
+    persona_fallback = f"CASE WHEN {depth_expr} = 0 THEN NULLIF(?, '') ELSE '' END"
+    agent_expr = (
+        f"COALESCE(NULLIF(agent_name, ''), {persona_fallback})"
+        if "agent_name" in cols
+        else persona_fallback
+    )
+    row = conn.execute(
+        f"SELECT COALESCE({agent_expr}, ''), {depth_expr} FROM conversation_summaries WHERE conversation_id = ?",
+        (persona, conv_id),
+    ).fetchone()
+if row is not None:
+    print(f"{row[0]}|{row[1]}")
+PY
+      )
       if [ -n "$meta" ]; then
         agent_name="${meta%|*}"
         depth="${meta##*|}"
@@ -415,8 +451,10 @@ stitch_trajectories() {
     if [ -z "$agent_name" ] && [ -n "${conv_meta[$conv_id]:-}" ]; then
       local meta="${conv_meta[$conv_id]}"
       agent_name="${meta%|*}"
-      depth="${meta##*|}"
-    elif [ -z "$agent_name" ]; then
+      if [ "${depth:-0}" -eq 0 ]; then
+        depth="${meta##*|}"
+      fi
+    elif [ -z "$agent_name" ] && [ "${depth:-0}" -eq 0 ]; then
       agent_name="${EFFECTIVE_PERSONA:-}"
       depth=0
     fi
@@ -508,12 +546,40 @@ stitch_trajectories() {
   aggregate_conversation_usage || true
 }
 
+# Wait up to ~2s for tee to flush and exit, then terminate it so a surviving
+# descendant holding stdout cannot hang normal exit or SIGTERM cleanup.
+# shellcheck disable=SC2317
+wait_for_tee() {
+  [ -n "${TEE_PID:-}" ] || return 0
+  local i stat_line state
+  for ((i = 0; i < 20; i++)); do
+    kill -0 "$TEE_PID" 2>/dev/null || break
+    if [ -r "/proc/${TEE_PID}/stat" ]; then
+      stat_line=""
+      { IFS= read -r -d '' stat_line < "/proc/${TEE_PID}/stat" || true; } 2>/dev/null
+      [ -n "$stat_line" ] || break
+      state=""
+      read -r state _ <<< "${stat_line##*) }" || true
+      [ "$state" = "Z" ] && break
+    fi
+    sleep 0.1
+  done
+  if [ "$i" -ge 20 ]; then
+    kill -TERM "$TEE_PID" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL "$TEE_PID" 2>/dev/null || true
+  fi
+  wait "$TEE_PID" 2>/dev/null || true
+  TEE_PID=""
+}
+
 # Cleanup trap to ensure FIFO, background process, and trajectory stitching are handled
 # shellcheck disable=SC2317
 cleanup() {
   trap '' INT TERM PIPE
   trap - EXIT
   exec 3>&- 2>/dev/null || true
+  exec 4>&- 2>/dev/null || true
   rm -f "$FIFO" 2>/dev/null || true
   if [ -n "${AGY_PID:-}" ] && kill -0 "$AGY_PID" 2>/dev/null; then
     pkill -TERM -P "$AGY_PID" 2>/dev/null || true
@@ -524,6 +590,10 @@ cleanup() {
       kill -KILL "$AGY_PID" 2>/dev/null || true
     fi
   fi
+  if [ -n "${AGY_PID:-}" ]; then
+    wait "$AGY_PID" 2>/dev/null || true
+  fi
+  wait_for_tee
   wait 2>/dev/null || true
   stitch_trajectories || true
   rm -f "$RAW_STREAM" 2>/dev/null || true
@@ -532,10 +602,15 @@ trap 'cleanup; exit 143' INT TERM
 trap cleanup EXIT
 
 # 4. Launch agy-real with streaming I/O bound to the FIFO and capture stream output
+# Open tee on FD 4 BEFORE FD 3 so tee is parented to $$ (not AGY_PID) and does
+# not inherit FD 3 on $FIFO (which would block EOF delivery to AGY_PID).
 mkfifo "$FIFO"
+exec 4> >(tee "$RAW_STREAM")
+TEE_PID=$!
 exec 3<>"$FIFO"
-"$REAL_AGY" "${CLI_ARGS[@]}" <"$FIFO" 3>&- > >(tee "$RAW_STREAM") &
+"$REAL_AGY" "${CLI_ARGS[@]}" <"$FIFO" >&4 3>&- 4>&- &
 AGY_PID=$!
+exec 4>&-
 
 # 5. Dispatch initial prompt event over the open pipe (RFC 8259 JSON via jq)
 if [ -n "$PROMPT" ]; then
@@ -543,36 +618,189 @@ if [ -n "$PROMPT" ]; then
 fi
 
 # 6. Active Agent Completion Checker
-check_work_completed() {
-  # 1. Primary check: Native stream event completion in RAW_STREAM or /logs/agent/antigravity-stream.jsonl
-  local stream
-  for stream in "$RAW_STREAM" "/logs/agent/antigravity-stream.jsonl"; do
-    if [ -f "$stream" ] && grep -q '"event":"result"' "$stream" 2>/dev/null; then
-      return 0
-    fi
-  done
+IDLE_SINCE=""
+LAST_IDLE_FP=""
+IDLE_CHILD_LOGGED=0
+DB_TOTAL=0
+DB_RUNNING=0
+DB_NOT_IDLE=0
+DB_ROOT_DONE=0
+DB_STEP_SUM=0
+DB_MTIMES=""
 
-  # 2. Fallback check: conversation_summaries.db (e.g. AGY full desktop/daemon)
-  local db_file="${HOME}/.gemini/antigravity-cli/conversation_summaries.db"
-  if [ -f "$db_file" ]; then
-    local total
-    total=$(sqlite3 -cmd ".timeout 2000" "$db_file" "SELECT COUNT(*) FROM conversation_summaries;" 2>/dev/null || echo "0")
-    if [ "${total:-0}" -gt 0 ]; then
-      local active
-      active=$(sqlite3 -cmd ".timeout 2000" "$db_file" "SELECT COUNT(*) FROM conversation_summaries WHERE status LIKE '%RUNNING%' OR not_fully_idle != 0;" 2>/dev/null || echo "1")
-      if [ "${active:-1}" -eq 0 ]; then
-        return 0
-      fi
-    fi
+reset_idle_tracker() {
+  IDLE_SINCE=""
+  LAST_IDLE_FP=""
+  IDLE_CHILD_LOGGED=0
+}
+
+file_size_bytes() {
+  local p="$1"
+  if [ -f "$p" ]; then
+    wc -c < "$p" 2>/dev/null | tr -d '[:space:]' || echo "0"
+  else
+    echo "0"
+  fi
+}
+
+# Return 0 if stream contains a valid top-level JSON object with .event == "result".
+# Pipe only grep-matched lines into jq so untrusted payloads mentioning
+# `"event": "result"` cannot force O(N^2) full-stream JSON reparsing per poll.
+# Pass `-a` so NUL bytes in earlier stream output do not trigger binary-file suppression.
+stream_has_result_event() {
+  local stream="$1"
+  [ -f "$stream" ] \
+    && grep -a -E '"event"[[:space:]]*:[[:space:]]*"result"' -- "$stream" 2>/dev/null \
+      | jq -R -e 'fromjson? | select(type == "object" and .event == "result")' >/dev/null 2>&1
+}
+
+# Return 0 if AGY_PID has any live non-zombie direct child process.
+# Uses /proc directly because nexus-host containers do not install procps (`ps`).
+has_live_agy_children() {
+  [ -n "${AGY_PID:-}" ] && [ -d /proc ] || return 1
+  local stat_file stat_line state ppid
+  for stat_file in /proc/[0-9]*/stat; do
+    stat_line=""
+    { IFS= read -r -d '' stat_line < "$stat_file" || true; } 2>/dev/null
+    [ -n "$stat_line" ] || continue
+    read -r state ppid _ <<< "${stat_line##*) }"
+    [ "$ppid" = "$AGY_PID" ] && [ "$state" != "Z" ] && return 0
+  done
+  return 1
+}
+
+# Populate DB_* summary globals from conversation_summaries.db via Python's
+# stdlib sqlite3 (nexus-host containers ship python3 without /usr/bin/sqlite3).
+query_conversation_summary() {
+  local db_file="$1"
+  [ -f "$db_file" ] && command -v python3 &>/dev/null || return 1
+
+  local summary
+  summary=$(python3 - "$db_file" <<'PY' 2>/dev/null
+import sqlite3, sys
+
+IDLE_TERMINAL_STATUSES = (
+    "IDLE",
+    "DONE",
+    "COMPLETED",
+    "ERROR",
+    "FAILED",
+    "CANCELED",
+    "CANCELLED",
+)
+
+
+def is_idle_or_terminal(status):
+    s = str(status or "").strip().upper()
+    if not s or s.endswith("NOT_IDLE"):
+        return False
+    if s in IDLE_TERMINAL_STATUSES:
+        return True
+    return any(s.endswith("_" + tok) for tok in IDLE_TERMINAL_STATUSES)
+
+
+with sqlite3.connect(sys.argv[1], timeout=2.0) as conn:
+    rows = conn.execute(
+        """
+        SELECT status, not_fully_idle, nesting_depth, step_count, last_modified_time
+        FROM conversation_summaries
+        WHERE COALESCE(killed, 0) = 0
+        """
+    ).fetchall()
+
+total = len(rows)
+running = sum(1 for r in rows if not is_idle_or_terminal(r[0]))
+not_idle = sum(1 for r in rows if (r[1] or 0) != 0)
+root_done = sum(1 for r in rows if int(r[2] or 0) == 0 and int(r[3] or 0) > 0)
+step_sum = sum(int(r[3] or 0) for r in rows)
+mtimes = ",".join(sorted("" if r[4] is None else str(r[4]) for r in rows))
+mtimes = mtimes.replace("|", " ").replace("\n", " ")
+print(f"{total}|{running}|{not_idle}|{root_done}|{step_sum}|{mtimes}")
+PY
+  ) || return 1
+  [ -n "$summary" ] || return 1
+  IFS='|' read -r DB_TOTAL DB_RUNNING DB_NOT_IDLE DB_ROOT_DONE DB_STEP_SUM DB_MTIMES <<< "$summary"
+  return 0
+}
+
+# Quiescent all-idle fallback: in multi-subagent stream-json runs, agy-real can
+# leave `not_fully_idle = 1` stuck after the root agent finishes its final report
+# and all subagents are IDLE. Conclude once no DB, stream, or child-process
+# activity occurs for AGY_IDLE_QUIESCENCE_SEC seconds.
+check_idle_quiescence() {
+  local stream_log="$1"
+  if [ "$AGY_IDLE_QUIESCENCE_SEC" -le 0 ]; then
+    reset_idle_tracker
+    return 1
   fi
 
+  local raw_sz stream_sz cur_fp now_s elapsed_s
+  raw_sz=$(file_size_bytes "$RAW_STREAM")
+  stream_sz=$(file_size_bytes "$stream_log")
+  cur_fp="${DB_TOTAL}|${DB_NOT_IDLE}|${DB_STEP_SUM}|${DB_MTIMES}|${raw_sz}|${stream_sz}"
+
+  if has_live_agy_children; then
+    if [ "$IDLE_CHILD_LOGGED" -eq 0 ]; then
+      log_supervisor "[AgySupervisor] Quiescence timer reset: live child process of AGY_PID (${AGY_PID}) still running (not_fully_idle=${DB_NOT_IDLE})."
+      IDLE_CHILD_LOGGED=1
+    fi
+    IDLE_SINCE=""
+    LAST_IDLE_FP="$cur_fp"
+    return 1
+  fi
+  IDLE_CHILD_LOGGED=0
+
+  now_s="$SECONDS"
+  if [ "$cur_fp" != "$LAST_IDLE_FP" ] || [ -z "$IDLE_SINCE" ]; then
+    LAST_IDLE_FP="$cur_fp"
+    IDLE_SINCE="$now_s"
+    return 1
+  fi
+
+  elapsed_s=$((now_s - IDLE_SINCE))
+  if [ "$elapsed_s" -lt "$AGY_IDLE_QUIESCENCE_SEC" ]; then
+    return 1
+  fi
+
+  log_supervisor "[AgySupervisor] All non-killed conversations IDLE with no activity for ${elapsed_s}s (total=${DB_TOTAL} not_fully_idle=${DB_NOT_IDLE} root_done=${DB_ROOT_DONE} steps=${DB_STEP_SUM}); concluding session."
+  return 0
+}
+
+check_work_completed() {
+  local stream_log="${LOGS_DIR}/antigravity-stream.jsonl"
+
+  # 1. Primary check: top-level JSONL `"event": "result"` in stream logs.
+  if stream_has_result_event "$RAW_STREAM" || stream_has_result_event "$stream_log"; then
+    return 0
+  fi
+
+  # 2. Secondary check: conversation_summaries.db (ignoring killed rows).
+  local db_file="${HOME}/.gemini/antigravity-cli/conversation_summaries.db"
+  if ! query_conversation_summary "$db_file" || [ "${DB_TOTAL:-0}" -le 0 ]; then
+    reset_idle_tracker
+    return 1
+  fi
+
+  if [ "${DB_RUNNING:-1}" -eq 0 ] && [ "${DB_NOT_IDLE:-1}" -eq 0 ] && [ "${DB_ROOT_DONE:-0}" -gt 0 ]; then
+    return 0
+  fi
+
+  # 3. Tertiary check: quiescent all-idle fallback for stuck `not_fully_idle`.
+  if [ "${DB_RUNNING:-1}" -eq 0 ] && [ "${DB_ROOT_DONE:-0}" -gt 0 ]; then
+    if check_idle_quiescence "$stream_log"; then
+      return 0
+    fi
+    return 1
+  fi
+
+  reset_idle_tracker
   return 1
 }
 
 # 7. Monitoring Loop: Keep looking for active working agents to complete their work
 WORK_DONE=0
 while kill -0 "$AGY_PID" 2>/dev/null; do
-  sleep 2
+  sleep "$AGY_POLL_INTERVAL_SEC"
   if check_work_completed; then
     log_supervisor "[AgySupervisor] All working agents completed their work. Concluding session."
     WORK_DONE=1
@@ -601,6 +829,7 @@ fi
 
 AGY_EXIT_CODE=0
 wait "$AGY_PID" 2>/dev/null || AGY_EXIT_CODE=$?
+wait_for_tee
 wait 2>/dev/null || true
 
 stitch_trajectories || true
