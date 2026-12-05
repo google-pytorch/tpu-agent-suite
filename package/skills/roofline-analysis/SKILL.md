@@ -373,7 +373,7 @@ selftest pins the code against itself, not against `model/common/`.
 | | |
 | --- | --- |
 | [`roofline.py`]({{script:roofline-analysis/roofline.py}}) | the arithmetic, one function per op; `weight_terms` / `kv_terms` split memory per tensor |
-| [`derivation.py`]({{script:roofline-analysis/derivation.py}}) | one operating point, step by step, each step checked against `serving.py` — what the worked examples of `tpu-optimization-proposer` plan mode print |
+| [`derivation.py`]({{script:roofline-analysis/derivation.py}}) | one operating point, step by step, each step checked against `serving.py` — what the worked examples of `tpu-sharding` start mode print |
 | [`README.md`]({{reference:roofline-analysis/README.md}}) | how it works and what it gets wrong |
 | [`model/common/`]({{reference:roofline-analysis/model/common}}) | what ops a component has |
 | [`model/architecture/SKILL.md`]({{reference:roofline-analysis/model/architecture/SKILL.md}}) | the format of a per-model shapes file; the specs themselves are knowledge-base pages (`<model>-architecture`) |

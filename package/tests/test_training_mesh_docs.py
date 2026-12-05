@@ -11,9 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Training mode's prose quotes only names its scripts emit.
+"""The trainer mesh prose quotes only names its scripts emit.
 
-An agent reads the training-mode workflow and the two references, then looks for the quoted
+An agent reads the trainer mesh tools walkthrough and the two references, then looks for the quoted
 roles, slot roles, verdicts, error classes and output keys in the scripts'
 output. A name the code does not have sends it looking for a field that is
 not there, so every such name is checked against the code it comes from.
@@ -28,7 +28,7 @@ import sys
 import unittest
 
 _PACKAGE = pathlib.Path(__file__).resolve().parents[1]
-_SCRIPTS = _PACKAGE / "scripts" / "optimization-heuristics" / "training_mesh"
+_SCRIPTS = _PACKAGE / "scripts" / "tpu-sharding" / "training_mesh"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
@@ -39,12 +39,12 @@ import mesh_search  # noqa: E402
 import mesh_topology  # noqa: E402
 import sharding_adapter  # noqa: E402
 
-_REFS = _PACKAGE / "references" / "optimization-heuristics" / "training-mesh"
-# The training-mode workflow (formerly the ici-mesh-sharding skill body).
-SKILL = (_REFS / "workflow.md").read_text(encoding="utf-8")
+_REFS = _PACKAGE / "references" / "tpu-sharding" / "training-mesh"
+# The trainer mesh tools walkthrough (formerly the ici-mesh-sharding skill body).
+SKILL = (_REFS / "tools.md").read_text(encoding="utf-8")
 ANALYZER = (_REFS / "analyzer.md").read_text(encoding="utf-8")
 PROPOSAL = (_REFS / "proposal.md").read_text(encoding="utf-8")
-DOCS = {"workflow.md": SKILL, "analyzer.md": ANALYZER, "proposal.md": PROPOSAL}
+DOCS = {"tools.md": SKILL, "analyzer.md": ANALYZER, "proposal.md": PROPOSAL}
 # The authored knowledge-base page quotes model constants too.
 KB_PAGE = (_PACKAGE / "data" / "tpu-knowledge-base" / "pages" /
            "ici-mesh-collective-attribution.md").read_text(encoding="utf-8")

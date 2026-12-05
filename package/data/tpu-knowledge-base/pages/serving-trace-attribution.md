@@ -112,8 +112,8 @@ queueing, not communication.
 
 ## Sources
 
-- tpu-diagnostics's detector rules (`package/references/optimization-heuristics/detectors.md`,
-  `package/scripts/optimization-heuristics/serving_analysis/`).
+- tpu-diagnostics's detector rules (`package/references/tpu-sharding/detectors.md`,
+  `package/scripts/tpu-sharding/serving_analysis/`).
 - Profiles of Gemma-3-27B, Gemma-4-31B and Qwen3.8-27B on tpu7x 2x2x1,
   2026-10-14 and 2026-10-15.
 - RPA v3 default block sizes: `get_default_block_sizes` in

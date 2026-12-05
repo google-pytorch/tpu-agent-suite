@@ -32,7 +32,7 @@ What it hands back
     steps         derive                  ranks -> memory -> admission -> T_decode,
                                           T_prefill -> QPS -> tok/s -> queue -> TTFT
 
-Consumers (`optimization-heuristics/sharding_plan/report.py`) render this and do no arithmetic of
+Consumers (`tpu-sharding/sharding_plan/report.py`) render this and do no arithmetic of
 their own. **Model 1 only** -- it is the default step model and the only one whose
 composition is short enough to write out; model 2's mixed step is an iteration.
 """

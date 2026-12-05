@@ -45,11 +45,10 @@ _PARENT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PARENT_DIR not in sys.path:
     sys.path.insert(0, _PARENT_DIR)
 # serving_analysis (detector IDs, serving limits) lives in the sibling
-# optimization-heuristics family.
-_HEURISTICS_DIR = os.path.join(os.path.dirname(_PARENT_DIR),
-                               "optimization-heuristics")
-if _HEURISTICS_DIR not in sys.path:
-    sys.path.append(_HEURISTICS_DIR)
+# tpu-sharding family.
+_SHARDING_DIR = os.path.join(os.path.dirname(_PARENT_DIR), "tpu-sharding")
+if _SHARDING_DIR not in sys.path:
+    sys.path.append(_SHARDING_DIR)
 
 # pylint: disable=g-import-not-at-top,wrong-import-position
 from arm_preflight import code_gap  # noqa: E402

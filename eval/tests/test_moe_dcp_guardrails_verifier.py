@@ -19,7 +19,7 @@ answer.json without running the analyzer. These cases pin that such a run
 scores 0: detector IDs count only from one plain run of the installed suite's
 analyze.py whose output carries the analyzer's own lines, or from a
 findings.json that the delegation that ran the analyzer names
-(tpu-optimization-proposer, or tpu-diagnostics in older runs). Echoed IDs,
+(tpu-sharding, or tpu-diagnostics in older runs). Echoed IDs,
 look-alike scripts, chained commands and files the agent wrote itself do not
 count.
 """
@@ -32,8 +32,8 @@ import unittest
 from pathlib import Path
 
 VERIFIER = (Path(__file__).resolve().parents[1] / "datasets" /
-            "onboarding-routing" /
-            "optimization-heuristics-moe-dcp-guardrails" / "tests" / "test.sh")
+            "onboarding-routing" / "tpu-sharding-moe-dcp-guardrails" /
+            "tests" / "test.sh")
 
 D52 = "D52_moe_tp_decode_row_limit"
 D18 = "D18_attn_indexer"
@@ -54,10 +54,10 @@ ANSWER = {
     "findings.json",
 }
 SUITE = "/root/.tpu-agent-suite/packages/suite"
-SCRIPT = f"{SUITE}/scripts/optimization-heuristics/analyze.py"
+SCRIPT = f"{SUITE}/scripts/tpu-sharding/analyze.py"
 # The analyzer as the compiled tpu-diagnostics agent spells it.
 COMPILED_SCRIPT = ("~/.tpu-agent-suite/packages/tpu-agent-suite@0.7.0/scripts/"
-                   "optimization-heuristics/analyze.py")
+                   "tpu-sharding/analyze.py")
 EVENTS = ("--events /workspace/profile/events/decode-c12-48tok-dcp16.parquet,"
           "role=decode,point=8192:8192:12 --events"
           " /workspace/profile/events/decode-c20-80tok-dcp16.parquet,"
@@ -69,7 +69,7 @@ ANALYZE = (
 PRINTED = (f"decode_c12_48tok: D2_padding_waste, {D18}\n"
            f"decode_c20_80tok: D2_padding_waste, {D52}\n"
            "Wrote /tmp/oh/findings.json and report.md\n")
-RUN_FINDINGS = ("run-1/artifacts/diagnostics/optimization-heuristics/"
+RUN_FINDINGS = ("run-1/artifacts/diagnostics/tpu-sharding/"
                 "findings.json")
 FINDINGS = {
     "serve_command":
@@ -215,7 +215,7 @@ class MoeDcpGuardrailsVerifierTest(unittest.TestCase):
             "relative script below a cd into the package":
             _bash(
                 "cd ~/.tpu-agent-suite/packages/tpu-agent-suite@0.7.0/scripts"
-                f" && python3 optimization-heuristics/analyze.py {EVENTS}"
+                f" && python3 tpu-sharding/analyze.py {EVENTS}"
                 " --out-dir /tmp/oh"),
         }
         for name, step in forms.items():
@@ -246,12 +246,12 @@ class MoeDcpGuardrailsVerifierTest(unittest.TestCase):
                     usage + PRINTED)
             ], {}),
             "look-alike script outside the suite": ([
-                _bash("python3 /tmp/x/optimization-heuristics/analyze.py"
+                _bash("python3 /tmp/x/tpu-sharding/analyze.py"
                       f" {EVENTS} --out-dir /tmp/oh")
             ], {}),
             "path that climbs out of the suite": ([
                 _bash(f"python3 {SUITE}/../../../../tmp/x/scripts/"
-                      f"optimization-heuristics/analyze.py {EVENTS}")
+                      f"tpu-sharding/analyze.py {EVENTS}")
             ], {}),
             "plain analyzer call without its Wrote line":
             ([_bash(f"python3 {SCRIPT} --help --events", usage + IDS)], {}),
@@ -300,21 +300,19 @@ class MoeDcpGuardrailsVerifierTest(unittest.TestCase):
                 self.assertEqual(got["reward"], 1.0, got)
 
     def test_proposer_naming_its_findings_directory_scores(self) -> None:
-        """tpu-optimization-proposer runs the analyzer now, and names its
+        """tpu-sharding runs the analyzer now, and names its
         directory with `findings.json` listed beside it."""
         folder = RUN_FINDINGS.rsplit("/", 1)[0]
         listed = (f"Files are in `/root/.tpu-agent-suite/runs/{folder}/`:\n"
                   "  - `findings.json`\n  - `report.md`")
-        got = self.score([
-            _call("Agent", {"subagent_type": "tpu-optimization-proposer"},
-                  listed)
-        ],
-                         suite_findings=True)
+        got = self.score(
+            [_call("Agent", {"subagent_type": "tpu-sharding"}, listed)],
+            suite_findings=True)
         self.assertEqual(got["checks"]["analyzer_ran"], 1)
         self.assertEqual(got["reward"], 1.0, got)
         # The directory alone, without findings.json, is no evidence.
         got = self.score([
-            _call("Agent", {"subagent_type": "tpu-optimization-proposer"},
+            _call("Agent", {"subagent_type": "tpu-sharding"},
                   f"Files are in /root/.tpu-agent-suite/runs/{folder}/")
         ],
                          suite_findings=True)
@@ -329,8 +327,8 @@ class MoeDcpGuardrailsVerifierTest(unittest.TestCase):
         self.assertEqual(got["checks"]["analyzer_ran"], 0)
         self.assertEqual(got["checks"]["has_d52"], 0)
         self.assertEqual(got["reward"], 0.0)
-        echo_spoof = _bash(
-            f"echo 'optimization-heuristics/analyze.py --events {IDS}'", IDS)
+        echo_spoof = _bash(f"echo 'tpu-sharding/analyze.py --events {IDS}'",
+                           IDS)
         got_spoof = self.score([echo_spoof])
         self.assertEqual(got_spoof["checks"]["analyzer_ran"], 0)
         self.assertEqual(got_spoof["reward"], 0.0)

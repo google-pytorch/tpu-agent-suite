@@ -674,7 +674,7 @@ def recorded_rejections(rules,
                         enable_expert_parallel=False):
     """TPs a recorded failure in `oss_meshes` rules out, and those it warns on.
 
-    The same constraint table tpu-optimization-proposer applies, so the
+    The same constraint table tpu-sharding applies, so the
     onboarding plan never starts a layout the record says fails (a Gated
     DeltaNet block that does not divide, an engine-init crash on this image).
     A constraint seen only on other images is a warning, not a refusal. Each

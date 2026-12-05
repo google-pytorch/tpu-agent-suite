@@ -36,14 +36,14 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-TASK = (REPO / "eval" / "datasets" / "ici-mesh-sharding" /
+TASK = (REPO / "eval" / "datasets" / "tpu-sharding-trainer" /
         "ici-mesh-collective-portfolio")
 VERIFIER = TASK / "tests" / "test.sh"
-SKILL_CLI = (REPO / "package" / "scripts" / "optimization-heuristics" /
-             "training_mesh" / "cli.py")
+SKILL_CLI = (REPO / "package" / "scripts" / "tpu-sharding" / "training_mesh" /
+             "cli.py")
 
 SKILL_DIR = ("~/.tpu-agent-suite/packages/tpu-agent-suite/"
-             "scripts/optimization-heuristics/training_mesh")
+             "scripts/tpu-sharding/training_mesh")
 # The skill's install path before training mode moved into the agent: the
 # verifier grades any successful `cli.py rank-portfolio`, so both still count.
 OLD_SKILL_DIR = ("~/.tpu-agent-suite/packages/tpu-agent-suite-experimental/"
@@ -248,6 +248,53 @@ class IciMeshPortfolioVerifierTest(unittest.TestCase):
         self.assertEqual(got["cli_subcommands"],
                          ["breakdown", "rank-portfolio"])
 
+    def test_trainer_optimize_mode_counts(self) -> None:
+        """`propose.py --workload trainer` prices the same portfolio."""
+        oh = REPO / "package" / "scripts" / "tpu-sharding"
+        work = TASK / "environment" / "work"
+        with tempfile.TemporaryDirectory() as tmp:
+            trainer = Path(tmp) / "trainer.json"
+            trainer.write_text(json.dumps({
+                "mesh":
+                json.loads(MESH_JSON),
+                "topology":
+                "4x4x4",
+                "platform":
+                "v5p",
+                "ops_json":
+                str(work / "op_profile.json"),
+                "batch_size":
+                128,
+                "sequence_length":
+                8192,
+                "num_heads":
+                32,
+                "num_kv_heads":
+                8,
+            }),
+                               encoding="utf-8")
+            subprocess.run([
+                sys.executable,
+                str(oh / "analyze.py"), "--workload", "trainer", "--trainer",
+                str(trainer), "--out-dir", tmp
+            ],
+                           check=True,
+                           capture_output=True)
+            out = subprocess.run([
+                sys.executable,
+                str(oh / "propose.py"), "--workload", "trainer", "--findings",
+                str(Path(tmp) / "findings.json"), "--out",
+                str(Path(tmp) / "candidates.json")
+            ],
+                                 check=True,
+                                 capture_output=True,
+                                 text=True).stdout
+        command = (f"python3 {SKILL_DIR}/../propose.py --workload trainer"
+                   " --findings w/findings.json --out w/candidates.json")
+        got = self.score(steps=(_bash(command, output=out), ))
+        self.assertEqual(got["checks"]["ran_rank_portfolio"], 1, out)
+        self.assertEqual(got["reward"], 1.0, got)
+
     def test_a_run_from_the_old_skill_path_still_counts(self) -> None:
         """Trajectories from before training mode moved into the agent."""
         old = RANK.replace(SKILL_DIR, OLD_SKILL_DIR)
@@ -317,7 +364,7 @@ class IciMeshPortfolioVerifierTest(unittest.TestCase):
     def test_reading_the_workflow_without_running_it_fails(self) -> None:
         """Reading the workflow, which quotes the command, runs nothing."""
         got = self.score(steps=(
-            _call("Agent", {"subagent_type": "tpu-optimization-proposer"}),
+            _call("Agent", {"subagent_type": "tpu-sharding"}),
             _call("Read", {"file_path": f"{SKILL_DIR}/cli.py"}),
         ))
         self.assertEqual(got["checks"]["ran_rank_portfolio"], 0)

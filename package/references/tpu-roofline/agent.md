@@ -62,7 +62,7 @@ How this interacts with `## The hardware block` and Path B:
   `recommended_sharding`, `sharding_changes_with_precision`, `peak_capacity`,
   and `capacity_frontier` (including `ep_overlap_gain_pct` when `>= 15%`), and
   include `sol_e2e_sweep.json` in `artifacts` so callers can pass it to
-  `tpu-optimization-proposer` via `proposer-request.sol_sweep`. Even when
+  `tpu-sharding` via `sharding-request.sol_sweep`. Even when
   invoked at low baseline concurrency (e.g. `c=32`), inspect `peak_capacity`
   and `capacity_frontier` to identify HBM-saturating concurrency and batching
   caps. Re-run `--e2e_sweep` whenever target precision or concurrency changes.

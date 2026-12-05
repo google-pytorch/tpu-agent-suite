@@ -153,7 +153,7 @@ Four factors. Everything else reuses ranks that product already allocated:
 | PCP and PP together | refused on TPU (`platforms/pcp_validation.py:114`) |
 | PP needs TP = 1 | `pp > 1 and tp > 1`: TP inside a stage refused on TPU (`platforms/pp_validation.py:48-53`) |
 | PP needs sync scheduling | `--no-async-scheduling`; no speculative decoding; KV connector only `TPURaidenConnector`, and then every stage needs a full-attention layer (`pp_validation.py:54-83`) |
-| PP with DP | **no code refuses it; unmeasured.** plan mode's priced search (`optimization-heuristics/sharding_plan/space.py`) carries it as a hard `INFRA` refusal |
+| PP with DP | **no code refuses it; unmeasured.** plan mode's priced search (`tpu-sharding/sharding_plan/space.py`) carries it as a hard `INFRA` refusal |
 | `pp_layers` | when set: `pp` entries, each `>= 1`, summing to `L` (`vllm/distributed/utils.py:151-154`) |
 | PCP on an MoE model needs EP | `pcp > 1`, MoE, no `--enable-expert-parallel`: refused on TPU (`pcp_validation.py:115-122`) |
 | PCP on a decode / KV-consumer worker | refused on TPU (`pcp_validation.py:108-111`) |

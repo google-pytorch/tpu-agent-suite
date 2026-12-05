@@ -59,7 +59,7 @@ class TestPacksWatchdogsAndCalibrationGuards(
 
 
 _PIPELINE_TEST = (Path(__file__).resolve().parents[1] / "scripts" /
-                  "optimization-heuristics" / "pipeline_test.py")
+                  "tpu-sharding" / "pipeline_test.py")
 
 try:
     import pandas  # noqa: F401

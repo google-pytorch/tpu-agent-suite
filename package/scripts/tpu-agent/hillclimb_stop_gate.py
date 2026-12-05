@@ -19,7 +19,8 @@ Guardrails that keep this backstop zero-false-positive and bounded:
   * Error stops are allowed through untouched (`resume-after-quota` owns those).
   * Only fires when the session has explicit hill-climb markers
     (`hill-climb`, `hillclimb`, or a `ledger.md`), or an active
-    `optimization-heuristics` dir paired with `sol_e2e_gaps*.json` reporting
+    `tpu-sharding` (formerly `optimization-heuristics`) dir paired with
+    `sol_e2e_gaps*.json` reporting
     `continue_recommended == true` — never on onboarding-only, read-only
     profiling, heuristics-only rounds without `sol_e2e_gaps*.json`, Phase-2a
     roofline-only `hillclimb/roofline/` dirs, or generic `candidates/`
@@ -50,7 +51,9 @@ MAX_NUDGES = 2
 MIN_ACTIONABLE_GAP_PCT = 2.0
 
 _HILLCLIMB_MARKERS = ("hillclimb", "hill-climb")
-_HEURISTICS_MARKERS = ("optimization-heuristics", )
+# `tpu-sharding` is the sharding round's artifact dir; `optimization-heuristics`
+# is its name before the rename, kept for older runs.
+_HEURISTICS_MARKERS = ("tpu-sharding", "optimization-heuristics")
 
 
 def state_path(

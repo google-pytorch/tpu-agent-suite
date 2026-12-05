@@ -51,7 +51,7 @@ scripts:
 - scripts/common/oss_meshes_extensions/__init__.py
 # Measuring a serving candidate: the per-point report against the baseline.
 # report.py imports evaluate_arm.py for each metric's verdict, so it ships too.
-- scripts/optimization-heuristics/report.py
+- scripts/tpu-sharding/report.py
 - scripts/tpu-performance-optimization/evaluate_arm.py
 - scripts/common/vllm_patches/rpa_decode_block_override.patch
 - scripts/tpu-model-onboarding/smart_hf_search.py
@@ -203,7 +203,7 @@ Both workflows take a Hugging Face model and run it on TPU, so the word
 -   **Unclear** ("run Llama 3 8B on TPU"): If it is unclear which workflow to pick,
     always default to the inference workflow.
 -   **Candidate** -- only when the request's `mode` is `candidate`, which
-    tpu-agent sets in its proposer round. Follow
+    tpu-agent sets in its sharding round. Follow
     [Measuring a serving candidate](#measuring-a-serving-candidate); neither
     workflow above applies.
 
@@ -244,7 +244,7 @@ the benchmark workflow is reserved for requests that name it.
 ## Measuring a serving candidate
 
 When the request's `mode` is `candidate`, it asks you to serve and benchmark
-a serving candidate tpu-optimization-proposer proposed (its `deployments_json`, the `candidates.json` it
+a serving candidate tpu-sharding proposed (its `deployments_json`, the `candidates.json` it
 came from, and the baseline's benchmark summaries), serve the candidate's
 `deployments_json` -- its `env` goes into the launch recipe, everything else
 as the baseline's -- and benchmark it at the baseline's
@@ -268,7 +268,7 @@ benchmark summaries and writes a JSON report, so run it locally, not as a
 compute job:
 
 ```bash
-python3 {{script:optimization-heuristics/report.py}} \
+python3 {{script:tpu-sharding/report.py}} \
     --candidates <candidates.json> \
     --baseline <baseline summary.json>[,<summary.json>...] \
     --measured <cand_id>=<candidate summary.json>[,<summary.json>...] \

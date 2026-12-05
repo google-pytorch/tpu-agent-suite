@@ -51,8 +51,8 @@ def _serving_detector_catalog(
     serving_dir: str | None = None, ) -> tuple[str, ...]:
     """Discovers canonical `D<N>_<slug>` IDs from sibling `serving_analysis`."""
     base = (pathlib.Path(serving_dir) if serving_dir is not None else
-            pathlib.Path(__file__).resolve().parents[2] /
-            "optimization-heuristics" / "serving_analysis")
+            pathlib.Path(__file__).resolve().parents[2] / "tpu-sharding" /
+            "serving_analysis")
     if not base.is_dir():
         return ()
     found: dict[str, None] = {}

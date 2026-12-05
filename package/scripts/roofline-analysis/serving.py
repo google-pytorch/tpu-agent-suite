@@ -187,7 +187,7 @@ def operating_point(cfg: R.Config,
     """One config at one offered concurrency, under the chosen step model.
 
     `force` skips `Sharding.check`, and exists because **legality is enforced in two
-    places**: `optimization-heuristics/sharding_plan/space.py` classifies a rule as `arithmetic`
+    places**: `tpu-sharding/sharding_plan/space.py` classifies a rule as `arithmetic`
     (the partition does not exist) or `infra` (the code refuses it *today*), while
     `Sharding.check` refuses both alike. A wide search decides to price the `infra`
     class precisely so an exclusion carries a number -- and then this function threw

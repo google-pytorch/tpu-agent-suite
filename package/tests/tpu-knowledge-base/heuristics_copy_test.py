@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The optimization-heuristics references and their tpu-knowledge-base copies say the same.
+"""The tpu-sharding references and their tpu-knowledge-base copies say the same.
 
 tpu-diagnostics reads its references; every other agent reaches the same
 evidence through the knowledge base. A number changed in one place only
@@ -41,9 +41,8 @@ class KbCopyTest(unittest.TestCase):
                 kb = _read("data", "tpu-knowledge-base", "pages", f"{page}.md")
                 body = kb[kb.index("\n# ") + 1:]
                 self.assertEqual(
-                    _read("references", "optimization-heuristics",
-                          f"{page}.md"), body,
-                    f"edit references/optimization-heuristics/{page}.md and the KB page"
+                    _read("references", "tpu-sharding", f"{page}.md"), body,
+                    f"edit references/tpu-sharding/{page}.md and the KB page"
                     " together")
 
     def test_kb_detector_table_matches_the_reference(self):
@@ -54,12 +53,12 @@ class KbCopyTest(unittest.TestCase):
             sec = sec[:sec.index("\n## ", 4)]
             return [ln for ln in sec.splitlines() if ln.startswith("| `D")]
 
-        ref = _read("references", "optimization-heuristics", "detectors.md")
+        ref = _read("references", "tpu-sharding", "detectors.md")
         kb = _read("data", "tpu-knowledge-base", "pages",
                    "vllm-serving-heuristics.md")
         self.assertEqual(
             table(ref), table(kb),
-            "edit the detector table in references/optimization-heuristics/"
+            "edit the detector table in references/tpu-sharding/"
             "detectors.md and the KB page vllm-serving-heuristics together")
 
 

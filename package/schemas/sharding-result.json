@@ -2,135 +2,602 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "sharding-result.json",
   "title": "tpu-sharding Result",
-  "description": "Output deliverable for the tpu-sharding orchestrator agent.",
+  "description": "Output of the tpu-sharding agent. Optimize mode: the changes fixed rules argue for, at most max_candidates -- vLLM layouts and serving settings each with the deployments.json that runs it, or trainer mesh moves. Start mode: the legal starting layouts with their fit and every refusal with its rule. Every expectation here is a rule's, not a measurement.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "status",
     "summary",
-    "state_artifact"
+    "run_id"
   ],
+  "status_requires": {
+    "planned": [
+      "start"
+    ],
+    "proposed": [
+      "candidates_path",
+      "candidates"
+    ],
+    "invalid_input": [
+      "missing"
+    ]
+  },
   "properties": {
     "status": {
       "type": "string",
       "enum": [
-        "completed",
+        "planned",
+        "proposed",
+        "nothing_to_propose",
+        "needs_profile",
         "invalid_input",
-        "needs_input",
         "failed"
       ],
-      "description": "Outcome of the sharding study. Measurement and winning artifact fields are owed by 'completed' alone."
+      "description": "`planned`: start mode returned the legal starting layouts (in `start`). `proposed`: optimize mode returned candidates (vLLM results also carry `target`). `nothing_to_propose`: no finding argued for a change that passed the gates, or no starting layout is legal; why is in `summary`, `rejected_meshes` and `not_argued_for`. `needs_profile`: optimize for vllm with no usable trace. `invalid_input`: a required input is missing (named in `missing`). `failed`: a script or delegate failed."
     },
     "summary": {
       "type": "string",
-      "description": "Summary of findings, improvements achieved, and overall trajectory highlights."
+      "description": "The findings that matter and the candidates, with the points each mesh candidate is expected to win and lose."
     },
-    "total_runs": {
-      "type": "integer",
-      "minimum": 0,
-      "description": "Total number of experiment runs executed during the session."
-    },
-    "state_artifact": {
+    "run_id": {
       "type": "string",
-      "description": "Relative artifact path to state.json ledger (e.g., 'state.json')."
+      "pattern": "^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$"
     },
-    "best_run": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "optimize",
+        "start"
+      ]
+    },
+    "workload": {
+      "type": "string",
+      "enum": [
+        "vllm",
+        "trainer"
+      ]
+    },
+    "findings_path": {
+      "type": "string",
+      "description": "findings.json written by analyze.py."
+    },
+    "report_md": {
+      "type": "string",
+      "description": "report.md written by analyze.py: the findings per profile."
+    },
+    "candidates_path": {
+      "type": "string",
+      "description": "candidates.json written by propose.py."
+    },
+    "target": {
       "type": "object",
-      "description": "Details of the best performing run achieved. Omitted if all runs failed.",
+      "description": "What the candidates were ranked for, copied from candidates.json: the target points, the phase, whether the user named it or it dominates the target points' time, and the estimated prefill share at each point.",
       "additionalProperties": false,
       "required": [
-        "iteration",
-        "target_metric",
-        "recipe_path",
-        "report_path"
+        "points",
+        "phase",
+        "phase_source"
       ],
       "properties": {
-        "iteration": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Iteration index of the best run."
-        },
-        "target_metric": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "name",
-            "value",
-            "unit"
-          ],
-          "properties": {
-            "name": {
-              "type": "string"
-            },
-            "value": {
-              "type": "number"
-            },
-            "unit": {
-              "type": "string",
-              "description": "Canonical unit ('s' for all time/latency metrics, '%' for percentages, 'GiB'/'GB' for memory, 'GiB/s'/'GB/s' for bandwidth, 'TFLOPS/s/device' for compute, throughput units, or '' for dimensionless/custom dimensions).",
-              "enum": [
-                "s",
-                "%",
-                "GiB",
-                "GB",
-                "GiB/s",
-                "GB/s",
-                "TFLOPS/s/device",
-                "tok/s/dev",
-                "tok/s",
-                "req/s",
-                "samples/s",
-                "steps/s",
-                ""
-              ]
-            }
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         },
-        "recipe_path": {
-          "type": "string",
-          "description": "Relative artifact path to winning recipe script/config."
+        "phase": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "prefill",
+            "decode",
+            "mixed",
+            null
+          ]
         },
-        "report_path": {
-          "type": "string",
-          "description": "Relative artifact path to winning run report."
+        "phase_source": {
+          "type": "string"
+        },
+        "phase_mix": {
+          "type": "object"
         }
       }
     },
-    "best_recipe_artifact": {
-      "type": "string",
-      "description": "Convenience path to the winning recipe artifact (e.g., '3/recipe_3.sh')."
+    "candidates": {
+      "type": "array",
+      "description": "Candidates to measure, best first, at most max_candidates.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "cand_id",
+          "kind",
+          "status",
+          "provenance"
+        ],
+        "properties": {
+          "cand_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "knob",
+              "mesh"
+            ],
+            "description": "`knob`: a serving setting; `mesh`: a vLLM layout or a trainer mesh move."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "workload_dependent",
+              "unmeasured"
+            ],
+            "description": "workload_dependent for a mesh whose benchmark points disagree, else unmeasured."
+          },
+          "serving_change": {
+            "type": "object",
+            "description": "A vLLM candidate: The env, vllm_args, tp, dp, max_num_seqs and patches of the server that runs the candidate, merged with the baseline."
+          },
+          "deployments_json": {
+            "type": "string",
+            "description": "The baseline's deployments.json with the candidate's change applied; its env and vllm_patches go into the launch recipe."
+          },
+          "provenance": {
+            "type": "object",
+            "description": "Detector findings, tool and tool version the candidate came from. A candidate from a request hypothesis also has `source` and `hypotheses` (its ids); one the agent made and a hypothesis repeated lists both in `sources`."
+          },
+          "per_point_assessment": {
+            "type": "object",
+            "description": "For a mesh candidate: expected direction per benchmark point."
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "workload": {
+            "type": "string",
+            "enum": [
+              "vllm",
+              "trainer"
+            ]
+          },
+          "trainer_change": {
+            "type": "object",
+            "description": "A trainer candidate: the new SPMD mesh, the moves from the baseline (`<donor>/<k> -> <receiver> x<k>`), and whether it needs allow_split_physical_axes; a re-shape also carries its slice `topology`, `num_slices` and `batch_size`.",
+            "properties": {
+              "mesh": {
+                "type": "object"
+              },
+              "moves": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "allow_split_physical_axes": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "topology": {
+                "type": "string",
+                "description": "Set when the move re-shapes the slice (allow_reshape): the slice shape it runs on."
+              },
+              "num_slices": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "batch_size": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "argv_set": {
+            "type": "object"
+          },
+          "argv_add_flags": {
+            "type": "array"
+          },
+          "argv_remove_flags": {
+            "type": "array"
+          },
+          "env_set": {
+            "type": "object"
+          },
+          "check_env_knobs": {
+            "type": "array"
+          },
+          "check_cli_flags": {
+            "type": "array"
+          },
+          "evidence": {
+            "type": "array"
+          },
+          "expected_mechanism": {
+            "type": "string"
+          },
+          "target_points": {
+            "type": "array"
+          },
+          "risks": {
+            "type": "string"
+          },
+          "remeasure": {
+            "type": "array"
+          },
+          "profiles": {
+            "type": "array"
+          },
+          "target_regime": {},
+          "additional_config_set": {
+            "type": "object"
+          },
+          "workload_dependent": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "target_phase_match": {
+            "type": "boolean"
+          },
+          "needs_patches": {
+            "type": "array"
+          },
+          "gate_warnings": {
+            "type": "array"
+          },
+          "warnings": {
+            "type": "array"
+          },
+          "refused": {},
+          "expected_gain_pct": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "estimated_gain_pct": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "torus_mapping": {},
+          "legality": {}
+        },
+        "oneOf": [
+          {
+            "required": [
+              "serving_change"
+            ]
+          },
+          {
+            "required": [
+              "trainer_change"
+            ]
+          }
+        ]
+      }
     },
-    "best_report_artifact": {
-      "type": "string",
-      "description": "Convenience path to the winning run report artifact (e.g., '3/report_3.md')."
+    "reported_only": {
+      "type": "array",
+      "description": "Candidates not launched, each with its reason: measured before with no gain or a loss, a knob the image does not have, or beyond max_candidates.",
+      "items": {
+        "type": "object"
+      }
+    },
+    "rejected_meshes": {
+      "type": "array",
+      "description": "Layouts that cannot start, with the constraint that rules each out.",
+      "items": {
+        "type": "object"
+      }
+    },
+    "not_argued_for": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "Feasible layouts the findings do not argue for, each with its score and rationale."
+    },
+    "vetted_hypotheses": {
+      "type": "array",
+      "description": "One entry per request hypothesis, in request order: what tpu-sharding's checks made of it. Copied from candidates.json.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "hypothesis",
+          "source",
+          "outcome"
+        ],
+        "properties": {
+          "hypothesis": {
+            "type": "string",
+            "description": "The request entry's id."
+          },
+          "source": {
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "candidate",
+              "merged",
+              "reported_only",
+              "rejected",
+              "out_of_scope"
+            ],
+            "description": "candidate: in `candidates` at `rank`. merged: the same change as tpu-sharding's own `cand_id`, which now lists both sources. reported_only: passed every check but did not fit max_candidates (or repeated a change), in `reported_only`. rejected: a check refused it, `kind` and `rule` say which. out_of_scope: the change belongs to the other workload or scope (e.g. a serving change on a trainer request), so it was not vetted here."
+          },
+          "cand_id": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {
+            "enum": [
+              "not_a_serving_change",
+              "legality",
+              "recorded_failure",
+              "unverified_cap",
+              "no_change",
+              "guardrail",
+              "not_in_image",
+              "gate"
+            ]
+          },
+          "rule": {
+            "type": "string",
+            "description": "The rule that refused it: a constraint id, a gate id, guardrails.apply, knobs_present or parse."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
     },
     "failure_reason": {
-      "type": "string",
-      "description": "Diagnostic reason or failure description when status is not 'completed'."
+      "type": "string"
     },
-    "error_message": {
+    "profiling_result": {
+      "type": "object",
+      "description": "When the agent asked tpu-diagnostics for the capture itself: that profiling-result's status, summary and traces, so the caller can reuse them."
+    },
+    "start": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Start mode's answer: legal starting layouts and refusals, a prediction, never a measurement.",
+      "required": [
+        "workload",
+        "priced",
+        "legal"
+      ],
+      "properties": {
+        "workload": {
+          "type": "string",
+          "enum": [
+            "vllm",
+            "trainer"
+          ]
+        },
+        "priced": {
+          "type": "boolean",
+          "description": "True when vLLM layouts were priced through the roofline."
+        },
+        "layouts_path": {
+          "type": "string",
+          "description": "start.py's layouts.json."
+        },
+        "report_path": {
+          "type": "string",
+          "description": "The priced REPORT.md, when priced."
+        },
+        "legal": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "vllm_args": {
+                "type": "object",
+                "description": "vLLM layouts: the flags that run it."
+              },
+              "mesh": {
+                "type": "object",
+                "description": "Trainer layouts: the SPMD mesh."
+              },
+              "unverified_on_torch_tpu": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "allow_split_physical_axes": {},
+              "feasible": {},
+              "fits_without_split": {},
+              "hbm": {},
+              "kind": {},
+              "moves": {},
+              "rejected_by": {},
+              "risks": {},
+              "warnings": {}
+            }
+          }
+        },
+        "rejected": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "rejected_by"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "rejected_by": {
+                "type": "array"
+              },
+              "feasible": {},
+              "hbm": {},
+              "risks": {},
+              "unverified_on_torch_tpu": {},
+              "vllm_args": {},
+              "warnings": {}
+            }
+          }
+        },
+        "accelerator": {},
+        "baseline": {},
+        "devices": {},
+        "hbm_gib_per_device": {},
+        "image": {},
+        "mode": {},
+        "model_type": {},
+        "notes": {},
+        "platform": {},
+        "topology": {}
+      }
+    },
+    "compile_verdict": {
       "type": "string",
-      "description": "Detailed error diagnostic or stack trace when status is not 'completed'."
+      "enum": [
+        "LANDED",
+        "NO_OP",
+        "DROPPED"
+      ],
+      "description": "Trainer optimize with compile dumps: whether the compiled change landed (T7)."
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "With invalid_input: every request field that was missing or unusable."
     }
   },
   "examples": [
     {
-      "status": "completed",
-      "summary": "Completed 5 optimization rounds. Best configuration at Run 3 achieved 45.2% MFU (up from 39.5% baseline) via ep=4, tp=4, and Splash attention.",
-      "total_runs": 5,
-      "state_artifact": "state.json",
-      "best_run": {
-        "iteration": 3,
-        "target_metric": {
-          "name": "mfu",
-          "value": 45.2,
-          "unit": "%"
-        },
-        "recipe_path": "3/recipe_3.sh",
-        "report_path": "3/report_3.md"
+      "status": "planned",
+      "run_id": "20261124T120000Z-abcdef012345",
+      "mode": "start",
+      "workload": "vllm",
+      "summary": "Unpriced: 3 legal layouts on 8 devices, 5 refused.",
+      "start": {
+        "workload": "vllm",
+        "priced": false,
+        "layouts_path": "/runs/20261124T120000Z-abcdef012345/artifacts/tpu-sharding/layouts.json",
+        "legal": [
+          {
+            "label": "TP4xDP2",
+            "vllm_args": {
+              "tensor_parallel_size": 4,
+              "data_parallel_size": 2
+            },
+            "unverified_on_torch_tpu": [],
+            "feasible": true
+          }
+        ],
+        "rejected": [
+          {
+            "label": "TP1xDP8",
+            "rejected_by": [
+              "torchtpu_tp1_no_layout"
+            ],
+            "feasible": false
+          }
+        ]
+      }
+    },
+    {
+      "status": "proposed",
+      "run_id": "20261124T120000Z-abcdef012345",
+      "mode": "optimize",
+      "workload": "vllm",
+      "summary": "Rules only, nothing measured.",
+      "candidates_path": "/runs/20261124T120000Z-abcdef012345/artifacts/tpu-sharding/candidates.json",
+      "target": {
+        "points": [
+          "8192/1024 c128"
+        ],
+        "phase": "prefill",
+        "phase_source": "dominant at each target point"
       },
-      "best_recipe_artifact": "3/recipe_3.sh",
-      "best_report_artifact": "3/report_3.md"
+      "candidates": [
+        {
+          "cand_id": "m-tp2xdp4",
+          "rank": 1,
+          "kind": "mesh",
+          "workload": "vllm",
+          "status": "workload_dependent",
+          "serving_change": {
+            "tp": 2,
+            "dp": 4
+          },
+          "deployments_json": "/runs/20261124T120000Z-abcdef012345/artifacts/tpu-sharding/changes/m-tp2xdp4/deployments.json",
+          "provenance": {
+            "findings": [
+              "D7_ar_plus_slice"
+            ],
+            "tool": "propose.py"
+          }
+        }
+      ]
+    },
+    {
+      "status": "nothing_to_propose",
+      "run_id": "20261124T120000Z-abcdef012345",
+      "mode": "optimize",
+      "workload": "vllm",
+      "summary": "No finding argues for a change at the target points."
+    },
+    {
+      "status": "needs_profile",
+      "run_id": "20261124T120000Z-abcdef012345",
+      "mode": "optimize",
+      "workload": "vllm",
+      "summary": "No traces were given and none could be captured."
+    },
+    {
+      "status": "invalid_input",
+      "run_id": "20261124T120000Z-abcdef012345",
+      "mode": "start",
+      "workload": "vllm",
+      "summary": "The start cell names no devices.",
+      "missing": [
+        "devices",
+        "hbm_gib_per_device"
+      ]
+    },
+    {
+      "status": "failed",
+      "run_id": "20261124T120000Z-abcdef012345",
+      "mode": "optimize",
+      "workload": "trainer",
+      "summary": "op_profile.json could not be read.",
+      "failure_reason": "trainer_optimize: no ops in op_profile.json"
     }
   ]
 }

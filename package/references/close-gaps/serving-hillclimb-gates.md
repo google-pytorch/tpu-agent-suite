@@ -24,8 +24,8 @@ scripts:
   - scripts/close-gaps/arm_verdict/run_history.py
   - scripts/close-gaps/arm_verdict/stall.py
   - scripts/close-gaps/arm_verdict/verify.py
-  - scripts/optimization-heuristics/serving_analysis/gates.py
-  - scripts/optimization-heuristics/serving_analysis/limits.py
+  - scripts/tpu-sharding/serving_analysis/gates.py
+  - scripts/tpu-sharding/serving_analysis/limits.py
 delegates:
   - tpu-diagnostics
 ---

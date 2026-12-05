@@ -140,6 +140,38 @@ class HillclimbStopGateTest(unittest.TestCase):
             self.assertIn("hill-climb/<job-id>/ledger.md", r_heur["reason"])
             self.assertNotIn("**Step:** blocked", r_heur["reason"])
 
+    def test_retries_active_tpu_sharding_round_with_open_gaps(self):
+        # The sharding round's artifact dir after the rename is `tpu-sharding`.
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td) / "home"
+            ws = pathlib.Path(td) / "ws"
+            state = pathlib.Path(td) / "state"
+            ws.mkdir()
+            state.mkdir()
+            art = self._run_dir(home, "r-sharding")
+            _write_gaps(
+                art / "p1" / "sol_e2e_gaps.json",
+                continue_rec=True,
+                gaps=[{
+                    "rank": 1,
+                    "key": "gdn_prefill",
+                    "e2e_delta_pct": 8.1
+                }],
+            )
+            payload = {
+                "context": {
+                    "run_id": "r-sharding",
+                    "workspace": str(ws)
+                }
+            }
+            self.assertEqual(
+                _GATE.evaluate_stop(payload, home_dir=home,
+                                    state_dir=state)["decision"], "allow")
+            (art / "tpu-sharding").mkdir()
+            self.assertEqual(
+                _GATE.evaluate_stop(payload, home_dir=home,
+                                    state_dir=state)["decision"], "retry")
+
     def test_retries_hillclimb_without_ledger_then_caps_nudges(self):
         with tempfile.TemporaryDirectory() as td:
             home = pathlib.Path(td) / "home"

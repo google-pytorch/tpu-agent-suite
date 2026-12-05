@@ -55,7 +55,7 @@ Key flags & outputs:
   deployment.
 - `--concurrency` is **slice-wide across all DP replicas** (e.g. `256` on
   `TP4xDP2` = `128/replica`). When feeding `sol_e2e_sweep.json` into
-  `tpu-optimization-proposer`, sweep at the target (or peak baseline)
+  `tpu-sharding`, sweep at the target (or peak baseline)
   `--concurrency` for the workload's `(isl, osl)`. If the requested
   `--concurrency` returns no feasible layout (`peak_capacity: null`), re-run at
   a lower `--concurrency` (e.g. baseline or half) and read `peak_capacity`.
@@ -74,8 +74,8 @@ Key flags & outputs:
   - `peak_capacity` and `capacity_frontier` (HBM-saturating concurrency,
     `max_num_seqs_per_replica`, smallest near-peak `chunk_budget`, and
     `ep_overlap_gain_pct` for EP comm/compute overlap upside)
-  - Pass `sol_e2e_sweep.json` to `tpu-optimization-proposer` via
-    `proposer-request.sol_sweep`.
+  - Pass `sol_e2e_sweep.json` to `tpu-sharding` via
+    `sharding-request.sol_sweep`.
 
 ## 2. Multi-Phase XProf Gap Attribution (`--e2e_gaps`)
 

@@ -49,7 +49,7 @@ PACKAGE_DIR = REPO_ROOT / "package"
 
 # Every agent reached from the released skills. Hard-coded so that dropping
 # an agent fails loudly instead of quietly shrinking the suite. 16 specialists
-# (tpu-optimization-proposer included) plus the agent built from the
+# (tpu-sharding included) plus the agent built from the
 # `tpu-agent` skill, which is emitted as a selectable agent as well as a skill
 # so `--agent` can reach it.
 EXPECTED_AGENT_COUNT = 17

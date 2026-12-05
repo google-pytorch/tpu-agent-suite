@@ -4,7 +4,7 @@ scripts:
 - scripts/common/serving_sweep.py
 - scripts/common/tpu_slots.py
 - scripts/common/vllm_patches/apply_vllm_patch.sh
-- scripts/optimization-heuristics/report.py
+- scripts/tpu-sharding/report.py
 - scripts/tpu-model-onboarding/health_probe.py
 - scripts/tpu-model-onboarding/verify_inference.py
 references:
@@ -158,7 +158,7 @@ arm's kept servers hold its slot until its own step 7.
    never by hand:
 
    ```bash
-   python3 {{script:optimization-heuristics/report.py}} \
+   python3 {{script:tpu-sharding/report.py}} \
      --baseline <out>/<baseline arm>/sweep/serving_bench/summary.json \
      --measured <arm>=<out>/<arm>/sweep/serving_bench/summary.json ... --out <out>/report.json
    ```

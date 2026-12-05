@@ -182,6 +182,7 @@ def load_verifier_versions(
 
 _ONBOARDING_ROUTING_MARKERS = (
     "onboarding-routing",
+    "tpu-sharding",
     "optimization-heuristics",
     "plain-tp-plan",
     "why-tp-plan",

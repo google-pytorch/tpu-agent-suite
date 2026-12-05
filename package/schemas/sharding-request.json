@@ -2,107 +2,563 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "sharding-request.json",
   "title": "tpu-sharding Request",
-  "description": "Input payload for the tpu-sharding orchestrator agent.",
+  "description": "Input to the tpu-sharding agent, in one of two modes. `optimize` (default): a profile exists -- the traces a tpu-diagnostics profiling-result returned for a served vLLM engine, copied verbatim, or a training job's exported XProf tables -- and the agent runs one detector registry over it (the detectors that apply to the request's `workload`) and returns the changes the findings argue for: mesh / layout moves, serving settings, and (internal builds) logical sharding rules. It captures nothing itself unless a vLLM request gives no traces, and it never measures or keeps a candidate; the caller measures and decides. `start`: nothing has been profiled yet (onboarding, or \"how should I shard X on Y\"); the request names the model or mesh, the slice and one operating point, and the agent returns every legal starting layout with its fit and every refusal with its rule (vLLM layouts priced through the roofline when a roofline config is given).",
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "prompt"
+    "prompt",
+    "run_id"
   ],
   "properties": {
     "prompt": {
       "type": "string",
-      "description": "High-level user instructions or shorthand specifications (e.g., 'ep=8, tp=2, bf16')."
+      "minLength": 1,
+      "description": "What the caller wants optimized, naming the metric (output throughput, TTFT or per-token latency)."
     },
     "run_id": {
       "type": "string",
-      "pattern": "^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$",
-      "description": "Session run identifier, assigned at session start and passed verbatim."
+      "minLength": 1
     },
-    "model": {
-      "type": "string",
-      "minLength": 1,
-      "description": "Target model identifier (e.g., 'qwen3.5-397b-a17b', 'gemma4-31b')."
-    },
-    "model_path": {
-      "type": "string",
-      "description": "Filesystem path or repository URL to the model code."
-    },
-    "task_type": {
+    "mode": {
       "type": "string",
       "enum": [
-        "inference",
-        "training"
+        "optimize",
+        "start"
       ],
-      "description": "Workload type."
+      "default": "optimize",
+      "description": "`optimize` (default): changes from a measured profile. `start`: what to start from before anything is profiled. The workload (`vllm` or `trainer`) picks which rules apply in either mode; serving and training never mix. Optimize for `vllm` needs `serving_config` and `points` (and `traces` or `server`); optimize for `trainer` needs `trainer` with `mesh` and `ops_json` (or `raw_capture`); start for `vllm` needs `start` with its serving cell, `hf_config`, `devices` and `hbm_gib_per_device`; start for `trainer` needs `start` with `mesh` and `topology`. A request missing them gets `invalid_input` with `missing` naming each."
     },
-    "hardware_topology": {
+    "workload": {
       "type": "string",
-      "minLength": 1,
-      "description": "TPU generation and 3D slice topology (e.g., 'v6e_2x2x1', 'v5e_2x2x1', 'v6e_4x4x4')."
+      "enum": [
+        "vllm",
+        "trainer"
+      ],
+      "default": "vllm",
+      "description": "Which detectors, gates and legality rules apply: `vllm` for a served vLLM engine (serving detectors, oss_meshes layouts, serving knobs), `trainer` for an SPMD training job (ICI-mesh detectors, trainer mesh rules; logical sharding rules in internal builds). A trainer request never yields a vLLM flag and a vLLM request never yields a trainer mesh move."
     },
-    "target_metric": {
-      "type": "string",
-      "minLength": 1,
-      "description": "Primary metric to optimize (e.g., 'maximize_mfu', 'minimize_ttft')."
-    },
-    "related_metrics_to_track": {
+    "traces": {
       "type": "array",
-      "description": "Additional metrics to track during optimization.",
+      "description": "The `traces` of the tpu-diagnostics profiling-result for this server, copied verbatim: each with its label, load and tool_outputs, which list the events parquet of each phase trace. Omit only when the baseline was never profiled; then give `server` and the agent asks tpu-diagnostics for the capture itself.",
       "items": {
-        "type": "string"
+        "type": "object"
       }
     },
-    "optimization_constraints": {
-      "type": "string",
-      "description": "Hard optimization constraints and bounds (e.g., 'Sequence length must be fixed at 2048.', 'batch_size between 64 and 256')."
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "port"
+      ],
+      "description": "The running baseline server, as given to tpu-diagnostics. Used only when `traces` is absent, to request a capture at `capture_points`.",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The serving job's id, as `submit` printed it: what the agent forwards the port of and fetches the profile from."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "The port the server listens on inside the job."
+        },
+        "files_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "The port the onboarding launcher serves the profile directory on inside the job, so a trace can be fetched while the server runs: the GKE job backend's `job artifacts` cannot read a running pod's files. Omit for the launcher's default, 8790."
+        },
+        "profiler_dir": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Where the server's profiler writes, relative to the job's working directory. Omit when the server was started by the onboarding launcher, which writes to 'artifacts/vllm_profile'."
+        },
+        "load": {
+          "type": "string",
+          "description": "The traffic to send between `/start_profile` and `/stop_profile`: a benchmark command, or the request shape and concurrency in prose. Omit for a handful of requests shaped like the workload."
+        },
+        "serving_config": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployments_json"
+          ],
+          "description": "The configuration the server was launched with, copied from the onboarding result's `output_files` as the paths it returned -- the same object tpu-kernel-development's request takes as `serving_config`. The agent reads both files before it captures: they hold the launch flags it follows to trace a kernel to its file (e.g. the attention backend), the tensor parallelism that says how many devices a complete capture covers, and the maximum context and sequence count the load has to stay within. Read only; the server is never restarted from them. Omit when the server was not launched by tpu-model-onboarding, and say in the `prompt` how it was launched instead.",
+          "properties": {
+            "deployments_json": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The onboarding result's `output_files.deployments_json`, verbatim."
+            },
+            "launch_recipe": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The onboarding result's `output_files.launch_recipe`, verbatim, when it returned one."
+            }
+          }
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The container image the serving job runs, when it is not the compute profile's `image`: for example, a server that tpu-model-onboarding did not launch, or one submitted with `--image`. tpu-diagnostics runs its kernel-introspection job on this image beside the server, and records it as where the copied kernel came from. Omit when the server runs the compute profile's image, as every server tpu-model-onboarding launches does."
+        }
+      }
     },
-    "execution_timeout_seconds": {
+    "serving_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deployments_json",
+        "launch_recipe"
+      ],
+      "description": "The baseline's deployments.json and launch recipe, copied verbatim from the onboarding result.",
+      "properties": {
+        "deployments_json": {
+          "type": "string",
+          "minLength": 1
+        },
+        "launch_recipe": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "points": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9]+:[0-9]+:[0-9]+$"
+      },
+      "description": "Every isl:osl:concurrency point the baseline was benchmarked at."
+    },
+    "capture_points": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9]+:[0-9]+:[0-9]+$"
+      },
+      "description": "The points to capture a trace at, one load each (one per traffic regime, e.g. each regime's peak)."
+    },
+    "target_points": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9]+:[0-9]+:[0-9]+$"
+      },
+      "description": "The points to optimize, as ISL:OSL:C: the ones the user chose from the baseline's measured points, or each regime's peak point when nobody chose. Candidates are ranked for these points' phase."
+    },
+    "target_phase": {
+      "type": "string",
+      "enum": [
+        "prefill",
+        "decode"
+      ],
+      "description": "The phase to optimize when the user named one (prefill for time to first token, decode for per-token latency or decode throughput). Omit it to optimize the phase that dominates the target points' time, which propose.py estimates from the captured step times."
+    },
+    "hf_config": {
+      "type": "string",
+      "description": "The model's config.json; fetched at the served revision when absent."
+    },
+    "hbm_gib_per_device": {
+      "type": "number"
+    },
+    "accelerator": {
+      "type": "string",
+      "description": "The TPU type the deployment runs on (e.g. tpu7x, v6e), as compute inspect reports it. Scopes chip-specific mesh constraints; without it they apply on every chip."
+    },
+    "devices": {
+      "type": "integer"
+    },
+    "image": {
+      "type": "string",
+      "description": "The serving image's digest."
+    },
+    "ttft_sensitive": {
+      "type": "boolean",
+      "description": "False when the metric is throughput and no TTFT limit was stated."
+    },
+    "sol_sweep": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional path to a `sol_analyzer --e2e_sweep` JSON report (`sol_e2e_sweep.json`). When provided, `propose.py --sol-sweep` ranks vLLM-expressible same-precision `(TP x DP [x EP])` meshes monotonically by modeled E2E SoL throughput instead of flat sharding heuristics, and can still emit mesh candidates even if trace events parquets are absent. Optimize mode with a vLLM engine only."
+    },
+    "max_candidates": {
       "type": "integer",
       "minimum": 1,
-      "default": 3600,
-      "description": "Per-run execution timeout in seconds (default: 3600). Applies to each individual execution attempt, not total loop duration."
+      "default": 3
     },
-    "loop_budget_runs": {
-      "type": "integer",
-      "minimum": 1,
-      "description": "Maximum number of optimization experiment runs/iterations (e.g., 5). Omit for indefinite exploration."
+    "hypotheses": {
+      "type": "array",
+      "description": "Optimize mode only. Serving changes another agent argues for (the hill-climb copies its gap triage's flag-env hypotheses here). Each goes through the same checks as the agent's own candidates -- the layout's legality and recorded failures on this image and accelerator, the one exploratory slot, the guardrails, the serving image's knobs and the gates -- and then the same ranking, inside max_candidates. One the agent already makes is merged into that candidate. vetted_hypotheses in the result says what became of each.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "id"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "serving_change"
+            ]
+          },
+          {
+            "required": [
+              "lever"
+            ]
+          }
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The agent that argues for it, e.g. tpu-performance-optimization."
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Its id in the caller's list (e.g. the gap rank and hypothesis index), echoed in vetted_hypotheses and the candidate's provenance."
+          },
+          "serving_change": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The change as a delta against the baseline, in a candidate's keys: env vars to set, vLLM flags to set, and the layout axes it moves. Axes left out keep the baseline's, except that the one of tp / dp left out fills the devices.",
+            "properties": {
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Env vars to set."
+              },
+              "vllm_args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "vLLM flags as argv, e.g. [\"--async-scheduling\", \"--max-num-batched-tokens\", \"4096\"]. Parallel-size flags here count as the layout."
+              },
+              "tp": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Tensor parallel size."
+              },
+              "dp": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Data parallel size."
+              },
+              "ep": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Expert parallelism: 0 or more than 1 turns it on over every TP x PCP x DP rank; 1 leaves it off."
+              },
+              "pp": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Pipeline parallel size."
+              },
+              "dcp": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Decode context parallel size."
+              },
+              "pcp": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Prefill context parallel size."
+              },
+              "max_num_seqs": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "vLLM --max-num-seqs."
+              }
+            }
+          },
+          "lever": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The change as the caller wrote it, copied verbatim (a triage hypothesis's `lever`). Read by fixed rules: the backticked spans if any, else the whole text, each token `NAME=value`, `--flag`, `--flag=value` or `--flag value`. Anything else comes back rejected as not_a_serving_change."
+          },
+          "rationale": {
+            "type": "string",
+            "description": "Why the caller expects it to help (a triage hypothesis's `claim`)."
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Paths and citations behind it."
+          },
+          "expected_gain_pct": {
+            "type": "number",
+            "description": "The caller's modelled gain; copied to the candidate, never used to rank it."
+          },
+          "phase": {
+            "enum": [
+              "prefill",
+              "decode"
+            ],
+            "description": "The phase it targets, when the caller names one: it then ranks with the candidates for that phase."
+          }
+        }
+      }
     },
-    "backend": {
-      "type": "string",
-      "description": "Execution backend (e.g., 'k8s', 'slurm', 'local'). Inherited from environment if omitted."
+    "start": {
+      "description": "Start mode's cell, one of: a vLLM serving cell (with `isl`, `osl`, `concurrency`) or a trainer cell (with `mesh`, `topology`). Use the one that matches `workload`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "isl",
+            "osl",
+            "concurrency"
+          ],
+          "description": "A vLLM start cell: the slice and one operating point. Every field comes from the caller; nothing is defaulted from a model name or preset.",
+          "properties": {
+            "topology": {
+              "type": "string",
+              "description": "The slice in chips, e.g. 2x2x1 or 2x2x2."
+            },
+            "isl": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "osl": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "concurrency": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Fleet-wide concurrent requests every mesh is priced at."
+            },
+            "max_num_batched_tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Per DP engine, as vLLM takes it."
+            },
+            "max_num_seqs": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Per DP engine, as vLLM takes it."
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "unified"
+              ],
+              "description": "Only unified serving is in scope."
+            },
+            "roofline_config": {
+              "type": "string",
+              "description": "Path to the model's roofline config. With it the meshes are priced; without it the plan is unpriced."
+            },
+            "dispatch_bound": {
+              "type": "boolean",
+              "default": false,
+              "description": "Apply the MoE dispatch cap (off unless the caller enables it)."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mesh",
+            "topology"
+          ],
+          "description": "A trainer start cell: the current (or intended) SPMD mesh and the slice it runs on; head counts, batch and sequence length make the move legality exact; `model_config` with `total_tpu_chips` adds the trainer HBM and divisibility checks.",
+          "properties": {
+            "mesh": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "description": "Current trainer mesh, e.g. {\"fsdp\": 8, \"tensor\": 4, \"expert\": 2}."
+            },
+            "topology": {
+              "type": "string",
+              "description": "Slice topology in chips, e.g. 4x4x4."
+            },
+            "platform": {
+              "type": "string",
+              "description": "TPU generation, e.g. v5p, v6e, tpu7x."
+            },
+            "batch_size": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sequence_length": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "num_heads": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "num_kv_heads": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "model_config": {
+              "type": "string",
+              "description": "Model config JSON for validate-model."
+            },
+            "total_tpu_chips": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      ]
     },
-    "gcp_project": {
-      "type": "string",
-      "description": "Google Cloud project ID hosting compute resources."
-    },
-    "zone": {
-      "type": "string",
-      "description": "Google Cloud zone (e.g., 'us-central1-a')."
-    },
-    "cluster_cell": {
-      "type": "string",
-      "description": "Cluster cell or resource allocation pool name."
+    "trainer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mesh"
+      ],
+      "description": "Optimize mode's inputs for the `trainer` workload: the job's exported XProf tables, its mesh and slice. Every field comes from the caller; a missing one gets invalid_input with `missing`, never a guess.",
+      "properties": {
+        "mesh": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Current trainer mesh, e.g. {\"fsdp\": 8, \"tensor\": 4, \"expert\": 2}."
+        },
+        "topology": {
+          "type": "string",
+          "description": "Slice topology in chips, e.g. 4x4x4."
+        },
+        "platform": {
+          "type": "string",
+          "description": "TPU generation, e.g. v5p, v6e, tpu7x."
+        },
+        "ops_json": {
+          "type": "string",
+          "description": "Exported XProf op_profile.json."
+        },
+        "memory_profile": {
+          "type": "string"
+        },
+        "memory_viewer": {
+          "type": "string"
+        },
+        "megascale_stats": {
+          "type": "string"
+        },
+        "overview_page": {
+          "type": "string"
+        },
+        "arch_json": {
+          "type": "string",
+          "description": "Model architecture JSON for portfolio legality."
+        },
+        "model_config": {
+          "type": "string",
+          "description": "Model config JSON for validate-model."
+        },
+        "batch_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sequence_length": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "num_heads": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "num_kv_heads": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "total_tpu_chips": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "candidate_dump_dir": {
+          "type": "string",
+          "description": "A candidate's XLA dump directory after an AOT compile: T7 checks the change landed."
+        },
+        "baseline_dump_dir": {
+          "type": "string"
+        },
+        "compile_log": {
+          "type": "string"
+        },
+        "raw_capture": {
+          "type": "string",
+          "description": "A raw capture directory to have tpu-diagnostics export JSON tables from, when no ops_json is given."
+        },
+        "num_slices": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Slices the job spans; DCN evidence is read only above 1."
+        },
+        "num_hosts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "dcn_pct": {
+          "type": "number",
+          "description": "Exposed DCN time as % of the step, when already known; otherwise read from megascale_stats."
+        },
+        "compile_exit_code": {
+          "type": "integer",
+          "description": "The candidate AOT compile's exit code (with candidate_dump_dir)."
+        },
+        "module": {
+          "type": "string",
+          "description": "The HLO module to compare in the compile dumps."
+        },
+        "trainer_plan": {
+          "type": "string",
+          "description": "Path to the trainer's config / logical sharding plan (e.g. an ACE plan JSON). Internal builds' logical sharding detectors and gates read it; public rules ignore it."
+        }
+      }
     }
   },
   "examples": [
     {
-      "prompt": "Optimize sharding for Qwen3.5-397B training on v6e_2x2x1 to maximize MFU.",
-      "model": "qwen3.5-397b-a17b",
-      "model_path": "/workspace/models/qwen3.5",
-      "task_type": "training",
-      "hardware_topology": "v6e_2x2x1",
-      "target_metric": "maximize_mfu",
-      "related_metrics_to_track": [
-        "step_time",
-        "mfu",
-        "token_throughput"
+      "prompt": "Raise output throughput of the gemma-4-31B-it server.",
+      "run_id": "20261107T120000Z-abcdef012345",
+      "traces": [
+        {
+          "label": "1024:1024:64 decode_only",
+          "path": "/runs/20261107T120000Z-abcdef012345/artifacts/tpu-diagnostics/capture/1024_1024_64/decode_only",
+          "tool_outputs": [
+            {
+              "tool": "create_events_db",
+              "artifact": "/runs/20261107T120000Z-abcdef012345/artifacts/tpu-diagnostics/events/1024_1024_64_decode_only.parquet"
+            }
+          ]
+        }
       ],
-      "optimization_constraints": "Sequence length must be fixed at 2048.",
-      "execution_timeout_seconds": 3600,
-      "loop_budget_runs": 5,
-      "gcp_project": "my-tpu-project",
-      "zone": "us-central1-a",
-      "run_id": "20260921T120000Z-abcdef012345"
+      "serving_config": {
+        "deployments_json": "/runs/20261107T120000Z-abcdef012345/artifacts/tpu-model-onboarding/deployments.json",
+        "launch_recipe": "/runs/20261107T120000Z-abcdef012345/artifacts/tpu-model-onboarding/launch_vllm.sh"
+      },
+      "points": [
+        "1024:1024:16",
+        "1024:1024:64",
+        "8192:1024:16"
+      ],
+      "target_points": [
+        "1024:1024:64",
+        "8192:1024:16"
+      ],
+      "ttft_sensitive": false
     }
   ]
 }

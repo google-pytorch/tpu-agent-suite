@@ -84,7 +84,7 @@ families:
       v3: sha256:20ec45c19668acef5dd23ea32f4ce470907dbc5f37c605d44ad4bab16b72f2ce
       v4: sha256:0717ec02e42bd9b14d5943a5db24d4a207552bd715c8993fea2d88cf3c7e1e91
   onboarding_routing:
-    current: v4
+    current: v5
     description: Verifiers for onboarding topology and TP/DP routing checks
     source_paths:
     - eval/datasets/onboarding-routing/*/tests
@@ -93,11 +93,13 @@ families:
       v2: d4aad851b8f8e81929d27f7db6a6d28a44ca5245
       v3: faabe50743501ed96e8e57d8fb50855bc199e9d7
       v4: 071d6de554586141589ff4a48a898e347f38c407
+      v5: 48b0efff4efdd3fdc14a8442650e968aaa726387
     inputs_sha256:
       v1: sha256:e61b2d77d5ac745f95bced88c0cfced1a24532643a944c13011edf6945b05ba3
       v2: sha256:8f1eade6e1b45e1b9992824158f2f7ac66976b6cf02e7bd41f67630ef8fa22b9
       v3: sha256:cb97c45339abfe50ff6615b0b79222b1cb16bd9950286e809330d06f3efae493
       v4: sha256:cb764db52acac650a52ee2dcce539aa61b9ac4a1783e4681242891bee174911c
+      v5: sha256:4caeb1b93ef9db088b0274f7b77e1b61429721a59ebca46425f8a59595348512
   cset:
     current: v1
     description: CSET benchmark suite LLM expectations

@@ -342,7 +342,7 @@ class TestJobNamingCI(unittest.TestCase):
             (None, ["32p-gemm"], "jaxbench"),
             # Onboarding routing must win before generic 'onboard'
             ("onboarding-routing", None, "onboarding_routing"),
-            (None, ["optimization-heuristics"], "onboarding_routing"),
+            (None, ["tpu-sharding"], "onboarding_routing"),
             (None, ["plain-tp-plan"], "onboarding_routing"),
             (None, ["why-tp-plan"], "onboarding_routing"),
             (None, ["verify-and-bench-0p6b"], "onboarding_routing"),
