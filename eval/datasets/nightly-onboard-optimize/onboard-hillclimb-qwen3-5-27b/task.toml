@@ -24,8 +24,13 @@ name = "nightly-onboard-optimize/onboard-hillclimb-qwen3-5-27b"
 # something nothing pulls.
 cpus = 4
 memory_mb = 32768
-storage_mb = 65536
-env = { HF_MODEL_URL = "https://huggingface.co/Qwen/Qwen3.5-27B" }
+storage_mb = 102400
+# On remote (3.0x) configs, agent timeout is timeout_sec * 3.0 (18 h). Setting
+# TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS 30 minutes earlier configures the
+# agent suite's wall-clock guardrail so suite-arm compute commands surface
+# remaining time and reap suite-tracked jobs before the session ends, leaving
+# 30 minutes to finalize artifacts.
+env = { HF_MODEL_URL = "https://huggingface.co/Qwen/Qwen3.5-27B", TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS = "63000" }
 
 [agent]
 # 6h base timeout (x3 timeout_multiplier = 18h on remote GKE, leaving 6h inside

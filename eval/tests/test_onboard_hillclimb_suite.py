@@ -48,30 +48,45 @@ HILLCLIMB_CASES = {
         "memory_mb": 65536,
         "storage_mb": 102400,
         "timeout_sec": 21600.0,
+        "max_wall_clock_seconds": "63000",
+        "session_hours": "18",
+        "job_cutoff_hours": "17.5",
     },
     "onboard-hillclimb-qwen3-5-27b": {
         "url": "https://huggingface.co/Qwen/Qwen3.5-27B",
         "memory_mb": 65536,
         "storage_mb": 102400,
         "timeout_sec": 21600.0,
+        "max_wall_clock_seconds": "63000",
+        "session_hours": "18",
+        "job_cutoff_hours": "17.5",
     },
     "onboard-hillclimb-qwen3-6-27b": {
         "url": "https://huggingface.co/Qwen/Qwen3.6-27B",
         "memory_mb": 65536,
         "storage_mb": 102400,
         "timeout_sec": 21600.0,
+        "max_wall_clock_seconds": "63000",
+        "session_hours": "18",
+        "job_cutoff_hours": "17.5",
     },
     "onboard-hillclimb-glm-5-2-fp8": {
         "url": "https://huggingface.co/zai-org/GLM-5.2-FP8",
         "memory_mb": 65536,
         "storage_mb": 102400,
-        "timeout_sec": 36000.0,
+        "timeout_sec": 22800.0,
+        "max_wall_clock_seconds": "66600",
+        "session_hours": "19",
+        "job_cutoff_hours": "18.5",
     },
     "onboard-hillclimb-glm-5-3-flash": {
         "url": "https://huggingface.co/zai-org/GLM-5.3-Flash",
         "memory_mb": 65536,
         "storage_mb": 102400,
-        "timeout_sec": 36000.0,
+        "timeout_sec": 22800.0,
+        "max_wall_clock_seconds": "66600",
+        "session_hours": "19",
+        "job_cutoff_hours": "18.5",
     },
 }
 
@@ -153,8 +168,15 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                                  cfg["memory_mb"])
                 self.assertEqual(toml_data["environment"]["storage_mb"],
                                  cfg["storage_mb"])
-                self.assertEqual(toml_data["environment"]["env"],
-                                 {"HF_MODEL_URL": cfg["url"]})
+                self.assertEqual(
+                    toml_data["environment"]["env"],
+                    {
+                        "HF_MODEL_URL":
+                        cfg["url"],
+                        "TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS":
+                        cfg["max_wall_clock_seconds"],
+                    },
+                )
                 self.assertEqual(toml_data["agent"]["timeout_sec"],
                                  cfg["timeout_sec"])
                 self.assertEqual(toml_data["verifier"]["timeout_sec"], 1800.0)
@@ -202,6 +224,10 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                 self.assertIn('"accelerator"', text)
                 self.assertIn("$TASK_DOCKER", text)
                 self.assertIn("### Model-Specific Notes", text)
+                self.assertIn(f"{cfg['session_hours']} hours", text)
+                self.assertIn(f"{cfg['job_cutoff_hours']}-hour", text)
+                self.assertIn("under 60 GiB", text)
+                self.assertIn("Long-context parity", text)
 
         # The standalone onboarding briefs are shared by both arms too.
         for slug in ONBOARD_CASES:

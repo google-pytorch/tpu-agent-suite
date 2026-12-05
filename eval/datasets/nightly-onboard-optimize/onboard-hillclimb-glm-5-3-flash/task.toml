@@ -25,12 +25,17 @@ name = "nightly-onboard-optimize/onboard-hillclimb-glm-5-3-flash"
 cpus = 4
 memory_mb = 65536
 storage_mb = 102400
-env = { HF_MODEL_URL = "https://huggingface.co/zai-org/GLM-5.3-Flash" }
+# On remote (3.0x) configs, agent timeout is timeout_sec * 3.0 (19 h). Setting
+# TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS 30 minutes earlier configures the
+# agent suite's wall-clock guardrail so suite-arm compute commands surface
+# remaining time and reap suite-tracked jobs before the session ends, leaving
+# 30 minutes to finalize artifacts.
+env = { HF_MODEL_URL = "https://huggingface.co/zai-org/GLM-5.3-Flash", TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS = "66600" }
 
 [agent]
-# 7.33h base timeout (x3 timeout_multiplier = 22h on remote GKE, leaving 2h inside
-# Cloud Build's 24h cap for setup, deterministic verifier, and Harbor upload).
-timeout_sec = 26400.0
+# 6.33h base timeout (x3 timeout_multiplier = 19h on remote GKE, staying under
+# the 20h env-pod GC cap while leaving headroom inside Cloud Build's 24h cap).
+timeout_sec = 22800.0
 
 [verifier]
 timeout_sec = 600.0

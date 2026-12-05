@@ -61,6 +61,10 @@ on the `8k/1k` concurrency sweep and captures a post-hill-climb XProf trace.
 
 - **`HF_MODEL_URL`** -- set per case in `environment.env_vars` (and `verifier_env`
   for hill-climb cases) in `task.toml`.
+- **`TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS`** -- set per hill-climb case in
+  `environment.env_vars` (`63000` for 18 h remote tasks; `66600` for 19 h GLM-5
+  tasks) so suite-arm compute guardrails leave 30 minutes before timeout to
+  finalize artifacts.
 - **`HF_TOKEN`** -- required only for gated models when `required_env` is set.
 - Export `GKE_*` variables for the shared TPU cluster before running.
 

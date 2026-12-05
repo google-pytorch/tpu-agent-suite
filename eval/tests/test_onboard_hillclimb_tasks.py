@@ -127,6 +127,20 @@ class OnboardHillclimbTasksTest(unittest.TestCase):
                 self.assertIn("output_tps_per_chip", text)
                 self.assertIn("benchmark_results.json", text)
                 self.assertIn("$TASK_DOCKER", text)
+                self.assertIn("under 60 GiB", text)
+                self.assertIn("Long-context parity", text)
+                toml_data = tomllib.loads(
+                    (DATASET / slug / "task.toml").read_text("utf-8"))
+                timeout_sec = float(toml_data["agent"]["timeout_sec"])
+                expected_cap = str(int(timeout_sec * 3.0) - 1800)
+                self.assertEqual(
+                    toml_data["environment"]["env"].get(
+                        "TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS"),
+                    expected_cap,
+                )
+                self.assertLessEqual(timeout_sec * 3.0, 19 * 3600.0)
+                self.assertEqual(toml_data["environment"]["storage_mb"],
+                                 102400)
 
     def test_shared_verifier_files_have_byte_parity_and_canonical_weights(
             self) -> None:

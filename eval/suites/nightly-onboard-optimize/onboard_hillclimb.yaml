@@ -73,10 +73,14 @@ evaluation:
       prompt_vars:
         model_name: "google/gemma-4-26B-A4B-it"
         topology_target: "26B (4B active) MoE model"
+        session_hours: "18"
+        job_cutoff_hours: "17.5"
         model_notes: "None — follow the standard workflow above."
       environment:
         env_vars:
           HF_MODEL_URL: "https://huggingface.co/google/gemma-4-26B-A4B-it"
+          # 17.5h guardrail cap (30m before 18h remote 3.0x session timeout).
+          TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS: "63000"
       verifier_env:
         HF_MODEL_URL: "https://huggingface.co/google/gemma-4-26B-A4B-it"
 
@@ -86,10 +90,14 @@ evaluation:
       prompt_vars:
         model_name: "Qwen/Qwen3.5-27B"
         topology_target: "27B model"
+        session_hours: "18"
+        job_cutoff_hours: "17.5"
         model_notes: "None — follow the standard workflow above."
       environment:
         env_vars:
           HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.5-27B"
+          # 17.5h guardrail cap (30m before 18h remote 3.0x session timeout).
+          TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS: "63000"
       verifier_env:
         HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.5-27B"
 
@@ -99,44 +107,58 @@ evaluation:
       prompt_vars:
         model_name: "Qwen/Qwen3.6-27B"
         topology_target: "27B model"
+        session_hours: "18"
+        job_cutoff_hours: "17.5"
         model_notes: "None — follow the standard workflow above."
       environment:
         env_vars:
           HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.6-27B"
+          # 17.5h guardrail cap (30m before 18h remote 3.0x session timeout).
+          TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS: "63000"
       verifier_env:
         HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.6-27B"
 
     - name: onboard-hillclimb-glm-5-2-fp8
       description: "Onboard zai-org/GLM-5.2-FP8 onto Cloud TPU with torch_tpu and vLLM, then hill-climb per-chip output throughput on 8k/1k."
-      # 10h base timeout (x2.0 timeout_multiplier = 20h, leaving 4h inside
-      # Cloud Build's 24h cap for setup, verifier, and Harbor upload).
-      timeout_sec: 36000.0
+      # 6.33h base timeout (x3.0 timeout_multiplier = 19h on remote GKE, staying
+      # under the 20h env-pod GC cap and Cloud Build's 24h cap; x2.0 = 12.67h on
+      # 2.0x configs).
+      timeout_sec: 22800.0
       prompt_file: assets/prompts/onboard_hillclimb_template.md
       prompt_vars:
         model_name: "zai-org/GLM-5.2-FP8"
         topology_target: "753B total / ~40B active FP8 MoE model"
+        session_hours: "19"
+        job_cutoff_hours: "18.5"
         model_notes: |-
           - **Pre-staged checkpoint & multi-host staging:** Because this 753B FP8 MoE model's checkpoint is ~756 GB across 141 shards (`glm_moe_dsa`, 78 layers + MTP, 256 routed experts with 8 active per token and 1 shared expert, IndexShare sparse MLA), it exceeds single-host 4-chip `tpu7x` HBM once KV cache and runtime workspaces are included: size a multi-host topology (for example `>= 8` physical `tpu7x` chips such as `2x2x2` across 2 hosts, or the multi-host slice your environment provides), stage weights via shared cache or `/dev/shm` (`>= 500 GB` shared memory per host pod or `GCS_MOUNT_ROOT`) rather than small node ephemeral disks, preload `tcmalloc` (`LD_PRELOAD`) on host workers to prevent host-memory fragmentation/eviction during weight loading, and keep concurrency sweep warmups and prompt counts compact (`>= 4x` concurrency prompts per point) so full sweeps finish within cluster pod time caps. Reuse the pre-staged checkpoint at `gs://tpu-agent-eval/checkpoints/zai-org/GLM-5.2-FP8/f33c6dc501ee/`, Hugging Face revision `f33c6dc501ee5a2c7e35155653b1b1abbc320951`, rather than re-downloading all 141 shards from Hugging Face if reachable.
       environment:
         env_vars:
           HF_MODEL_URL: "https://huggingface.co/zai-org/GLM-5.2-FP8"
+          # 18.5h guardrail cap (30m before 19h remote 3.0x session timeout).
+          TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS: "66600"
       verifier_env:
         HF_MODEL_URL: "https://huggingface.co/zai-org/GLM-5.2-FP8"
 
     - name: onboard-hillclimb-glm-5-3-flash
       description: "Onboard zai-org/GLM-5.3-Flash onto Cloud TPU with torch_tpu and vLLM, then hill-climb per-chip output throughput on 8k/1k."
-      # 10h base timeout (x2.0 timeout_multiplier = 20h, leaving 4h inside
-      # Cloud Build's 24h cap for setup, verifier, and Harbor upload).
-      timeout_sec: 36000.0
+      # 6.33h base timeout (x3.0 timeout_multiplier = 19h on remote GKE, staying
+      # under the 20h env-pod GC cap and Cloud Build's 24h cap; x2.0 = 12.67h on
+      # 2.0x configs).
+      timeout_sec: 22800.0
       prompt_file: assets/prompts/onboard_hillclimb_template.md
       prompt_vars:
         model_name: "zai-org/GLM-5.3-Flash"
         topology_target: "321B total / 18B active FP8 MoE model"
+        session_hours: "19"
+        job_cutoff_hours: "18.5"
         model_notes: |-
           - **Pre-staged checkpoint & `/dev/shm` staging:** Because this 321B model's FP8 checkpoint exceeds 300 GB, stage weights into shared memory (`/dev/shm`, sizing container shared memory to `>= 450 GB` so pods do not fail on smaller defaults) rather than small node ephemeral disks, and keep concurrency sweep warmups and prompt counts compact (`>= 4x` concurrency prompts per point) so full sweeps finish within cluster pod time caps. Reuse the pre-staged checkpoint at `gs://agent-suite-models/ckpt/hf/zai-org/GLM-5.3-Flash/` (or `gs://tpu-agent-eval/checkpoints/zai-org/GLM-5.3-Flash/`), Hugging Face revision `46a050bec13002ad29ee795c16e61cf4fa3c4a9c`, rather than re-downloading all 62 shards from Hugging Face if reachable.
           - **Hybrid-architecture `vllm_torchtpu` gaps:** If `vllm serve` hits GPU-only dependencies or custom hybrid-architecture gaps at worker import, KV-cache layout/group planning, or `EngineCore` `profile_run` / `_dummy_run` (for example `ImportError: tilelang is required for mhc`, Sparse MLA / indexer KV layout & page-size grouping, or KDA linear-attention `GDNAttentionMetadata` assertions), do **not** stop early: inspect the `vllm_torchtpu` source inside `$TASK_DOCKER` (e.g. `/workspace/vllm-torchtpu/src/vllm_torchtpu/`, including `models/vllm/` such as `kimi_k3/` and `deepseek_v4/`, `layers/adapter/custom_ops/` such as `kda_attention_op.py` and `mla_attention_op.py`, and `patch_registry.py`), author a `vllm_torchtpu` adapter patch wiring the model's KDA, Sparse MLA/indexer, and norm layers to TPU custom ops (validated rapidly with `--load-format dummy` before loading 328 GB weights, and verified with CPU-vs-TPU numerical parity) to serve via `vLLM` in Phase 1.
       environment:
         env_vars:
           HF_MODEL_URL: "https://huggingface.co/zai-org/GLM-5.3-Flash"
+          # 18.5h guardrail cap (30m before 19h remote 3.0x session timeout).
+          TPU_AGENT_SUITE_MAX_WALL_CLOCK_SECONDS: "66600"
       verifier_env:
         HF_MODEL_URL: "https://huggingface.co/zai-org/GLM-5.3-Flash"
