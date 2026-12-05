@@ -222,7 +222,8 @@ def plan_parallelism(devices,
                      points=None,
                      objective="throughput",
                      engine="vllm",
-                     tp_source="user"):
+                     tp_source="user",
+                     enable_expert_parallel=False):
     """Choose TP and DP so that TP x DP uses every device.
 
     A TP the user states always wins; the plan only records what it costs.
@@ -263,13 +264,15 @@ def plan_parallelism(devices,
         "weights_gib": None if weights_gib is None else round(weights_gib, 2),
         "recommended_engine": "custom_fastapi",
     }
+    ep_active = bool(enable_expert_parallel and devices > 1)
     head_ok = [
         t for t in range(1, devices + 1) if devices % t == 0 and head_problem(
             t, num_heads, num_kv_heads, use_mla, linear_heads) is None
     ]
     candidates = [t for t in head_ok if t not in rejected]
     fitting = [
-        t for t in candidates if fits(t, weights_gib, hbm_gib_per_device)
+        t for t in candidates
+        if fits(devices if ep_active else t, weights_gib, hbm_gib_per_device)
     ]
     # With the size unknown every TP "fits", so no smaller TP is known to.
     plan["smallest_fitting_tp"] = (min(fitting) if fitting
@@ -306,12 +309,27 @@ def plan_parallelism(devices,
             notes.append(f"{unused} of {devices} devices unused")
         if plan["data_parallel_size"] > 1:
             notes.append(replica_cost(plan["data_parallel_size"]))
+        ep_span = user_tp * plan["data_parallel_size"]
+        ep_here = bool(enable_expert_parallel and ep_span > 1)
         if weights_gib is None:
             notes.append("weight size unknown, so the memory fit was not "
                          "checked")
+        elif ep_here and plan["data_parallel_size"] > 1:
+            if not fits(ep_span, weights_gib, hbm_gib_per_device):
+                notes.append(
+                    f"weights exceed {WEIGHT_HBM_FRACTION:.0%} of HBM per "
+                    f"device even sharded across EP {ep_span}; expect OOM")
+            else:
+                detail = ("check kv_warnings / sol_analyzer"
+                          if points else "check sol_analyzer")
+                notes.append(
+                    f"expert parallelism shards expert weights across "
+                    f"{ep_span} devices ({detail} for full HBM fit)")
         elif not fits(user_tp, weights_gib, hbm_gib_per_device):
             notes.append(f"weights exceed {WEIGHT_HBM_FRACTION:.0%} of HBM "
                          "per device at this TP; expect OOM")
+        if ep_here:
+            plan["enable_expert_parallel"] = True
         plan["ok"] = True
         plan["recommended_engine"] = engine
         plan["reason"] = "; ".join(notes)
@@ -368,6 +386,8 @@ def plan_parallelism(devices,
     plan["recommended_engine"] = engine
     plan["tensor_parallel_size"] = tp
     plan["data_parallel_size"] = devices // tp
+    if ep_active:
+        plan["enable_expert_parallel"] = True
     if traffic:
         plan["traffic_rule"] = traffic
         prev = traffic["instead_of"]["tensor_parallel_size"]
@@ -381,6 +401,12 @@ def plan_parallelism(devices,
         plan["reason"] = (
             f"weight size unknown; the largest head-compatible TP ({tp}) "
             "gives each device the smallest shard")
+    elif ep_active and devices // tp > 1:
+        plan["reason"] = (
+            f"largest TP that divides {num_heads} heads with expert "
+            f"parallelism across {devices} devices ({weights_gib / devices:.1f}"
+            f" GiB slice-wide shard fits {WEIGHT_HBM_FRACTION:.0%} of "
+            f"{hbm_gib_per_device:g} GiB)")
     else:
         plan["reason"] = (
             f"largest TP that divides {num_heads} heads and whose weight "
@@ -419,7 +445,10 @@ class TopologyLookupError(Exception):
     """The topology lookup failed for a reason other than refusing a TP."""
 
 
-def topology_rejections(devices, get_topology, hosts=1):
+def topology_rejections(devices,
+                        get_topology,
+                        hosts=1,
+                        enable_expert_parallel=False):
     """TPs dividing `devices` that the installed torch_tpu cannot lay out.
 
     Each engine asks torch_tpu for the device layout of its own TP group (a
@@ -432,7 +461,11 @@ def topology_rejections(devices, get_topology, hosts=1):
     The lookup is per host: its table stops at one host's devices (8 on a
     tpu7x or v6e host). A TP group across `hosts` hosts takes its layout
     from the slice instead, so it needs whole hosts, each of which the
-    lookup lays out; a group within a host must not straddle two.
+    lookup lays out; a group within a host must not straddle two. When
+    `enable_expert_parallel` is set on a multi-device slice (`devices > 1`),
+    expert parallelism spans every device (`EP = devices`), so `TP 1` is not
+    a 1-device engine and checks `per_host` instead of `1` (matching
+    `oss_meshes._torchtpu_tp1`).
 
     Raises TopologyLookupError when the lookup fails any other way (a changed
     signature, a busy runtime, no TPU visible): that is no evidence against
@@ -477,6 +510,13 @@ def topology_rejections(devices, get_topology, hosts=1):
             refused[tp] = (f"TP {tp} groups would straddle hosts of "
                            f"{per_host} devices")
             continue
+        if enable_expert_parallel and tp == 1 and devices > 1:
+            why = lookup_problem(per_host)
+            if why is not None:
+                refused[tp] = (
+                    f"torch_tpu has no device layout for the {per_host} "
+                    f"devices of each host EP spans ({why})")
+            continue
         why = lookup_problem(tp)
         if why is not None:
             refused[tp] = f"torch_tpu has no device layout for TP {tp} ({why})"
@@ -506,19 +546,26 @@ def resolve_hosts(stated, env):
     return job or stated or 1
 
 
-# serve_vllm.sh's mp launch passes this as --master-port.
+# serve_vllm.sh's mp launch passes these ports for multi-host TP and DP.
 MULTINODE_MASTER_PORT = 29500
+MULTINODE_DP_RPC_PORT = 13345
+_DP_MULTINODE_FIELDS = (
+    "data_parallel_size_local",
+    "data_parallel_start_rank",
+    "data_parallel_address",
+    "data_parallel_rpc_port",
+)
 
 
 def multinode_engine_args(tp, dp, devices, hosts, env, fields):
-    """The EngineArgs that make vLLM check a TP group across hosts, or {}.
+    """The EngineArgs that make vLLM check a multi-host TP or DP layout, or {}.
 
-    vLLM sizes a TP group on one host unless told the nodes it spans, and
-    then asks torch_tpu for a layout of all `tp` devices, which no host
-    has. With `nnodes` and the rest, as serve_vllm.sh's mp launch passes
-    them, vllm_torchtpu lays out each host's share and the slice instead.
-    Only a single replica spans hosts that way; any other layout is left to
-    vLLM as is.
+    vLLM sizes a TP or DP group on one host unless told the nodes it spans,
+    and then asks torch_tpu for a single-host layout of all `tp` (or `tp * dp`)
+    devices, which no host has. With `nnodes` (when `dp == 1, tp > per_host`)
+    or `data_parallel_size_local` / `data_parallel_start_rank` (when `dp > 1,
+    tp * dp > per_host`, as serve_vllm.sh's mp launch passes them),
+    vllm_torchtpu lays out each host's share and the slice instead.
 
     Building that config rendezvouses with the other hosts, so the check
     must run on every host the group spans (compute runs a job on each
@@ -527,7 +574,34 @@ def multinode_engine_args(tp, dp, devices, hosts, env, fields):
     vLLM's rejection of the TP, when this job cannot check it.
     """
     per_host = devices // hosts
-    if dp != 1 or tp <= per_host:
+    if dp > 1:
+        if hosts <= 1 or tp * dp <= per_host:
+            return {}
+        if not all(name in fields for name in _DP_MULTINODE_FIELDS):
+            return {}
+        if dp % hosts:
+            raise ValueError(
+                f"DP {dp} must be a multiple of {hosts} hosts for multi-host "
+                "DP")
+        running = job_hosts(env) or 1
+        if running != hosts:
+            raise ValueError(
+                f"TP {tp} x DP {dp} spans {hosts} hosts, but this job runs "
+                f"on {running}; vLLM checks multi-host DP only from a job on "
+                "exactly the hosts it spans")
+        dp_local = dp // hosts
+        worker_id = int(env.get("TPU_WORKER_ID") or 0)
+        out = {
+            "data_parallel_size_local": dp_local,
+            "data_parallel_address": env.get("TPU_HEAD_HOST") or "127.0.0.1",
+            # Distinct per DP size so sequential checks in one process do not
+            # collide with the keepalive TCPStore on `rpc_port + 1`.
+            "data_parallel_rpc_port": MULTINODE_DP_RPC_PORT + 2 * dp,
+        }
+        if worker_id > 0:
+            out["data_parallel_start_rank"] = worker_id * dp_local
+        return out
+    if tp <= per_host:
         return {}
     nodes = tp // per_host
     running = job_hosts(env) or 1
@@ -596,22 +670,24 @@ def recorded_rejections(rules,
                         devices,
                         hbm_gib_per_device,
                         image=None,
-                        accelerator=None):
+                        accelerator=None,
+                        enable_expert_parallel=False):
     """TPs a recorded failure in `oss_meshes` rules out, and those it warns on.
 
     The same constraint table tpu-optimization-proposer applies, so the
     onboarding plan never starts a layout the record says fails (a Gated
     DeltaNet block that does not divide, an engine-init crash on this image).
     A constraint seen only on other images is a warning, not a refusal. Each
-    TP is checked as TP x (devices / TP) replicas. Returns
-    ({tp: why}, {tp: why}).
+    TP is checked as TP x (devices / TP) replicas (with EP = devices when
+    `enable_expert_parallel` is set). Returns ({tp: why}, {tp: why}).
     """
     refused, warned = {}, {}
+    ep = devices if enable_expert_parallel and devices > 1 else 1
     for tp in range(1, devices + 1):
         if devices % tp:
             continue
         rec = rules.evaluate_mesh(shape,
-                                  rules.Mesh(tp, devices // tp),
+                                  rules.Mesh(tp, devices // tp, ep=ep),
                                   hbm_gib=hbm_gib_per_device,
                                   framework="vllm_torchtpu",
                                   image=image,
@@ -656,7 +732,14 @@ def parse_points(text):
     return points
 
 
-def kv_warnings(rules, shape, tp, dp, hbm_gib_per_device, weights_gib, points):
+def kv_warnings(rules,
+                shape,
+                tp,
+                dp,
+                hbm_gib_per_device,
+                weights_gib,
+                points,
+                enable_expert_parallel=False):
     """Target points whose KV cache does not fit the planned TP x DP.
 
     Sliding-window layers count only their window, as vLLM's hybrid KV-cache
@@ -665,9 +748,10 @@ def kv_warnings(rules, shape, tp, dp, hbm_gib_per_device, weights_gib, points):
     check, not a refusal.
     """
     out = []
+    ep = tp * dp if enable_expert_parallel and tp * dp > 1 else 1
     for isl, osl, conc in points:
         est = rules.hbm_estimate(shape,
-                                 rules.Mesh(tp, dp),
+                                 rules.Mesh(tp, dp, ep=ep),
                                  hbm_gib_per_device,
                                  weights_gib=weights_gib,
                                  max_len=isl + osl,
@@ -692,8 +776,14 @@ KV_FIT_MARGIN = 0.8
 MIN_MAX_NUM_SEQS = 8
 
 
-def max_num_seqs_plan(rules, shape, tp, dp, hbm_gib_per_device, weights_gib,
-                      points):
+def max_num_seqs_plan(rules,
+                      shape,
+                      tp,
+                      dp,
+                      hbm_gib_per_device,
+                      weights_gib,
+                      points,
+                      enable_expert_parallel=False):
     """`--max-num-seqs` for each replica, sized for the target points.
 
     Each point asks for its concurrency split over the replicas, capped at
@@ -710,7 +800,8 @@ def max_num_seqs_plan(rules, shape, tp, dp, hbm_gib_per_device, weights_gib,
     """
     if not points:
         return None
-    mesh = rules.Mesh(tp, dp)
+    ep = tp * dp if enable_expert_parallel and tp * dp > 1 else 1
+    mesh = rules.Mesh(tp, dp, ep=ep)
     free = rules.hbm_estimate(shape,
                               mesh,
                               hbm_gib_per_device,
@@ -903,6 +994,11 @@ def main():
                         default="user",
                         help="Where --tp comes from; recorded as the plan's"
                         " source (default: user)")
+    parser.add_argument("--enable-expert-parallel",
+                        action="store_true",
+                        help="Validate with MoE expert parallelism enabled "
+                        "(EP = TP x DP across devices; allows TP 1 on "
+                        "multi-device slices)")
     parser.add_argument("--plan-json",
                         type=str,
                         default="tp_plan.json",
@@ -1075,11 +1171,14 @@ def main():
             extra_kwargs = ({
                 "trust_remote_code": True
             } if args.trust_remote_code else {})
+            fields = getattr(EngineArgs, "__dataclass_fields__", {})
+            if (args.enable_expert_parallel and tp * dp > 1
+                    and "enable_expert_parallel" in fields):
+                extra_kwargs["enable_expert_parallel"] = True
             extra_kwargs.update(
-                multinode_engine_args(
-                    tp, dp, args.devices, args.hosts, os.environ,
-                    getattr(EngineArgs, "__dataclass_fields__", {})))
-            cfg = EngineArgs(
+                multinode_engine_args(tp, dp, args.devices, args.hosts,
+                                      os.environ, fields))
+            engine_args = EngineArgs(
                 model=engine_model,
                 tensor_parallel_size=tp,
                 data_parallel_size=dp,
@@ -1088,7 +1187,20 @@ def main():
                 # parsers to execute their static analysis.
                 enforce_eager=True,
                 **extra_kwargs,
-            ).create_engine_config()
+            )
+            # Clear TORCH_TPU_DP_SIZE around each check so a prior DP > 1 call
+            # cannot leak its slice size into a subsequent (tp, 1) check.
+            os.environ.pop("TORCH_TPU_DP_SIZE", None)
+            try:
+                if "data_parallel_start_rank" in extra_kwargs:
+                    try:
+                        cfg = engine_args.create_engine_config(headless=True)
+                    except TypeError:
+                        cfg = engine_args.create_engine_config()
+                else:
+                    cfg = engine_args.create_engine_config()
+            finally:
+                os.environ.pop("TORCH_TPU_DP_SIZE", None)
             mc = cfg.model_config
             text_cfg = getattr(mc, "hf_text_config", None)
             lin_heads = tuple(
@@ -1183,7 +1295,11 @@ def main():
     else:
         try:
             rejected.update(
-                topology_rejections(args.devices, lookup, args.hosts))
+                topology_rejections(
+                    args.devices,
+                    lookup,
+                    args.hosts,
+                    enable_expert_parallel=args.enable_expert_parallel))
         except TopologyLookupError as e:
             print(f"  ⚠️ WARNING: the topology lookup failed ({e}), so no TP "
                   "is ruled out for lack of a device layout.")
@@ -1192,8 +1308,13 @@ def main():
     mesh_rules = load_mesh_rules() if args.engine == "vllm" else None
     if mesh_rules is not None and hf_config_dict:
         refused, warned = recorded_rejections(
-            mesh_rules, mesh_rules.ModelShape.from_hf_config(hf_config_dict),
-            args.devices, args.hbm_gb_per_device, args.image, args.accelerator)
+            mesh_rules,
+            mesh_rules.ModelShape.from_hf_config(hf_config_dict),
+            args.devices,
+            args.hbm_gb_per_device,
+            args.image,
+            args.accelerator,
+            enable_expert_parallel=args.enable_expert_parallel)
         for tp, why in refused.items():
             rejected.setdefault(tp, why)
         for tp, why in sorted(warned.items()):
@@ -1207,27 +1328,35 @@ def main():
         shape = rules.ModelShape.from_hf_config(hf_config_dict)
 
     def make_plan(use_traffic):
-        return plan_parallelism(args.devices,
-                                args.hbm_gb_per_device,
-                                num_heads,
-                                num_kv_heads,
-                                weights_gib,
-                                args.tp,
-                                use_mla,
-                                rejected,
-                                linear_heads,
-                                points if use_traffic else None,
-                                args.objective,
-                                engine=args.engine,
-                                tp_source=args.tp_source)
+        return plan_parallelism(
+            args.devices,
+            args.hbm_gb_per_device,
+            num_heads,
+            num_kv_heads,
+            weights_gib,
+            args.tp,
+            use_mla,
+            rejected,
+            linear_heads,
+            points if use_traffic else None,
+            args.objective,
+            engine=args.engine,
+            tp_source=args.tp_source,
+            enable_expert_parallel=args.enable_expert_parallel)
 
     kv_cache = {}
 
     def warnings_at(tp, dp):
         if (tp, dp) not in kv_cache:
-            kv_cache[tp, dp] = kv_warnings(rules, shape, tp, dp,
-                                           args.hbm_gb_per_device, weights_gib,
-                                           points)
+            kv_cache[tp, dp] = kv_warnings(
+                rules,
+                shape,
+                tp,
+                dp,
+                args.hbm_gb_per_device,
+                weights_gib,
+                points,
+                enable_expert_parallel=args.enable_expert_parallel)
         return kv_cache[tp, dp]
 
     plan = validated_plan(
@@ -1247,9 +1376,15 @@ def main():
     if shape is not None and plan["ok"]:
 
         def size(tp, dp):
-            return max_num_seqs_plan(rules, shape, tp, dp,
-                                     args.hbm_gb_per_device, weights_gib,
-                                     points)
+            return max_num_seqs_plan(
+                rules,
+                shape,
+                tp,
+                dp,
+                args.hbm_gb_per_device,
+                weights_gib,
+                points,
+                enable_expert_parallel=args.enable_expert_parallel)
 
         plan["max_num_seqs"] = size(plan["tensor_parallel_size"],
                                     plan["data_parallel_size"])

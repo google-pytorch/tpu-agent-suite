@@ -480,6 +480,28 @@ If the vLLM engine is requested:
     `--data-parallel-size-local`. The script defaults to Ray, not
     vLLM-torchtpu's `mp`; set `TPU_MULTIHOST_BACKEND=mp` only to use vLLM's
     `--nnodes` or multi-host DP `--headless` launch instead.
+9.  **Compact power-of-2 compile-size buckets on multi-host or large models.**
+    On multi-host slices (`job_hosts >= 2`) or models with `>= 100B`
+    parameters, compiling vLLM's full default bucket ladder (especially across
+    multiple concurrent DP workers per host) can exhaust host RAM during XLA
+    compilation and trigger a container OOM (`SIGKILL`). Conversely, a 2-bucket
+    `[<decode_mns>, <prefill_mnbt>]` ladder pads every low- and mid-concurrency
+    decode step up to `max_num_seqs` per replica, severely regressing ITL and
+    mid-concurrency throughput on high-DP (`DP >= 4`) deployments where
+    per-replica batch sizes are `c / DP << max_num_seqs`. When
+    `--compilation-config` appears in `vllm_flags.txt`, pass a compact decode
+    ladder containing every power of 2 from `1` up to per-replica
+    `max_num_seqs`, always including the exact per-replica `max_num_seqs` when
+    it is not a power of 2 (so decode batches near `max_num_seqs` do not pad up
+    to `max_num_batched_tokens`), plus `max_num_batched_tokens` (e.g.
+    `--compilation-config '{"compile_sizes": [1, 2, 4, 8, 16, 32, 64, 1024]}'`
+    for `max_num_seqs=64, mnbt=1024`, or `[1, 2, 4, 8, 16, 32, 64, 86, 1024]`
+    for `max_num_seqs=86, mnbt=1024`; deduplicated and sorted), unless the user
+    explicitly requested a different ladder. When `DP > 1` runs multiple
+    workers per host, export `TPU_PARALLEL_PRECOMPILE=1` (and
+    `TPU_PRECOMPILE_PEER_REPLAY=1` when declared by the installed
+    `vllm_torchtpu` image) so workers avoid concurrent-compile host RAM OOMs
+    without sacrificing decode buckets.
 
 Example `<inference_work>/launch_vllm.sh` generated from JSON:
 ```bash

@@ -1249,5 +1249,376 @@ class TestParsePoints(unittest.TestCase):
             check.parse_points("1024:0:8")
 
 
+class TestExpertParallelTp1(unittest.TestCase):
+    """MoE expert parallelism spans all devices, so TP 1 is legal on tpu7x."""
+
+    GLM_MOE_CFG = {
+        "architectures": ["Glm4MoeForCausalLM"],
+        "hidden_size": 6144,
+        "intermediate_size": 12288,
+        "moe_intermediate_size": 2048,
+        "num_hidden_layers": 78,
+        "first_k_dense_replace": 3,
+        "num_attention_heads": 64,
+        "num_key_value_heads": 64,
+        "kv_lora_rank": 512,
+        "qk_rope_head_dim": 64,
+        "n_routed_experts": 256,
+        "n_shared_experts": 1,
+        "num_experts_per_tok": 8,
+        "vocab_size": 154880,
+        "quantization_config": {
+            "quant_method": "fp8"
+        },
+    }
+
+    def test_topology_rejections_allows_tp1_with_ep_on_multidevice(self):
+        # Without EP, tpu7x (no 1-device topology) rejects TP 1.
+        no_ep = check.topology_rejections(16, _layouts({2, 4, 8}), hosts=2)
+        self.assertIn(1, no_ep)
+        # With EP across 16 devices (2 hosts x 8), TP 1 checks per_host=8.
+        with_ep = check.topology_rejections(16,
+                                            _layouts({2, 4, 8}),
+                                            hosts=2,
+                                            enable_expert_parallel=True)
+        self.assertNotIn(1, with_ep)
+        # Having only smaller layouts (2, 4) without per_host=8 still rejects
+        # TP 1 under EP, verifying the check is specifically on per_host.
+        no_per_host = check.topology_rejections(16,
+                                                _layouts({2, 4}),
+                                                hosts=2,
+                                                enable_expert_parallel=True)
+        self.assertIn(1, no_per_host)
+        self.assertIn("EP spans", no_per_host[1])
+        # A 1-device slice cannot span multiple devices even with EP.
+        single = check.topology_rejections(1,
+                                           _layouts({2, 4, 8}),
+                                           hosts=1,
+                                           enable_expert_parallel=True)
+        self.assertIn(1, single)
+        # Missing per_host layout still rejects TP 1 under EP.
+        missing_host = check.topology_rejections(16,
+                                                 _layouts(set()),
+                                                 hosts=2,
+                                                 enable_expert_parallel=True)
+        self.assertIn(1, missing_host)
+        self.assertIn("EP spans", missing_host[1])
+
+    def test_plan_parallelism_accepts_user_tp1_with_ep(self):
+        rejected = check.topology_rejections(16,
+                                             _layouts({2, 4, 8}),
+                                             hosts=2,
+                                             enable_expert_parallel=True)
+        plan = check.plan_parallelism(16,
+                                      96.0,
+                                      64,
+                                      64,
+                                      703.72,
+                                      user_tp=1,
+                                      use_mla=True,
+                                      rejected=rejected,
+                                      enable_expert_parallel=True)
+        self.assertTrue(plan["ok"])
+        self.assertTrue(plan["enable_expert_parallel"])
+        self.assertEqual(
+            (plan["tensor_parallel_size"], plan["data_parallel_size"]),
+            (1, 16))
+        self.assertIn("expert parallelism shards expert weights across 16",
+                      plan["reason"])
+        self.assertNotIn("kv_warnings", plan["reason"])
+        self.assertNotIn("expect OOM", plan["reason"])
+
+        # With --points, the note directs readers to kv_warnings too.
+        plan_with_pts = check.plan_parallelism(16,
+                                               96.0,
+                                               64,
+                                               64,
+                                               703.72,
+                                               user_tp=1,
+                                               use_mla=True,
+                                               rejected=rejected,
+                                               points=[(8192, 1024, 256)],
+                                               enable_expert_parallel=True)
+        self.assertIn("kv_warnings / sol_analyzer", plan_with_pts["reason"])
+
+        # Weights exceeding total slice HBM still report expect OOM under EP,
+        # even without --points.
+        oom = check.plan_parallelism(16,
+                                     96.0,
+                                     64,
+                                     64,
+                                     1600.0,
+                                     user_tp=1,
+                                     use_mla=True,
+                                     rejected=rejected,
+                                     enable_expert_parallel=True)
+        self.assertTrue(oom["ok"])
+        self.assertTrue(oom["enable_expert_parallel"])
+        self.assertIn("expect OOM", oom["reason"])
+        self.assertIn("EP 16", oom["reason"])
+
+        # A 1-device slice cannot enable EP (EP = 1).
+        single = check.plan_parallelism(1,
+                                        96.0,
+                                        64,
+                                        64,
+                                        40.0,
+                                        user_tp=1,
+                                        enable_expert_parallel=True)
+        self.assertTrue(single["ok"])
+        self.assertNotIn("enable_expert_parallel", single)
+
+    def test_plan_parallelism_recommended_path_with_ep(self):
+        # Without --tp, EP uses slice-wide lower-bound fit and records EP in
+        # the recommended plan (e.g. TP 8 x DP 2 with 703.72 GiB weights that
+        # would otherwise fit TP 16 only if TP 16 were available).
+        plan = check.plan_parallelism(16,
+                                      96.0,
+                                      64,
+                                      64,
+                                      703.72,
+                                      use_mla=True,
+                                      rejected={16: "tp16 rejected"},
+                                      enable_expert_parallel=True)
+        self.assertTrue(plan["ok"])
+        self.assertEqual(plan["source"], "recommended")
+        self.assertEqual(
+            (plan["tensor_parallel_size"], plan["data_parallel_size"]), (8, 2))
+        self.assertTrue(plan["enable_expert_parallel"])
+        self.assertIn("expert parallelism across 16 devices", plan["reason"])
+
+        # Oversized weights exceeding all 16 devices still fail to fit.
+        too_big = check.plan_parallelism(16,
+                                         96.0,
+                                         64,
+                                         64,
+                                         1600.0,
+                                         use_mla=True,
+                                         enable_expert_parallel=True)
+        self.assertFalse(too_big["ok"])
+
+    def test_ep_mesh_used_for_recorded_rejections_and_kv_sizing(self):
+        rules = check.load_mesh_rules()
+        self.assertIsNotNone(rules)
+        shape = rules.ModelShape.from_hf_config(self.GLM_MOE_CFG)
+        points = [(8192, 1024, 256)]
+
+        # With EP=16, experts shard across all 16 devices -> fits cleanly and
+        # passes Mesh(tp=1, dp=16, ep=16) to oss_meshes.
+        seen_meshes = []
+        orig_est = rules.hbm_estimate
+
+        def spy_est(s, mesh, *args, **kwargs):
+            seen_meshes.append(mesh)
+            return orig_est(s, mesh, *args, **kwargs)
+
+        with unittest.mock.patch.object(rules,
+                                        "hbm_estimate",
+                                        side_effect=spy_est):
+            ep_warn = check.kv_warnings(rules,
+                                        shape,
+                                        1,
+                                        16,
+                                        96.0,
+                                        703.72,
+                                        points,
+                                        enable_expert_parallel=True)
+            sized = check.max_num_seqs_plan(rules,
+                                            shape,
+                                            1,
+                                            16,
+                                            96.0,
+                                            703.72,
+                                            points,
+                                            enable_expert_parallel=True)
+        self.assertEqual(ep_warn, [])
+        self.assertIsNotNone(sized)
+        self.assertEqual(sized["value"], 16)
+        self.assertFalse(sized["capped"])
+        self.assertEqual([m.ep for m in seen_meshes], [16, 16])
+
+        # Verify ep forwarding in recorded_rejections: torchtpu_ep_row_partitions
+        # triggers only when ep > 1 (warned without image; refused on
+        # sha256:ec855bc5).
+        refused_no_ep, warned_no_ep = check.recorded_rejections(
+            rules, shape, 16, 96.0, accelerator="tpu7x")
+        refused_ep, warned_ep = check.recorded_rejections(
+            rules,
+            shape,
+            16,
+            96.0,
+            accelerator="tpu7x",
+            enable_expert_parallel=True)
+        self.assertNotIn("torchtpu_ep_row_partitions", warned_no_ep.get(1, ""))
+        self.assertIn("torchtpu_ep_row_partitions", warned_ep[1])
+        self.assertNotIn(1, refused_ep)
+
+        refused_img_no_ep, _ = check.recorded_rejections(
+            rules,
+            shape,
+            16,
+            96.0,
+            image="sha256:ec855bc5",
+            accelerator="tpu7x")
+        refused_img_ep, _ = check.recorded_rejections(
+            rules,
+            shape,
+            16,
+            96.0,
+            image="sha256:ec855bc5",
+            accelerator="tpu7x",
+            enable_expert_parallel=True)
+        self.assertNotIn("torchtpu_ep_row_partitions",
+                         refused_img_no_ep.get(1, ""))
+        self.assertIn("torchtpu_ep_row_partitions", refused_img_ep[1])
+
+    def test_multinode_engine_args_for_multihost_dp_and_ep(self):
+        dp_fields = {
+            "nnodes",
+            "node_rank",
+            "master_addr",
+            "master_port",
+            "data_parallel_size_local",
+            "data_parallel_start_rank",
+            "data_parallel_address",
+            "data_parallel_rpc_port",
+        }
+        env_head = {
+            "TPU_NUM_HOSTS": "2",
+            "TPU_WORKER_ID": "0",
+            "TPU_HEAD_HOST": "2001:db8::1",
+        }
+        env_worker = {
+            "TPU_NUM_HOSTS": "2",
+            "TPU_WORKER_ID": "1",
+            "TPU_HEAD_HOST": "2001:db8::1",
+        }
+        # Multi-host TP1 x DP16 (+EP16) on 2 hosts x 8 devices.
+        self.assertEqual(
+            check.multinode_engine_args(1, 16, 16, 2, env_head, dp_fields), {
+                "data_parallel_size_local": 8,
+                "data_parallel_address": "2001:db8::1",
+                "data_parallel_rpc_port": check.MULTINODE_DP_RPC_PORT + 32,
+            })
+        self.assertEqual(
+            check.multinode_engine_args(1, 16, 16, 2, env_worker, dp_fields), {
+                "data_parallel_size_local": 8,
+                "data_parallel_start_rank": 8,
+                "data_parallel_address": "2001:db8::1",
+                "data_parallel_rpc_port": check.MULTINODE_DP_RPC_PORT + 32,
+            })
+        # Single-host DP stays empty.
+        self.assertEqual(
+            check.multinode_engine_args(1, 8, 8, 1, {"TPU_NUM_HOSTS": "1"},
+                                        dp_fields), {})
+        # Missing DP fields stays empty.
+        self.assertEqual(
+            check.multinode_engine_args(1, 16, 16, 2, env_head, {"nnodes"}),
+            {})
+        # Host-count mismatch raises before TCPStore rendezvous.
+        with self.assertRaisesRegex(ValueError, "spans 2 hosts, but this job"):
+            check.multinode_engine_args(1, 16, 16, 2, {}, dp_fields)
+        # Non-divisible DP across hosts raises.
+        with self.assertRaisesRegex(ValueError, "must be a multiple of 2"):
+            check.multinode_engine_args(2, 3, 6, 2, env_head, dp_fields)
+
+    def test_main_wires_enable_expert_parallel_and_clears_dp_env(self):
+        seen = []
+        cfg_dict = dict(self.GLM_MOE_CFG)
+
+        @dataclasses.dataclass
+        class EngineArgs:
+            model: str
+            tensor_parallel_size: int = 1
+            data_parallel_size: int = 1
+            enforce_eager: bool = False
+            enable_expert_parallel: bool = False
+            data_parallel_size_local: int = 1
+            data_parallel_start_rank: int = 0
+            data_parallel_address: str = "127.0.0.1"
+            data_parallel_rpc_port: int = 13345
+
+            def create_engine_config(self, headless=False):
+                seen.append({
+                    **dataclasses.asdict(self),
+                    "headless":
+                    headless,
+                    "dp_env_on_entry":
+                    os.environ.get("TORCH_TPU_DP_SIZE"),
+                })
+                if self.data_parallel_size > 1:
+                    # Simulate vllm_torchtpu leaking TORCH_TPU_DP_SIZE.
+                    os.environ["TORCH_TPU_DP_SIZE"] = str(
+                        self.data_parallel_size)
+                mc = unittest.mock.MagicMock()
+                mc.model_arch_config.total_num_attention_heads = 64
+                mc.get_total_num_kv_heads.return_value = 64
+                mc.use_mla = True
+                mc.quantization = "fp8"
+                mc.max_model_len = 131072
+                mc.hf_text_config = types.SimpleNamespace()
+                mc.hf_config = types.SimpleNamespace(
+                    to_dict=lambda: dict(cfg_dict))
+                return types.SimpleNamespace(model_config=mc)
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        fetch_mod = types.ModuleType("fetch_weights")
+        fetch_mod.fetch_gcs = lambda url, small_only=False: tmp
+        fetch_mod.gcs_weight_bytes = lambda url, local: int(703.72 * 1024**3)
+        arg_utils = types.ModuleType("vllm.engine.arg_utils")
+        arg_utils.EngineArgs = EngineArgs
+        modules = {
+            "fetch_weights": fetch_mod,
+            "vllm_torchtpu": types.ModuleType("vllm_torchtpu"),
+            "vllm": types.ModuleType("vllm"),
+            "vllm.engine": types.ModuleType("vllm.engine"),
+            "vllm.engine.arg_utils": arg_utils,
+        }
+        plan_path = os.path.join(tmp, "tp_plan.json")
+        argv = [
+            "check", "--model", "gs://b/glm", "--devices", "16", "--hosts",
+            "2", "--hbm-gb-per-device", "96", "--tp", "1",
+            "--enable-expert-parallel", "--points", "8192:1024:256",
+            "--accelerator", "tpu7x", "--plan-json", plan_path
+        ]
+        env = {
+            "TPU_NUM_HOSTS": "2",
+            "TPU_WORKER_ID": "1",
+            "TPU_HEAD_HOST": "2001:db8::1",
+        }
+        with unittest.mock.patch.dict(sys.modules, modules), \
+                unittest.mock.patch.dict(os.environ, env), \
+                unittest.mock.patch.object(sys, "argv", argv), \
+                unittest.mock.patch.object(check, "find_topology_lookup",
+                                           return_value=_layouts({2, 4, 8})), \
+                contextlib.redirect_stdout(io.StringIO()) as out, \
+                self.assertRaises(SystemExit) as cm:
+            check.main()
+        self.assertEqual(cm.exception.code, 0, out.getvalue())
+        self.assertNotIn("TORCH_TPU_DP_SIZE", os.environ)
+        # Step 1 (1, 1) probe never enables EP; Step 2 (1, 16) enables EP and
+        # passes multi-host DP + headless=True; every call sees a clean env.
+        by_pair = {}
+        for call in seen:
+            self.assertIsNone(call["dp_env_on_entry"])
+            by_pair.setdefault(
+                (call["tensor_parallel_size"], call["data_parallel_size"]),
+                call)
+        self.assertFalse(by_pair[(1, 1)]["enable_expert_parallel"])
+        self.assertTrue(by_pair[(1, 16)]["enable_expert_parallel"])
+        self.assertEqual(by_pair[(1, 16)]["data_parallel_size_local"], 8)
+        self.assertEqual(by_pair[(1, 16)]["data_parallel_start_rank"], 8)
+        self.assertTrue(by_pair[(1, 16)]["headless"])
+        with open(plan_path, encoding="utf-8") as f:
+            written = json.load(f)
+        self.assertTrue(written["ok"])
+        self.assertTrue(written["enable_expert_parallel"])
+        self.assertEqual(written["tensor_parallel_size"], 1)
+        self.assertEqual(written["data_parallel_size"], 16)
+        self.assertEqual(written["kv_warnings"], [])
+        self.assertEqual(written["max_num_seqs"]["value"], 16)
+
+
 if __name__ == "__main__":
     unittest.main()

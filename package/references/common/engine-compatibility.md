@@ -185,16 +185,26 @@ bandwidth downloading the model weights or compiling XLA graphs.
    finalizing `deployments.json` for a Hugging Face decoder LLM (`config.json`)
    on `>= 2` devices when `--objective latency` was not requested, run
    `sol_analyzer --e2e_sweep` per {{reference:common/sol-analyzer.md}} with
-   `--allowed_precisions current` and `--json_out <inference_work>/sol_e2e_sweep.json`.
+   `--allowed_precisions current`, `--min_tp 1` for MoE models when
+   `--enable-expert-parallel` appears in `vllm_flags.txt` (full-slice
+   `TP1×DP<N>+EP<N>` spans multiple devices and serves on `tpu7x` even when
+   non-EP `TP=1` is rejected in `tp_plan.json`; use `--min_tp <smallest_legal_tp>`
+   for dense models or MoE models without `--enable-expert-parallel`), and
+   `--json_out <inference_work>/sol_e2e_sweep.json`.
    Inspect `peak_capacity`, `recommended_sharding.baseline`, and the
    same-precision `grid` rows that are vLLM-expressible (`ep in {1, tp * dp}` —
    vLLM's `--enable-expert-parallel` runs global `EP = tp * dp`, never
    intra-replica `1 < ep < tp * dp`): if the best vLLM-expressible
    smaller-TP / higher-DP(+EP) layout that fits HBM yields `>= 1.5x` higher
-   modeled `output_tok_s` than the default single-engine (`TP = devices`)
-   layout and passes `engine_compatibility_check.py --tp <recommended_tp>`,
-   re-plan with `--tp <recommended_tp>` and adopt that layout (setting
-   `enable_expert_parallel: true` **only** when the adopted row has
+   modeled `output_tok_s` (comparing `peak_capacity.output_tok_s`,
+   `recommended_sharding.baseline.output_tok_s`, or the best vLLM-expressible
+   row against the default single-engine `TP = devices` layout) and passes
+   `engine_compatibility_check.py --tp <recommended_tp>` (adding
+   `--enable-expert-parallel` **only** when the adopted row has
+   `ep == tp * dp > 1` and `--enable-expert-parallel` appears in
+   `vllm_flags.txt`), re-plan with `--tp <recommended_tp>` (and
+   `--enable-expert-parallel` when `ep == tp * dp > 1`) and adopt that layout
+   (setting `enable_expert_parallel: true` **only** when the adopted row has
    `ep == tp * dp > 1` and `--enable-expert-parallel` appears in
    `vllm_flags.txt`, and `peak_capacity`'s `max_num_seqs_per_replica` /
    `chunk_budget` when compatible with HBM and target points). Record
