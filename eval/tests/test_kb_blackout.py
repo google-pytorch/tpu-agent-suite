@@ -14,7 +14,9 @@
 """Tests for per-case KB blackout: staged copies, dispatch and trial manifests.
 
 kb_blackout.py is replaced by fixtures/kb_blackout/fake_kb_blackout.py, which
-honours the same CLI and plan.json shape.
+honours the same CLI and plan.json shape. RealKbBlackoutTest runs the real
+kb_blackout.py on a copy of its package's data/ and references/; it is skipped
+when the script is not in the tree.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,6 +43,7 @@ from eval.mount_advisor import SkillMountAdvisor
 from eval.staging import (KB_BLACKOUT_MANIFEST, StagingResult,
                           compute_staging_digest, find_repo_root,
                           stage_kb_blackout_variant)
+from eval.suite_to_harbor import suite_to_harbor
 
 _RUN_PY_PATH = Path(__file__).resolve().parent.parent / "run.py"
 if "eval_run" in sys.modules:
@@ -761,6 +765,146 @@ class FreshSuiteHomeTest(unittest.TestCase):
                     self.assertTrue(into_home)
                     self.assertTrue(all(m.get("read_only") for m in into_home),
                                     into_home)
+
+
+EXAMPLES_SUITE = (REPO_ROOT / "eval" / "suites" / "kb-blackout-examples" /
+                  "onboard_hillclimb.yaml")
+GLM_CASE = "onboard-hillclimb-glm-5-2-fp8"
+
+
+class ExampleSuiteTest(unittest.TestCase):
+    """The kb-blackout-examples suite: one case per mode plus a control arm."""
+
+    def test_one_job_per_spec_and_the_control_on_the_base(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "dataset"
+            self.assertTrue(suite_to_harbor.compile_suite(EXAMPLES_SUITE, out))
+            groups = _RUN_MOD.split_by_kb_blackout(
+                {"datasets": [{
+                    "path": str(out)
+                }]})
+            jobs = {
+                _RUN_MOD.kb_blackout_key(spec) if spec else None: {
+                    d.name
+                    for d in _RUN_MOD._dataset_task_dirs(group["datasets"][0])
+                }
+                for spec, group in groups
+            }
+
+        self.assertIsNone(groups[0][0])
+        self.assertEqual({f"{GLM_CASE}-kbb-control"}, jobs.pop(None))
+        self.assertEqual(
+            sorted(jobs.values(), key=sorted),
+            sorted(({name} for name in (
+                f"{GLM_CASE}-kbb-new-version",
+                f"{GLM_CASE}-kbb-new-family",
+                "onboard-hillclimb-gemma-4-26b-a4b-it-kbb-new-version",
+                "onboard-hillclimb-qwen3-5-397b-a17b-fp8-kbb-incremental",
+                "onboard-hillclimb-llama-3-3-70b-instruct-kbb-new-tpu",
+            )),
+                   key=sorted))
+        modes = {
+            name: spec["mode"]
+            for spec, group in groups if spec
+            for name in jobs[_RUN_MOD.kb_blackout_key(spec)]
+        }
+        self.assertEqual(
+            {
+                f"{GLM_CASE}-kbb-new-version": "new_version",
+                f"{GLM_CASE}-kbb-new-family": "new_family",
+                "onboard-hillclimb-gemma-4-26b-a4b-it-kbb-new-version":
+                "new_version",
+                "onboard-hillclimb-qwen3-5-397b-a17b-fp8-kbb-incremental":
+                "incremental",
+                "onboard-hillclimb-llama-3-3-70b-instruct-kbb-new-tpu":
+                "new_tpu",
+            }, modes)
+
+
+def _real_kb_blackout() -> Path | None:
+    """kb_blackout.py ($EVAL_KB_BLACKOUT_SCRIPT or the repo's), if it exists."""
+    try:
+        script = staging.resolve_kb_blackout_script(REPO_ROOT)
+    except FileNotFoundError:
+        return None
+    # The script's own package (package/scripts/tpu-knowledge-base/...); a
+    # stub at a shallow path has none.
+    parents = script.resolve().parents
+    if len(parents) < 3:
+        return None
+    package = parents[2]
+    if not (package / "data" / "tpu-knowledge-base").is_dir():
+        return None
+    return script
+
+
+@unittest.skipUnless(_real_kb_blackout(), "kb_blackout.py is not in this tree")
+class RealKbBlackoutTest(unittest.TestCase):
+    """stage_kb_blackout_variant with the real kb_blackout.py and package data."""
+
+    def test_glm_5_2_new_version_leaves_no_glm_5_2_in_the_copy(self) -> None:
+        script = _real_kb_blackout()
+        assert script is not None
+        package = script.resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {"USER": "user"}):
+            root = Path(tmp) / "eval_staged_user_base"
+            central = root / "packages" / PKG
+            for sub in staging.KB_BLACKOUT_PACKAGE_SUBTREES:
+                shutil.copytree(package / sub, central / sub)
+            _write(root / "workspace" / "CLAUDE.md", "memory\n")
+            _write(root / ".staging_complete", "ok\n")
+            base = StagingResult(
+                staged_root=root,
+                staged_workspace=root / "workspace",
+                # No harness build: only the central package is staged.
+                staged_dist=root / "claude-code" / "pkg",
+                central_pkg_dir=central,
+                is_empty=False,
+            )
+
+            copy = stage_kb_blackout_variant(base,
+                                             GLM,
+                                             harness="claude-code",
+                                             repo_root=REPO_ROOT,
+                                             script=script)
+
+            pages = Path("data/tpu-knowledge-base/pages")
+            golden = pages / "golden-config-glm-5-2.md"
+            self.assertTrue((base.central_pkg_dir / golden).is_file())
+            self.assertFalse((copy.central_pkg_dir / golden).exists())
+            # Only GLM-5.2 goes: an unrelated page stays.
+            other = pages / "golden-config-llama-3-3-70b.md"
+            self.assertTrue((base.central_pkg_dir / other).is_file())
+            self.assertEqual((base.central_pkg_dir / other).read_bytes(),
+                             (copy.central_pkg_dir / other).read_bytes())
+            manifest = json.loads(copy.kb_blackout_manifest.read_text())
+            # The planner may fill in defaults (e.g. siblings).
+            self.assertLessEqual(GLM.items(), manifest["spec"].items())
+            terms = {"GLM-5.2", "glm-5-2", "glm52", *manifest["search_terms"]}
+
+            # references/ holds code knowledge that names GLM-5.2 and that
+            # the planner leaves in place by design (plan.code_knowledge);
+            # every other file under data/ and references/ must be clean.
+            kept = set(manifest.get("code_knowledge") or [])
+
+            def hits(pkg_root: Path) -> dict[str, list[str]]:
+                found: dict[str, list[str]] = {}
+                for path in sorted(
+                        p for sub in staging.KB_BLACKOUT_PACKAGE_SUBTREES
+                        for p in (pkg_root / sub).rglob("*")):
+                    rel = path.relative_to(pkg_root).as_posix()
+                    if not path.is_file() or rel in kept:
+                        continue
+                    text = path.read_text(encoding="utf-8",
+                                          errors="ignore").lower()
+                    for term in terms:
+                        if term.lower() in text:
+                            found.setdefault(term, []).append(rel)
+                return found
+
+            self.assertEqual({}, hits(copy.central_pkg_dir))
+            self.assertIn("GLM-5.2", hits(base.central_pkg_dir))
 
 
 if __name__ == "__main__":

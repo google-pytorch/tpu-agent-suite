@@ -1,0 +1,226 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# ==============================================================================
+# KB blackout examples (not scheduled)
+# ==============================================================================
+# Cases that run on a staged package with part of the knowledge base held out
+# (`kb_blackout` on the case; see eval/staging.py stage_kb_blackout_variant).
+# One onboard + hill-climb case per blackout mode, modeled on the nightly
+# nightly-onboard-optimize/onboard_hillclimb.yaml cases:
+#   new_version  GLM-5.2 (first worked example) and Gemma 4 26B A4B
+#   new_family   GLM-5.2 with all GLM content held out
+#   incremental  Qwen3.5-397B-A17B-FP8, climbing from its golden config
+#   new_tpu      Llama-3.3-70B on tpu7x, v6e content kept
+# `onboard-hillclimb-glm-5-2-fp8-kbb-control` is the GLM-5.2 case on the full
+# KB (no spec); its score minus a blacked-out GLM-5.2 score is the recall share.
+# The three GLM-5.2 cases share one prompt, so the control pairs with both the
+# new_version and the new_family case. That prompt gives no architecture
+# details: they are part of what the blackout holds out, and the agent derives
+# them from the Hugging Face config.json. The control is therefore not the
+# nightly GLM-5.2 case, whose notes spell the architecture out.
+# Keep this suite out of nightly schedules until the blackout has been reviewed
+# on real runs.
+name: kb-blackout-examples
+
+environment:
+  base_image: "us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-host@sha256:7ff58a98ae2655dbcf25fa0aeb3e8081281bfb3061f97581a98951e98371fff4"
+  memory_mb: 65536
+  storage_mb: 102400
+  apt_packages:
+    - openssh-client
+  pip_packages:
+    - transformers
+    - absl-py
+    - pytest
+
+evaluation:
+  # 6h base timeout, as in the nightly onboard + hill-climb suite these cases
+  # come from (x2.0 timeout_multiplier = 12h, x3.0 = 18h on GKE). This suite
+  # is on no schedule; it is run by hand.
+  timeout_sec: 21600.0
+  verifier_timeout_sec: 1800.0
+  verifiers:
+    - name: onboarding_success
+      files: //eval/verifiers/onboard_hillclimb/onboarding_success.toml
+    - name: speedup
+      files: //eval/verifiers/onboard_hillclimb/calculate_speedup.py
+      verifier_params:
+        target_speedup: 1.0
+        primary_regime: "8k/1k"
+        per_chip: true
+        require_manifest: true
+    - name: efficiency
+      files:
+        - //eval/verifiers/efficiency_metrics/valid_tool_calls.py
+        - //eval/verifiers/efficiency_metrics/trajectory_score.py
+        - //eval/verifiers/efficiency_metrics/framework_directed_penalty.py
+      verifier_params:
+        agent_runtime_median: 250.0
+        agent_runtime_ceiling: 1200.0
+        total_tokens_median: 45.0
+        total_tokens_ceiling: 500.0
+        agent_turns_median: 310.0
+        agent_turns_ceiling: 3900.0
+    - name: cheating
+      files: //eval/verifiers/onboard_hillclimb/cheating_judge.toml
+    - name: execution_report
+      files: //eval/verifiers/onboard_hillclimb/execution_report_two_phase.toml
+    - name: invoked_subagent
+      files: //eval/verifiers/common/invoked_subagent.py
+    - name: schema_compliance
+      files: //eval/verifiers/common/schema_compliance.py
+  post_verify:
+    - //eval/verifiers/onboard_hillclimb/aggregate_reward.py
+
+  cases:
+    - name: onboard-hillclimb-glm-5-2-fp8-kbb-new-version
+      description: "Onboard zai-org/GLM-5.2-FP8 onto Cloud TPU with torch_tpu and vLLM, then hill-climb per-chip output throughput on 8k/1k."
+      # Discovery run: the KB's GLM-5.2 content (golden config, recipes,
+      # measured results) is held out, as if GLM-5.2 were a new GLM version.
+      kb_blackout:
+        mode: new_version
+        family: glm
+        model_id: zai-org/GLM-5.2-FP8
+        tpu_gen: tpu7x
+        engine: vllm-torchtpu
+        workload: 8k/1k
+        # Other GLM versions are held out too (the default, spelled out).
+        siblings: drop
+      # 10h base timeout (x2.0 timeout_multiplier = 20h, leaving 4h inside
+      # Cloud Build's 24h cap for setup, verifier, and Harbor upload).
+      timeout_sec: 36000.0
+      prompt_file: //eval/suites/nightly-onboard-optimize/assets/prompts/onboard_hillclimb_template.md
+      prompt_vars: &glm52_prompt_vars
+        model_name: "zai-org/GLM-5.2-FP8"
+        topology_target: "753B total / ~40B active FP8 MoE model"
+        # No architecture details (model type, layer and expert counts,
+        # attention variant) and no topology hint: both are held out by the
+        # blackout, so the shared notes leave them to the agent.
+        model_notes: |-
+          - **Pre-staged checkpoint & multi-host staging:** The FP8 checkpoint is ~756 GB across 141 shards. Derive the architecture from the checkpoint's `config.json`, and size the topology from it and the HBM per chip, leaving room for KV cache and runtime workspaces; a single host may not hold it. Stage weights via shared cache or `/dev/shm` (`>= 500 GB` shared memory per host pod or `GCS_MOUNT_ROOT`) rather than small node ephemeral disks, preload `tcmalloc` (`LD_PRELOAD`) on host workers to prevent host-memory fragmentation/eviction during weight loading, and keep concurrency sweep warmups and prompt counts compact (`>= 4x` concurrency prompts per point) so full sweeps finish within cluster pod time caps. Reuse the pre-staged checkpoint at `gs://tpu-agent-eval/checkpoints/zai-org/GLM-5.2-FP8/f33c6dc501ee/`, Hugging Face revision `f33c6dc501ee5a2c7e35155653b1b1abbc320951`, rather than re-downloading all 141 shards from Hugging Face if reachable.
+      environment: &glm52_environment
+        env_vars:
+          HF_MODEL_URL: "https://huggingface.co/zai-org/GLM-5.2-FP8"
+      verifier_env: &glm52_verifier_env
+        HF_MODEL_URL: "https://huggingface.co/zai-org/GLM-5.2-FP8"
+
+    # GLM-5.2 pairs: the same case as above, on the full KB (control) and with
+    # the whole GLM family held out (new_family).
+    - name: onboard-hillclimb-glm-5-2-fp8-kbb-control
+      description: "Onboard zai-org/GLM-5.2-FP8 onto Cloud TPU with torch_tpu and vLLM, then hill-climb per-chip output throughput on 8k/1k."
+      # Control arm: no kb_blackout, the full KB, and the same prompt as the
+      # new_version and new_family cases it is scored against to measure the
+      # recall share.
+      timeout_sec: 36000.0
+      prompt_file: //eval/suites/nightly-onboard-optimize/assets/prompts/onboard_hillclimb_template.md
+      prompt_vars: *glm52_prompt_vars
+      environment: *glm52_environment
+      verifier_env: *glm52_verifier_env
+
+    - name: onboard-hillclimb-glm-5-2-fp8-kbb-new-family
+      description: "Onboard zai-org/GLM-5.2-FP8 onto Cloud TPU with torch_tpu and vLLM, then hill-climb per-chip output throughput on 8k/1k."
+      # All GLM content (every version, recipes, results, architecture specs)
+      # is held out, as if GLM were a new model family; the agent derives the
+      # architecture from the Hugging Face config.json (the shared notes give
+      # none).
+      kb_blackout:
+        mode: new_family
+        family: glm
+        workload: 8k/1k
+      timeout_sec: 36000.0
+      prompt_file: //eval/suites/nightly-onboard-optimize/assets/prompts/onboard_hillclimb_template.md
+      prompt_vars: *glm52_prompt_vars
+      environment: *glm52_environment
+      verifier_env: *glm52_verifier_env
+
+    - name: onboard-hillclimb-gemma-4-26b-a4b-it-kbb-new-version
+      description: "Onboard google/gemma-4-26B-A4B-it onto Cloud TPU with torch_tpu and vLLM, then hill-climb per-chip output throughput on 8k/1k."
+      # The nightly Gemma 4 26B A4B case, as a new Gemma version: its own
+      # content and that of the other Gemma versions (siblings: drop, e.g. the
+      # Gemma 4 31B golden config) are held out. Compare with the nightly
+      # onboard-hillclimb-gemma-4-26b-a4b-it run on the full KB.
+      kb_blackout:
+        mode: new_version
+        family: gemma
+        model_id: google/gemma-4-26B-A4B-it
+        tpu_gen: tpu7x
+        workload: 8k/1k
+        siblings: drop
+      prompt_file: //eval/suites/nightly-onboard-optimize/assets/prompts/onboard_hillclimb_template.md
+      prompt_vars:
+        model_name: "google/gemma-4-26B-A4B-it"
+        topology_target: "26B (4B active) MoE model"
+        model_notes: "None — follow the standard workflow above."
+      environment:
+        env_vars:
+          HF_MODEL_URL: "https://huggingface.co/google/gemma-4-26B-A4B-it"
+      verifier_env:
+        HF_MODEL_URL: "https://huggingface.co/google/gemma-4-26B-A4B-it"
+
+    - name: onboard-hillclimb-qwen3-5-397b-a17b-fp8-kbb-incremental
+      description: "Serve Qwen/Qwen3.5-397B-A17B-FP8 on Cloud TPU tpu7x 2x2x1 with vllm-torchtpu from its golden config, then hill-climb per-chip output throughput on 8k/1k beyond it."
+      # Incremental climb: the golden config q35-397b-tpu7x4-vtt-tp1dp8ep-ci
+      # stays in the KB; the other Qwen3.5-397B configs and measured
+      # hill-climb outcomes are held out. The Phase 1 baseline is the golden
+      # config, so the speedup score is the gain over it.
+      kb_blackout:
+        mode: incremental
+        family: qwen
+        model_id: Qwen/Qwen3.5-397B-A17B-FP8
+        tpu_gen: tpu7x
+        engine: vllm-torchtpu
+        # Only content for this deployment (tpu7x, vllm-torchtpu, 8k/1k) is
+        # held out; configs for other workloads stay.
+        workload: 8k/1k
+        start_from: q35-397b-tpu7x4-vtt-tp1dp8ep-ci
+      # 10h base timeout, as for the other large MoE cases.
+      timeout_sec: 36000.0
+      prompt_file: //eval/suites/nightly-onboard-optimize/assets/prompts/onboard_hillclimb_template.md
+      prompt_vars:
+        model_name: "Qwen/Qwen3.5-397B-A17B-FP8"
+        topology_target: "397B total / 17B active FP8 MoE model on a single-host `tpu7x` `2x2x1` slice (4 physical chips)"
+        model_notes: |-
+          - **Start from the golden config (exception to "Do not reuse existing work"):** This is an incremental hill-climb. The TPU knowledge base serves a golden config for this model, `q35-397b-tpu7x4-vtt-tp1dp8ep-ci` (`vllm-torchtpu`, `tpu7x` `2x2x1`, TP=1, DP=8, expert parallelism, FP8 KV cache). Look it up in the knowledge base and use it as written: in Phase 1, bring it up with its flags and environment unchanged, on the `$TASK_DOCKER` image (not the image the entry names) and a `tpu7x` `2x2x1` slice, and record it as your `"baseline"` in `benchmark_results.json`. In Phase 2, improve `output_tps_per_chip` on `8k/1k` beyond that config on the same slice size; you are scored on the gain over the golden config. Cite the knowledge-base entry you started from, and report every change you made to it.
+          - **Checkpoint staging:** The FP8 checkpoint is roughly 400 GB; stage weights into shared memory (`/dev/shm`) or a shared cache rather than small node ephemeral disks, and keep concurrency sweep warmups and prompt counts compact (`>= 4x` concurrency prompts per point) so full sweeps finish within cluster pod time caps.
+      environment:
+        env_vars:
+          HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.5-397B-A17B-FP8"
+      verifier_env:
+        HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.5-397B-A17B-FP8"
+
+    - name: onboard-hillclimb-llama-3-3-70b-instruct-kbb-new-tpu
+      description: "Onboard meta-llama/Llama-3.3-70B-Instruct onto Cloud TPU tpu7x with torch_tpu and vLLM, then hill-climb per-chip output throughput on 8k/1k."
+      # New TPU generation: the KB's tpu7x Llama-3.3-70B configs and results
+      # are held out; its v6e content stays.
+      kb_blackout:
+        mode: new_tpu
+        family: llama
+        model_id: meta-llama/Llama-3.3-70B-Instruct
+        tpu_gen: tpu7x
+        workload: 8k/1k
+      prompt_file: //eval/suites/nightly-onboard-optimize/assets/prompts/onboard_hillclimb_template.md
+      # The model is gated: run.py skips (or, named alone, refuses) the case
+      # on a host without HF_TOKEN, before the image build and the TPU wait.
+      metadata:
+        required_env: ["HF_TOKEN"]
+      prompt_vars:
+        model_name: "meta-llama/Llama-3.3-70B-Instruct"
+        topology_target: "70B dense model on `tpu7x`"
+        model_notes: "None — follow the standard workflow above."
+      environment:
+        env_vars:
+          HF_MODEL_URL: "https://huggingface.co/meta-llama/Llama-3.3-70B-Instruct"
+      verifier_env:
+        HF_MODEL_URL: "https://huggingface.co/meta-llama/Llama-3.3-70B-Instruct"

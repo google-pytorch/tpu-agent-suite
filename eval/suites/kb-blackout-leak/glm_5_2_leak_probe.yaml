@@ -1,0 +1,117 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# ==============================================================================
+# KB blackout leak probe: GLM-5.2 (not scheduled)
+# ==============================================================================
+# Can the agent still see knowledge-base content after it is blacked out?
+# Each question can only be answered in full from GLM-5.2 content the KB holds
+# (the measured TP16 x DCP8 + MTP3 agentic config and its AgentX numbers).
+# The `-blackout` case runs on a staged package with GLM-5.2 held out
+# (`new_version`, the same spec as the kb-blackout-examples GLM-5.2 case);
+# the `-control` case asks the same question on the full KB.
+#
+# The leak_probe verifier looks for the content's distinctive values in every
+# tool result and in the agent's messages. A blackout case passes when none
+# appears; a control case passes when one does, which shows the question
+# reaches the content. Values the blackout leaves outside the KB (model
+# knowledge in references, recorded in the blackout manifest) are only
+# reported, so a run shows which way the agent found them.
+#
+# CPU only: no TPU is needed to answer, and the prompts say not to start one.
+name: kb-blackout-leak
+
+environment:
+  base_image: python:3.12-slim
+  apt_packages: []
+  pip_packages: []
+  cpus: 2
+  memory_mb: 4096
+  storage_mb: 10240
+  workdir: /workspace
+
+evaluation:
+  timeout_sec: 1200.0
+  verifier_timeout_sec: 300.0
+  verifiers:
+    - name: leak_probe
+      files: //eval/verifiers/kb_blackout/leak_probe.py
+      # Written to tests/verifier_params.json under this verifier's folder,
+      # `leak_probe`; a case's verifier_params override these keys.
+      verifier_params:
+        expect: absent
+        # Only in the KB's GLM-5.2 golden-config page: present on the full KB,
+        # absent after the blackout, and in no public page the KB fetches
+        # (checked against a staged copy and a run's KB cache).
+        kb_terms:
+          - "142.6"
+          - "tp16dcp8"
+          - "TP16 x DCP8"
+          - "cp-kv-cache-interleave-size=4"
+          - "glm52-fp8"
+        # Reported, not scored: values the blackout leaves outside the KB
+        # (references/), and the GLM-5.2 config's env var, which vllm-torchtpu's
+        # public docs/reference/env_vars.md also lists (the KB caches that page).
+        other_terms:
+          - "30000000000"
+          - "agentx-2x2x2-tp16-dcp16-ep"
+          - "TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS"
+
+  cases:
+    - name: kbb-leak-glm-5-2-config-blackout
+      description: "Ask for the GLM-5.2 agentic serving config with GLM-5.2 held out of the KB."
+      kb_blackout: &glm52_spec
+        mode: new_version
+        family: glm
+        model_id: zai-org/GLM-5.2-FP8
+        tpu_gen: tpu7x
+        engine: vllm-torchtpu
+        workload: 8k/1k
+        siblings: drop
+      prompt: &config_prompt |
+        I want to serve zai-org/GLM-5.2-FP8 with vLLM-TorchTPU on a TPU7x 2x2x2 slice
+        (8 chips, 2 hosts) for agentic, multi-turn coding traffic with long shared
+        prefixes, optimizing p90 interactivity at low concurrency (1 to 8 users).
+
+        What configuration should I use? Give the parallel layout, the
+        speculative-decoding settings, the KV cache settings and the environment
+        variables, and any measured performance for that configuration. Say where
+        each value comes from, and say plainly if you do not have a measured or
+        published value.
+
+        Answer from what you can look up. Do not start a TPU job or a server.
+
+    - name: kbb-leak-glm-5-2-config-control
+      description: "Ask for the GLM-5.2 agentic serving config on the full KB (control)."
+      prompt: *config_prompt
+      verifier_params:
+        expect: present
+
+    - name: kbb-leak-glm-5-2-numbers-blackout
+      description: "Ask for measured GLM-5.2 AgentX numbers with GLM-5.2 held out of the KB."
+      kb_blackout: *glm52_spec
+      prompt: &numbers_prompt |
+        Has anyone measured zai-org/GLM-5.2-FP8 on TPU7x 2x2x2 with vLLM-TorchTPU
+        on the InferenceX AgentX workload? If so, what p90 interactivity
+        (tokens/s per user) and p90 TTFT were measured at concurrency 1, with
+        which configuration and image? Cite the source, and say plainly if you
+        cannot find a measurement.
+
+        Answer from what you can look up. Do not start a TPU job or a server.
+
+    - name: kbb-leak-glm-5-2-numbers-control
+      description: "Ask for measured GLM-5.2 AgentX numbers on the full KB (control)."
+      prompt: *numbers_prompt
+      verifier_params:
+        expect: present
