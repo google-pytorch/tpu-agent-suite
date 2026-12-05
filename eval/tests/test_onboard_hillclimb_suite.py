@@ -272,6 +272,20 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                 )
                 test_sh = (tests / "test.sh").read_text("utf-8")
                 self.assertIn("aggregate_reward.py", test_sh)
+                onboarding_judge = tomllib.loads(
+                    (tests / "onboarding_success" /
+                     "judge.toml").read_text("utf-8"))
+                judge_files = onboarding_judge["judge"]["files"]
+                self.assertIn("/logs/artifacts/onboarding", judge_files)
+                self.assertIn("/logs/artifacts", judge_files)
+                self.assertNotIn("/logs/artifacts/hillclimb", judge_files)
+                self.assertNotIn("/logs/artifacts/tpu-diagnostics",
+                                 judge_files)
+                self.assertNotIn("/logs/artifacts/tpu-kernel-development",
+                                 judge_files)
+                self.assertNotIn(
+                    "/logs/artifacts/tpu-performance-optimization",
+                    judge_files)
 
     def test_compiled_speedup_and_test_sh_end_to_end(self) -> None:
         tests_dir = (self.out_dir / "onboard-hillclimb-gemma-4-26b-a4b-it" /
