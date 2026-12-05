@@ -25,11 +25,23 @@ generator: authored
 
 # vLLM-TorchTPU disaggregated 1P1D & MoE serving hill-climb gates, measured
 
+<!-- kb-scope kind=hc_outcome model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 Measured root causes, failure modes, and decision rules from iterative
 serving optimization on `vllm-torchtpu` over `tpu7x` slices (`GLM-5.2-FP8`
 1P1D across two `2x2x2` slices and `Qwen3.5-397B-A17B-FP8` single-host `2x2x1`
 under long-context multi-turn traffic with `aiperf`). Each section except the
 predictor fit (section 5) ends with the rule to apply before launching an arm.
+
+<!-- kb-scope-generic
+Measured root causes, failure modes, and decision rules from iterative
+serving optimization on `vllm-torchtpu` over `tpu7x` slices (disaggregated
+1P1D and `Qwen3.5-397B-A17B-FP8` single-host `2x2x1` under long-context
+multi-turn traffic with `aiperf`). Each section except the predictor fit
+(section 5) ends with the rule to apply before launching an arm.
+-->
+
+<!-- /kb-scope -->
 
 ## Applies when
 
@@ -45,6 +57,8 @@ predictor fit (section 5) ends with the rule to apply before launching an arm.
 `VLLM_DCP_Q_REPLICATE` came from the image these runs used and are not in
 public vllm-torchtpu `main`'s `envs.py`;[^tt-envs] check that the image reads
 a flag before relying on a rule below that names it.
+
+<!-- kb-scope kind=hc_outcome model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 ## 1. Asymmetric P/D DCP vs symmetric `DCP_SIZE=8` (`GLM-5.2-FP8` 1P1D, `tpu7x`)
 
@@ -72,6 +86,31 @@ Rule: with 32 or more sessions per prefill leg, keep prefill DCP at 16 and
 lower only decode DCP (`PREFILL_DCP_SIZE=16 DECODE_DCP_SIZE=8`); do not set a
 top-level `DCP_SIZE` of 8 or less.
 
+<!-- kb-scope-generic
+## 1. Asymmetric P/D DCP (1P1D, `tpu7x`)
+
+A top-level `DCP_SIZE` applies the same DCP to both legs of a 1P1D
+deployment. Lowering it duplicates KV heads on the prefill slice and shrinks
+the prefill KV (prefix) cache in proportion, which can cost more `Mtok/$` than
+faster decode steps save. The legs can use different DCP sizes
+(`PREFILL_DCP_SIZE`, `DECODE_DCP_SIZE`).
+
+When `PREFILL_DCP_SIZE != DECODE_DCP_SIZE` on models with a SparseCore / MLA
+indexer K cache, both legs must also set `TPU_KV_STRIPED_LAYOUT=0` so KV
+transfer resharding uses a consistent block layout, and the indexer cache must
+not use the `sal` mode (it lacks asymmetric byte ranges; use `has`). Public
+vllm-torchtpu reads that mode from `VLLM_TPU_INDEXER_KV_CACHE_MODE`
+(choices `xla`, `has`, `sal`; default `sal`), so set
+`VLLM_TPU_INDEXER_KV_CACHE_MODE=has`; a bare `INDEXER_KV_CACHE_MODE` is not
+read by the plugin.[^tt-envs]
+
+Rule: to lower DCP for decode, change `DECODE_DCP_SIZE` only and compare the
+prefill KV cache capacity (tokens) before and after; do not lower a top-level
+`DCP_SIZE` without that check.
+-->
+
+<!-- /kb-scope -->
+
 ## 2. Fused TP MoE decode kernel cap (`ROW_BUCKETS = (16, 32, 64)`)
 
 The fused quantized TP MoE decode kernel (`moe_tp_decode`) only compiles
@@ -79,6 +118,9 @@ buckets up to `ROW_BUCKETS = (16, 32, 64)`. With the default decode buckets
 (powers of two from 16), a step pads up to the next bucket, so any step of 64
 tokens or fewer stays fused (48 runs in the 64 bucket). An explicit
 `DECODE_TOKEN_BUCKET_EXTRA` size that is not a `ROW_BUCKETS` entry may not.
+
+<!-- kb-scope kind=hc_outcome model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 With `MTP=1` and `MTP_NUM_SPECULATIVE_TOKENS=3` (`1 + 3 = 4` query tokens per
 sequence), raising the decode batch cap from `16` (`64` tokens) to `20`
 (`20 x 4 = 80` tokens) crosses `64` and silently falls back to the unfused
@@ -99,7 +141,24 @@ largest `ROW_BUCKETS` entry (cap `16` with 3 speculative tokens), or extend
 `ROW_BUCKETS` and verify the new bucket with a 1-host microbenchmark first, or
 switch to EP MoE.
 
+<!-- kb-scope-generic
+With speculative decoding, each sequence adds `1 + speculative tokens` query
+tokens to a decode step, so raising the decode batch cap can push a step past
+`64` tokens. Such a step silently falls back to the unfused GMM+psum path,
+which a kernel microbenchmark measured much slower per layer than the fused
+kernel with a matching bucket, and which lowered end-to-end `Mtok/$` in
+a measured run.
+
+Rule: under TP MoE, keep `cap x (1 + speculative tokens)` at or below the
+largest `ROW_BUCKETS` entry, or extend `ROW_BUCKETS` and verify the new bucket
+with a 1-host microbenchmark first, or switch to EP MoE.
+-->
+
+<!-- /kb-scope -->
+
 ## 3. 1P1D leg-bottleneck gating (prefill optimization under decode saturation)
+
+<!-- kb-scope kind=hc_outcome model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 In a disaggregated 1P1D topology, end-to-end throughput is bounded by
 $\min(\mu_{\text{prefill}}, \mu_{\text{decode}})$. Optimizing the non-bottleneck
@@ -114,6 +173,18 @@ leg changes local step latency without moving served throughput. Measured on
 In both arms the prefill `vllm:num_requests_waiting` was 0 at p50 and p75:
 requests did not queue at prefill, so decode was the limit.
 
+<!-- kb-scope-generic
+In a disaggregated 1P1D topology, end-to-end throughput is bounded by
+$\min(\mu_{\text{prefill}}, \mu_{\text{decode}})$. Optimizing the non-bottleneck
+leg changes local step latency without moving served throughput. In a
+measured 1P1D run, a prefill-only arm that made the prefill drafter much
+faster gave no end-to-end gain: in both arms the prefill
+`vllm:num_requests_waiting` was 0 at p50 and p75, so requests did not queue
+at prefill and decode was the limit.
+-->
+
+<!-- /kb-scope -->
+
 Rule: before an arm that changes only one leg's knobs (for example only
 `EXTRA_ENV_PREFILL`), read both legs' `/metrics`. If every prefill endpoint's
 `vllm:num_requests_waiting` p75 is below 1 and the busiest prefill endpoint is
@@ -124,6 +195,8 @@ and a decode-only change will not move it.
 
 ## 4. Equal-time `aiperf` early stopping
 
+<!-- kb-scope kind=hc_outcome model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 `aiperf` prints realtime blocks during the measured phase with the tokens of
 the requests finished so far. Early in a full-hour run this cumulative rate
 underestimates the final tok/s/chip by 10–15%, but runs of the same trace
@@ -132,10 +205,24 @@ divided by the chip count) over the baseline's at the same elapsed time
 predicts the final ratio. On 15 finished full-hour `GLM-5.2-FP8` P/D runs
 (105 pairs), the ratio at 15 minutes was this far from the final ratio:
 
+<!-- kb-scope-generic
+`aiperf` prints realtime blocks during the measured phase with the tokens of
+the requests finished so far. Early in a full-hour run this cumulative rate
+underestimates the final tok/s/chip by 10–15%, but runs of the same trace
+share that bias. So an arm's cumulative total tok/s/chip (the `Total` row
+divided by the chip count) over the baseline's at the same elapsed time
+predicts the final ratio. On 15 finished full-hour P/D runs (105 pairs), the
+ratio at 15 minutes was this far from the final ratio:
+-->
+
+<!-- /kb-scope -->
+
 | Pairs | Count | Median error at 15 min | Max error at 15 min |
 | --- | --- | --- | --- |
 | Same concurrency and chip count | `31` | `1.6%` | `5.7%` |
 | Different concurrency or chip count | `74` | `5.3%` | `14.1%` |
+
+<!-- kb-scope kind=hc_outcome model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 A replay over two days of finished arms against a `c=48` 1P1D baseline used
 the bands of that time, not the current ones below (same shape: ±7% from
@@ -152,6 +239,15 @@ later, once the band ruled that win out:
 | Decode cap `18` (72-token steps padded to 128) | 10.1 min (`0.660`) | deleted before the end |
 | Decode cap `20` (80-token steps padded to 128) | 10.3 min (`0.694`) | deleted before the end |
 | Two reruns of the baseline | 30.2 and 55.1 min, once the band ruled out a `1.028x` win | `-2.5%` and `-0.9%` |
+
+<!-- kb-scope-generic
+A replay over two days of finished arms against a 1P1D baseline, with the
+bands of that time, stopped each losing arm about 10 minutes into the measured
+phase, freeing its chips about 50 minutes early. Reruns of the baseline
+stopped later, once the band ruled out the targeted win.
+-->
+
+<!-- /kb-scope -->
 
 Rule (same concurrency and chip count): the error band is ±8% from 10 min,
 ±6% from 15 min and ±4% from 30 min. Stop an arm when its equal-time
@@ -180,10 +276,21 @@ fixed-point model instead. The errors below are in-sample: the parameters
 were fit on the same runs they are scored on, so they show fit quality, not
 accuracy on new configurations.
 
+<!-- kb-scope kind=measured_result model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 | Model & serving topology (`tpu7x`) | Runs (fit and scored) | `tok/s/chip` MAE | `p90` interactivity (`tok/s/user`) MAE |
 | --- | --- | --- | --- |
 | `GLM-5.2-FP8` disaggregated P/D (`c=32..96`) | `24` E2E runs | `1.35%` | `1.08%` |
 | `Qwen3.5-397B-A17B-FP8` single-host (`2x2x1`) | `17` E2E runs | `1.95%` | not reported |
+
+<!-- kb-scope-generic
+| Model & serving topology (`tpu7x`) | Runs (fit and scored) | `tok/s/chip` MAE | `p90` interactivity (`tok/s/user`) MAE |
+| --- | --- | --- | --- |
+| Disaggregated P/D | `24` E2E runs | `1.35%` | `1.08%` |
+| `Qwen3.5-397B-A17B-FP8` single-host (`2x2x1`) | `17` E2E runs | `1.95%` | not reported |
+-->
+
+<!-- /kb-scope -->
 
 ## 6. XLA VMEM OOM gate (`absorb_q_head` on `tpu7x`)
 
@@ -208,9 +315,19 @@ more while `VLLM_DCP_Q_REPLICATE` is on.
 
 ## Sources
 
+<!-- kb-scope kind=measured_result model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - Manual multi-concurrency `aiperf` A/B runs and standalone Pallas kernel
   microbenchmarks on `tpu7x` (`2x2x1` and `2x 2x2x2` 1P1D), October–November
   2026.
+
+<!-- kb-scope-generic
+- Manual multi-concurrency `aiperf` A/B runs and standalone Pallas kernel
+  microbenchmarks on `tpu7x` (single-host and 1P1D), October–November 2026.
+-->
+
+<!-- /kb-scope -->
+
 - `package/scripts/optimization-heuristics/hillclimb/` and
   `package/references/close-gaps/serving-hillclimb-gates.md`.
 

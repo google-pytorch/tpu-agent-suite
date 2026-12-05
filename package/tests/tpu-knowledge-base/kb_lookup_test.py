@@ -380,6 +380,28 @@ class ShapeTest(Isolated):
         self.assertMatchesSchema(out)
         self.assertNotIn("toy", json.dumps(out))
 
+    def test_a_rows_generic_is_never_served_or_matched(self):
+        # `generic` is what a blacked-out build shows instead; on main the
+        # row is served, ranked and matched by its own fields only.
+        row = dict(PAGE,
+                   summary="vector unit page",
+                   scope={
+                       "kind": "model_card",
+                       "model_family": "toy"
+                   },
+                   generic={
+                       "summary": "zebra generic summary",
+                       "keywords": ["page-row", "zebra-key"]
+                   })
+        out = lookup.route([row, FETCHED], ["vpu"], None)
+        self.assertEqual(out["status"], "cached")
+        self.assertMatchesSchema(out)
+        self.assertNotIn("zebra", json.dumps(out))
+        out = lookup.route([row, FETCHED], ["zebra-key"], None)
+        self.assertEqual(out["unmatched"], ["zebra-key"])
+        self.assertNotIn("page-row", json.dumps(out))
+        self.assertEqual(lookup.suggest([row, FETCHED], "zebra generic"), [])
+
     def test_a_result_with_reading_left_matches_the_schema(self):
         with self.failing():
             out = lookup.route([ON_GITHUB, FETCHED],

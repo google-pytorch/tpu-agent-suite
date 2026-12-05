@@ -101,6 +101,75 @@ class ScopeTest(unittest.TestCase):
             errs = catalog.scope_errors(bad)
             self.assertTrue(any(why in e for e in errs), (bad, errs))
 
+    def test_every_shipped_rows_generic_is_well_formed(self):
+        rows = catalog.rows()
+        for row in rows:
+            with self.subTest(row=row["id"]):
+                self.assertEqual(catalog.generic_errors(row), [])
+        self.assertEqual(catalog.generic_keyword_errors(rows), [])
+
+    def test_a_generic_keyword_another_row_lists_is_rejected(self):
+        table = [
+            dict(TABLE[0],
+                 scope=self.GLM,
+                 generic={"keywords": [TABLE[0]["id"], "Max_Num_Seqs"]})
+        ] + TABLE[1:] + [dict(TABLE[1], id="args-row-2")]
+        (err, ) = catalog.generic_keyword_errors(table)
+        self.assertIn("'Max_Num_Seqs'", err)
+        self.assertIn("['args-row', 'args-row-2']", err)
+
+    def test_a_good_generic_passes(self):
+        row = dict(TABLE[0],
+                   scope=self.GLM,
+                   generic={
+                       "summary": "A serving config.",
+                       "note": "Generic.",
+                       "keywords": [TABLE[0]["id"], "x"],
+                       "verified_from": "upstream docs",
+                   })
+        self.assertEqual(catalog.generic_errors(row), [])
+        self.assertEqual(catalog.generic_errors(TABLE[0]), [])
+
+    def test_a_bad_generic_is_rejected(self):
+        row = dict(TABLE[0], scope=self.GLM)
+        for generic, why, base in (
+            ("text", "expected a mapping", row),
+            ({}, "expected a mapping", row),
+            ({
+                "title": "x"
+            }, "unknown key `title`", row),
+            ({
+                "summary": ""
+            }, "summary: expected a string", row),
+            ({
+                "keywords": "x"
+            }, "keywords: expected a list", row),
+            ({
+                "keywords": ["x"]
+            }, "keeps the row id", row),
+            ({
+                "summary": "x"
+            }, "needs a `scope`", TABLE[0]),
+            ({
+                "summary": "x"
+            }, "never used on a `kind: guide`",
+             dict(TABLE[0], scope={"kind": "guide"})),
+            ({
+                "summary": "x"
+            }, "scope.kind: 'bogus' is not one of",
+             dict(TABLE[0], scope={"kind": "bogus"})),
+        ):
+            errs = catalog.generic_errors(dict(base, generic=generic))
+            self.assertTrue(any(why in e for e in errs), (generic, errs))
+
+    def test_a_generic_keyword_does_not_resolve_on_main(self):
+        table = [
+            dict(TABLE[0],
+                 scope=self.GLM,
+                 generic={"keywords": [TABLE[0]["id"], "only-generic"]})
+        ] + TABLE[1:]
+        self.assertIsNone(catalog.find(table, "only-generic"))
+
     def test_a_row_with_a_scope_still_resolves(self):
         table = [dict(TABLE[0], scope=self.GLM)] + TABLE[1:]
         self.assertEqual(catalog.find(table, "vpu")[0]["id"], "page-row")

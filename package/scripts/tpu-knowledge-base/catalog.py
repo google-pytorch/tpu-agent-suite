@@ -22,7 +22,11 @@ instructions it holds is the one lookup this file does.
 A row may carry `scope`: what its content is about (kind, model family,
 models, TPU generations, engines, workloads), so an evaluation can build a
 knowledge base without it. `scope_errors` checks one against
-`schemas/kb-scope.json`; nothing here filters on it.
+`schemas/kb-scope.json`; nothing here filters on it. A scoped row may also
+carry `generic`: the summary, note, keywords or verified_from that such a
+build shows in place of its own (`generic_errors` checks it). Nothing here
+reads it either: on `main` a row is served, ranked and matched by its own
+fields.
 
 Nothing in this file fetches or writes anything.
 """
@@ -113,6 +117,72 @@ def scope_errors(scope, where: str = "scope") -> list[str]:
     rather than pulling in a validator.
     """
     return _schema_errors(scope, scope_schema(), where)
+
+
+# The fields a row's `generic` may replace.
+GENERIC_FIELDS = ("summary", "note", "keywords", "verified_from")
+
+
+def generic_errors(row: dict) -> list[str]:
+    """What is wrong with a row's `generic`, if it has one.
+
+    A mapping of some of GENERIC_FIELDS: strings, keywords a list of them
+    that still holds the row's id. It replaces fields only where the row's
+    scope says remove, so a row needs a scope that is not `kind: guide`
+    (a guide is never removed).
+    """
+    if "generic" not in row:
+        return []
+    where = f"{row.get('id')}: generic"
+    generic = row["generic"]
+    if not isinstance(generic, dict) or not generic:
+        return [f"{where}: expected a mapping of {list(GENERIC_FIELDS)}"]
+    errs = [
+        f"{where}: unknown key `{k}`" for k in generic
+        if k not in GENERIC_FIELDS
+    ]
+    for key in ("summary", "note", "verified_from"):
+        if key in generic and not (isinstance(generic[key], str)
+                                   and generic[key].strip()):
+            errs.append(f"{where}.{key}: expected a string")
+    if "keywords" in generic:
+        kws = generic["keywords"]
+        if not (isinstance(kws, list) and kws
+                and all(isinstance(k, str) and k.strip() for k in kws)):
+            errs.append(f"{where}.keywords: expected a list of strings")
+        elif row.get("id") not in kws:
+            errs.append(f"{where}.keywords: keeps the row id")
+    scope = row.get("scope")
+    if not isinstance(scope, dict):
+        errs.append(f"{where}: needs a `scope` saying when it applies")
+    else:
+        errs += scope_errors(scope, f"{row.get('id')}: scope")
+        if scope.get("kind") == "guide":
+            errs.append(f"{where}: never used on a `kind: guide` row, which "
+                        "every blackout keeps")
+    return errs
+
+
+def generic_keyword_errors(table: list[dict]) -> list[str]:
+    """Generic keywords that another row lists: a blacked-out build would
+    resolve one key to two rows."""
+    claimed: dict[str, list[str]] = {}
+    for r in table:
+        for k in r.get("keywords") or []:
+            claimed.setdefault(normalize(k), []).append(r.get("id"))
+    errs = []
+    for row in table:
+        generic = row.get("generic")
+        kws = generic.get("keywords") if isinstance(generic, dict) else None
+        for k in kws if isinstance(kws, list) else []:
+            others = [
+                i for i in claimed.get(normalize(str(k)), [])
+                if i != row.get("id")
+            ]
+            if others:
+                errs.append(f"{row.get('id')}: generic keyword {k!r} is a "
+                            f"keyword of {others}")
+    return errs
 
 
 def _schema_errors(value, schema: dict, where: str) -> list[str]:

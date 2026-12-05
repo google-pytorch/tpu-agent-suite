@@ -782,12 +782,17 @@ def check_all() -> list[str]:
 
 
 def row_scope_errors(rows: list[dict] | None = None) -> list[str]:
-    """The `scope` tags on every index row (or `rows`), against the
-    schema."""
+    """The `scope` tags and `generic` replacements on every index row (or
+    `rows`): each against the schema, and no generic keyword another row
+    lists."""
+    catalog = _catalog()
+    rows = catalog.rows() if rows is None else rows
     errs = []
-    for row in _catalog().rows() if rows is None else rows:
-        if "scope" in row:
+    for row in rows:
+        if "scope" in row and "generic" not in row:
             errs += scope_errors(row["scope"], f"row {row.get('id')}: scope")
+        errs += [f"row {e}" for e in catalog.generic_errors(row)]
+    errs += [f"row {e}" for e in catalog.generic_keyword_errors(rows)]
     return errs
 
 

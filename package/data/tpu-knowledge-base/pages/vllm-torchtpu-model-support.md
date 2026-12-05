@@ -14,10 +14,19 @@ This is the single source of truth for which models the `vllm-torchtpu` engine n
 
 ## 1. Native `vllm-torchtpu` Supported Models
 
+<!-- kb-scope kind=model_card model_ids=zai-org/GLM-5.2-FP8 engine=vllm-torchtpu -->
+
 These models are deployed and tuned through the `vllm-torchtpu` engine (engine serving parameters, tensor parallel sizing, Pallas paged attention kernels, continuous batching and scheduler arguments, and XLA compiler flags):
+
+<!-- kb-scope-generic
+These models, among others, are deployed and tuned through the `vllm-torchtpu` engine (engine serving parameters, tensor parallel sizing, Pallas paged attention kernels, continuous batching and scheduler arguments, and XLA compiler flags):
+-->
+
+<!-- /kb-scope -->
+
 * **DeepSeek v2 / v4**
 * **Gemma 4 (26B / 31B)**
-* **GLM 5.2**
+* **GLM 5.2** <!-- kb-scope kind=model_card model_ids=zai-org/GLM-5.2-FP8 engine=vllm-torchtpu -->
 * **GPT-OSS 20B** (`openai/gpt-oss-20b`): only with its `vllm_torchtpu` patch applied at launch, as the shared vLLM patch registry lists it. The patch dequantizes the MXFP4 experts to bf16, so MXFP4 compute is not an available knob.
 * **Kimi (K2.6 / 3)**
 * **Qwen 3 Coder**
@@ -25,6 +34,15 @@ These models are deployed and tuned through the `vllm-torchtpu` engine (engine s
 
 ## 2. Models Not Supported by `vllm-torchtpu`
 
+<!-- kb-scope kind=model_card model_ids=zai-org/GLM-5.2-FP8 engine=vllm-torchtpu -->
+
 Every model not listed in Section 1 runs as native PyTorch / `torch_tpu` without an inference engine. Representative models:
+
+<!-- kb-scope-generic
+Models without native `vllm-torchtpu` support run as native PyTorch / `torch_tpu` without an inference engine. Representative models:
+-->
+
+<!-- /kb-scope -->
+
 * **Qwen 3.8 (27B)**: Dense Transformer testing static KV-cache preallocation, single-step decode compilation, and 128-byte tile padding alignment.
 * **Custom / Unsupported LLMs**: Arbitrary HuggingFace architectures lacking native `vllm-torchtpu` engine or kernel implementations.

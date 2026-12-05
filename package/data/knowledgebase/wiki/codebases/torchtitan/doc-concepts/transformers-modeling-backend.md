@@ -8,6 +8,8 @@ generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
 ---
 # HF Transformers modeling backend: training HF model classes with TorchTitan parallelism
 
+<!-- kb-scope kind=model_card model_ids=zai-org/GLM-4.7,zai-org/GLM-5 -->
+
 ## Definition
 This experiment lets "HF transformers models be trained with 4D parallelism + torch.compile".
 It does not port an architecture into `torchtitan/models/`. Instead, it instantiates the
@@ -18,6 +20,21 @@ models tested with FSDP/CP/TP/PP and `torch.compile` (Llama-3.2-1B, Qwen2.5-7B, 
 Mistral-7B, phi-2, OLMo-7B, and others) and, new at this pin, MoE models (Qwen3-30B-A3B,
 Mixtral-8x7B, OLMoE-1B-7B, DeepSeek-V2-Lite/V3, GLM-4.7, GLM-5, Gemma-4-26B-A4B) whose MoE block
 is swapped for TorchTitan's grouped-experts MoE.
+
+<!-- kb-scope-generic
+## Definition
+This experiment lets "HF transformers models be trained with 4D parallelism + torch.compile".
+It does not port an architecture into `torchtitan/models/`. Instead, it instantiates the
+Hugging Face `transformers` model class (the README pins `transformers==5.9.0`) for a given HF
+model ID and plugs it into the standard TorchTitan trainer, parallelizers, pipeline splitter and
+checkpointer. It "requires `--parallelism.spmd_backend spmd_types`". The README reports dense
+models tested with FSDP/CP/TP/PP and `torch.compile` (Llama-3.2-1B, Qwen2.5-7B, Qwen3-4B,
+Mistral-7B, phi-2, OLMo-7B, and others) and, new at this pin, MoE models (Qwen3-30B-A3B,
+Mixtral-8x7B, OLMoE-1B-7B, DeepSeek-V2-Lite/V3, Gemma-4-26B-A4B) whose MoE block
+is swapped for TorchTitan's grouped-experts MoE.
+-->
+
+<!-- /kb-scope -->
 
 ## In torchtitan (grounded)
 - **Model wrapper.** [`HFTransformerModel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L196 "torchtitan/experiments/transformers_modeling_backend/model#HFTransformerModel")
@@ -60,6 +77,9 @@ is swapped for TorchTitan's grouped-experts MoE.
   ([`apply_fsdp`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/parallelize.py#L240 "torchtitan/experiments/transformers_modeling_backend/parallelize#apply_fsdp")) follow.
   [`pipeline_hf_transformers`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/pipeline.py#L290 "torchtitan/experiments/transformers_modeling_backend/pipeline#pipeline_hf_transformers")
   splits the model into PP stages.
+
+<!-- kb-scope kind=model_card model_ids=zai-org/GLM-4.7,zai-org/GLM-5 -->
+
 - **Attention.** Every flavor now runs attention through flex: the HF attention implementation
   is [`_ATTN_IMPLEMENTATION`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L176 "torchtitan/experiments/transformers_modeling_backend/model#_ATTN_IMPLEMENTATION") = `flex_torchtitan`, registered in HF's `AttentionInterface` and routed to
   [`_flex_attention_torchtitan`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L72 "torchtitan/experiments/transformers_modeling_backend/model#_flex_attention_torchtitan") (which uses a per-module [`HFFlexKernel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L39 "torchtitan/experiments/transformers_modeling_backend/model#HFFlexKernel") under TP so the head sharding is expressed declaratively).
@@ -68,6 +88,20 @@ is swapped for TorchTitan's grouped-experts MoE.
   ([`_uses_dsa`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L179 "torchtitan/experiments/transformers_modeling_backend/model#_uses_dsa")) get a dense 4-D additive mask instead, because their indexer cannot consume a
   `BlockMask`. The earlier `sdpa_torchtitan` default, the `HFFlexAttention` class and the
   separate `SFTTrainer` are gone.
+
+<!-- kb-scope-generic
+- **Attention.** Every flavor now runs attention through flex: the HF attention implementation
+  is [`_ATTN_IMPLEMENTATION`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L176 "torchtitan/experiments/transformers_modeling_backend/model#_ATTN_IMPLEMENTATION") = `flex_torchtitan`, registered in HF's `AttentionInterface` and routed to
+  [`_flex_attention_torchtitan`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L72 "torchtitan/experiments/transformers_modeling_backend/model#_flex_attention_torchtitan") (which uses a per-module [`HFFlexKernel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L39 "torchtitan/experiments/transformers_modeling_backend/model#HFFlexKernel") under TP so the head sharding is expressed declaratively).
+  [`get_attention_masks`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L1232 "torchtitan/experiments/transformers_modeling_backend/model#HFTransformerModel.get_attention_masks") builds the mask from `attn_mask_type`: `causal`, or `block_causal` (causal and
+  same-document, for packed/SFT sequences). DSA models
+  ([`_uses_dsa`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L179 "torchtitan/experiments/transformers_modeling_backend/model#_uses_dsa")) get a dense 4-D additive mask instead, because their indexer cannot consume a
+  `BlockMask`. The earlier `sdpa_torchtitan` default, the `HFFlexAttention` class and the
+  separate `SFTTrainer` are gone.
+-->
+
+<!-- /kb-scope -->
+
 - **HF weights.** [`HFTransformerStateDictAdapter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/state_dict_adapter.py#L52 "torchtitan/experiments/transformers_modeling_backend/state_dict_adapter#HFTransformerStateDictAdapter")
   is almost the identity. [`to_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/state_dict_adapter.py#L71 "torchtitan/experiments/transformers_modeling_backend/state_dict_adapter#HFTransformerStateDictAdapter.to_hf")
   / [`from_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/state_dict_adapter.py#L83 "torchtitan/experiments/transformers_modeling_backend/state_dict_adapter#HFTransformerStateDictAdapter.from_hf")
@@ -77,6 +111,9 @@ is swapped for TorchTitan's grouped-experts MoE.
   `gate_up_proj`; Titan splits gate/up and renames router keys):
   [`hf_to_titan_moe_state_dict`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/state_dict_adapter.py#L171 "torchtitan/experiments/transformers_modeling_backend/state_dict_adapter#hf_to_titan_moe_state_dict") and its inverse convert them, but per the module docstring they are used by the
   numerical-equivalence and round-trip tests, not by the checkpoint adapter.
+
+<!-- kb-scope kind=model_card model_ids=zai-org/GLM-4.7,zai-org/GLM-5 -->
+
 - **MoE parallelism matrix.** The README's table, validated at debug scale (2-step loss
   decreasing), with FSDP composing with every axis:
 
@@ -93,6 +130,27 @@ is swapped for TorchTitan's grouped-experts MoE.
   PP is not yet wired for the MoE path. `MODEL_COMPATIBILITY.md` in the same folder records the
   per-model numerical comparison of the Titan MoE swap against unmodified HF (Gemma-4-26B is the
   one FAIL there). The recipe [`transformers_modeling_backend_debugmodel_moe`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/config_registry.py#L74 "torchtitan/experiments/transformers_modeling_backend/config_registry#transformers_modeling_backend_debugmodel_moe") uses Qwen3-30B-A3B.
+
+<!-- kb-scope-generic
+- **MoE parallelism matrix.** The README's table, validated at debug scale (2-step loss
+  decreasing), with FSDP composing with every axis:
+
+  | Model(s) | attn | TP | EP | CP |
+  |---|---|---|---|---|
+  | Qwen3-30B-A3B | GQA | yes | yes | yes |
+  | Mixtral-8x7B, OLMoE-1B-7B | GQA | yes | yes | yes |
+  | DeepSeek-V2-Lite, V3 | MLA | yes | yes | yes (flex+CP verified on V2-Lite) |
+  | DSA models | MLA + DSA | no | yes | no |
+  | Gemma-4-26B-A4B | GQA | no | yes | no |
+
+  The README's reasons for the gaps: the DSA indexer "fails loud under TP" and CP is not
+  wired for it, and Gemma-4 attention TP is not viable with `num_global_key_value_heads=2`.
+  PP is not yet wired for the MoE path. `MODEL_COMPATIBILITY.md` in the same folder records the
+  per-model numerical comparison of the Titan MoE swap against unmodified HF (Gemma-4-26B is the
+  one FAIL there). The recipe [`transformers_modeling_backend_debugmodel_moe`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/config_registry.py#L74 "torchtitan/experiments/transformers_modeling_backend/config_registry#transformers_modeling_backend_debugmodel_moe") uses Qwen3-30B-A3B.
+-->
+
+<!-- /kb-scope -->
 
 ## Why it matters / when it applies
 This is the fastest route to *training* an architecture TorchTitan has not ported. You get
