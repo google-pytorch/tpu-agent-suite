@@ -70,15 +70,21 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
   support tensor parallelism inside a stage yet`[^vtt-pp]
 - Seen on: vLLM 0.29.0, Qwen3.8-27B TP 4 x PP 2 (2026-10-15).
 
-## Gated DeltaNet v3 block size (structural)
+## Gated DeltaNet v3 block size (seen on specific images; fixed in v0.34.0)
 
-- Rule: for Qwen3.5 / Qwen3.8 Gated DeltaNet layers, each device's share of
-  the value heads sets the kernel's triangular block size,
-  `max(2, min(16, 16 // ceil(v_local / 8)))`, which must divide 16[^vtt-gdn]. With 48
-  value heads, TP 2 leaves 24 per device and fails; TP 4 and TP 8 pass this
-  rule.
+- Rule, on images before vllm-torchtpu 47f0d014a: for Qwen3.5 / Qwen3.6 /
+  Qwen3.8 Gated DeltaNet layers, each device's share of the value heads set the
+  kernel's triangular block size, `max(2, min(16, 16 // ceil(v_local / 8)))`,
+  which had to divide 16. With 48 value heads, TP 2 left 24 per device and
+  failed; TP 4 and TP 8 passed.
+- Fixed in the kernel by 47f0d014a (2026-11-17, first released in v0.34.0):
+  the block size is now the largest power of two within the same budget, so
+  it always divides the chunk[^vtt-gdn]. Qwen3.6-27B (48 value heads) serves
+  at TP 2 x DP 4 on `vllm/vllm-torchtpu:nightly-20261204-08cbd64-v0.34.0`
+  (`index.py get golden-config-qwen3-6-27b`).
 - Fails with: `array split does not result in an equal division`
-- Seen on: vLLM 0.29.0, Qwen3.8-27B TP 2 (2026-10-14).
+- Seen on: vLLM 0.29.0, Qwen3.8-27B TP 2 (2026-10-14). The check refuses TP 2
+  only on that image and warns on others.
 
 ## Qwen3.8-27B at TP 8 (seen on two images)
 
@@ -144,5 +150,5 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
 
 [^tt-topo]: [torch_tpu `csrc/common/tpu_hardware.cc`](https://github.com/google-pytorch/torch_tpu/blob/main/csrc/common/tpu_hardware.cc). code-reference. Per-generation device topologies in the `TpuSpec` tables (v5e, v5p, v6e have 1 device; v7 starts at 2) and the `No TPU topology found for count` error; checked at commit 1658669, 2026-11-18. The Python `hardware.get_tpu_topology()` that used to hold them is deprecated since 0.2.1 in favour of `torch.tpu.get_device_properties().topology()`.
 [^vtt-pp]: [vllm-torchtpu `platforms/pp_validation.py`](https://github.com/vllm-project/vllm-torchtpu/blob/main/src/vllm_torchtpu/platforms/pp_validation.py). code-reference. Rejects pipeline parallelism with tensor parallelism inside a stage; checked at commit a20f4a9b14e1. URL checked 2026-10-28.
-[^vtt-gdn]: [vllm-torchtpu `kernels/gdn/v3/config.py`](https://github.com/vllm-project/vllm-torchtpu/blob/main/src/vllm_torchtpu/kernels/gdn/v3/config.py). code-reference. `triangular_block_size` from the per-device value heads; checked at commit a20f4a9b14e1. URL checked 2026-10-28.
+[^vtt-gdn]: [vllm-torchtpu `kernels/gdn/v3/config.py`](https://github.com/vllm-project/vllm-torchtpu/blob/08cbd646b22ea40c82ddf32ca08482cb6c878224/src/vllm_torchtpu/kernels/gdn/v3/config.py). code-reference. `triangular_block_size` from the per-device value heads, a power of two since 47f0d014a ("GDN v3: constrain triangular_block_size to a power-of-two divisor of the chunk (fixes Qwen3.5/3.6-27B TP=2 startup)", #2438, 2026-11-17); checked at commit 08cbd64, 2026-12-04. The old formula was checked at a20f4a9b14e1 on 2026-10-28.
 [^vllm-pcp]: [vLLM `v1/worker/gpu/pcp_manager.py`](https://github.com/vllm-project/vllm/blob/main/vllm/v1/worker/gpu/pcp_manager.py). code-reference. Prefill context parallelism limits (MLA only, no MM inputs); checked at commit e96b490b1204. URL checked 2026-10-28.

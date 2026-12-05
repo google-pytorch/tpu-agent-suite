@@ -821,3 +821,5 @@
 {"task": "arch-specs", "kind": "question", "query": "kimi k3 kda and mla layer counts", "want": ["arch-spec-kimi-k3"]}
 {"task": "arch-specs", "kind": "question", "query": "gemma 4 26b a4b moe architecture shapes", "want": ["arch-spec-gemma-4-26b-a4b"]}
 {"task": "arch-specs", "kind": "question", "query": "gemma 4 31b architecture for a roofline", "want": ["arch-spec-gemma-4-31b"]}
+{"task": "golden-configs", "kind": "question", "query": "gemma 4 26b a4b serving config on tpu7x with vllm", "want": ["golden-config-gemma-4-26b-a4b"]}
+{"task": "golden-configs", "kind": "question", "query": "how to serve qwen3.6 27b with mtp on v7x", "want": ["golden-config-qwen3-6-27b"]}

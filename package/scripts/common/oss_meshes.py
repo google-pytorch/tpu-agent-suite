@@ -487,16 +487,25 @@ KERNEL_CONSTRAINTS: tuple[KernelConstraint, ...] = (
         id='gdn_v3_triangular_block',
         framework='vllm_torchtpu',
         description=(
-            'Qwen3.5/3.8 Gated DeltaNet v3: TP must leave a local value-head'
-            ' count whose triangular_block_size = max(2, min(16, 16 //'
-            ' cdiv(v_local, 8))) divides 16 (TP2 of 48 heads fails).'),
+            'Qwen3.5/3.6/3.8 Gated DeltaNet v3 before vllm-torchtpu 47f0d014a'
+            ' (fixed in v0.34.0): TP must leave a local value-head count whose'
+            ' triangular_block_size = max(2, min(16, 16 // cdiv(v_local, 8)))'
+            ' divides 16 (TP2 of 48 heads fails).'),
         check=_gdn_v3_block,
         failure_signature='array split does not result in an equal division',
         observed_on=('sha256:107753fc', ),
-        # Seen on sha256:107753fc; TP2xDP4 served on sha256:51a392f6.
+        # Fixed in the kernel: 47f0d014a (2026-11-17, first in v0.34.0) picks
+        # the largest power-of-two block within the budget, so TP2 of 48 heads
+        # serves (Qwen3.5/3.6-27B TP2xDP4 on sha256:51a392f6; Qwen3.6-27B
+        # TP2xDP4 on nightly-20261204-08cbd64-v0.34.0).
+        # TODO: KernelConstraint has no "fixed in" gate, so this refuses only
+        # on sha256:107753fc and warns everywhere else, including v0.34.0+
+        # images where the failure cannot happen. Gate it on a minimum image,
+        # or drop the rule once pre-v0.34.0 images are unsupported.
         structural=False,
         source=('Qwen3.8-27B TP2 serve, image sha256:107753fc, 2026-10-14;'
-                ' Qwen3.5/3.6-27B TP2xDP4 served on sha256:51a392f6'),
+                ' Qwen3.5/3.6-27B TP2xDP4 served on sha256:51a392f6;'
+                ' fixed by vllm-torchtpu 47f0d014a (#2438, 2026-11-17)'),
     ),
     KernelConstraint(
         id='qwen38_tp8_engine_init',

@@ -959,6 +959,8 @@ class TestRecordedRejections(unittest.TestCase):
                                                     accelerator="tpu7x")
         # Both GDN v3 triangular-block (TP2) and engine-init (TP8) crashes are
         # image-scoped: warned on newer images, refused on sha256:107753fc.
+        # The TP2 block-size failure was fixed in the kernel
+        # (vllm-torchtpu 47f0d014a).
         self.assertNotIn(2, refused)
         self.assertIn("gdn_v3_triangular_block", warned[2])
         self.assertNotIn(8, refused)
@@ -979,6 +981,8 @@ class TestRecordedRejections(unittest.TestCase):
         self.assertIn("gdn_v3_triangular_block", refused[2])
         self.assertTrue(refused[2].startswith("recorded failure: "))
         self.assertIn("qwen38_tp8_engine_init", refused[8])
+        self.assertIn("gdn_v3_triangular_block", refused[2])
+        self.assertTrue(refused[2].startswith("recorded failure: "))
 
 
 class TestKvCheck(unittest.TestCase):

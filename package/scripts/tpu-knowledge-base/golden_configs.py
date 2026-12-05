@@ -687,6 +687,10 @@ def _describe(arch: dict) -> tuple[str, str, str, str]:
                  f"{att.get('kv_heads')}, head {att.get('head_dim')}")
     if att.get("sliding_window"):
         attention += f", sliding window {att['sliding_window']}"
+    glob = arch.get("global_attention")
+    if glob:
+        attention += (f"; global KV {glob.get('kv_heads')}, head"
+                      f" {glob.get('head_dim')}")
     mix = arch.get("layer_mix")
     if mix:
         attention += "; " + ", ".join(f"{n} {k.replace('_', ' ')}"

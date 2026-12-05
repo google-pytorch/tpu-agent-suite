@@ -593,6 +593,8 @@ class OssMeshesTest(unittest.TestCase):
             )
             return [c['label'] for c in r['candidates']]
 
+        # On sha256:107753fc, gdn_v3_triangular_block refuses TP2 of 48 value
+        # heads, so TP1 is the only PCP layout left.
         self.assertEqual(labels(65536), ['TP1xPCP2xDP4'])
         self.assertEqual(labels(8192), [])
 

@@ -132,10 +132,25 @@ class VetTest(unittest.TestCase):
                               self.qwen_cfg,
                               fixtures._HBM,
                               devices=8,
-                              hypotheses=[_hyp("g2.h1", tp=2, dp=4)])
+                              hypotheses=[_hyp("g2.h1", tp=4, pp=2)])
         v = _vetted(out, "g2.h1")
-        self.assertEqual((v["outcome"], v["kind"], v["rule"]),
-                         ("rejected", "legality", "gdn_v3_triangular_block"))
+        self.assertEqual(
+            (v["outcome"], v["kind"], v["rule"]),
+            ("rejected", "legality", "torchtpu_pp_with_tp_unsupported"))
+
+    def test_an_image_scoped_rule_seen_on_this_image_is_a_recorded_failure(
+            self):
+        payload, bench = self.qwen38
+        out = propose.propose(payload,
+                              bench,
+                              self.qwen_cfg,
+                              fixtures._HBM,
+                              devices=8,
+                              hypotheses=[_hyp("g2.h3", tp=2, dp=4)])
+        v = _vetted(out, "g2.h3")
+        self.assertEqual(
+            (v["outcome"], v["kind"], v["rule"]),
+            ("rejected", "recorded_failure", "gdn_v3_triangular_block"))
 
     def test_a_failure_recorded_on_this_image_is_refused(self):
         payload, bench = self.qwen38
