@@ -80,6 +80,7 @@ sglang-jax on v6e (4 chips) from the sglang-jax cookbook.
 id: q3-32b-tpu7x1-tpuinf-tp2-fp8-len9216
 slice: {chip_gen: tpu7x, topology: 1x1x1, chips: 1, devices: 2, hosts: 1}
 backend: tpu-inference
+scope: {kind: golden_config, model_family: qwen, model_ids: [Qwen/Qwen3-32B], tpu_gen: [tpu7x], engine: [tpu-inference]}
 completeness: full
 image: vllm/vllm-tpu:nightly-20260914-2ea06d0-51da0ca
 required:
@@ -183,6 +184,7 @@ Published recipe, tpu-recipes@09a37a1 (numbers from 16c37d7, 2026-09-29); measur
 id: q3-32b-tpu7x1-tpuinf-tp2-fp8-len2048
 slice: {chip_gen: tpu7x, topology: 1x1x1, chips: 1, devices: 2, hosts: 1}
 backend: tpu-inference
+scope: {kind: golden_config, model_family: qwen, model_ids: [Qwen/Qwen3-32B], tpu_gen: [tpu7x], engine: [tpu-inference]}
 completeness: full
 image: vllm/vllm-tpu:nightly-20260914-2ea06d0-51da0ca
 required:
@@ -268,6 +270,7 @@ Published recipe, tpu-recipes@09a37a1 (numbers from 16c37d7, 2026-09-29); measur
 id: q3-32b-v6e4-tpuinf-tp4-bf16
 slice: {chip_gen: v6e, topology: 2x2, chips: 4, devices: 4, hosts: 1}
 backend: tpu-inference
+scope: {kind: golden_config, model_family: qwen, model_ids: [Qwen/Qwen3-32B], tpu_gen: [v6e], engine: [tpu-inference]}
 completeness: partial
 image: vllm/vllm-tpu:latest
 missing:
@@ -312,6 +315,7 @@ measurement_caveats:
 id: q3-32b-v6e4-sgljax-tp4-bf16
 slice: {chip_gen: v6e, topology: 2x2, chips: 4, devices: 4, hosts: 1}
 backend: sglang-jax
+scope: {kind: golden_config, model_family: qwen, model_ids: [Qwen/Qwen3-32B], tpu_gen: [v6e], engine: [sglang-jax]}
 completeness: partial
 missing:
 - image
@@ -388,8 +392,16 @@ Published recipe, sglang-jax@b3e3e16; build verification on sglang-jax 0.1.0, da
 
 ## Which config for which use case
 
+<!-- kb-scope kind=measured_result model_family=qwen model_ids=Qwen/Qwen3-32B tpu_gen=tpu7x -->
+
 No ranking is allowed: the two v7x configs share no workload cell, and the other configs differ
 in source, backend or slice.
+
+<!-- kb-scope-generic
+No ranking is allowed: the configs differ in source, backend or slice.
+-->
+
+<!-- /kb-scope -->
 
 ## Metrics
 

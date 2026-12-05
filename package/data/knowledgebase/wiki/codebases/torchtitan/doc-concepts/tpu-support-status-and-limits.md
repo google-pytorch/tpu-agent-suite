@@ -28,6 +28,9 @@ choosing a model or sequence length for a TPU run should trust the registries ov
   [`llama3_405b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/config_registry.py#L310 "torchtitan/experiments/tpu/llama3/config_registry#llama3_405b")
   and scan-lane variants such as
   [`llama3_405b_scan`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/config_registry.py#L477 "torchtitan/experiments/tpu/llama3/config_registry#llama3_405b_scan").
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **More model families are registered.**
   [`start_trainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/train.py#L215 "torchtitan/experiments/tpu/train#start_trainer")
   lives in `train.py`, which imports the model packages `deepseek_v3`, `flux`, `llama3`,
@@ -43,6 +46,25 @@ choosing a model or sequence length for a TPU run should trust the registries ov
   Flux is routed to the upstream Flux trainer and bypasses the TPU integration. Only `llama3`,
   `qwen3`, `deepseek_v3` and `muse_glimmer` can use the graph-trainer lane; any other model raises
   "is not currently supported with GraphTrainer".
+
+<!-- kb-scope-generic
+- **More model families are registered.**
+  [`start_trainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/train.py#L215 "torchtitan/experiments/tpu/train#start_trainer")
+  lives in `train.py`, which imports the model packages `deepseek_v3`, `flux`, `llama3`
+  and `muse_glimmer`, among others, "to trigger model registration". (`muse_glimmer` is new at this
+  commit.) Examples:
+  Muse Glimmer
+  ([`muse_glimmer_30b_fused_ce`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/muse_glimmer/config_registry.py#L248 "torchtitan/experiments/tpu/muse_glimmer/config_registry#muse_glimmer_30b_fused_ce")),
+  and DeepSeek-V3 ([`deepseek_v3_debugmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/deepseek_v3/config_registry.py#L28 "torchtitan/experiments/tpu/deepseek_v3/config_registry#deepseek_v3_debugmodel")).
+  Flux is routed to the upstream Flux trainer and bypasses the TPU integration. Only a few families (`llama3`,
+  `deepseek_v3` and `muse_glimmer` among them) can use the graph-trainer lane; any other model raises
+  "is not currently supported with GraphTrainer".
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **Sequence lengths in the registries.** Upstream replaced `seq_len`, `local_batch_size` and
   `global_batch_size` with a context length and token budgets:
   [`max_context_length`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/config/configs.py#L51 "torchtitan/config/configs#TrainingConfig.max_context_length"),
@@ -58,6 +80,27 @@ choosing a model or sequence length for a TPU run should trust the registries ov
   command-line override that shrinks `llama3_8b`, not a hardware limit. Because the token budget is
   not overridden with it, the per-rank batch grows to 16 sequences (see
   [tpu-multihost-launch](tpu-multihost-launch.md)).
+
+<!-- kb-scope-generic
+- **Sequence lengths in the registries.** Upstream replaced `seq_len`, `local_batch_size` and
+  `global_batch_size` with a context length and token budgets:
+  [`max_context_length`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/config/configs.py#L51 "torchtitan/config/configs#TrainingConfig.max_context_length"),
+  [`num_tokens_per_microbatch_per_dp_rank`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/config/configs.py#L37 "torchtitan/config/configs#TrainingConfig.num_tokens_per_microbatch_per_dp_rank")
+  and
+  [`num_tokens_per_train_step`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/config/configs.py#L43 "torchtitan/config/configs#TrainingConfig.num_tokens_per_train_step").
+  The 128 cap is simply
+  [`llama3_1b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/config_registry.py#L139 "torchtitan/experiments/tpu/llama3/config_registry#llama3_1b")'s
+  default (`max_context_length=128` with a budget of 4 x 128 tokens). `llama3_8b`, `llama3_70b` and
+  `llama3_405b` default to `max_context_length=8192` and use splash attention. Other LLM recipes use
+  2048 to 4096 (128 only in smoke/debug variants), DeepSeek-V3 uses 2048, and Muse Glimmer 30B
+  uses 16384. The README's `--training.max_context_length=512` in the GKE example is a
+  command-line override that shrinks `llama3_8b`, not a hardware limit. Because the token budget is
+  not overridden with it, the per-rank batch grows to 16 sequences (see
+  [tpu-multihost-launch](tpu-multihost-launch.md)).
+-->
+
+<!-- /kb-scope -->
+
 - **Hard constraints that do exist.** The code does impose shape limits, just not the README's.
   With the Pallas fused loss, the token count of a microbatch must be a multiple of the loss
   kernel's `b_block_size` (default 1024), or

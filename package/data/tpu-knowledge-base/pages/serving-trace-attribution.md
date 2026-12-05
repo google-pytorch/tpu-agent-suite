@@ -114,8 +114,19 @@ queueing, not communication.
 
 - tpu-diagnostics's detector rules (`package/references/tpu-sharding/detectors.md`,
   `package/scripts/tpu-sharding/serving_analysis/`).
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - Profiles of Gemma-3-27B, Gemma-4-31B and Qwen3.8-27B on tpu7x 2x2x1,
   2026-10-14 and 2026-10-15.
+
+<!-- kb-scope-generic
+- Profiles of Gemma-3-27B and Gemma-4-31B on tpu7x 2x2x1, 2026-10-14 and
+  2026-10-15.
+-->
+
+<!-- /kb-scope -->
+
 - RPA v3 default block sizes: `get_default_block_sizes` in
   [vllm-torchtpu `kernels/ragged_paged_attention/v3/kernel.py`](https://github.com/vllm-project/vllm-torchtpu/blob/main/src/vllm_torchtpu/kernels/ragged_paged_attention/v3/kernel.py),
   read 2026-11-18 at a609a33.

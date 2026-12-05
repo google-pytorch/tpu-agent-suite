@@ -299,12 +299,17 @@ def instructions_for(prompt_id: str | None, keyword: str) -> str:
     return with_keyword(instructions_template(prompt_id), keyword)
 
 
+@functools.lru_cache(maxsize=None)
 def normalize(key: str) -> str:
     """The form every spelling of one key shares.
 
     Case, spaces, underscores and leading dashes carry nothing, so they fold
     and nothing else does. This is spelling, not similarity: a key either
     normalizes onto one the table lists or it does not.
+
+    Cached: `find` scans every keyword of every row per call, and a blackout
+    plan calls it for each link it checks, so the same few thousand keys are
+    normalized millions of times.
     """
     return re.sub(r"[\s_-]+", "-", key.strip().lower()).strip("-")
 

@@ -13,7 +13,7 @@ The README frames TorchTPU as "a PyTorch backend for Google's Tensor Processing 
 ATen kernels for PyTorch operations, a compilation cache "for optimized execution of XLA
 computations", distributed training (data parallelism and tensor parallelism), integration with
 `torch.compile()` for graph mode, utilities for debugging and benchmarking, and examples for
-models such as Llama, Qwen, ResNet, DLRM, minGPT and UNet. This page maps each headline feature
+models such as Llama, ResNet, DLRM, minGPT and UNet. This page maps each headline feature
 to the mechanism behind it, for a reader onboarding PyTorch code to TPU.
 
 ## In torch_tpu (grounded)

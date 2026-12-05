@@ -36,9 +36,19 @@ tokens. One near-tie that rounds the other way early in a sequence changes the
 rest of it. After that the texts differ, and every later token counts as a
 mismatch, even if the change is correct.
 
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3-32B tpu_gen=tpu7x -->
+
 Measured on one change (see Observed): greedy generations agreed on 80.7%
 of tokens, and only 13 of 24 sequences were identical. Teacher-forced over the
 same model, the top token agreed at 99.2% of positions.
+
+<!-- kb-scope-generic
+So greedy agreement can look poor even when the change is sound: many tokens
+can mismatch and many sequences can differ, while teacher-forced scoring of the
+same model picks the same top token at nearly every position.
+-->
+
+<!-- /kb-scope -->
 
 ## Method
 
@@ -76,6 +86,8 @@ concrete, against the perturbation the change measurably produced.
 
 ## Observed
 
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3-32B tpu_gen=tpu7x -->
+
 Two tpu-agent sessions on TPU7x in September 2026, with vLLM and
 torch_tpu. These are their results, not published figures:
 
@@ -90,6 +102,20 @@ disagreements' margins, so whether it passes the rule above is not settled.
 Its control was exact, so its nonzero |Δlogprob| is the kernel's own effect:
 the change isn't bit-exact. Neither session wrote down a pass/fail rule
 before it measured, which is why this page exists.
+
+<!-- kb-scope-generic
+A tpu-agent session on TPU7x in September 2026, with vLLM and torch_tpu.
+This is its result, not a published figure:
+
+| comparison | top-1 agreement | \|Δlogprob\| | control |
+| --- | --- | --- | --- |
+| Gemma-4-31B-it, TPU server against the Transformers model on CPU, bf16 | 175 / 179 | not recorded | none, so it doesn't meet step 3 |
+
+The session reported each of its four disagreements as a near-tie. It wrote
+down no pass/fail rule before it measured, which is why this page exists.
+-->
+
+<!-- /kb-scope -->
 
 ## What it doesn't cover
 

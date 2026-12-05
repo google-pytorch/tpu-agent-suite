@@ -53,12 +53,26 @@ contracts".
 - **Map vs iter.** Random-access sources become Grain `MapDataset`s and stay map-style until a
   stage must read sequentially: packing always returns an `IterDataset`, a mix with any
   iterable child converts its map children, and the loader converts last.
+
+<!-- kb-scope kind=model_card model_family=qwen -->
+
 - **Multimodal.** The Qwen multimodal example plugs
   [`MultiModalProcessor`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/hf_datasets/multimodal/mm_datasets.py#L275 "torchtitan/hf_datasets/multimodal/mm_datasets#MultiModalProcessor"),
   [`MMSamplePackingConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/hf_datasets/multimodal/mm_datasets.py#L377 "torchtitan/hf_datasets/multimodal/mm_datasets#MMSamplePackingConfig") and a
   [`MultiModalCollator`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/hf_datasets/multimodal/mm_collator.py#L22 "torchtitan/hf_datasets/multimodal/mm_collator#MultiModalCollator") into the same loader;
   the doc notes `num_packing_bins` "is the number of candidate packed rows kept open, not an
   input sample buffer", and that custom image augmentation belongs in a `SampleProcessor`.
+
+<!-- kb-scope-generic
+- **Multimodal.** The multimodal example plugs
+  [`MultiModalProcessor`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/hf_datasets/multimodal/mm_datasets.py#L275 "torchtitan/hf_datasets/multimodal/mm_datasets#MultiModalProcessor"),
+  [`MMSamplePackingConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/hf_datasets/multimodal/mm_datasets.py#L377 "torchtitan/hf_datasets/multimodal/mm_datasets#MMSamplePackingConfig") and a
+  [`MultiModalCollator`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/hf_datasets/multimodal/mm_collator.py#L22 "torchtitan/hf_datasets/multimodal/mm_collator#MultiModalCollator") into the same loader;
+  the doc notes `num_packing_bins` "is the number of candidate packed rows kept open, not an
+  input sample buffer", and that custom image augmentation belongs in a `SampleProcessor`.
+-->
+
+<!-- /kb-scope -->
 
 ## Distributed and checkpoint behavior
 - **Only effective DP selects data.** Effective DP is replicate x shard degree; different

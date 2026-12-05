@@ -47,9 +47,18 @@ value above capacity raised no error and was clamped to the usable limit
 run at the cap, not at 128 MiB. v6e was not measured. The limits and how the
 flag behaves are `index.py get vmem`.
 
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-8B tpu_gen=v6e -->
+
 The optimization guide says the Trillium recipes "converged on" 65536 KiB;
 `trillium/llama3-8b/v6e-8` still uses 131072, and `trillium/qwen3-8b/v6e-8`
 uses 65536.
+
+<!-- kb-scope-generic
+The optimization guide says the Trillium recipes "converged on" 65536 KiB;
+`trillium/llama3-8b/v6e-8` still uses 131072.
+-->
+
+<!-- /kb-scope -->
 
 ## The scoped VMEM default is stated three ways
 

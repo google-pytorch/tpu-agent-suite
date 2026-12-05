@@ -40,6 +40,9 @@ framework's generic multi-turn rollouter and continuous-batching generator.
   gives partial credit to a wrong answer whose search surfaced the gold answer. Truncated
   rollouts get
   [`truncation_reward`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/rubrics/rubric.py#L92 "torchtitan/experiments/rl/rubrics/rubric#Rubric.Config.truncation_reward")=0.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **Wiring and recipes.** [`SearchR1Worker`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/examples/search_r1/rollouter.py#L21 "torchtitan/experiments/rl/examples/search_r1/rollouter#SearchR1Worker")
   holds the env, rubric and token budget, and
   [`SearchR1Rollouter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/examples/search_r1/rollouter.py#L50 "torchtitan/experiments/rl/examples/search_r1/rollouter#SearchR1Rollouter")
@@ -62,10 +65,35 @@ framework's generic multi-turn rollouter and continuous-batching generator.
   Muse Glimmer recipe uses the in-tree
   [`MuseGlimmerRendererConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/models/muse_glimmer/renderer.py#L72 "torchtitan/experiments/rl/models/muse_glimmer/renderer#MuseGlimmerRendererConfig")
   (harmony chat format, ATEM tool calls).
+
+<!-- kb-scope-generic
+- **Wiring and recipes.** [`SearchR1Worker`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/examples/search_r1/rollouter.py#L21 "torchtitan/experiments/rl/examples/search_r1/rollouter#SearchR1Worker")
+  holds the env, rubric and token budget, and
+  [`SearchR1Rollouter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/examples/search_r1/rollouter.py#L50 "torchtitan/experiments/rl/examples/search_r1/rollouter#SearchR1Rollouter")
+  adds the datasets on top of
+  [`Rollouter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/rollout/rollouter.py#L43 "torchtitan/experiments/rl/rollout/rollouter#Rollouter"); all behavior is inherited.
+  The recipes include dense and MoE variants and, new at this pin,
+  [`rl_grpo_muse_glimmer_30b_search_r1`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/examples/search_r1/config_registry.py#L273 "torchtitan/experiments/rl/examples/search_r1/config_registry#rl_grpo_muse_glimmer_30b_search_r1")
+  (8 GPUs: a 6-GPU FSDP=3 x TP=2 trainer and a TP=2 generator; generator TP is capped at 2 by the
+  model's 2 KV heads, and full activation checkpointing is required because Adam state allocated
+  on the first step otherwise OOMs at step 2). Thinking is controlled only by the renderer's
+  `enable_thinking` flag: the other recipes pass
+  a renderer config with `enable_thinking=False` through
+  [`RenderersLibraryConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/renderer.py#L33 "torchtitan/experiments/rl/renderer#RenderersLibraryConfig"), because
+  chain-of-thought does not help short-answer EM and would use up the multi-turn token budget. The
+  Muse Glimmer recipe uses the in-tree
+  [`MuseGlimmerRendererConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/models/muse_glimmer/renderer.py#L72 "torchtitan/experiments/rl/models/muse_glimmer/renderer#MuseGlimmerRendererConfig")
+  (harmony chat format, ATEM tool calls).
+-->
+
+<!-- /kb-scope -->
+
 - **Checkpoint.** The README now documents the download step: `scripts/download_hf_assets.py`
   writes into a subdirectory named after the repo id's last component, which is exactly the
   `hf_assets_path` each recipe expects (for example `example_checkpoint/Muse-Glimmer-30B` or
   `example_checkpoint/Qwen3-1.7B`).
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3-1.7B,Qwen/Qwen3-8B -->
 
 ## Why it matters / when it applies
 This is the template for any agentic RL task: implement a `MessageEnv` for the tool, a
@@ -73,6 +101,16 @@ This is the template for any agentic RL task: implement a `MessageEnv` for the t
 tool-message rendering and batching. The README reports validation EM rising from ~0.05 to
 ~0.41 (Qwen3-1.7B) and from ~0.26 to ~0.45 (Qwen3-8B) on the held-out NQ test split. The
 retriever must run on spare GPUs before training starts.
+
+<!-- kb-scope-generic
+## Why it matters / when it applies
+This is the template for any agentic RL task: implement a `MessageEnv` for the tool, a
+`RewardFn` for the rubric, and a dataset. The framework handles multi-turn token accounting,
+tool-message rendering and batching. The README reports validation EM rising on the held-out NQ test split. The
+retriever must run on spare GPUs before training starts.
+-->
+
+<!-- /kb-scope -->
 
 **TPU applicability.** The recipe inherits the GPU-only runtime of the RL stack
 ([rl-post-training](rl-post-training.md)), and the retriever uses `--faiss_gpu`. The environment,

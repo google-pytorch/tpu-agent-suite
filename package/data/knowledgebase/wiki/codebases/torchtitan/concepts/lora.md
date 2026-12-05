@@ -204,12 +204,27 @@ Legend:
 - **Checkpoints are full-size.** Every periodic save contains all base weights plus adapters, and
   the frozen base has no optimizer state. Resuming a LoRA run from a pre-LoRA DCP checkpoint
   would ask DCP for adapter keys the checkpoint does not have.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **HF import works, HF export drops the adapters.** On an HF initial load the Llama 3 and
   Qwen 3 [state-dict adapters](state-dict-adapters.md) skip unknown keys, so the base weights
   load from safetensors and the adapters keep their init (`lora_b = 0`). On an HF last-step
   export the same skipping silently omits `lora_a`/`lora_b`, and since the adapters are never
   merged, the exported HF model is the unmodified base. The DeepSeek-V3 adapter indexes its map
   directly and would raise on adapter keys.
+
+<!-- kb-scope-generic
+- **HF import works, HF export drops the adapters.** On an HF initial load the Llama 3 adapter and
+  some other [state-dict adapters](state-dict-adapters.md) skip unknown keys, so the base weights
+  load from safetensors and the adapters keep their init (`lora_b = 0`). On an HF last-step
+  export the same skipping silently omits `lora_a`/`lora_b`, and since the adapters are never
+  merged, the exported HF model is the unmodified base. The DeepSeek-V3 adapter indexes its map
+  directly and would raise on adapter keys.
+-->
+
+<!-- /kb-scope -->
+
 - **Misspelled targets** only warn, so a run can train with fewer adapters than intended.
 
 ## Open questions

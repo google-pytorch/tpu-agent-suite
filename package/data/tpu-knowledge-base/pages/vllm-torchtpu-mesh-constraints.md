@@ -56,8 +56,18 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
   for every model, with or without replicas (TP 1 x DP 8 included). v5e,
   v5p and v6e have a 1-device layout[^tt-topo].
 - Fails with: `No TPU topology found for count: 1`
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - Seen on: vLLM 0.29.0, Qwen3.8-27B (2026-10-13) and Gemma-4-31B
   (2026-10-14).
+
+<!-- kb-scope-generic
+- Seen on: vLLM 0.29.0, Gemma-4-31B (2026-10-14).
+-->
+
+<!-- /kb-scope -->
+
 - Onboarding's TP plan asks the installed torch_tpu for its layouts, so it
   never plans TP 1 there.
 
@@ -68,9 +78,20 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
   fails.
 - Fails with: `NotImplementedError: Pipeline parallelism on TPU does not
   support tensor parallelism inside a stage yet`[^vtt-pp]
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - Seen on: vLLM 0.29.0, Qwen3.8-27B TP 4 x PP 2 (2026-10-15).
 
+<!-- kb-scope-generic
+- Seen on: vLLM 0.29.0, TP 4 x PP 2 (2026-10-15).
+-->
+
+<!-- /kb-scope -->
+
 ## Gated DeltaNet v3 block size (seen on specific images; fixed in v0.34.0)
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.6-27B,Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 - Rule, on images before vllm-torchtpu 47f0d014a: for Qwen3.5 / Qwen3.6 /
   Qwen3.8 Gated DeltaNet layers, each device's share of the value heads set the
@@ -86,6 +107,23 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
 - Seen on: vLLM 0.29.0, Qwen3.8-27B TP 2 (2026-10-14). The check refuses TP 2
   only on that image and warns on others.
 
+<!-- kb-scope-generic
+- Rule, on images before vllm-torchtpu 47f0d014a: for Gated DeltaNet layers,
+  each device's share of the value heads set the kernel's triangular block
+  size, `max(2, min(16, 16 // ceil(v_local / 8)))`, which had to divide 16. A
+  share of 24 or 40 value heads per device failed; 8, 12, 16, 32 or 48 passed.
+- Fixed in the kernel by 47f0d014a (2026-11-17, first released in v0.34.0):
+  the block size is now the largest power of two within the same budget, so
+  it always divides the chunk[^vtt-gdn].
+- Fails with: `array split does not result in an equal division`
+- Seen on: vLLM 0.29.0, TP 2 (2026-10-14). The check refuses TP 2 only on that
+  image and warns on others.
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 ## Qwen3.8-27B at TP 8 (seen on two images)
 
 - Rule: Qwen3.8-27B crashes during engine init at TP 8, although its heads
@@ -96,6 +134,19 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
   `--attention-backend CUSTOM` (2026-10-16). A newer
   plugin fails at the same TP with a GDN state assertion in
   `pool_adapters.py` (2026-10-12). TP 4 x DP 2 serves.
+
+<!-- kb-scope-generic
+## The largest TP crashing at engine init (seen on two images)
+
+- Rule: a model can crash during engine init at the largest TP although its
+  head counts allow it; a smaller TP with replicas can still serve.
+- Fails with: `Worker failed with error '(384, 256)'`
+- Seen on: vLLM 0.29.0 (2026-10-14) and vLLM 0.31.0 with
+  `--attention-backend CUSTOM` (2026-10-16). A newer plugin fails at the same
+  TP with a GDN state assertion in `pool_adapters.py` (2026-10-12).
+-->
+
+<!-- /kb-scope -->
 
 ## Expert parallelism with more than 16 experts (seen on one image)
 
@@ -112,9 +163,20 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
 - Rule: with `--data-parallel-size` above 1 the server reports healthy, then
   the first benchmark requests never complete.
 - Fails with: `TimeoutError: RPC call ... timed out`
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - Seen on: vLLM 0.22.1, Gemma-3-27B TP 4 x DP 2, and a 2026-08-04 nightly
   build, gpt-oss-20b (2026-10-14). On vLLM 0.29.0, Gemma-4-31B and
   Qwen3.8-27B serve at TP 4 x DP 2.
+
+<!-- kb-scope-generic
+- Seen on: vLLM 0.22.1, Gemma-3-27B TP 4 x DP 2, and a 2026-08-04 nightly
+  build, gpt-oss-20b (2026-10-14). On vLLM 0.29.0, replicas served without
+  the hang.
+-->
+
+<!-- /kb-scope -->
 
 ## Prefill context parallelism (vLLM, structural)
 
@@ -150,5 +212,5 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
 
 [^tt-topo]: [torch_tpu `csrc/common/tpu_hardware.cc`](https://github.com/google-pytorch/torch_tpu/blob/main/csrc/common/tpu_hardware.cc). code-reference. Per-generation device topologies in the `TpuSpec` tables (v5e, v5p, v6e have 1 device; v7 starts at 2) and the `No TPU topology found for count` error; checked at commit 1658669, 2026-11-18. The Python `hardware.get_tpu_topology()` that used to hold them is deprecated since 0.2.1 in favour of `torch.tpu.get_device_properties().topology()`.
 [^vtt-pp]: [vllm-torchtpu `platforms/pp_validation.py`](https://github.com/vllm-project/vllm-torchtpu/blob/main/src/vllm_torchtpu/platforms/pp_validation.py). code-reference. Rejects pipeline parallelism with tensor parallelism inside a stage; checked at commit a20f4a9b14e1. URL checked 2026-10-28.
-[^vtt-gdn]: [vllm-torchtpu `kernels/gdn/v3/config.py`](https://github.com/vllm-project/vllm-torchtpu/blob/08cbd646b22ea40c82ddf32ca08482cb6c878224/src/vllm_torchtpu/kernels/gdn/v3/config.py). code-reference. `triangular_block_size` from the per-device value heads, a power of two since 47f0d014a ("GDN v3: constrain triangular_block_size to a power-of-two divisor of the chunk (fixes Qwen3.5/3.6-27B TP=2 startup)", #2438, 2026-11-17); checked at commit 08cbd64, 2026-12-04. The old formula was checked at a20f4a9b14e1 on 2026-10-28.
+[^vtt-gdn]: [vllm-torchtpu `kernels/gdn/v3/config.py`](https://github.com/vllm-project/vllm-torchtpu/blob/08cbd646b22ea40c82ddf32ca08482cb6c878224/src/vllm_torchtpu/kernels/gdn/v3/config.py). code-reference. `triangular_block_size` from the per-device value heads, a power of two since 47f0d014a ("GDN v3: constrain triangular_block_size to a power-of-two divisor of the chunk", #2438, 2026-11-17); checked at commit 08cbd64, 2026-12-04. The old formula was checked at a20f4a9b14e1 on 2026-10-28.
 [^vllm-pcp]: [vLLM `v1/worker/gpu/pcp_manager.py`](https://github.com/vllm-project/vllm/blob/main/vllm/v1/worker/gpu/pcp_manager.py). code-reference. Prefill context parallelism limits (MLA only, no MM inputs); checked at commit e96b490b1204. URL checked 2026-10-28.

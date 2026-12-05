@@ -5,6 +5,7 @@ provenance: doc
 source: torchtitan/models/qwen3/README.md
 updated: 2026-10-15
 generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
+scope: {kind: arch_spec, model_family: qwen, model_version: '3'}
 ---
 # Qwen3 model
 
@@ -34,8 +35,8 @@ performance benchmarks. Tokenizers come from the HF repo (`Qwen/Qwen3-0.6B`, `Qw
   recipes such as [`qwen3_0_6b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/config_registry.py#L203 "torchtitan/models/qwen3/config_registry#qwen3_0_6b"),
   [`qwen3_1_7b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/config_registry.py#L233 "torchtitan/models/qwen3/config_registry#qwen3_1_7b"),
   [`qwen3_14b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/config_registry.py#L288 "torchtitan/models/qwen3/config_registry#qwen3_14b"),
-  [`qwen3_32b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/config_registry.py#L382 "torchtitan/models/qwen3/config_registry#qwen3_32b") and
-  [`qwen3_30b_a3b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/config_registry.py#L323 "torchtitan/models/qwen3/config_registry#qwen3_30b_a3b").
+  [`qwen3_32b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/config_registry.py#L382 "torchtitan/models/qwen3/config_registry#qwen3_32b") and <!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-32B -->
+  [`qwen3_30b_a3b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/config_registry.py#L323 "torchtitan/models/qwen3/config_registry#qwen3_30b_a3b"). <!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-30B-A3B -->
   8B appears only as SFT, [`sft_qwen3_8b_math`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/config_registry.py#L512 "torchtitan/models/qwen3/config_registry#sft_qwen3_8b_math"), and its NVFP4 derivative
   [`qwen3_8b_first_85_pct_layers_nvfp4`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/config_registry.py#L262 "torchtitan/models/qwen3/config_registry#qwen3_8b_first_85_pct_layers_nvfp4"). The CI matrix the README
   cites includes [`qwen3_debugmodel_fsdp2_tp2_cp2`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan_recipes/tests/models.py#L232 "torchtitan_recipes/tests/models#qwen3_debugmodel_fsdp2_tp2_cp2") and

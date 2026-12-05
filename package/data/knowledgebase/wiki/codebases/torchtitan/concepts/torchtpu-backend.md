@@ -381,7 +381,7 @@ Legend:
   | `graph_trainer_memory_policy` | `default` | SAC / `full` / `full_and_offload` / `full_and_scan_offload` / `tpu_selective` |
   | `graph_trainer_cpu_offload_budget_gb` | 100.0 | host offload budget |
   | `graph_trainer_save_regions`, `graph_trainer_save_last_n_layers` | (), {} | `tpu_selective` only: regions saved in every layer, or only in their last N layers (each region in one of the two) |
-  | `bld_block_layout` | True | run dense Llama3/Qwen3 blocks on `[B, L, ...]` views instead of folded `[T, ...]` tensors, which "make XLA pick slow TPU layouts"; skipped under CP or TP |
+  | `bld_block_layout` | True | run dense decoder blocks (Llama3 and other dense models) on `[B, L, ...]` views instead of folded `[T, ...]` tensors, which "make XLA pick slow TPU layouts"; skipped under CP or TP |
   | `enable_graph_trainer_remat_schedule`, `graph_trainer_fsdp_schedule`, `graph_trainer_fsdp_prefetch_distance` | False, `none`, 1 | keep remat workspaces local; order recomputed FSDP all-gathers (`prefetch`) and fence them on reduce-scatters (`interleave`) |
   | `fsdp_allreduce_slice_parameter_patterns`, `fsdp_allreduce_slice_max_input_bytes` | (), 0 | lower selected FSDP grad reduce-scatters as all-reduce plus slice (latency workaround) |
   | `eager_mode` | "" | torch_tpu execution mode for the whole run |
@@ -392,6 +392,9 @@ Legend:
   GraphTrainer config conversion does not: `attention_backend`, `moe_*`, `ep_degree`,
   `optimizer_in_graph`, `optimizer_compile`, `compile_mode`, the MFU window and a back-reference
   `job_config`.
+
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3-8B tpu_gen=tpu7x,v6e -->
+
 - Optimizer-in-graph state is ordinary module buffers (`_optstate_*`), not `optimizer.state`. The
   moments are `persistent=True` and live in the model state dict; `_optstate_lr` is non-persistent.
 - The recipes tree `experiments/tpu/recipes/` has one directory per hardware generation, then model,
@@ -399,6 +402,17 @@ Legend:
   `qwen3-30b-a3b/tpu7x-4x4x4`) and `trillium/` for v6e (for example `llama3-8b/v6e-8`,
   `llama3-8b/v6e-256`, `qwen3-8b/v6e-256`). Each holds a README with the `xpk` command and the tuned
   flags. They are ingested separately as docs and are not transcribed here.
+
+<!-- kb-scope-generic
+- Optimizer-in-graph state is ordinary module buffers (`_optstate_*`), not `optimizer.state`. The
+  moments are `persistent=True` and live in the model state dict; `_optstate_lr` is non-persistent.
+- The recipes tree `experiments/tpu/recipes/` has one directory per hardware generation, then model,
+  then topology: `ironwood/` for TPU7x (for example `llama3-70b/tpu7x-64`) and `trillium/` for v6e (for example `llama3-8b/v6e-8`,
+  `llama3-8b/v6e-256`). Each holds a README with the `xpk` command and the tuned
+  flags. They are ingested separately as docs and are not transcribed here.
+-->
+
+<!-- /kb-scope -->
 
 ## Dynamics (design intent)
 - **First step is compile time.** Both lanes pay XLA compilation on step 1: per block and per eager
@@ -413,6 +427,9 @@ Legend:
 - **Collective ordering is a correctness concern.** The pre-construction barrier (step 4) and the
   graph splitter's rule that all forward children are enqueued before backward collectives both
   prevent ranks from entering different XLA collectives in different orders, which deadlocks.
+
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-235B-A22B tpu_gen=tpu7x -->
+
 - **Overlap is a pass, not a runtime scheduler.** Compute/communication overlap for FSDP comes from
   graph passes that place all-gathers and reduce-scatters (`graph_trainer_fsdp_schedule`,
   `backward_partition_mode="fsdp_pipeline"`) and from libtpu flags such as the latency-hiding
@@ -420,6 +437,18 @@ Legend:
   `*_scan` and Qwen3-235B scan) add `tpu_flags.ICI_AG_PIPELINING`, which starts "each layer's FSDP
   weight all-gather one scan iteration early" at the cost of HBM for the prefetched next-layer
   weights.
+
+<!-- kb-scope-generic
+- **Overlap is a pass, not a runtime scheduler.** Compute/communication overlap for FSDP comes from
+  graph passes that place all-gathers and reduce-scatters (`graph_trainer_fsdp_schedule`,
+  `backward_partition_mode="fsdp_pipeline"`) and from libtpu flags such as the latency-hiding
+  scheduler and SparseCore collective offload set by the Ironwood recipes. The scan recipes (Llama3
+  `*_scan` and others) add `tpu_flags.ICI_AG_PIPELINING`, which starts "each layer's FSDP
+  weight all-gather one scan iteration early" at the cost of HBM for the prefetched next-layer
+  weights.
+-->
+
+<!-- /kb-scope -->
 
 > [!inferred]
 > The overall ladder a customer walks appears to be:
@@ -466,15 +495,40 @@ Legend:
   `NotImplementedError` if `early_stop=True`.
 - **Flag precedence surprises.** An exported `LIBTPU_INIT_ARGS`/`XLA_FLAGS` overrides the recipe (with
   a warning). XLA options can additionally be overridden per compile inside torch_tpu (README note).
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **README drift.** The top-level README still says only `llama3_tpu` is supported and caps
   `max_context_length` (formerly `seq_len`) at 128/512. The registries now ship Qwen3, Qwen3-MoE,
   DeepSeek-V3, Muse Glimmer, Conformer, Flux and HF-backend configs at 2048 to 16384 tokens, so treat
   the recipes, not the README notes, as current.
+
+<!-- kb-scope-generic
+- **README drift.** The top-level README still says only `llama3_tpu` is supported and caps
+  `max_context_length` (formerly `seq_len`) at 128/512. The registries now ship dense and MoE LLMs,
+  DeepSeek-V3, Muse Glimmer, Conformer, Flux and HF-backend configs at 2048 to 16384 tokens, so treat
+  the recipes, not the README notes, as current.
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **MaxText FLOPs only in `*maxtext*` recipes.** Qwen3 MFU uses upstream torchtitan FLOPs by
   default; only recipes named `*maxtext*` wrap the model config in `MaxTextQwen3Config`, whose
   docstring says MaxText "halves attention FLOPs for the causal mask". The graph-trainer conversion
   re-applies that class, because GraphTrainer rebuilds the model config and would drop it. Compare MFU
   across recipes only within one convention.
+
+<!-- kb-scope-generic
+- **MaxText FLOPs only in `*maxtext*` recipes.** TPU MFU uses upstream torchtitan FLOPs by
+  default; only recipes named `*maxtext*` wrap the model config in a MaxText config class, whose
+  docstring says MaxText "halves attention FLOPs for the causal mask". The graph-trainer conversion
+  re-applies that class, because GraphTrainer rebuilds the model config and would drop it. Compare MFU
+  across recipes only within one convention.
+-->
+
+<!-- /kb-scope -->
 
 ## Open questions
 - In the optimizer-in-graph step, the clipping norm is `vector_norm` over the gradients traced inside
@@ -522,7 +576,17 @@ documented:
 
 ## Recent changes
 - `41e1e2e2`, `3377d824`, `bb71bb7c`, `bc20ff97` and `ab2fe2df` add the `tpu_selective` memory policy: full recompute except named save regions, now one `moe.routing` region (top-k ids and route permutation saved together, so backward never pairs a saved sort with recomputed ids) and `attention.inner_attention`, budgeted by "save in the last N layers" instead of a GiB budget.
+
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-235B-A22B tpu_gen=tpu7x -->
+
 - `bf4af2be` and `033f1313` turn on `xla_tpu_enable_ici_ag_pipelining` in the Qwen3-235B and Llama3 scan recipes so each layer's FSDP all-gather overlaps the previous layer's compute (Llama3-405B scan on 64 TPU v7x chips: 100.26s -> 98.60s per step, MFU 55.59% -> 56.50%).
+
+<!-- kb-scope-generic
+- `bf4af2be` and `033f1313` turn on `xla_tpu_enable_ici_ag_pipelining` in the Llama3 and other scan recipes so each layer's FSDP all-gather overlaps the previous layer's compute (Llama3-405B scan on 64 TPU v7x chips: 100.26s -> 98.60s per step, MFU 55.59% -> 56.50%).
+-->
+
+<!-- /kb-scope -->
+
 - `bf6d10b2` keeps the `[B, L]` block layout on under GraphSplitter activation offload; `0785a99b` brings document-aware Splash attention and parity tests to the HF backend on TPU (the parity recorder now keeps `positions`).
 - `552d351b`, `567dbe5d`, `ea1284ce`, `e7964fec` and `0b54347d` settle FLOP accounting: upstream torchtitan FLOPs by default, MaxText FLOPs only in `*maxtext*` recipes via the model config, and layout-independent FLOPs for scanned (stacked) MoE models.
 - `3d57bb2c` makes the float8 converter import lazy so torchao is needed only for float8 recipes; `57aac5b3` drops the diagnostic-coordinator workaround (fixed in libtpu 0.0.50); `801355af` aligns the Llama3 LR schedules with upstream; `ed34fbce` enables the topology-aware mesh in the Llama3 SimpleFSDP recipes. `9b288c48` removes withheld partner model code from the TPU lane and `a32c7a03` removes internal references from the tree.

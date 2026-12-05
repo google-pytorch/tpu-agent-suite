@@ -54,7 +54,7 @@ than copied from upstream.
 | `torch-tpu-nan-debugging` | authored | Where BFloat16's 7-bit mantissa bites |
 | `torch-tpu-dynamic-shapes` | upstream | Bounded dynamism and growing tensors in decode loops |
 | `torch-tpu-avoiding-recompilation` | authored | Keeping Dynamo from recompiling every step |
-| `torch-tpu-llm-model-optimizations` | authored | LLaMA-3, Qwen-2.5 and DeepSeek specifics |
+| `torch-tpu-llm-model-optimizations` | authored | Per-architecture specifics (GQA, SWA, MLA, MoE) |
 | `torch-tpu-moe-serving` | authored | Serving: prefill vs decode, paged KV cache |
 | `torch-tpu-xla-flags` | authored | XLA flags and the lowering pipeline |
 

@@ -77,6 +77,9 @@ are named bundles, composed with `merge_flags`.
   - [`DISABLE_ENHANCED_LAUNCH_BARRIER`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/tpu_flags.py#L218 "torchtitan/experiments/tpu/tpu_flags#DISABLE_ENHANCED_LAUNCH_BARRIER.DISABLE_ENHANCED_LAUNCH_BARRIER")
     works around distributed hangs. torch_tpu already forces this off for distributed runs when
     the flag is absent.
+
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-235B-A22B,Qwen/Qwen3-8B,Qwen/Qwen3-32B tpu_gen=tpu7x -->
+
 - **Where recipes use them.** Four registry families now declare libtpu flags: Qwen3-235B, the
   Llama3 scan lane, the Qwen3 dense TPU7x 4x4x4 configs and Muse Glimmer 30B. (Before this commit,
   only the Qwen3-235B family did.)
@@ -108,6 +111,23 @@ are named bundles, composed with `merge_flags`.
     explains why the flags live in the config: "Left to the
     command line these get forgotten, and a scan step measured without them runs ~10% slow."
 
+<!-- kb-scope-generic
+- **Where recipes use them.** Four registry families now declare libtpu flags, among them the Llama3
+  scan lane and Muse Glimmer 30B.
+  - **Llama3 scan lane.** [`_on_scan_lane`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/config_registry.py#L76 "torchtitan/experiments/tpu/llama3/config_registry#_on_scan_lane"), used by the
+    `llama3_*_scan` configs, merges
+    [`_LLAMA3_SCAN_FLAGS`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/config_registry.py#L56 "torchtitan/experiments/tpu/llama3/config_registry#_LLAMA3_SCAN_FLAGS"). That set is the TPU7x p-state, a 128 MiB
+    scoped-VMEM limit, no offloading copies to SparseCore, hierarchical reduce-scatter, both ICI
+    pipelining bundles, the latency-hiding scheduler and convolution unfusing. The same helper also
+    sets `xla_flags["xla_enable_hlo_sharding_v3"] = "false"`, because Shardy HLO sharding v3
+    segfaults on the GraphTrainer.
+  - **Muse Glimmer 30B.** [`_MUSE_GLIMMER_4X4X4_FLAGS`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/muse_glimmer/config_registry.py#L42 "torchtitan/experiments/tpu/muse_glimmer/config_registry#_MUSE_GLIMMER_4X4X4_FLAGS")
+    composes the p-state, a VMEM limit, the latency-hiding scheduler and hierarchical
+    reduce-scatter.
+-->
+
+<!-- /kb-scope -->
+
 ## Why it matters / when it applies
 - **An exported variable silently beats the recipe.** The GKE example in the README itself sets
   `LIBTPU_INIT_ARGS` via `gcluster job submit --env`. Any flag in it overrides the recipe's value, with only a
@@ -122,6 +142,8 @@ are named bundles, composed with `merge_flags`.
   inside torch_tpu (`TORCH_TPU_INTERNAL_XLA_OPTIONS`, the `custom_compiler_options` context
   manager).
 
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-8B,Qwen/Qwen3-32B tpu_gen=tpu7x -->
+
 > [!warning] Doc vs code
 > The README's worked example cites "`qwen3_8b_tpu7x` (qwen3/config_registry.py#L534), which
 > declares five flags including `xla_tpu_dvfs_p_state=7`". No such registry function exists at
@@ -130,6 +152,15 @@ are named bundles, composed with `merge_flags`.
 > flags"), which does include `xla_tpu_dvfs_p_state=7` but expands to seven flags. Treat the
 > example commands as syntax illustrations. For real flag sets, read the registry constants above
 > or the per-topology recipe READMEs.
+
+<!-- kb-scope-generic
+> [!warning] Doc vs code
+> The README's worked example cites a registry function that does not exist at this commit.
+> Treat the example commands as syntax illustrations. For real flag sets, read the registry
+> constants above or the per-topology recipe READMEs.
+-->
+
+<!-- /kb-scope -->
 
 ## Connections
 - Code concepts: [torchtpu-backend](../concepts/torchtpu-backend.md) (where flag application sits

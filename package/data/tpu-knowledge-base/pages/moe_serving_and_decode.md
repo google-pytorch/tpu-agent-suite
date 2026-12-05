@@ -49,7 +49,16 @@ On TPU v7 (Ironwood), the 192 GiB of HBM per chip and an FP8 KV cache together r
 ---
 
 ## 3. Scaling Sparse MoE Models: TP vs. EP Routing
+
+<!-- kb-scope kind=arch_spec model_family=qwen model_version=2.5 -->
+
 MoE models (such as Mixtral 8x7B, Qwen 2.5 Max, or DBRX) replace dense feed-forward networks with sparsely activated expert modules.
+
+<!-- kb-scope-generic
+MoE models (such as Mixtral 8x7B or DBRX) replace dense feed-forward networks with sparsely activated expert modules.
+-->
+
+<!-- /kb-scope -->
 
 ### The MoE Routing Tax
 When a batch of tokens arrives at an MoE layer:

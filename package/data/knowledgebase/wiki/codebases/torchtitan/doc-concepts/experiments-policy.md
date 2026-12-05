@@ -34,12 +34,27 @@ unrelated features in separate folders.
   `autoparallel.llama3` and `autoparallel.local_map_deepseek_v3`, although there is no
   `experiments/autoparallel/` folder at this pin (AutoParallel lives on as the
   `--compile.enable_autoparallel` option of [graph-trainer](graph-trainer.md)).
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **Reuse through extension points.** The TPU experiment reuses core the way the policy asks: its
   Qwen3 [`model_registry`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/qwen3/__init__.py#L144 "torchtitan/experiments/tpu/qwen3/__init__#model_registry") calls the core Qwen3 registry
   and only swaps the FLOP accounting ([`MaxTextQwen3Config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/qwen3/model.py#L19 "torchtitan/experiments/tpu/qwen3/model#MaxTextQwen3Config")),
   its trainer [`TPUTrainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/train.py#L42 "torchtitan/experiments/tpu/train#TPUTrainer") subclasses the core trainer, and its
   config [`TPUTrainerConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/tpu_job_config.py#L308 "torchtitan/experiments/tpu/tpu_job_config#TPUTrainerConfig") extends the core config tree
   instead of adding a parser.
+
+<!-- kb-scope-generic
+- **Reuse through extension points.** The TPU experiment reuses core the way the policy asks: its
+  model registries call the core registries and only swap what they must (for example the
+  FLOP accounting),
+  its trainer [`TPUTrainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/train.py#L42 "torchtitan/experiments/tpu/train#TPUTrainer") subclasses the core trainer, and its
+  config [`TPUTrainerConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/tpu_job_config.py#L308 "torchtitan/experiments/tpu/tpu_job_config#TPUTrainerConfig") extends the core config tree
+  instead of adding a parser.
+-->
+
+<!-- /kb-scope -->
+
 - **Experiment-owned kernels.** TPU kernels live inside the experiment (`experiments/tpu/kernels/`,
   e.g. [`grouped_matrix_multiply`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/kernels/gmm.py#L98 "torchtitan/experiments/tpu/kernels/gmm#grouped_matrix_multiply") and
   [`custom_jax_kernel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/kernels/splash_attention.py#L27 "torchtitan/experiments/tpu/kernels/splash_attention#custom_jax_kernel")), wired in by

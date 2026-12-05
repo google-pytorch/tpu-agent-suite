@@ -66,6 +66,9 @@ Legend:
   comment says this is needed "to initialize some necessary optimizer functionality such as
   hooks (e.g. register_step_pre_hook for MoE load balancing)". Hooks registered on the
   container therefore fire once per global step, before any inner optimizer runs.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **Regex param groups, first match wins, same-type groups batched.** Each
   [`ParamGroupConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L46 "torchtitan/components/optimizer/optimizer#ParamGroupConfig") has a
   [`pattern`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L63 "torchtitan/components/optimizer/optimizer#ParamGroupConfig.pattern"), an
@@ -80,6 +83,26 @@ Legend:
   `output`, plain Adam at a lower LR for router gates, AdamW with decay for everything else.
   At this pin the decoder's head is named `lm_head`, not `output`, so only the embeddings match
   the first group and the head falls through to the catch-all AdamW group with decay.
+
+<!-- kb-scope-generic
+- **Regex param groups, first match wins, same-type groups batched.** Each
+  [`ParamGroupConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L46 "torchtitan/components/optimizer/optimizer#ParamGroupConfig") has a
+  [`pattern`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L63 "torchtitan/components/optimizer/optimizer#ParamGroupConfig.pattern"), an
+  [`optimizer_name`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L67 "torchtitan/components/optimizer/optimizer#ParamGroupConfig.optimizer_name") and complete
+  [`optimizer_kwargs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L70 "torchtitan/components/optimizer/optimizer#ParamGroupConfig.optimizer_kwargs") ("no implicit inheritance"). Groups that
+  resolve to the same optimizer name become param groups of *one* optimizer instance "for
+  performance". A pattern that matches nothing is an error, and a final check asserts every
+  trainable parameter landed in exactly one optimizer, so a typo cannot silently freeze weights.
+  Only `requires_grad` parameters are considered, which is what makes frozen-base
+  [LoRA](lora.md) cheap. A debug MoE param-group recipe in a model's config registry
+  is the worked example: a no-weight-decay group whose pattern names `tok_embeddings` and
+  `output`, plain Adam at a lower LR for router gates, AdamW with decay for everything else.
+  At this pin the decoder's head is named `lm_head`, not `output`, so only the embeddings match
+  the first group and the head falls through to the catch-all AdamW group with decay.
+-->
+
+<!-- /kb-scope -->
+
 - **Optimizer factories, not just classes.** Names resolve to factories: `"Adam"` and
   `"AdamW"` map to the torch classes and `"DistMuon"` to a FlexShard-backed Muon builder.
   Instance-wide arguments (per-parameter compute layouts, communication bucket specs) go in
@@ -108,6 +131,8 @@ Legend:
   the optimizer state, which is 12.7 GiB at 405B and the difference between sequence 8192 fitting
   and not."
 
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 > [!inferred]
 > Memory arithmetic that follows from the above: with fp32 master weights (the TPU layer-stack
 > test asserts the stored weight stays fp32 while FSDP gathers bf16 copies), AdamW costs
@@ -120,6 +145,22 @@ Legend:
 > recipe, which a TPU config test pins to `"fused"`. The TPU graph trainer instead compiles AdamW
 > itself from a functional implementation (see [torchtpu-backend](torchtpu-backend.md)).
 
+<!-- kb-scope-generic
+> [!inferred]
+> Memory arithmetic that follows from the above: with fp32 master weights (the TPU layer-stack
+> test asserts the stored weight stays fp32 while FSDP gathers bf16 copies), AdamW costs
+> 4 (param) + 4 (grad) + 8 (two fp32 moments) bytes per parameter, divided by the FSDP shard
+> degree; bf16 moments cut the moments to 4 bytes. Most TPU recipes in-tree pass
+> `implementation="foreach"` to [`default_adamw`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L396 "torchtitan/components/optimizer/optimizer#default_adamw")
+> instead of the `"fused"` default (the Llama 3 scan-lane helper then overrides this to
+> `fused_opt_states_bf16`, which sets `fused=True`), which suggests the fused AdamW kernel is not
+> the default path on the torch_tpu backend; the exception is an MoE FSDP-only benchmark
+> recipe, which a TPU config test pins to `"fused"`. The TPU graph trainer instead compiles AdamW
+> itself from a functional implementation (see [torchtpu-backend](torchtpu-backend.md)).
+-->
+
+<!-- /kb-scope -->
+
 ## Entry points
 - [`default_adamw`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L396 "torchtitan/components/optimizer/optimizer#default_adamw")
   is what almost every recipe calls: one catch-all `r".*"` AdamW group with
@@ -130,10 +171,23 @@ Legend:
   [`Trainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/trainer.py#L74 "torchtitan/trainer#Trainer") builds it with `config.optimizer.build(model_parts=...)` right after
   parallelizing the model and stores the result as its `optimizers`. The RL policy trainer has its
   own `optimizer` field with the same type.
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - [`register_moe_load_balancing_hook`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L449 "torchtitan/components/optimizer/optimizer#register_moe_load_balancing_hook")
   is reached as the model spec's post-optimizer-build function for MoE models (Qwen3 and its
   newer variants, DeepSeek-V3/V4, GPT-OSS, Qwen3.5, Kimi); dense models leave that slot empty.
   DeepSeek-V3 wraps it in its own function that also registers an aux-loss zeroing hook.
+
+<!-- kb-scope-generic
+- [`register_moe_load_balancing_hook`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L449 "torchtitan/components/optimizer/optimizer#register_moe_load_balancing_hook")
+  is reached as the model spec's post-optimizer-build function for MoE models (DeepSeek-V3/V4,
+  GPT-OSS, Kimi and others); dense models leave that slot empty.
+  DeepSeek-V3 wraps it in its own function that also registers an aux-loss zeroing hook.
+-->
+
+<!-- /kb-scope -->
+
 - [`build`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/lr_scheduler.py#L90 "torchtitan/components/optimizer/lr_scheduler#LRSchedulersContainer.Config.build")
   on the `lr_scheduler` config section is called with the optimizers and `training.steps` and
   returns the [`LRSchedulersContainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/lr_scheduler.py#L25 "torchtitan/components/optimizer/lr_scheduler#LRSchedulersContainer").
@@ -264,10 +318,23 @@ Legend:
   the experts usage metrics" if the double-counting assumption is wrong.
 
 ## Open questions
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - The `implementation` docstring now describes `"fused"` as "CUDA only", yet a TPU recipe (the
   Qwen3 MoE 30B FSDP-only benchmark) is tested to use it, and `fused_opt_states_bf16` also sets
   `fused=True`; whether the torch_tpu AdamW path honours or ignores `fused=True` in the regular
   trainer is not settled here.
+
+<!-- kb-scope-generic
+- The `implementation` docstring now describes `"fused"` as "CUDA only", yet a TPU recipe (an
+  MoE FSDP-only benchmark) is tested to use it, and `fused_opt_states_bf16` also sets
+  `fused=True`; whether the torch_tpu AdamW path honours or ignores `fused=True` in the regular
+  trainer is not settled here.
+-->
+
+<!-- /kb-scope -->
+
 - The functional AdamW used by the TPU graph trainer for optimizer-in-graph and separate-graph
   compilation lives outside this packet; how it treats bf16 moments is not documented here.
 - The `canonical_fqn` helper that strips wrapper segments from parameter names, and the DistMuon

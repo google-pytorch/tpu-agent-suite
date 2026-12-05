@@ -27,6 +27,9 @@ the subwiki pages; this page records where it came from and what was left out.
 | Authority | primary source: the implementation, its docstrings and comments, its README files and the repo's agent rules under `.claude/` |
 
 ## What changed in the repo, and what the ingest did about it
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - **One upstream rebase dominates.** `fa627bf2` brings in pytorch/torchtitan as of 2026-09-11.
   Activations are flattened to one `[T]` token stream (the TPU lane reshapes back to `[B, L]`
   with an unflatten shim), batches are sized in tokens (`num_tokens_per_microbatch_per_dp_rank`,
@@ -36,11 +39,39 @@ the subwiki pages; this page records where it came from and what was left out.
   optimizers and data loading become packages (`components/checkpointer/`, `components/optimizer/`,
   `components/data/` on Grain). New model packages: DeepSeek-V4, Kimi K2.7 and K3, Muse Glimmer,
   Qwen3.6 and Qwen3.8; new top-level `README.md` and `torchtitan_recipes/`.
+
+<!-- kb-scope-generic
+- **One upstream rebase dominates.** `fa627bf2` brings in pytorch/torchtitan as of 2026-09-11.
+  Activations are flattened to one `[T]` token stream (the TPU lane reshapes back to `[B, L]`
+  with an unflatten shim), batches are sized in tokens (`num_tokens_per_microbatch_per_dp_rank`,
+  `max_context_length`) instead of `local_batch_size` / `seq_len`, per-model TP plans are
+  replaced by `ShardingConfig` declarations, context parallel becomes a config transform that
+  requires the `spmd_types` backend, the `full_dtensor` backend is gone, and checkpointing,
+  optimizers and data loading become packages (`components/checkpointer/`, `components/optimizer/`,
+  `components/data/` on Grain). New model packages: DeepSeek-V4, Kimi K2.7 and K3, Muse Glimmer
+  and others; new top-level `README.md` and `torchtitan_recipes/`.
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-32B tpu_gen=tpu7x -->
+
 - **TPU-side work.** Muse Glimmer on both TPU lanes, the HF transformers backend on TorchTPU,
   a TPU float8 converter (`llama3_70b_float8`), the `tpu_selective` remat policy and block
   layout, ICI all-gather pipelining in the scan recipes, Cluster Toolkit replacing XPK for
   multi-host launch, and new Ironwood recipes (Llama3-70B on 128 devices, Qwen3-32B, Muse
   Glimmer 30B, Mamba3).
+
+<!-- kb-scope-generic
+- **TPU-side work.** Muse Glimmer on both TPU lanes, the HF transformers backend on TorchTPU,
+  a TPU float8 converter (`llama3_70b_float8`), the `tpu_selective` remat policy and block
+  layout, ICI all-gather pipelining in the scan recipes, Cluster Toolkit replacing XPK for
+  multi-host launch, and new Ironwood recipes (Llama3-70B on 128 devices, Muse
+  Glimmer 30B, Mamba3 and others).
+-->
+
+<!-- /kb-scope -->
+
 - **Config.** New pin and source URL; three moved subsystems remapped
   (`components/checkpointer`, `components/data`, `distributed/context_parallel`); three
   concepts re-seeded because their code was restructured: `tensor-parallel` (now the
@@ -52,6 +83,9 @@ the subwiki pages; this page records where it came from and what was left out.
   rebuilt, each by updating the existing page in place (wording, structure and diagrams kept
   where still accurate) with a `## Recent changes` section; 262 moved symbols were relinked
   first (43 citations in 9 pages). No concept page was added or removed.
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - **Docs.** The doc worklist grew from 48 to 68 documents (23 new, 3 gone: the Forge README, and
   the MXFP8 doc and the Mamba2 recipe, which moved). Doc-concept pages went from 45 to 56: 43
   old slugs reused and updated, 13 new (Grain data pipeline, dataset mixing and packing, NVFP4,
@@ -60,6 +94,20 @@ the subwiki pages; this page records where it came from and what was left out.
   2 removed because their source doc is gone and no current doc covers them (`forge-engine`:
   `experiments/forge/` was deleted upstream; `tpu-model-parity-tests`: its per-model test README
   is gone). Qwen3.6 and Qwen3.8 fold into the Qwen3.5 page.
+
+<!-- kb-scope-generic
+- **Docs.** The doc worklist grew from 48 to 68 documents (23 new, 3 gone: the Forge README, and
+  the MXFP8 doc and the Mamba2 recipe, which moved). Doc-concept pages went from 45 to 56: 43
+  old slugs reused and updated, 13 new (Grain data pipeline, dataset mixing and packing, NVFP4,
+  FlexShard with DistMuon, full configurations and recipes, model config transforms, Llama 3,
+  DeepSeek-V4, Kimi K2.7, Kimi K3, Muse Glimmer, DAPO math RL recipe, verifiers RL integration),
+  2 removed because their source doc is gone and no current doc covers them (`forge-engine`:
+  `experiments/forge/` was deleted upstream; `tpu-model-parity-tests`: its per-model test README
+  is gone).
+-->
+
+<!-- /kb-scope -->
+
 - **Symbol index.** `catalog/symbols.tsv`: 13,713 symbols with signatures and doc lines;
   `catalog/edges.tsv`: 42,812 caller edges; `catalog/index.md`: module map over 689 modules;
   100% of documentable symbols and all 1,425 classes represented; 843 symbols (6.1%) covered by
@@ -101,8 +149,19 @@ Recorded on the doc-concept and concept pages; the ones a user would hit first:
   `--parallelism.spmd_backend spmd_types` and raises as written; the torchft README misspells
   `data_parallel_replicate_degree`; the JAX and torchax quick starts use flags that are not
   config fields.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - The RL GKE script selects Qwen3 1.7B and 4B varlen configs that do not exist in the
   registry; the RL README tells users to set `max_offpolicy_steps`, now a derived property.
+
+<!-- kb-scope-generic
+- The RL GKE script selects 1.7B and 4B varlen configs that do not exist in the
+  registry; the RL README tells users to set `max_offpolicy_steps`, now a derived property.
+-->
+
+<!-- /kb-scope -->
+
 - Docstrings in the code still show `Shard(1)` for sequence-parallel outputs that are now
   sharded on the flattened token dim 0.
 

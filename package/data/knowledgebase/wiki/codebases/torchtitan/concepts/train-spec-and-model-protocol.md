@@ -25,7 +25,7 @@ sources:
 
 ## Overview
 `torchtitan/protocols` is the contract every model satisfies so that one trainer can train Llama,
-Qwen, DeepSeek, Flux or an experimental TPU model. It has three layers. [`ModelSpec`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L33 "torchtitan/protocols/model_spec#ModelSpec")
+DeepSeek, Flux or an experimental TPU model. It has three layers. [`ModelSpec`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L33 "torchtitan/protocols/model_spec#ModelSpec")
 is the "Per-model bundle. Contains already-selected arch config + callables": a
 [`name`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L36 "torchtitan/protocols/model_spec#ModelSpec.name"),
 a [`flavor`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L37 "torchtitan/protocols/model_spec#ModelSpec.flavor"),
@@ -83,6 +83,9 @@ Legend:
   config hides the whole spec from the CLI. The spec's `traverse` exposes only `model`, so the override
   mechanism can reach model components while the callables stay out of reach ("intentionally not
   traversable").
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **Recipes can swap the parallelization strategy without touching the model.** Because
   [`parallelize_fn`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L45 "torchtitan/protocols/model_spec#ModelSpec.parallelize_fn")
   is a field, TPU recipes such as [`qwen3_1_7b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/qwen3/config_registry.py#L215 "torchtitan/experiments/tpu/qwen3/config_registry#qwen3_1_7b")
@@ -91,6 +94,19 @@ Legend:
   TPU-specific Qwen3 8B config rather than the upstream one) and assign the TPU parallelize function
   (SimpleFSDP, compile modes) to the field, and the TPU launcher wraps it again with TPU workarounds
   at start-up.
+
+<!-- kb-scope-generic
+- **Recipes can swap the parallelization strategy without touching the model.** Because
+  [`parallelize_fn`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L45 "torchtitan/protocols/model_spec#ModelSpec.parallelize_fn")
+  is a field, TPU recipes
+  take their spec from a TPU model registry (sometimes a custom spec built around a
+  TPU-specific config rather than the upstream one) and assign the TPU parallelize function
+  (SimpleFSDP, compile modes) to the field, and the TPU launcher wraps it again with TPU workarounds
+  at start-up.
+-->
+
+<!-- /kb-scope -->
+
 - **Sharding is declared, not coded, and declared unconditionally.** A
   [`ShardingConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/sharding.py#L60 "torchtitan/protocols/sharding#ShardingConfig")
   lists placements per mesh-axis name (for example `{"weight": {TP: Shard(0)}}` for colwise). Models
@@ -115,6 +131,9 @@ Legend:
   `seq_len`), build RoPE for it, and store it on the spec; config registries such as [`llama3_debugmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py#L63 "torchtitan/models/llama3/config_registry#llama3_debugmodel") copy it
   into `training.max_context_length` and size token budgets from it. `update_from_config` therefore
   no longer validates or resizes RoPE against the training sequence length.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **Initialization is recursive and config-driven.** [`init_states`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/module.py#L109 "torchtitan/protocols/module#Module.init_states")
   is not meant to be overridden except when a model needs custom ordering (the docstring's example
   is weight tying before init, which is what the decoder does): it recurses into children (looking
@@ -123,6 +142,19 @@ Legend:
   or `reset_parameters`, then own buffers. This runs after `to_empty()` on already-sharded
   parameters, so initialization writes each shard in place. The TPU Qwen3 recipes use this to set the
   token-embedding initializer to `normal_(std=1.0)` without subclassing the model.
+
+<!-- kb-scope-generic
+- **Initialization is recursive and config-driven.** [`init_states`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/module.py#L109 "torchtitan/protocols/module#Module.init_states")
+  is not meant to be overridden except when a model needs custom ordering (the docstring's example
+  is weight tying before init, which is what the decoder does): it recurses into children (looking
+  through plain wrappers such as activation-checkpoint or compile wrappers), initializes own parameters from
+  [`param_init`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/module.py#L95 "torchtitan/protocols/module#Module.Config.param_init")
+  or `reset_parameters`, then own buffers. This runs after `to_empty()` on already-sharded
+  parameters, so initialization writes each shard in place. TPU recipes use this to set, for example, the
+  token-embedding initializer to `normal_(std=1.0)` without subclassing the model.
+-->
+
+<!-- /kb-scope -->
 
 ## Entry points
 - [`ModelSpec`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L33 "torchtitan/protocols/model_spec#ModelSpec")
@@ -319,8 +351,29 @@ Legend:
   `SpmdLayout` is replaced by `spmd_types.SpmdType`, the backends become `partial_dtensor` and
   `spmd_types`, `Module` gains remat-region configuration, and the Forge engine is gone.
 - `9b288c48` removes withheld experimental models; `verify_module_protocol` now always raises.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - `ea1284ce`, `567dbe5d` and `e7964fec` make TPU Qwen3 report upstream torchtitan FLOPs by default and
   keep MaxText FLOPs only in the `*maxtext` recipes, carried in the recipe's model config.
+
+<!-- kb-scope-generic
+- `ea1284ce`, `567dbe5d` and `e7964fec` make a TPU model family report upstream torchtitan FLOPs by default and
+  keep MaxText FLOPs only in the `*maxtext` recipes, carried in the recipe's model config.
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-32B,Qwen/Qwen3-235B-A22B tpu_gen=tpu7x -->
+
 - TPU Qwen3 recipe tuning that touches spec-built configs: `08f60747` (Qwen3-32B 4x8x8), `6c7618f1`
   (Tokamax splash attention), `bf4af2be` (early next-layer all-gather in the 235B scan recipe).
+
+<!-- kb-scope-generic
+- TPU recipe tuning that touches spec-built configs: `08f60747`, `6c7618f1`
+  (Tokamax splash attention), `bf4af2be` (early next-layer all-gather in a scan recipe).
+-->
+
+<!-- /kb-scope -->
+
 - [all changes in 033f131322](../changes/033f131322.md)

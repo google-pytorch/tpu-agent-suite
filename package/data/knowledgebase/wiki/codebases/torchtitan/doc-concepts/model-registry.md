@@ -72,6 +72,9 @@ training configuration, selected at run time with `--module <model_name> --confi
   `components/checkpointer/dcp.py`) on sharded DTensors.
 
 ## Where the README and the code disagree
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3-8B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 > [!warning] Doc vs code
 > - **No loss builder in `ModelSpec`.** The README lists "loss function builder" as a `ModelSpec`
 >   field; the dataclass has `name`, `flavor`, `model`, `max_context_length`, `parallelize_fn`,
@@ -89,12 +92,45 @@ training configuration, selected at run time with `--module <model_name> --confi
 > - **Dead links.** `docs/extension.md` and `docs/converging.md` are not present: the checkout has no
 >   top-level `docs/` directory.
 
+<!-- kb-scope-generic
+> [!warning] Doc vs code
+> - **No loss builder in `ModelSpec`.** The README lists "loss function builder" as a `ModelSpec`
+>   field; the dataclass has `name`, `flavor`, `model`, `max_context_length`, `parallelize_fn`,
+>   `pipelining_fn`, `post_optimizer_build_fn` and `state_dict_adapter`, and carries a
+>   `TODO: deprecate ModelSpec, move fields to model config or trainer config`. The loss is chosen on
+>   the trainer config (the TPU recipes set it there).
+> - **The flavor table holds `(builder, max_context_length)` tuples, not configs.** The README says a
+>   dict of `[str: Model.Config]`; `model_registry` unpacks the tuple, rejects a `seq_len` above the
+>   flavor's maximum, and calls the builder with `attn_backend` (and MoE comm backend) arguments.
+> - **No `pipeline.py`.** No core model has one. Decoder LMs pass the shared
+>   [`pipeline_llm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/pipeline_parallel.py#L65 "torchtitan/distributed/pipeline_parallel#pipeline_llm"); multimodal models
+>   (Kimi K2.7, Muse Glimmer and others) pass
+>   [`pipeline_with_first_stage_modules`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/pipeline_parallel.py#L144 "torchtitan/distributed/pipeline_parallel#pipeline_with_first_stage_modules") with their vision
+>   modules pinned to the first stage; Flux and Kimi K3 pass `None`.
+> - **Dead links.** `docs/extension.md` and `docs/converging.md` are not present: the checkout has no
+>   top-level `docs/` directory.
+-->
+
+<!-- /kb-scope -->
+
 ## Model families (README status vs code)
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3-8B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 Per-family pages: [llama3-model](llama3-model.md), [qwen3-model](qwen3-model.md),
 [qwen3-5-model](qwen3-5-model.md) (also Qwen3.6 and Qwen3.8), [deepseek-v3-model](deepseek-v3-model.md),
 [deepseek-v4-model](deepseek-v4-model.md), [kimi-k2-7-model](kimi-k2-7-model.md),
 [kimi-k3-model](kimi-k3-model.md), [muse-glimmer-model](muse-glimmer-model.md),
 [flux-model](flux-model.md). GPT-OSS is covered here because its README is short.
+
+<!-- kb-scope-generic
+Per-family pages: [llama3-model](llama3-model.md), [deepseek-v3-model](deepseek-v3-model.md),
+[deepseek-v4-model](deepseek-v4-model.md), [kimi-k2-7-model](kimi-k2-7-model.md),
+[kimi-k3-model](kimi-k3-model.md), [muse-glimmer-model](muse-glimmer-model.md),
+[flux-model](flux-model.md). GPT-OSS is covered here because its README is short.
+-->
+
+<!-- /kb-scope -->
 
 **GPT-OSS** (`torchtitan/models/gpt_oss/README.md`): lists FSDP/HSDP, TP, EP, CP and PP, plus grouped
 matmul. CI runs CP and PP on the debug model (`gpt_oss_pp+fsdp+cp+ep+sacop` on recipe
@@ -116,6 +152,9 @@ which needs CUDA FlashAttention. For TPU there is no `experiments/tpu/gpt_oss`; 
 for the MXU (see [model-definitions](../concepts/model-definitions.md)).
 
 ## Why it matters / when it applies
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 This is the checklist for bringing a new architecture to TPU: write the model once against the
 shared components, express TP/SP/EP as `sharding_config`, and reuse the core `parallelize.py`
 order. The TPU experiment mirrors the layout (the TPU Qwen3 folder, for example, has `__init__.py` with its own
@@ -124,6 +163,18 @@ registry instead of copying it, as [`the TPU Qwen3 model_registry`](https://gith
 does. The README's numerics method (load the same HF checkpoint into TorchTitan and HF and compare
 outputs) is the cheapest correctness check for a TPU port, because it tests the model and the
 state-dict adapter together.
+
+<!-- kb-scope-generic
+This is the checklist for bringing a new architecture to TPU: write the model once against the
+shared components, express TP/SP/EP as `sharding_config`, and reuse the core `parallelize.py`
+order. The TPU experiment mirrors the layout (a TPU model folder has `__init__.py` with its own
+`model_registry`, `config_registry.py` and an `infra/parallelize.py`) and typically *wraps* the core
+registry instead of copying it. The README's numerics method (load the same HF checkpoint into TorchTitan and HF and compare
+outputs) is the cheapest correctness check for a TPU port, because it tests the model and the
+state-dict adapter together.
+-->
+
+<!-- /kb-scope -->
 
 ## Connections
 - Code concepts: [train-spec-and-model-protocol](../concepts/train-spec-and-model-protocol.md),

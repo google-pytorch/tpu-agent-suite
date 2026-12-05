@@ -52,10 +52,20 @@ architecture:
 
 # Golden configs: Qwen3.5-397B-A17B-FP8
 
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.5-397B-A17B-FP8 tpu_gen=tpu7x engine=vllm-torchtpu,tpu-inference knowledge_date=2026-10-12 -->
+
 Serving configs for Qwen3.5-397B-A17B-FP8 (MoE, Gated DeltaNet linear
 attention plus gated full attention, vision tower, MTP layer) on one TPU7x
 2x2x1 host, from the vllm-torchtpu CI and tpu-recipes, plus InferenceX results as a third-party
 reference.
+
+<!-- kb-scope-generic
+Serving configs for this model (MoE, Gated DeltaNet linear attention plus
+gated full attention, vision tower, MTP layer). This page may hold only some
+of its configs, or none.
+-->
+
+<!-- /kb-scope -->
 
 ## Model
 
@@ -97,6 +107,7 @@ reference.
 id: q35-397b-tpu7x4-vtt-tp1dp8ep-ci
 slice: {chip_gen: tpu7x, topology: 2x2x1, chips: 4, devices: 8, hosts: 1}
 backend: vllm-torchtpu
+scope: {kind: golden_config, model_family: qwen, model_ids: [Qwen/Qwen3.5-397B-A17B-FP8], tpu_gen: [tpu7x], engine: [vllm-torchtpu], knowledge_date: '2026-08-02'}
 completeness: full
 image: vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0
 required:
@@ -228,6 +239,7 @@ CI baseline, checked in at 5e9c3edd0 (2026-08-02), single run; 640 of 640 reques
 id: q35-397b-tpu7x4-vtt-tp2dp4ep-ci
 slice: {chip_gen: tpu7x, topology: 2x2x1, chips: 4, devices: 8, hosts: 1}
 backend: vllm-torchtpu
+scope: {kind: golden_config, model_family: qwen, model_ids: [Qwen/Qwen3.5-397B-A17B-FP8], tpu_gen: [tpu7x], engine: [vllm-torchtpu], knowledge_date: '2026-08-02'}
 completeness: full
 image: vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0
 required:
@@ -362,6 +374,7 @@ CI baseline, checked in at 5e9c3edd0 (2026-08-02), single run; 640 of 640 reques
 id: q35-397b-tpu7x4-vtt-tp8ep-ci
 slice: {chip_gen: tpu7x, topology: 2x2x1, chips: 4, devices: 8, hosts: 1}
 backend: vllm-torchtpu
+scope: {kind: golden_config, model_family: qwen, model_ids: [Qwen/Qwen3.5-397B-A17B-FP8], tpu_gen: [tpu7x], engine: [vllm-torchtpu], knowledge_date: '2026-10-22'}
 completeness: full
 image: vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0
 required:
@@ -488,6 +501,7 @@ CI baseline, throughput checked in at 0821ce32a (2026-10-22), single run; 640 of
 id: q35-397b-tpu7x4-tpuinf-tp8ep-dpattn
 slice: {chip_gen: tpu7x, topology: 2x2x1, chips: 4, devices: 8, hosts: 1}
 backend: tpu-inference
+scope: {kind: golden_config, model_family: qwen, model_ids: [Qwen/Qwen3.5-397B-A17B-FP8], tpu_gen: [tpu7x], engine: [tpu-inference]}
 completeness: full
 image: vllm/vllm-tpu:nightly-20260626-c539adc-cc79815
 required:
@@ -620,6 +634,7 @@ Published recipe (tpu-recipes@09a37a1, README numbers added 2026-07-20), single 
 id: q35-397b-tpu7x4-vtt-tp8ep-recipe
 slice: {chip_gen: tpu7x, topology: 2x2x1, chips: 4, devices: 8, hosts: 1}
 backend: vllm-torchtpu
+scope: {kind: golden_config, model_family: qwen, model_ids: [Qwen/Qwen3.5-397B-A17B-FP8], tpu_gen: [tpu7x], engine: [vllm-torchtpu]}
 completeness: full
 image: vllm/vllm-torchtpu:v0.29.0
 required:
@@ -785,6 +800,8 @@ sudo docker run --rm --privileged --net=host -v /dev/shm:/dev/shm --shm-size 150
 - The chart passes `HUGGING_FACE_HUB_TOKEN` from a Secret; the model is not gated, so it is left out.
 - The chart's client (not measured here) runs InferenceX `utils/bench_serving/benchmark_serving.py` at f6c1f5b: random 8192/1024, range ratio 0.8, 640 prompts, concurrency 64, 128 warmups, `--use-chat-template`, `--ignore-eos`.
 
+<!-- kb-scope kind=measured_result model_family=qwen model_ids=Qwen/Qwen3.5-397B-A17B-FP8 tpu_gen=tpu7x engine=vllm-torchtpu,tpu-inference -->
+
 ## Which config for which use case
 
 - **What the source designates** (`recommended_for`): TP1 x DP8 is vllm-torchtpu's "golden
@@ -798,6 +815,10 @@ TP2 x DP4 at 32-256 (8k/1k). The tpu-inference recipe is the only config for tha
 - 8k/1k: TP2 x DP4 is faster at c64 (+25.9%); TP1 x DP8 is faster at c256 (+3.7%) and c512 (+6.8%).
 - The source says TP2 x DP4 is bimodal run to run (c512 throughput swings ~6%). The 2.7% and 3.7% margins are inside that swing and 6.8% is just outside it, so only the c64 results are clear.
 - Not ranked: the CI TP8 config (baseline from another commit), the tpu-recipes configs (another source and backend), and the InferenceX reference results (another source; its DP8 and TP8 runs share no concurrency point).
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=measured_result model_family=qwen model_ids=Qwen/Qwen3.5-397B-A17B-FP8 tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-10-12 -->
 
 ## Third-party reference: InferenceX (not reproducible on a public image)
 
@@ -848,16 +869,28 @@ for each run id), retrieved 2026-11-24; measured 2026-10-12, one run per point. 
 per-chip values; slice totals are per chip x 4. The benchmark command (number of prompts, range
 ratio) is not published.
 
+<!-- /kb-scope -->
+
 ## Metrics
 
 - **Output tok/s (4 chips):** output tokens per second for the whole slice.
   - CI: `output_token_throughput` in the baseline JSON, written by `vllm bench serve --save-result`.
-  - tpu-recipes: "Output token throughput (tok/s)" from InferenceX `benchmark_serving.py`, as printed in the README.
-  - InferenceX: `output_tput_per_gpu` (per physical chip) from the Data API, x 4.
+  - tpu-recipes: "Output token throughput (tok/s)" from InferenceX `benchmark_serving.py`, as printed in the README. <!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.5-397B-A17B-FP8 tpu_gen=tpu7x knowledge_date=2026-10-22 -->
+  - InferenceX: `output_tput_per_gpu` (per physical chip) from the Data API, x 4. <!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.5-397B-A17B-FP8 tpu_gen=tpu7x knowledge_date=2026-10-12 -->
 - **Per chip:** output tok/s for the slice / 4 chips.
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.5-397B-A17B-FP8 tpu_gen=tpu7x knowledge_date=2026-10-12 -->
+
 - **Median TPOT (ms):** median time per output token after the first: `median_tpot_ms` in the CI JSON; `median_tpot` (seconds) x 1000 from the InferenceX API.
 - **Median TTFT (ms):** `median_ttft` (seconds) x 1000 from the InferenceX API.
 - **Range ratio 0.8, min style:** input and output lengths are sampled in [0.8 x len, len]. The CI harness translates this for `vllm bench serve` (midpoint 0.9 x len, symmetric ratio 0.111111); InferenceX's `benchmark_serving.py` samples that range natively.
+
+<!-- kb-scope-generic
+- **Median TPOT (ms):** median time per output token after the first: `median_tpot_ms` in the CI JSON.
+- **Range ratio 0.8, min style:** input and output lengths are sampled in [0.8 x len, len]. The CI harness translates this for `vllm bench serve` (midpoint 0.9 x len, symmetric ratio 0.111111).
+-->
+
+<!-- /kb-scope -->
 
 ## Sources
 
@@ -874,9 +907,15 @@ Retrieved 2026-11-24.
   - [`inference/ironwood/vLLM/Qwen3.5-397B/qwen3_5-server.yaml`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/ironwood/vLLM/Qwen3.5-397B/qwen3_5-server.yaml) and [`README.md`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/ironwood/vLLM/Qwen3.5-397B/README.md) (numbers at lines 304-307).
   - [`inference/ironwood/vLLM/vLLM-TorchTPU/Qwen3.5-397B/single-host/values.yaml`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/ironwood/vLLM/vLLM-TorchTPU/Qwen3.5-397B/single-host/values.yaml), [`templates/server.yaml`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/ironwood/vLLM/vLLM-TorchTPU/Qwen3.5-397B/single-host/templates/server.yaml) and [`README.md`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/ironwood/vLLM/vLLM-TorchTPU/Qwen3.5-397B/single-host/README.md).
   - Not covered yet: `vLLM-TorchTPU/Qwen3.5-397B/multi-host` (2x2x2, TP16, AgentX trace, "functional, not performance-optimized") and `vLLM-TorchTPU/Qwen3.5-397B/llm-d-pd-1p1d` (prefill/decode on two 2x2x1 slices). Neither publishes numbers.
+
+<!-- kb-scope kind=measured_result model_family=qwen model_ids=Qwen/Qwen3.5-397B-A17B-FP8 tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-10-12 -->
+
 - InferenceX Data API (third-party benchmark), retrieved 2026-11-24:
   - `https://inferencex.semianalysis.com/api/v1/benchmarks?model=Qwen-3.5-397B-A17B` (metrics), `reproduce?id=N` (engine args, image, run) and `server-log?id=N` (placement files, env warnings) for ids 444956-444964.
   - Not covered yet: the AgentX (agentic trace) rows, ids 444945-444955 (vLLM aggregated, MTP, 2026-10-13) and 447345-447349 (llm-d prefill/decode, 2026-10-28).
+
+<!-- /kb-scope -->
+
 - Hugging Face: `Qwen/Qwen3.5-397B-A17B-FP8` @ ea5b4f8 (config.json, README.md); API `gated: false`, last modified 2026-04-24.
 - Hugging Face: `Qwen/Qwen3.5-397B-A17B` @ 8472618112abcbd45acbcdc58436aff4233c23f7 (`config.json`: `Qwen3_5MoeForConditionalGeneration`, `text_config.dtype` bfloat16, no `quantization_config`; Apache-2.0, API `gated: false`), retrieved 2026-12-03; the unquantized checkpoint, listed as an alias only.
 - Docker Hub tags (checked 2026-11-24): `vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0`, `vllm/vllm-torchtpu:v0.29.0`, `vllm/vllm-tpu:nightly-20260626-c539adc-cc79815`.

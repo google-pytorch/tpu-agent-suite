@@ -80,6 +80,8 @@ enabled A10G tests with no overlap. Post-merge, six-hourly schedules and the `ci
 the full suites with Real PG. The `ciflow/h100.8` and `ciflow/b200` labels opt into the hardware
 lanes; B200 also runs on `main` pushes that touch Kimi K3.
 
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 Fake-PG goldens have limits that the README states plainly. They guard FakeProcessGroup's
 "deterministic synthetic numerical contract". They do not validate remote-rank values or EP load
 balance, and a golden "does not establish that the simulated gradients are numerically
@@ -90,6 +92,21 @@ step 1), and Kimi K2.5 DistMuon FSDP+EP (the multimodal bicubic-upsampling CUDA 
 nondeterministic). Adding a feature means adding a config in `torchtitan_recipes/tests/` plus an
 `OverrideDefinitions` entry that names it, and marking it `use_real_pg=True` if it checkpoints, uses
 PP or otherwise needs real collectives.
+
+<!-- kb-scope-generic
+Fake-PG goldens have limits that the README states plainly. They guard FakeProcessGroup's
+"deterministic synthetic numerical contract". They do not validate remote-rank values or EP load
+balance, and a golden "does not establish that the simulated gradients are numerically
+representative". Some cases carry no golden and give end-to-end coverage only: a hybrid-attention MoE
+(A10G Real-PG not bitwise deterministic), DeepSeek V4 FSDP 2 x TP 2, EP 2 (Real-PG only: under Fake PG
+its sequence-parallel collectives return outputs aliasing their inputs and grad_norm explodes at
+step 1), and Kimi K2.5 DistMuon FSDP+EP (the multimodal bicubic-upsampling CUDA backward is
+nondeterministic). Adding a feature means adding a config in `torchtitan_recipes/tests/` plus an
+`OverrideDefinitions` entry that names it, and marking it `use_real_pg=True` if it checkpoints, uses
+PP or otherwise needs real collectives.
+-->
+
+<!-- /kb-scope -->
 
 **TPU view.** Everything above is GPU-oriented: `NGPU`, `CUDA_VISIBLE_DEVICES`, A10G/H100/B200
 lanes and `cuda` / `rocm` arch choices. None of it launches on TPU. TPU coverage lives elsewhere:

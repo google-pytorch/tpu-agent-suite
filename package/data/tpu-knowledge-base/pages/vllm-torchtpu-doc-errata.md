@@ -90,10 +90,21 @@ v3 is what `FLASH_ATTN`, the fallback, runs. The chain is
 
 ## Speculative decoding: six methods (resolved upstream)
 
+<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-4B engine=vllm-torchtpu -->
+
 At `9725110e`, `docs/user_guide/speculative_decoding.md` said five methods
 while `supported_models.md` listed six: `eagle3`, `mtp`, `dflash`, `dspark`,
 `ngram` and `suffix`, with DSpark validated on Qwen3-4B. By `a609a33`
 (2026-11-18) the speculative-decoding guide says six as well.
+
+<!-- kb-scope-generic
+At `9725110e`, `docs/user_guide/speculative_decoding.md` said five methods
+while `supported_models.md` listed six: `eagle3`, `mtp`, `dflash`, `dspark`,
+`ngram` and `suffix`. By `a609a33` (2026-11-18) the speculative-decoding
+guide says six as well.
+-->
+
+<!-- /kb-scope -->
 
 ## Sources
 

@@ -5,6 +5,7 @@ provenance: doc
 source: torchtitan/experiments/rl/examples/dapo_math/README.md
 updated: 2026-10-15
 generated: {by: wikify/0.4.1, at: 2026-10-15T04:24:09Z}
+scope: {kind: recipe, model_family: qwen, model_ids: [Qwen/Qwen3-4B-Base]}
 ---
 # DAPO Math: TitanRL's single-turn reference recipe (Qwen3-4B-Base, Math-Verify reward)
 

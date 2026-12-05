@@ -18,9 +18,20 @@ The overrides README ships worked examples of the
 - `helion_rope.py` is "the custom-kernel example". It swaps the stock RoPE for a fused Helion
   kernel (forward and backward), wrapped as a `torch.library.custom_op` with `register_fake` /
   `register_autograd`.
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - `offset_rmsnorm.py` (new at this pin) replaces Qwen3.5 `OffsetRMSNorm` with fused Triton
   forward and backward kernels "while preserving the stock zero-centered weight and checkpoint
   layout".
+
+<!-- kb-scope-generic
+- `offset_rmsnorm.py` (new at this pin) replaces a model's `OffsetRMSNorm` with fused Triton
+  forward and backward kernels "while preserving the stock zero-centered weight and checkpoint
+  layout".
+-->
+
+<!-- /kb-scope -->
 
 The README uses the first two to teach three things an override author owns: TP-safe weight layout,
 checkpoint compatibility through state-dict hooks, and making custom kernels traceable by
@@ -59,6 +70,9 @@ checkpoint compatibility through state-dict hooks, and making custom kernels tra
   the HF adapter. The former native `w13` key is still accepted for back-compat. (The README's
   earlier claim that fused SwiGLU "is not interoperable with stock checkpoints" was corrected at
   this pin.)
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - **Helion RoPE.** [`helion_cos_sin_rope`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/helion_rope.py#L1041 "torchtitan/overrides/helion_rope#helion_cos_sin_rope")
   and [`helion_complex_rope`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/helion_rope.py#L1055 "torchtitan/overrides/helion_rope#helion_complex_rope")
   are `exact=True` overrides on `CosSinRoPE.Config` and `ComplexRoPE.Config`. Subclasses such as
@@ -70,6 +84,23 @@ checkpoint compatibility through state-dict hooks, and making custom kernels tra
   At run time, [`_cossin_eligible`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/helion_rope.py#L736 "torchtitan/overrides/helion_rope#_cossin_eligible")
   requires CUDA tensors on a single device with the expected shapes. Otherwise the module warns
   once and falls back to the PyTorch RoPE.
+
+<!-- kb-scope-generic
+- **Helion RoPE.** [`helion_cos_sin_rope`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/helion_rope.py#L1041 "torchtitan/overrides/helion_rope#helion_cos_sin_rope")
+  and [`helion_complex_rope`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/helion_rope.py#L1055 "torchtitan/overrides/helion_rope#helion_complex_rope")
+  are `exact=True` overrides on `CosSinRoPE.Config` and `ComplexRoPE.Config`. Subclasses (such as
+  multimodal RoPE variants) are left alone. Each must be listed by name
+  (`torchtitan.overrides.helion_rope.helion_cos_sin_rope` and/or `...helion_complex_rope`). They
+  build
+  [`HelionCosSinRoPE`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/helion_rope.py#L972 "torchtitan/overrides/helion_rope#HelionCosSinRoPE")
+  and [`HelionComplexRoPE`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/helion_rope.py#L1006 "torchtitan/overrides/helion_rope#HelionComplexRoPE").
+  At run time, [`_cossin_eligible`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/helion_rope.py#L736 "torchtitan/overrides/helion_rope#_cossin_eligible")
+  requires CUDA tensors on a single device with the expected shapes. Otherwise the module warns
+  once and falls back to the PyTorch RoPE.
+-->
+
+<!-- /kb-scope -->
+
 - **Triton OffsetRMSNorm.** [`triton_offset_rmsnorm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/offset_rmsnorm.py#L343 "torchtitan/overrides/offset_rmsnorm#triton_offset_rmsnorm")
   builds [`TritonOffsetRMSNorm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/offset_rmsnorm.py#L306 "torchtitan/overrides/offset_rmsnorm#TritonOffsetRMSNorm");
   activate it with `--override.imports torchtitan.overrides.offset_rmsnorm.triton_offset_rmsnorm`.

@@ -136,8 +136,18 @@ check and then failed to start. The check's regression cases keep two
 examples on a tpu7x-4 (8 devices x 96 GiB), where that rule chose
 TP 1 x DP 8:
 
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - **Qwen3.8-27B** (51.75 GiB): its linear-attention state slots ran one device
   out of HBM at server startup.
+
+<!-- kb-scope-generic
+- **A model with linear-attention layers**: its linear-attention state slots
+  ran one device out of HBM at server startup.
+-->
+
+<!-- /kb-scope -->
+
 - **GPT-OSS-20B**: eight engines compiling at once on one host ran past
   vLLM's engine-ready timeout.
 
@@ -255,6 +265,8 @@ at the planned TP (see the first caveat).
 
 ## Evidence
 
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x,v6e engine=vllm-torchtpu -->
+
 | Run | Hardware | Rule | Layout | Outcome |
 | --- | --- | --- | --- | --- |
 | Onboarding runs under the smallest-TP rule, kept as the check's regression cases | tpu7x-4, 8 x 96 GiB | smallest | TP 1 x DP 8 | Qwen3.8-27B OOM at startup; GPT-OSS-20B past the engine-ready timeout |
@@ -264,7 +276,22 @@ at the planned TP (see the first caveat).
 | Qwen3.8-27B serves on vLLM 0.29.0, 2026-10-14 | tpu7x 2x2x1, 8 x 96 GiB | largest | TP 8 x DP 1 | Engine init fails: `Worker failed with error '(384, 256)'`; TP 4 x DP 2 serves |
 | Gemma-4-31B TP 4 x DP 2 vs TP 2 x DP 4 on vLLM 0.29.0, 2026-10-14 | tpu7x 2x2x1, 8 x 96 GiB | measured | both | See "TP versus replicas, measured"; TP 1 x DP 8 fails at startup (`No TPU topology found for count: 1`) |
 
+<!-- kb-scope-generic
+| Run | Hardware | Rule | Layout | Outcome |
+| --- | --- | --- | --- | --- |
+| Onboarding runs under the smallest-TP rule, kept as the check's regression cases | tpu7x-4, 8 x 96 GiB | smallest | TP 1 x DP 8 | a model with linear-attention layers OOM at startup; GPT-OSS-20B past the engine-ready timeout |
+| A check with a newer `vllm_torchtpu` than the GKE image, 2026-10-12 | tpu7x, 8 x 96 GiB | largest | TP 8 x DP 1 | a GDN state assertion in `pool_adapters.py` |
+| Patch registry entry for GPT-OSS-20B, validated 2026-10-13 (vLLM 0.29.0, torch_tpu 0.1.1 release 2026.9.22) | tpu7x 2x2x1, 8 x 96 GiB | registry | TP 8 x DP 1 | Serves; TP 2 x DP 4 and TP 4 x DP 2 also verified; TP 1 has no torch_tpu layout on this stack. On the earlier vLLM 0.22.1 stack it served at TP 1 x DP 8 |
+| An onboarding run under the smallest-TP rule, 2026-10-13 (tpu-agent-suite 0.5.0) | v6e 2x4, 8 x 32 GiB | smallest | TP 4 x DP 2 | Served and answered; no throughput, because every benchmark attempt lost the node or sat Pending |
+| A serve on vLLM 0.29.0, 2026-10-14 | tpu7x 2x2x1, 8 x 96 GiB | largest | TP 8 x DP 1 | Engine init fails: `Worker failed with error '(384, 256)'` |
+| Gemma-4-31B TP 4 x DP 2 vs TP 2 x DP 4 on vLLM 0.29.0, 2026-10-14 | tpu7x 2x2x1, 8 x 96 GiB | measured | both | See "TP versus replicas, measured"; TP 1 x DP 8 fails at startup (`No TPU topology found for count: 1`) |
+-->
+
+<!-- /kb-scope -->
+
 ## Caveats
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 - **The largest TP does not start for Qwen3.8-27B on the GKE image.** The
   heads allow TP 8 x DP 1 (24 query heads, 4 KV heads replicated twice, and
@@ -275,6 +302,18 @@ at the planned TP (see the first caveat).
   serves. The observed constraint `qwen38_tp8_engine_init`
   (`vllm-torchtpu-mesh-constraints`) records the failure. GPT-OSS-20B, the
   other regression case, is validated at TP 8 on tpu7x (see Evidence).
+
+<!-- kb-scope-generic
+- **The largest TP does not always start.** On the vLLM 0.29.0 image engine
+  init failed at TP 8 for a model whose heads allow it, and a newer plugin
+  hit a GDN state assertion there. The configuration dry run cannot catch
+  either, so the plan still picks the largest TP; the observed constraints
+  (`vllm-torchtpu-mesh-constraints`) record such failures. GPT-OSS-20B, the
+  other regression case, is validated at TP 8 on tpu7x (see Evidence).
+-->
+
+<!-- /kb-scope -->
+
 - **Two models, one image for the full comparison.** TP 8 against
   TP 4 x DP 2 and TP 2 x DP 4 was measured for Gemma-4-31B and
   Mistral-Small-24B on vLLM 0.31.0; other models, images and
@@ -307,13 +346,36 @@ at the planned TP (see the first caveat).
   `package/references/tpu-model-onboarding/torch-inference-coder.md` and
   `package/scripts/common/vllm_patches/registry.json`, tpu-agent-suite
   `5f408a087`.
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - The TP 8 assertion: a Qwen3.8-27B serve on tpu7x with a newer
   `vllm_torchtpu` than the GKE image, reported on 2026-10-12 when the
   largest-TP rule was reviewed.
+
+<!-- kb-scope-generic
+- The TP 8 assertion: a serve on tpu7x with a newer `vllm_torchtpu` than the
+  GKE image, reported on 2026-10-12 when the largest-TP rule was reviewed.
+-->
+
+<!-- /kb-scope -->
+
 - The smallest-TP onboarding run of 2026-10-13 on v6e 2x4: its
   `tp_plan.json`, serve attempts and benchmark failure table.
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - The Gemma-4-31B and Qwen3.8-27B serves of 2026-10-14 on vLLM 0.29.0:
   `vllm bench serve` against the live server, random
   prompts, 5 x concurrency requests, two runs per point, baseline and
   candidate running at the same time; profiles taken in a separate run per
   point.
+
+<!-- kb-scope-generic
+- The Gemma-4-31B serves of 2026-10-14 on vLLM 0.29.0: `vllm bench serve`
+  against the live server, random prompts, 5 x concurrency requests, two runs
+  per point, baseline and candidate running at the same time; profiles taken
+  in a separate run per point.
+-->
+
+<!-- /kb-scope -->

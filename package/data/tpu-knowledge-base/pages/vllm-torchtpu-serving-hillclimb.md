@@ -25,7 +25,7 @@ generator: authored
 
 # vLLM-TorchTPU disaggregated 1P1D & MoE serving hill-climb gates, measured
 
-<!-- kb-scope kind=hc_outcome model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
+<!-- kb-scope kind=hc_outcome model_ids=zai-org/GLM-5.2-FP8,Qwen/Qwen3.5-397B-A17B-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 Measured root causes, failure modes, and decision rules from iterative
 serving optimization on `vllm-torchtpu` over `tpu7x` slices (`GLM-5.2-FP8`
@@ -36,9 +36,9 @@ predictor fit (section 5) ends with the rule to apply before launching an arm.
 <!-- kb-scope-generic
 Measured root causes, failure modes, and decision rules from iterative
 serving optimization on `vllm-torchtpu` over `tpu7x` slices (disaggregated
-1P1D and `Qwen3.5-397B-A17B-FP8` single-host `2x2x1` under long-context
-multi-turn traffic with `aiperf`). Each section except the predictor fit
-(section 5) ends with the rule to apply before launching an arm.
+1P1D and single-host serving under long-context multi-turn traffic with
+`aiperf`). Each section except the predictor fit (section 5) ends with the
+rule to apply before launching an arm.
 -->
 
 <!-- /kb-scope -->
@@ -276,7 +276,7 @@ fixed-point model instead. The errors below are in-sample: the parameters
 were fit on the same runs they are scored on, so they show fit quality, not
 accuracy on new configurations.
 
-<!-- kb-scope kind=measured_result model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
+<!-- kb-scope kind=measured_result model_ids=zai-org/GLM-5.2-FP8,Qwen/Qwen3.5-397B-A17B-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 | Model & serving topology (`tpu7x`) | Runs (fit and scored) | `tok/s/chip` MAE | `p90` interactivity (`tok/s/user`) MAE |
 | --- | --- | --- | --- |
@@ -284,10 +284,10 @@ accuracy on new configurations.
 | `Qwen3.5-397B-A17B-FP8` single-host (`2x2x1`) | `17` E2E runs | `1.95%` | not reported |
 
 <!-- kb-scope-generic
-| Model & serving topology (`tpu7x`) | Runs (fit and scored) | `tok/s/chip` MAE | `p90` interactivity (`tok/s/user`) MAE |
+| Serving topology (`tpu7x`) | Runs (fit and scored) | `tok/s/chip` MAE | `p90` interactivity (`tok/s/user`) MAE |
 | --- | --- | --- | --- |
 | Disaggregated P/D | `24` E2E runs | `1.35%` | `1.08%` |
-| `Qwen3.5-397B-A17B-FP8` single-host (`2x2x1`) | `17` E2E runs | `1.95%` | not reported |
+| Single-host | `17` E2E runs | `1.95%` | not reported |
 -->
 
 <!-- /kb-scope -->
@@ -315,7 +315,7 @@ more while `VLLM_DCP_Q_REPLICATE` is on.
 
 ## Sources
 
-<!-- kb-scope kind=measured_result model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
+<!-- kb-scope kind=measured_result model_ids=zai-org/GLM-5.2-FP8,Qwen/Qwen3.5-397B-A17B-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 - Manual multi-concurrency `aiperf` A/B runs and standalone Pallas kernel
   microbenchmarks on `tpu7x` (`2x2x1` and `2x 2x2x2` 1P1D), October–November

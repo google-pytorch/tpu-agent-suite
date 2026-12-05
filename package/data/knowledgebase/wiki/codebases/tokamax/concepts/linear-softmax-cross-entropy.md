@@ -24,6 +24,8 @@ sources:
 
 ## Overview
 
+<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-8B -->
+
 `linear_softmax_cross_entropy_loss(x, labels, weights)` computes
 `loss = -reduction(labels * log(softmax(x @ w)))` for the last-layer activations `x [B, H]`, integer
 labels `[B]` and the LM-head weight `weights` (`w [H, V]` in the kernels). The point of the op is memory: with vocabularies
@@ -36,6 +38,23 @@ online log-sum-exp, and save only the per-row `lse [B]` as the residual. The bac
 each logits tile from `x`, `w` and `lse`. The TPU backward is a single kernel that software-pipelines
 logits recompute for V tile `v` against the gradient matmuls for tile `v-1`, and splits V across
 TensorCores.
+
+<!-- kb-scope-generic
+`linear_softmax_cross_entropy_loss(x, labels, weights)` computes
+`loss = -reduction(labels * log(softmax(x @ w)))` for the last-layer activations `x [B, H]`, integer
+labels `[B]` and the LM-head weight `weights` (`w [H, V]` in the kernels). The point of the op is memory: with vocabularies
+around 150k (the arg specs use Gemma 3, Llama 3.1 and DeepSeek-V3
+shapes, among others) the `[B, V]` logits are the largest activation in training. The `"mosaic_tpu"` and
+`"chunked_xla"` implementations "are memory efficient and have almost 0 additional buffer overhead
+while the `"xla"` implementation needs to materialize the full logits" (API docstring). The key
+idea is to tile B, H and V; accumulate `x @ w` over H in a VMEM scratch, combine V tiles with an
+online log-sum-exp, and save only the per-row `lse [B]` as the residual. The backward recomputes
+each logits tile from `x`, `w` and `lse`. The TPU backward is a single kernel that software-pipelines
+logits recompute for V tile `v` against the gradient matmuls for tile `v-1`, and splits V across
+TensorCores.
+-->
+
+<!-- /kb-scope -->
 
 ## Diagram
 
@@ -240,9 +259,21 @@ The participants are abstractions over buffers of
 - VMEM scratch - forward: `xw_tiled (B_blk, V_blk) f32`. Backward:
   `xw_scratch (2, B_blk, V_blk) f32`, `x_grad_tile (B_blk, H_blk) f32`,
   `w_grad_tile (H_blk, V_blk) f32`, and four DMA semaphores.
+
+<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-8B -->
+
 - [`_create_arg_spec`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/linear_softmax_cross_entropy_loss/arg_specs.py#L27 "tokamax/_src/ops/linear_softmax_cross_entropy_loss/arg_specs#_create_arg_spec") - benchmark/autotune shapes
   (`x [B, H]`, `labels [B] int32`, `w [H, V]`, reduction) for Qwen3-8B, Gemma 3 4B/7B,
   Llama 3.1 8B and DeepSeek-V3 671B.
+
+<!-- kb-scope-generic
+- [`_create_arg_spec`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/linear_softmax_cross_entropy_loss/arg_specs.py#L27 "tokamax/_src/ops/linear_softmax_cross_entropy_loss/arg_specs#_create_arg_spec") - benchmark/autotune shapes
+  (`x [B, H]`, `labels [B] int32`, `w [H, V]`, reduction) for Gemma 3 4B/7B,
+  Llama 3.1 8B, DeepSeek-V3 671B and others.
+-->
+
+<!-- /kb-scope -->
+
 - Type aliases [`Array`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/linear_softmax_cross_entropy_loss/pallas_mosaic_tpu_kernel.py#L28 "tokamax/_src/ops/linear_softmax_cross_entropy_loss/pallas_mosaic_tpu_kernel#Array") /
   [`Real`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/linear_softmax_cross_entropy_loss/pallas_mosaic_tpu_kernel.py#L30 "tokamax/_src/ops/linear_softmax_cross_entropy_loss/pallas_mosaic_tpu_kernel#Real") (and the same in
   [`Array`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/linear_softmax_cross_entropy_loss/pallas_mosaic_tpu.py#L31 "tokamax/_src/ops/linear_softmax_cross_entropy_loss/pallas_mosaic_tpu#Array") /

@@ -2,9 +2,19 @@
 torch_tpu_version: 0.1.1.dev20260922
 ---
 
+<!-- kb-scope kind=arch_spec model_family=qwen model_version=2.5 -->
+
 # **Optimizing LLaMA-3, Qwen-2.5, and DeepSeek on Cloud TPUs**
 
 Leading open-weight architectures—including Meta LLaMA-3, Alibaba Qwen-2.5, and DeepSeek V2/V3—incorporate distinct architectural choices such as Grouped-Query Attention (GQA), Sliding Window Attention (SWA), Multi-head Latent Attention (MLA), and fine-grained Mixture-of-Experts (MoE).
+
+<!-- kb-scope-generic
+# **Optimizing LLaMA-3, DeepSeek and Similar Models on Cloud TPUs**
+
+Leading open-weight architectures—including Meta LLaMA-3 and DeepSeek V2/V3—incorporate distinct architectural choices such as Grouped-Query Attention (GQA), Sliding Window Attention (SWA), Multi-head Latent Attention (MLA), and fine-grained Mixture-of-Experts (MoE).
+-->
+
+<!-- /kb-scope -->
 
 To achieve peak Model Flops Utilization (MFU) on Cloud TPU v6e (Trillium) and TPU v7 (Ironwood), PyTorch workloads must align these architectural features with the physical Matrix Multiply Units (MXU) and the OpenXLA compiler.
 
@@ -15,7 +25,7 @@ To achieve peak Model Flops Utilization (MFU) on Cloud TPU v6e (Trillium) and TP
 | Model Architecture | Key Architectural Features | Hardware Alignment Constraint | Optimal TorchTPU Implementation |
 | :--- | :--- | :--- | :--- |
 | **LLaMA-3 / 3.1** (8B, 70B, 405B) | Standard GQA, SwiGLU MLP, RoPE | Head dimension = 128; requires tile quadrant packing. | Compiled `F.scaled_dot_product_attention` + 2D `DeviceMesh` (DP × TP). |
-| **Qwen-2.5** (7B, 14B, 72B) | Dual RoPE, Sliding Window Attention (SWA) | Sliding windows generate non-contiguous memory slices in HBM. | Pallas SWA kernel or static block-cyclic KV cache tiling. |
+| **Qwen-2.5** (7B, 14B, 72B) | Dual RoPE, Sliding Window Attention (SWA) | Sliding windows generate non-contiguous memory slices in HBM. | Pallas SWA kernel or static block-cyclic KV cache tiling. <!-- kb-scope kind=arch_spec model_family=qwen model_version=2.5 --> |
 | **DeepSeek V2 / V3** (16B, 236B, 671B) | Multi-Head Latent Attention (MLA), Fine-Grained MoE (64+ routed experts) | Dynamic expert token counts trigger continuous graph recompilation. | **Expert Capacity Padding** (or a grouped matmul) + quantized weights (INT8 W8A8 via `torch._int_mm` on v5e/v5p/v6e; FP8 via `torch._scaled_mm` on TPU7x). |
 
 ---
@@ -23,7 +33,16 @@ To achieve peak Model Flops Utilization (MFU) on Cloud TPU v6e (Trillium) and TP
 ## 2. Attention Acceleration: SDPA & RingAttention
 
 ### Standard Fused Attention Lowering
+
+<!-- kb-scope kind=arch_spec model_family=qwen model_version=2.5 -->
+
 When training or serving LLaMA or Qwen models with `torch_tpu`, never construct manual matrix multiplications for attention matrices (Q × Kᵀ followed by softmax):
+
+<!-- kb-scope-generic
+When training or serving LLaMA-style models with `torch_tpu`, never construct manual matrix multiplications for attention matrices (Q × Kᵀ followed by softmax):
+-->
+
+<!-- /kb-scope -->
 
 ```python
 # ❌ ANTI-PATTERN: Materializes intermediate [B, H, S, S] attention matrix in HBM

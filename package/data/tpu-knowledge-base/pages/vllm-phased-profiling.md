@@ -68,6 +68,8 @@ vllm serve "$MODEL_PATH" "${args[@]}"
 read: the worker and the phased runner both take
 `profiler_config.torch_profiler_dir`.
 
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3-0.6B tpu_gen=v6e engine=vllm-torchtpu -->
+
 | Flag | What happens without it |
 | --- | --- |
 | (A) `USE_PHASED_PROFILER=true` | You get the plain torch profiler: one long trace of the whole profiled window, much larger. |
@@ -78,6 +80,21 @@ read: the worker and the phased runner both take
 | (G) `delay_iterations` | Decode steps skipped before the **decode-heavy** capture only (it becomes `num_decode_steps_to_skip`). The decode-only capture ignores it; move that one with the `*_kv_len_threshold` keys (see Capturing long-context steps). |
 | (J) `LIBTPU_INIT_ARGS=--xla_xprof_register_llo_debug_info=true --xla_xprof_enable_custom_call_tracing=true` | Pallas kernels show as opaque `tpu_custom_call`s: no LLO ops inside them, and the roofline reads `0.0 GFLOP/s`, `bound_by: Unknown`. The first flag alone gives static LLO info only; the runtime breakdown needs the second. Optional; see Kernels. |
 | (H) `ignore_frontend` | The API server process gets traced too: more bytes, nothing about the TPU. |
+
+<!-- kb-scope-generic
+| Flag | What happens without it |
+| --- | --- |
+| (A) `USE_PHASED_PROFILER=true` | You get the plain torch profiler: one long trace of the whole profiled window, much larger. |
+| (I) `PYTHON_TRACER_LEVEL=0` | On a large model the Python tracer can fill the 1,000,000-event buffer first. The server log says `Hit maximum event limit of 1000000, truncating`, and the traces come out **host-only**: no TPU timeline. Observed with gemma-4-31B on tpu7x; a small model on v6e kept its TPU planes at level 1, with traces 2-12% larger. Level 0 is the safe default either way, but it does not stop a long plain capture from hitting the limit: the same small-model run with the plain profiler hit it at level 0 too (146 MB, vs 202 MB at level 1). Short phased captures stayed under it (24-44 MB each). |
+| (C) small TP, no DP | One trace per rank, so trace size grows with the deployment. One observed example: gemma-4-31B on a tpu7x 2x2x1 slice wrote 600-780 MB per benchmark cell, 3 GB for four cells. Keep DP out of the profiling deployment, too: replicas can collide on trace names. |
+| (D)+(E) `profiler` + `torch_profiler_dir` | With (A) set, the server **refuses to start**: `USE_PHASED_PROFILER is set but there is nowhere to write traces`. Without `--profiler-config` at all, vLLM ≥ 0.22 does not register `/start_profile`, so the server cannot be profiled. |
+| (F) `max_iterations` | 0 falls back to 15 steps per phase. 5 is enough to see the steady-state step. |
+| (G) `delay_iterations` | Decode steps skipped before the **decode-heavy** capture only (it becomes `num_decode_steps_to_skip`). The decode-only capture ignores it; move that one with the `*_kv_len_threshold` keys (see Capturing long-context steps). |
+| (J) `LIBTPU_INIT_ARGS=--xla_xprof_register_llo_debug_info=true --xla_xprof_enable_custom_call_tracing=true` | Pallas kernels show as opaque `tpu_custom_call`s: no LLO ops inside them, and the roofline reads `0.0 GFLOP/s`, `bound_by: Unknown`. The first flag alone gives static LLO info only; the runtime breakdown needs the second. Optional; see Kernels. |
+| (H) `ignore_frontend` | The API server process gets traced too: more bytes, nothing about the TPU. |
+-->
+
+<!-- /kb-scope -->
 
 The legacy `additional_config["phased_profiling_dir"]` is rejected at startup.
 Use (A) + (E) instead.

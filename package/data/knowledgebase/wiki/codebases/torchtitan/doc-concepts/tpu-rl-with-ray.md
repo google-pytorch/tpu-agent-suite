@@ -86,6 +86,8 @@ training weights/gradients and the KV cache do not compete for the same HBM". Th
   branch carries "TODO: confirm this actually works"). Generator topology is a self-described
   "HACK" keyed on TP degree 4, 8 or 32. Other slice shapes need code changes.
 
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 > [!warning] Doc vs code
 > - The README says `e2e_recipe_gke.sh` configures "2D sharding (FSDP x DP) for the Policy
 >   Trainer". The script actually passes `--trainer.parallelism.tensor-parallel-degree 8
@@ -101,6 +103,26 @@ training weights/gradients and the KV cache do not compete for the same HBM". Th
 > - The `grpo.py` module docstring describes a `RayRLTrainer` and a `RayGeneratorProxy` and says it
 >   "Pins the trainer to CPU". The code defines `RayController`, and it pins the trainer to CPU only
 >   when `LOCAL_VM_RUN=1`.
+
+<!-- kb-scope-generic
+> [!warning] Doc vs code
+> - The README says `e2e_recipe_gke.sh` configures "2D sharding (FSDP x DP) for the Policy
+>   Trainer". The script actually passes `--trainer.parallelism.tensor-parallel-degree 8
+>   --trainer.parallelism.data_parallel_shard_degree 1`, so the trainer runs TP-only across the
+>   8-chip slice.
+> - The README says the script supports three model sizes. Only the smallest varlen config
+>   exists; the two larger configs the script
+>   selects are not in the registry (see
+>   [tpu-rl-kuberay-deployment](tpu-rl-kuberay-deployment.md)).
+> - The README presents `smoke_test_vm_tp1.sh` and `smoke_test_vm_tp4.sh` as different generator TP
+>   settings. Both scripts set trainer TP 1 and generator TP 4 and differ only in `--log_samples`
+>   and the log file name.
+> - The `grpo.py` module docstring describes a `RayRLTrainer` and a `RayGeneratorProxy` and says it
+>   "Pins the trainer to CPU". The code defines `RayController`, and it pins the trainer to CPU only
+>   when `LOCAL_VM_RUN=1`.
+-->
+
+<!-- /kb-scope -->
 
 ## Connections
 - Code concepts: [torchtpu-backend](../concepts/torchtpu-backend.md) (SliceBuilder environment,

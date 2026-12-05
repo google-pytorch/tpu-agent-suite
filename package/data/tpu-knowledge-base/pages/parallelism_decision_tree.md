@@ -19,7 +19,7 @@ Scaling deep learning models across multiple TPU chips requires aligning your sh
 ---
 
 ## Step 1: Check Architecture (MoE vs. Dense)
-Before selecting a data-sharding configuration, verify whether your model contains Sparse Mixture-of-Experts (MoE) layers (such as Mixtral, Qwen-MoE, or DBRX).
+Before selecting a data-sharding configuration, verify whether your model contains Sparse Mixture-of-Experts (MoE) layers (such as Mixtral or DBRX).
 
 <aside class="caution">
 <b>The MoE FSDP Collapse:</b> Never apply FSDP to MoE routing layers. On TPU v6e-8 benchmarks, applying FSDP across MoE experts caused a <b>126.6× performance collapse</b> compared to Tensor Parallelism.

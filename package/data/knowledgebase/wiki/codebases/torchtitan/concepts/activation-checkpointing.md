@@ -245,6 +245,8 @@ Legend:
   and gradients to eager `FullAC`, which is how the eager policy serves as the reference
   semantics for graph rematerialization.
 
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 > [!inferred]
 > TPU-specific behavior at this pin:
 > - The module imports its checkpoint wrapper from the TPU experiment
@@ -263,6 +265,28 @@ Legend:
 >   trainer's `default`/`full`/`eager`/`sac_and_offload` plus TPU `full_and_offload` and
 >   `full_and_scan_offload`). The eager TPU lanes (the Llama3 70B, SFT Llama3 8B and
 >   regression Qwen3 8B recipes) use full AC.
+
+<!-- kb-scope-generic
+> [!inferred]
+> TPU-specific behavior at this pin:
+> - The module imports its checkpoint wrapper from the TPU experiment
+>   (`ptd_checkpoint_wrapper_with_early_stop`, with the upstream import commented out) and
+>   always passes `early_stop=False`, so the non-reentrant recompute replays the entire
+>   block instead of stopping once the needed tensors are regenerated. The wrapper raises if
+>   `early_stop=True`, noting early stopping is not currently supported in the fork's build.
+> - The D2H `MUST_SAVE` rule tests for `"cuda"` in the device string, so it never fires on
+>   TPU; host syncs inside a block would be replayed on recompute.
+> - The `aten.linear` leaf-op branch exists for PrivateUse1 backends such as TorchTPU,
+>   where linear is not decomposed into `mm`.
+> - The TPU graph trainer ignores this eager config: a recipe config's comment
+>   says "GraphTrainer does not apply this eager AC config; its graph rematerialization
+>   policy is selected in TPUConfig", via `graph_trainer_memory_policy` (the graph
+>   trainer's `default`/`full`/`eager`/`sac_and_offload` plus TPU `full_and_offload` and
+>   `full_and_scan_offload`). The eager TPU lanes (the Llama3 70B and SFT Llama3 8B recipes
+>   among them) use full AC.
+-->
+
+<!-- /kb-scope -->
 
 ## Edge cases
 - `apply` requires a `layers` submodule whose children are the blocks; a model without
@@ -307,9 +331,23 @@ Legend:
   (`activation-checkpoint:region`, `torch_remat` regions declared in attention, MoE routing
   and the aux-loss metric), adds `aten.mm.dtype` to the SAC save list and matmul counter,
   and validates `memory_budget` to `[0, 1]`.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - The TPU recipe commits that touch the cited config registries (`56cf9dde`, `2bb8630c`,
   `bf4af2be`, `033f1313` XLA scheduling and ICI pipelining flags for scan recipes;
   `58c3e9b6` and `3d57bb2c` float8 training for Llama3 70B with a lazy torchao import; `801355af` LR schedule; `ed34fbce`
   topology-aware mesh; the Qwen3 FLOP-convention and Tokamax commits) leave each recipe's
   AC policy unchanged.
+
+<!-- kb-scope-generic
+- The TPU recipe commits that touch the cited config registries (`56cf9dde`, `2bb8630c`,
+  `bf4af2be`, `033f1313` XLA scheduling and ICI pipelining flags for scan recipes;
+  `58c3e9b6` and `3d57bb2c` float8 training for Llama3 70B with a lazy torchao import; `801355af` LR schedule; `ed34fbce`
+  topology-aware mesh; the FLOP-convention and Tokamax commits) leave each recipe's
+  AC policy unchanged.
+-->
+
+<!-- /kb-scope -->
+
 - [all changes in 033f131322](../changes/033f131322.md)

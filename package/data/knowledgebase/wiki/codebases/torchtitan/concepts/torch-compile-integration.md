@@ -45,9 +45,10 @@ be compiled with the non-inductor `aot_eager` backend, while the flex region alo
 by inductor.
 
 ## Diagram
+
 ```mermaid
 flowchart TD
-  CFG["CompileConfig: enable, enable_async_tensor_parallel, components, backend"] --> PAR["parallelize_llama / qwen3 / deepseekv3 / ..."]
+  CFG["CompileConfig: enable, enable_async_tensor_parallel, components, backend"] --> PAR["parallelize_llama / deepseekv3 / ..."]
   PAR -->|"1. model.parallelize (TP / EP / CP)"| AC["activation-checkpoint policy apply"]
   AC -->|"2. AC wrap first"| AP["apply_compile"]
   AP -->|"3. then FSDP wraps compiled blocks"| FSDP["fully_shard (concept)"]
@@ -62,6 +63,7 @@ flowchart TD
   MRI -->|"reads"| FLAG
   MRI -->|"annotate compile_with_inductor"| REG
 ```
+
 Legend:
 - `CFG` - [`CompileConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/config/configs.py#L338 "torchtitan/config/configs#CompileConfig") and its [`backend`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/config/configs.py#L348 "torchtitan/config/configs#CompileConfig.backend")
 - `PAR` - [`parallelize_llama`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/parallelize.py#L23 "torchtitan/models/llama3/parallelize#parallelize_llama"), [`parallelize_qwen3`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/parallelize.py#L28 "torchtitan/models/qwen3/parallelize#parallelize_qwen3"), [`parallelize_deepseekv3`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/parallelize.py#L21 "torchtitan/models/deepseek_v3/parallelize#parallelize_deepseekv3")
@@ -129,6 +131,9 @@ Legend:
 > module rather than an `OptimizedModule` wrapper.
 
 ## Entry points
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - [`apply_compile`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/compile.py#L39 "torchtitan/distributed/compile#apply_compile")
   is reached during model construction, inside the model's `parallelize_fn`, when
   `compile.enable` is set and `"model"` is in `compile.components`. It is keyword-only after the
@@ -147,6 +152,28 @@ Legend:
   and [`parallelize_mamba3`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/examples/mamba3/parallelize.py#L17 "torchtitan/experiments/tpu/examples/mamba3/parallelize#parallelize_mamba3")
   (see Edge cases: they still use the old positional call). The TPU Llama and Qwen3 parallelizers
   reach it indirectly by delegating to the upstream ones (see [torchtpu-backend](torchtpu-backend.md)).
+
+<!-- kb-scope-generic
+- [`apply_compile`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/compile.py#L39 "torchtitan/distributed/compile#apply_compile")
+  is reached during model construction, inside the model's `parallelize_fn`, when
+  `compile.enable` is set and `"model"` is in `compile.components`. It is keyword-only after the
+  model (`compile_config=`, `parallel_dims=`). Callers include
+  [`parallelize_llama`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/parallelize.py#L23 "torchtitan/models/llama3/parallelize#parallelize_llama"),
+  [`parallelize_deepseekv3`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/parallelize.py#L21 "torchtitan/models/deepseek_v3/parallelize#parallelize_deepseekv3"),
+  [`parallelize_gptoss`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/gpt_oss/parallelize.py#L58 "torchtitan/models/gpt_oss/parallelize#parallelize_gptoss"),
+  [`parallelize_kimi_k2_5`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/parallelize.py#L36 "torchtitan/models/kimi_k2_7/parallelize#parallelize_kimi_k2_5"),
+  [`parallelize_muse_glimmer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/muse_glimmer/parallelize.py#L30 "torchtitan/models/muse_glimmer/parallelize#parallelize_muse_glimmer"),
+  [`parallelize_hf_transformers`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/parallelize.py#L87 "torchtitan/experiments/transformers_modeling_backend/parallelize#parallelize_hf_transformers"),
+  the TPU [`parallelize_muse_glimmer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/muse_glimmer/infra/parallelize.py#L124 "torchtitan/experiments/tpu/muse_glimmer/infra/parallelize#parallelize_muse_glimmer")
+  (only in its `layer` compile mode), and the TPU examples
+  [`parallelize_mamba2`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/examples/mamba2/parallelize.py#L21 "torchtitan/experiments/tpu/examples/mamba2/parallelize#parallelize_mamba2")
+  and [`parallelize_mamba3`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/examples/mamba3/parallelize.py#L17 "torchtitan/experiments/tpu/examples/mamba3/parallelize#parallelize_mamba3")
+  (see Edge cases: they still use the old positional call). The TPU Llama parallelizer
+  reaches it indirectly by delegating to the upstream ones (see [torchtpu-backend](torchtpu-backend.md)).
+-->
+
+<!-- /kb-scope -->
+
 - [`maybe_regional_inductor`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/compile.py#L137 "torchtitan/distributed/compile#maybe_regional_inductor")
   is reached at trace time from [`forward`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/attention.py#L337 "torchtitan/models/common/attention#FlexInnerAttention.forward"),
   which wraps its class-level compiled flex-attention call in it with

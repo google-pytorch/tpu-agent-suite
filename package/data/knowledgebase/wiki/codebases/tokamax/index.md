@@ -48,7 +48,7 @@ Grouped by the source area each page's citations point into.
 ### `tokamax/_src/ops/causal_conv1d_gated_delta_rule`
 | Concept | Description | Status |
 |---|---|---|
-| [gated-delta-rule](concepts/gated-delta-rule.md) | How tokamax's CausalConv1dGatedDeltaRule op runs a Qwen-style Gated DeltaNet layer (causal depthwise conv1d, SiLU, gated delta rule) for ragged serving batches in one Pallas Mosaic TPU kernel - the decode/prefill two-pass split, SMEM metadata, custom buffered refs and in-place state caches, VMEM-driven tile sizing and autotuning; read before changing the GDN kernel or tuning its tile sizes. | fresh |
+| [gated-delta-rule](concepts/gated-delta-rule.md) | How tokamax's CausalConv1dGatedDeltaRule op runs a Gated DeltaNet layer (causal depthwise conv1d, SiLU, gated delta rule) for ragged serving batches in one Pallas Mosaic TPU kernel - the decode/prefill two-pass split, SMEM metadata, custom buffered refs and in-place state caches, VMEM-driven tile sizing and autotuning; read before changing the GDN kernel or tuning its tile sizes. | fresh |
 
 ### `tokamax/_src/ops/experimental/batched_rpa/kernel`
 | Concept | Description | Status |

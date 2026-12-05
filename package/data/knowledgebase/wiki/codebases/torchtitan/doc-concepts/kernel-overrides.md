@@ -105,9 +105,20 @@ checkpoint layout. And it must wrap any custom kernel as a `torch.library` custo
 and autograd registrations so that `torch.compile` can trace it. "We make no promise that any
 core property survives an arbitrary override."
 
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 **On TPU.** This is how the TPU backend swaps in TPU-specific components without forking
 models. The TPU recipes in `experiments/tpu/{llama3,qwen3,muse_glimmer}/config_registry.py`
 append these `module.function` targets to `override.imports`:
+
+<!-- kb-scope-generic
+**On TPU.** This is how the TPU backend swaps in TPU-specific components without forking
+models. The TPU recipes in `experiments/tpu/{llama3,muse_glimmer,...}/config_registry.py`
+append these `module.function` targets to `override.imports`:
+-->
+
+<!-- /kb-scope -->
+
 - [`tpu_real_arithmetic_complex_rope`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/overrides/real_rope.py#L90 "torchtitan/experiments/tpu/overrides/real_rope#tpu_real_arithmetic_complex_rope")
   writes complex RoPE in real arithmetic, so it can be traced inside `scan`.
 - [`tpu_activation_dtype_cossin_rope`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/overrides/bf16_rope.py#L86 "torchtitan/experiments/tpu/overrides/bf16_rope#tpu_activation_dtype_cossin_rope")

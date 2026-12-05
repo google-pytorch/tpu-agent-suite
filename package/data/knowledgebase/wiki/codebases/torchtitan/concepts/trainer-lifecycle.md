@@ -296,8 +296,21 @@ stateDiagram-v2
   model-side input preprocessing, and the checkpointer moves under `components/checkpointer/`.
 - `9f6ed5f1` restores the global-batch MoE aux loss and routing metrics after that rebase, which is
   why `__init__` re-derives sample counts for `update_from_config`.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - TPU recipes the page cites were retuned: `801355af` matches the upstream LR schedule in the Llama3
   recipes, `ed34fbce` enables the topology-aware mesh in the Llama3 SimpleFSDP recipes, and `ea1284ce`
   / `e7964fec` make Qwen3 report torchtitan FLOPs by default, keeping MaxText FLOPs only in the
   `*maxtext` recipes.
+
+<!-- kb-scope-generic
+- TPU recipes the page cites were retuned: `801355af` matches the upstream LR schedule in the Llama3
+  recipes, `ed34fbce` enables the topology-aware mesh in the Llama3 SimpleFSDP recipes, and `ea1284ce`
+  / `e7964fec` make another family report torchtitan FLOPs by default, keeping MaxText FLOPs only in the
+  `*maxtext` recipes.
+-->
+
+<!-- /kb-scope -->
+
 - [all changes in 033f131322](../changes/033f131322.md)

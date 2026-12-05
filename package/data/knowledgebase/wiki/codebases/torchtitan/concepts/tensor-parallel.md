@@ -252,10 +252,23 @@ Legend:
 ## Open questions
 - Whether async TP (`_micro_pipeline_tp`) has any effect under the TPU compile modes ("layer"
   with the configured backend vs "fullgraph" with `backend="tpu"`) is not settled by this code.
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - Several docstrings still describe the pre-flattening `(batch, seq, hidden)` layout:
   `rowwise_config` says the SP output is "S(1)" and the Qwen3.5 DeltaNet helper says
   "reduce-scatter to Shard(1)", while the placement they build shards the flattened token
   dimension (dim 0), as `set_decoder_sharding_config` and the Llama 3 helper state.
+
+<!-- kb-scope-generic
+- Several docstrings still describe the pre-flattening `(batch, seq, hidden)` layout:
+  `rowwise_config` says the SP output is "S(1)" and a model's linear-attention helper says
+  "reduce-scatter to Shard(1)", while the placement they build shards the flattened token
+  dimension (dim 0), as `set_decoder_sharding_config` and the Llama 3 helper state.
+-->
+
+<!-- /kb-scope -->
+
 - `Module.parallelize`, `parallelize_llama` and the fused dist-GEMM modules are outside this
   page's symbol subgraph; see [DTensor and sharding types](dtensor-and-sharding-types.md) for how
   declarations are resolved and applied.

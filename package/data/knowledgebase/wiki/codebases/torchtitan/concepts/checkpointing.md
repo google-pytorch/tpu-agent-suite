@@ -367,5 +367,15 @@ Legend:
 ## Recent changes
 - `fa627bf2` rebases the fork onto upstream TorchTitan `d771abb0`: the single `components/checkpoint.py` module becomes the `components/checkpointer/` package, with policies (load source, latest-step discovery, retention) on `BaseCheckpointManager`, the DCP code in `CheckpointManager`, and a new `torch_checkpointing`-backed `TorchCheckpointingManager` behind the same config.
 - Behavior that moved with it: retention now runs before each save (keeping `keep_latest_k - 1` plus the one being written), deletes abandoned partial `step-N` folders and honors a new `purge_exempt` predicate; HF-only exports are no longer picked for auto-resume; a checkpoint folder with no resumable step now falls back to the initial load; the last-step `export_dtype` cast touches only floating-point tensors.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - The other commits since `63e334d5ba` touching cited files (`801355af`, `ed34fbce`, `58c3e9b6`, `3d57bb2c` and the Qwen3 recipe commits) change TPU recipe performance flags, LR schedules and FLOP accounting; none touches a recipe's `checkpoint` section.
+
+<!-- kb-scope-generic
+- The other commits since `63e334d5ba` touching cited files (`801355af`, `ed34fbce`, `58c3e9b6`, `3d57bb2c` and other recipe commits) change TPU recipe performance flags, LR schedules and FLOP accounting; none touches a recipe's `checkpoint` section.
+-->
+
+<!-- /kb-scope -->
+
 - [all changes in 033f131322](../changes/033f131322.md)

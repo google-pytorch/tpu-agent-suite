@@ -1,11 +1,11 @@
 ---
-title: "Model definitions: shared building blocks and the model zoo (Llama 3, Qwen3, Qwen3.5/3.6/3.8, DeepSeek-V3/V4, Kimi K2.x/K3, GPT-OSS, Muse Glimmer, Flux)"
+title: "Model definitions: shared building blocks and the model zoo"
 description: "How TorchTitan models are assembled as fully-specified config trees from shared building blocks in torchtitan/models/common (configurable Linear, GQA attention with pluggable inner attention, SwiGLU FFN, MoE with RoutedExperts/GroupedExperts, RoPE, param_init), how a flavor function plus a seq_len becomes a built model, and how each model family differs (dense vs MoE, MLA, compressed sparse attention, hybrid linear attention, latent MoE, sliding-window/NoPE layers, diffusion); read this to understand or add a model, or to reason about the matmul shapes a model puts on the TPU MXU."
 type: concept
 provenance: mixed
 concept: model-definitions
 concepts: [expert-parallelism, mxu]
-aliases: [model zoo, models/common, Decoder, TransformerBlock, GQAttention, FeedForward, MoE, GroupedExperts, RoutedExperts, TokenChoiceTopKRouter, RouterGateLinear, Linear.Config, param_init, model_registry, flavor, attn_backend, tp_gemm_backend, max_context_length, FlexInnerAttention, VarlenInnerAttention, ScaledDotProductInnerAttention, llama3, qwen3, qwen3_5, qwen3_6, qwen3_8, deepseek_v3, deepseek_v4, kimi_k2_7, kimi_k3, muse_glimmer, gpt_oss, flux, MLA, MTP, MRoPE, GatedDeltaNet, KDA, LatentMoE, iRoPE]
+aliases: [model zoo, models/common, Decoder, TransformerBlock, GQAttention, FeedForward, MoE, GroupedExperts, RoutedExperts, TokenChoiceTopKRouter, RouterGateLinear, Linear.Config, param_init, model_registry, flavor, attn_backend, tp_gemm_backend, max_context_length, FlexInnerAttention, VarlenInnerAttention, ScaledDotProductInnerAttention, llama3, deepseek_v3, deepseek_v4, kimi_k2_7, kimi_k3, muse_glimmer, gpt_oss, flux, MLA, MTP, MRoPE, GatedDeltaNet, KDA, LatentMoE, iRoPE]
 updated: 2026-10-15
 verified: [{by: wikify-verify/0.4.1, at: 2026-10-15T04:12:46Z}]
 generated: {by: wikify/0.4.1, at: 2026-10-15T04:24:09Z}
@@ -24,6 +24,9 @@ sources:
 # Model definitions: shared building blocks and the model zoo
 
 ## Overview
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 A TorchTitan model is not written as a monolithic `nn.Module`. It is a **fully-specified tree of
 config dataclasses** built by a per-size "flavor" function (for example Llama 3's
 [`_8b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/__init__.py#L245 "torchtitan/models/llama3/__init__#_8b")),
@@ -46,6 +49,33 @@ deepseek_v4, kimi_k2_7, kimi_k3, gpt_oss, muse_glimmer, flux) are mostly differe
 these blocks; qwen3_6 and qwen3_8 are thin registry packages over the qwen3_5 implementation. Since
 the upstream rebase, every module works on a **flattened token stream** `[T, ...]` rather than
 `[B, L, ...]`.
+
+<!-- kb-scope-generic
+A TorchTitan model is not written as a monolithic `nn.Module`. It is a **fully-specified tree of
+config dataclasses** built by a per-size "flavor" function (for example Llama 3's
+[`_8b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/__init__.py#L245 "torchtitan/models/llama3/__init__#_8b")),
+and then turned into modules by calling `build()` on the root. Every node in that tree is the nested
+`Config` of a [`Module`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/module.py#L43 "torchtitan/protocols/module#Module")
+subclass, and every leaf that owns parameters carries its own dimensions and its own `param_init`
+dict. The shared building blocks live in `torchtitan/models/common`: a configurable
+[`Linear`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/linear.py#L31 "torchtitan/models/common/linear#Linear"),
+grouped-query attention built by [`make_gqa_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/config_utils.py#L170 "torchtitan/models/common/config_utils#make_gqa_config")
+around a pluggable *inner* attention (`FlexInnerAttention`, `VarlenInnerAttention` or
+`ScaledDotProductInnerAttention`), a SwiGLU feed-forward, an MoE layer whose experts are one
+3-D-weight [`GroupedExperts`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/moe.py#L440 "torchtitan/models/common/moe#GroupedExperts")
+module, a vocab-parallel embedding, [`RMSNorm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/nn_modules.py#L134 "torchtitan/models/common/nn_modules#RMSNorm")
+and RoPE variants such as [`ComplexRoPE`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/rope.py#L185 "torchtitan/models/common/rope#ComplexRoPE"),
+all stacked by a common decoder. The key design idea: because the whole architecture is data before
+it is code, other subsystems (quantization, LoRA, sharding, the TPU overrides) can rewrite the tree -
+swap a `Linear.Config`, change the inner attention, attach placements - before a single parameter is
+allocated. The model directories (llama3, deepseek_v3, deepseek_v4, kimi_k2_7, kimi_k3,
+gpt_oss, muse_glimmer, flux and others) are mostly different *assemblies* of these blocks; some
+are thin registry packages over another model's implementation. Since
+the upstream rebase, every module works on a **flattened token stream** `[T, ...]` rather than
+`[B, L, ...]`.
+-->
+
+<!-- /kb-scope -->
 
 ## Diagram
 ```mermaid
@@ -161,6 +191,9 @@ Legend:
   `init_weights`, a backward-compatible alias of `init_states`. Each step it hands the batch to the
   model's `preprocess_inputs`, which asks for attention masks only when the first full-attention
   layer's inner attention is flex or varlen.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - The TPU lane reuses the same builders with its own small configs and backends, for example
   [`_testmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/__init__.py#L12 "torchtitan/experiments/tpu/llama3/__init__#_testmodel")
   for Llama 3, [`_testmodel_moe`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/qwen3/__init__.py#L29 "torchtitan/experiments/tpu/qwen3/__init__#_testmodel_moe")
@@ -171,6 +204,20 @@ Legend:
   at each flavor's full context length (the registry docstring explains this reproduces the
   pre-rebase callable after upstream made `seq_len` required). `_8b_tpu` differs from upstream's 8B
   by `fuse_qkv=False` "to avoid running attention projection GEMMs as a single fused block on TPU".
+
+<!-- kb-scope-generic
+- The TPU lane reuses the same builders with its own small configs and backends, for example
+  [`_testmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/__init__.py#L12 "torchtitan/experiments/tpu/llama3/__init__#_testmodel")
+  for Llama 3, and [`_testmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/deepseek_v3/__init__.py#L17 "torchtitan/experiments/tpu/deepseek_v3/__init__#_testmodel")
+  / [`_testmodel_moe`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/deepseek_v3/__init__.py#L77 "torchtitan/experiments/tpu/deepseek_v3/__init__#_testmodel_moe")
+  for DeepSeek-V3. The TPU Llama 3 registry builds the upstream 1B/8B/70B/405B flavors with `"sdpa"`
+  at each flavor's full context length (the registry docstring explains this reproduces the
+  pre-rebase callable after upstream made `seq_len` required). A TPU 8B config differs from upstream's
+  by `fuse_qkv=False` "to avoid running attention projection GEMMs as a single fused block on TPU".
+-->
+
+<!-- /kb-scope -->
+
 - The [`CheckpointManager`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/checkpointer/dcp.py#L89 "torchtitan/components/checkpointer/dcp#CheckpointManager")
   relies on the stable FQNs the config tree produces (e.g. `layers.3.attention.wo.weight`) to map to
   Hugging Face names through each model's state-dict adapter; a fused `wqkv` is saved and loaded in
@@ -191,6 +238,9 @@ Legend:
    embedding to the LM head), and
    [`_debugmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/__init__.py#L114 "torchtitan/models/llama3/__init__#_debugmodel")
    shrinks everything to `dim=256`, vocab 2048 for CI.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 2. **Per-layer configs are built in a loop so init can depend on depth.** The layer builder calls
    [`make_gqa_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/config_utils.py#L170 "torchtitan/models/common/config_utils#make_gqa_config")
    for each layer. With `fuse_qkv=True` (every shipped upstream Llama 3 / Qwen3 flavor except Qwen3's
@@ -204,6 +254,25 @@ Legend:
    new `tp_gemm_backend="dist_gemm"` swaps in all-gather-fused QKV and row-parallel output classes
    that fold the TP collectives into the GEMMs over symmetric memory; it requires `fuse_qkv=True`,
    CUDA and the spmd_types backend.
+
+<!-- kb-scope-generic
+2. **Per-layer configs are built in a loop so init can depend on depth.** The layer builder calls
+   [`make_gqa_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/config_utils.py#L170 "torchtitan/models/common/config_utils#make_gqa_config")
+   for each layer. With `fuse_qkv=True` (every shipped upstream Llama 3 flavor, among others, except
+   a `debugmodel_non_fused_qkv` test flavor) it emits a fused QKV module around one `wqkv`
+   [`Linear`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/linear.py#L31 "torchtitan/models/common/linear#Linear")
+   of `out_features = (n_heads + 2 n_kv_heads) * head_dim`, laid out KV-group-major, with a special
+   per-slice initializer so the fused weight is "bit-identical to the stock separate wq/wk/wv"
+   (and, under the `spmd_types` backend, already chunked to this TP rank). Otherwise it emits separate
+   `wq` and `wkv`. The output projection gets the depth-scaled init, the inner attention comes from
+   the backend string, and the RoPE config is copied per layer (`rope=None` builds a NoPE layer). A
+   new `tp_gemm_backend="dist_gemm"` swaps in all-gather-fused QKV and row-parallel output classes
+   that fold the TP collectives into the GEMMs over symmetric memory; it requires `fuse_qkv=True`,
+   CUDA and the spmd_types backend.
+-->
+
+<!-- /kb-scope -->
+
 3. **Attention backends are chosen by string.** `"flex"` gives the flex inner attention (compiled
    `flex_attention` with a `BlockMask`, max-autotune and coordinate-descent tuning enabled;
    `[T, H, K]` inputs adapted to `[1, H, T, K]` only at the kernel boundary), `"flex_flash"` the same
@@ -276,6 +345,8 @@ all with a 131072 maximum context. Head dim is 128 in the 3B, 8B, 70B and 405B f
 (`dim=2048`, 32 heads, so its KV width is 512); `dim` and FFN hidden are multiples of 1024 in every
 production flavor.
 
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3-8B -->
+
 **Qwen3 (dense and MoE).** Same decoder with per-head QK-norm (RMSNorm on q and k before RoPE),
 explicit `head_dim=128` decoupled from `dim` (the 4B flavor has 32 x 128 = 4096 query width on a
 `dim=2560` residual), `CosSinRoPE` with theta 1e6, a 40960 maximum context, and weight tying on the
@@ -286,6 +357,10 @@ global-batch `MoELoadBalanceAuxLoss` (`batch_wise`) on `router.aux_loss`. The TP
 [`_8b_tpu`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/qwen3/__init__.py#L72 "torchtitan/experiments/tpu/qwen3/__init__#_8b_tpu")
 and [`_testmodel_moe`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/qwen3/__init__.py#L29 "torchtitan/experiments/tpu/qwen3/__init__#_testmodel_moe")
 reuse the upstream Qwen3 layer builders.
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
 
 **Qwen3.5 / Qwen3.6 / Qwen3.8 (hybrid attention, multimodal).** Per its README: "75% GatedDeltaNet
 (linear attention) + 25% full attention with output gating and partial RoPE", a ViT vision encoder
@@ -304,6 +379,8 @@ MoE) and `qwen3_8` (27B dense, which its README calls "architecturally identical
 and a text-only 2.4T-A95B MoE with 512 experts top-10) are registry-and-recipe packages only: "The
 model architecture and implementation remain in `torchtitan/models/qwen3_5/`". Released MTP weights
 are not imported by either.
+
+<!-- /kb-scope -->
 
 **DeepSeek-V3 (MLA + fine-grained MoE, optional MTP).** Attention is Multi-head Latent Attention,
 built by [`make_mla_attention_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/__init__.py#L85 "torchtitan/models/deepseek_v3/__init__#make_mla_attention_config")
@@ -407,6 +484,8 @@ and a new tiny [`_flux_test`](https://github.com/google-pytorch/torchtitan/blob/
 (`hidden_size=256`, 2 heads). It still reuses the shared [`Linear`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/linear.py#L31 "torchtitan/models/common/linear#Linear")
 and config machinery, which is how MXFP8 conversion applies to it.
 
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 > [!inferred]
 > **Shapes on the TPU MXU.** The MXU is a 128x128 (v5e) or 256x256 (v6e, v7) systolic array, so GEMM
 > dimensions that are multiples of 128 (ideally 256) avoid padding waste. Llama 3 and Qwen3 are well
@@ -425,6 +504,30 @@ and config machinery, which is how MXFP8 conversion applies to it.
 > GatedDeltaNet and Kimi K3's KDA (Qwen3.5's kernels now come from `attn_gym.linear`, with a
 > CUDA-only varlen causal conv) are the parts with no obvious TPU kernel in the upstream model code;
 > the TPU experiment tree does carry its own `muse_glimmer` package.
+
+
+<!-- kb-scope-generic
+> [!inferred]
+> **Shapes on the TPU MXU.** The MXU is a 128x128 (v5e) or 256x256 (v6e, v7) systolic array, so GEMM
+> dimensions that are multiples of 128 (ideally 256) avoid padding waste. Llama 3 is well
+> aligned: head dim 128, hidden sizes 14336 / 28672 / 53248.
+> Weak spots: DeepSeek-V3's 192-wide query/key heads (and 64-wide RoPE part) under MLA, GPT-OSS's
+> `dim=2880` (22.5 x 128) with 64-wide heads, and small per-expert token groups in fine-grained MoE
+> (256 experts top-8 in DeepSeek-V3, 896 experts top-16 in Kimi K3), where each expert's GEMM has few
+> rows; Kimi K3's latent MoE narrows the expert GEMMs to `latent_dim`. On TPU, `torch._grouped_mm`
+> has to lower to a ragged/grouped dot, and the TPU recipes build models with `attn_backend="sdpa"`
+> because FlexAttention compiles through inductor/Triton and varlen needs CUDA FlashAttention; the
+> SDPA call is then served by the TPU's overrideable (Splash) path, which still expects `[B, L]`
+> inputs and so depends on the unflatten shim. `ComplexRoPE`'s complex arithmetic cannot be traced
+> inside a scan on TPU (a TPU test asserts the `view_as_complex_copy` failure), so the TPU recipes
+> override it with a real-arithmetic equivalent. GPT-OSS's sliding windows and sinks, DeepSeek-V4's
+> compressed sparse attention, Muse Glimmer's per-layer windows (flex or varlen only), and linear-attention
+> layers such as Kimi K3's KDA (some linear-attention kernels now come from `attn_gym.linear`,
+> with a CUDA-only varlen causal conv) are the parts with no obvious TPU kernel in the upstream model code;
+> the TPU experiment tree does carry its own `muse_glimmer` package.
+-->
+
+<!-- /kb-scope -->
 
 ## Dynamics (design intent)
 - **Determinism and tracing.** Graph-trainer tests (`test_deepseek_v3_flex_attention`,
@@ -445,10 +548,22 @@ and config machinery, which is how MXFP8 conversion applies to it.
 - **MoE counters.** `tokens_per_expert_E` accumulates in the forward (and is double counted under
   activation checkpointing, harmless because the bias update uses `sign`); the expert bias is updated
   by an optimizer pre-step hook, not in the forward, so it composes with gradient accumulation.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **FLOPs accounting.** The TPU lane's
   [`get_maxtext_decoder_nparams_and_flops`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/mfu_flops.py#L17 "torchtitan/experiments/tpu/mfu_flops#get_maxtext_decoder_nparams_and_flops")
   ("Return parameter count and MaxText-style FLOPs for a standard decoder") reads the dimensions
   straight from the config tree; tests pin it against MaxText for Qwen3 8B and 30B-A3B.
+
+<!-- kb-scope-generic
+- **FLOPs accounting.** The TPU lane's
+  [`get_maxtext_decoder_nparams_and_flops`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/mfu_flops.py#L17 "torchtitan/experiments/tpu/mfu_flops#get_maxtext_decoder_nparams_and_flops")
+  ("Return parameter count and MaxText-style FLOPs for a standard decoder") reads the dimensions
+  straight from the config tree; tests pin it against MaxText for dense and MoE configs.
+-->
+
+<!-- /kb-scope -->
 
 ## Edge cases
 - **Sequence length above the flavor's maximum context** raises in `model_registry`; below it, RoPE
@@ -470,15 +585,40 @@ and config machinery, which is how MXFP8 conversion applies to it.
   tests only; their shapes say nothing about MXU efficiency.
 
 ## Open questions
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - `Decoder`, `TransformerBlock`, `FeedForward`, `MoE`, `RoutedExperts`, `TokenChoiceTopKRouter`,
   `RouterGateLinear`, `Embedding`, `CosSinRoPE`, the inner-attention classes and the per-model
   attention classes (MLA, DeepSeek-V4 sparse attention, GPT-OSS, Qwen3.5, Kimi K3 KDA, Muse Glimmer,
   Flux blocks) are not in this page's symbol set; their behavior is described from source in the
   inferred blocks and would each merit citable coverage.
+
+<!-- kb-scope-generic
+- `Decoder`, `TransformerBlock`, `FeedForward`, `MoE`, `RoutedExperts`, `TokenChoiceTopKRouter`,
+  `RouterGateLinear`, `Embedding`, `CosSinRoPE`, the inner-attention classes and the per-model
+  attention classes (MLA, DeepSeek-V4 sparse attention, GPT-OSS, Kimi K3 KDA, Muse Glimmer,
+  Flux blocks) are not in this page's symbol set; their behavior is described from source in the
+  inferred blocks and would each merit citable coverage.
+-->
+
+<!-- /kb-scope -->
+
 - How `torch._grouped_mm` lowers on the TorchTPU backend (and its efficiency at small per-expert
   group sizes) is not visible in this repo.
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - Whether the TPU Splash path supports GPT-OSS sinks and sliding windows, MLA's 192/128 head split,
   Muse Glimmer's per-layer windows, or Qwen3.5's gated attention is not established here.
+
+<!-- kb-scope-generic
+- Whether the TPU Splash path supports GPT-OSS sinks and sliding windows, MLA's 192/128 head split,
+  or Muse Glimmer's per-layer windows is not established here.
+-->
+
+<!-- /kb-scope -->
+
 - When the TPU kernels accept `[T]` natively, the unflatten shim is meant to be deleted; until then
   any non-TPU trainer that calls SDPA on a multi-sequence batch silently attends across sequences.
 

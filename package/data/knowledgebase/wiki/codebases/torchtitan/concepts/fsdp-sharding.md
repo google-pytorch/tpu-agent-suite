@@ -24,6 +24,9 @@ sources:
 # FSDP2 sharding of decoder models (apply_fsdp_to_decoder)
 
 ## Overview
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 TorchTitan's data parallelism is PyTorch FSDP2 (`fully_shard`), applied by one shared function,
 [`apply_fsdp_to_decoder`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/fsdp.py#L189 "torchtitan/distributed/fsdp#apply_fsdp_to_decoder"),
 whose docstring says it is "Shared by all dense and MoE decoders (llama3, qwen3, deepseek_v3,
@@ -42,10 +45,33 @@ wraps a VLM vision tower as one group. Around this core sit three small policy h
 resolving the reshard-after-forward policy, one turning off FSDP's built-in gradient division,
 and one enabling symmetric-memory comms.
 
+<!-- kb-scope-generic
+TorchTitan's data parallelism is PyTorch FSDP2 (`fully_shard`), applied by one shared function,
+[`apply_fsdp_to_decoder`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/fsdp.py#L189 "torchtitan/distributed/fsdp#apply_fsdp_to_decoder"),
+whose docstring says it is "Shared by all dense and MoE decoders (llama3, deepseek_v3,
+gpt_oss, ...)". The unit of sharding is the **transformer block**: every block becomes
+one FSDP group whose parameters are all-gathered together just before the block runs and
+reduce-scattered together after its backward, so at any moment only about one block's full
+weights are materialized. The embedding, the final norm plus `lm_head`, and finally the root
+model each get their own group. The mesh passed in decides the flavor: a 1-D `fsdp` mesh gives
+plain FSDP, a 2-D `(dp_replicate, fsdp)` mesh gives HSDP (shard within a group, replicate across
+groups). Under the `spmd_types` backend the mesh is instead a multi-axis storage mesh, and
+[`resolve_fsdp_mesh`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/fsdp.py#L32 "torchtitan/distributed/fsdp#resolve_fsdp_mesh") /
+[`resolve_sparse_fsdp_mesh`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/fsdp.py#L65 "torchtitan/distributed/fsdp#resolve_sparse_fsdp_mesh") pair it
+with a `DataParallelMeshDims` that tells `fully_shard` which axes are data-parallel. A sibling,
+[`apply_fsdp_to_vision_encoder`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/fsdp.py#L150 "torchtitan/distributed/fsdp#apply_fsdp_to_vision_encoder"),
+wraps a VLM vision tower as one group. Around this core sit three small policy helpers: one
+resolving the reshard-after-forward policy, one turning off FSDP's built-in gradient division,
+and one enabling symmetric-memory comms.
+-->
+
+<!-- /kb-scope -->
+
 ## Diagram
+
 ```mermaid
 flowchart TD
-  CALLER["parallelize_llama / qwen3 / deepseekv3 ..."] -->|"partial_dtensor: get_mesh fsdp or dp_replicate x fsdp"| AF["apply_fsdp_to_decoder"]
+  CALLER["parallelize_llama / deepseekv3 / ..."] -->|"partial_dtensor: get_mesh fsdp or dp_replicate x fsdp"| AF["apply_fsdp_to_decoder"]
   CALLER -->|"spmd_types"| RM["resolve_fsdp_mesh / resolve_sparse_fsdp_mesh"]
   RM -->|"storage mesh + DataParallelMeshDims"| AF
   CALLER -->|"VLMs, before the decoder"| VE["apply_fsdp_to_vision_encoder"]
@@ -63,6 +89,7 @@ flowchart TD
   ROOT --> DIV["disable_fsdp_gradient_division"]
   DIV -->|"ep>1 only"| PF["explicit forward/backward prefetch chain"]
 ```
+
 Legend:
 - `CALLER` - [`parallelize_llama`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/parallelize.py#L23 "torchtitan/models/llama3/parallelize#parallelize_llama")
 - `AF` - [`apply_fsdp_to_decoder`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/fsdp.py#L189 "torchtitan/distributed/fsdp#apply_fsdp_to_decoder")

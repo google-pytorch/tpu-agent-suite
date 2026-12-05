@@ -43,14 +43,16 @@ fixed detector rule (tpu-diagnostics' `D` ids).
 | --- | --- | --- | --- |
 | Gemma-4-31B, TP 8 | 1k/1k, 1 | +1.0% | -3.0% |
 | Gemma-4-31B, TP 8 | 8k/1k, 1 | -0.2% | +2.1% |
-| Qwen3.8-27B, TP 4 x DP 2 | 1k/1k, 1 | +0.2% | +0.2% |
-| Qwen3.8-27B, TP 4 x DP 2 | 1k/1k, 128 | +2.3% (within run spread) | +17.8% |
+| Qwen3.8-27B, TP 4 x DP 2 | 1k/1k, 1 | +0.2% | +0.2% <!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu --> |
+| Qwen3.8-27B, TP 4 x DP 2 | 1k/1k, 128 | +2.3% (within run spread) | +17.8% <!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu --> |
 | Mistral-Small-24B, TP 4 x DP 2 (vLLM 0.32.0) | 1k/1k, 1 to 256 (9 points) | -1.5% to +0.1%, mean -0.4% (tie at every point) | not measured |
 
 Recent vLLM turns async scheduling on by itself; the server log's "Async
 scheduling" line says whether it is.
 
 ## A larger `--max-num-batched-tokens`: TTFT regression
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 Raising the prefill token budget raised median time to first token on both
 models tried, with no throughput gain:
@@ -59,6 +61,17 @@ models tried, with no throughput gain:
 | --- | --- | --- | --- |
 | Gemma-4-31B | default -> 8192 | -0.9% to -5.5% | +42% to +124% |
 | Qwen3.8-27B | default -> 4096 | -2.6% to +0.3% | +24% to +89% |
+
+<!-- kb-scope-generic
+Raising the prefill token budget raised median time to first token on every
+model tried, with no throughput gain:
+
+| Model | Change | Throughput | Median TTFT |
+| --- | --- | --- | --- |
+| Gemma-4-31B | default -> 8192 | -0.9% to -5.5% | +42% to +124% |
+-->
+
+<!-- /kb-scope -->
 
 Raise it only when time to first token does not matter, or when a profile
 shows prefill chunks stalling decode for a large share of the step.

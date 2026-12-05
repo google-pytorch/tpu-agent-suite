@@ -336,6 +336,25 @@ HSDP on multi-slice where the replicate axis crosses DCN; see [training-loop](tr
 - `fa627bf2` rebases onto upstream `d771abb0`: the batch is now configured in tokens (`num_tokens_per_microbatch_per_dp_rank`, `num_tokens_per_train_step`, `max_context_length`, `num_pp_microbatches`), `spmd_backend` becomes `partial_dtensor`/`spmd_types`, override targets become `module.function` with optional kwargs, and the `config/transform` and `config/validation.py` layers arrive; the authors ask recipe owners to "review your recipes and configs to see how invocation and configuration fields for your recipe have changed".
 - `ed34fbce` enables the topology-aware mesh in the Llama3 SimpleFSDP recipes; `801355af` aligns their `lr`, warmup and linear decay with upstream's Llama3 registry.
 - `58c3e9b6` adds a float8 Llama3 70B recipe, and `3d57bb2c` makes its converter import lazy "so torchao is only required when using float8 configurations".
+
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-235B-A22B tpu_gen=tpu7x -->
+
 - `033f1313` and `bf4af2be` add `xla_tpu_enable_ici_ag_pipelining` to the Llama3 scan flags and the Qwen3-235B scan recipe, overlapping each layer's FSDP weight all-gather with the previous layer's compute (llama3_405b_scan on 64 v7x chips: 100.26s -> 98.60s per step).
+
+<!-- kb-scope-generic
+- `033f1313` and `bf4af2be` add `xla_tpu_enable_ici_ag_pipelining` to the Llama3 scan flags and another scan recipe, overlapping each layer's FSDP weight all-gather with the previous layer's compute (llama3_405b_scan on 64 v7x chips: 100.26s -> 98.60s per step).
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - `ea1284ce` / `e7964fec` make upstream torchtitan FLOPs the Qwen3 default and keep MaxText FLOPs only for recipes named `*maxtext*`, carried in the recipe's model config rather than a TPU flag.
+
+<!-- kb-scope-generic
+- `ea1284ce` / `e7964fec` make upstream torchtitan FLOPs the default for a TPU model family and keep MaxText FLOPs only for recipes named `*maxtext*`, carried in the recipe's model config rather than a TPU flag.
+-->
+
+<!-- /kb-scope -->
+
 - [all changes in 033f131322](../changes/033f131322.md)

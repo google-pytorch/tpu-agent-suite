@@ -3,6 +3,13 @@
 Append-only event log. Newest entries at the top.
 Parse recent entries: `grep "^## \[" log.md | head -10`
 
+## [2026-12-04] manual | kb-scope tags in the tokamax, torch_tpu and torchtitan wiki pages
+
+**Operation**: manual (human-directed: tag model-specific text so a per-eval knowledge-base blackout can hold one model family out)
+**Pages created**: none
+**Pages updated**: 55 pages under `wiki/codebases/tokamax/`, `wiki/codebases/torch_tpu/` and `wiki/codebases/torchtitan/` (incl. `concepts/model-definitions.md`, `doc-concepts/qwen3-5-model.md`, `doc-concepts/qwen3-model.md`, `changes/033f131322.md`, the recipe pages), plus `wiki/sources/2026-10-torchtitan-repo.md`: the family's mentions are wrapped in `kb-scope` sections, rows or lines (`model_card`, `arch_spec` or `guide`), most with a `kb-scope-generic` part that keeps the general rule without the model names
+**Notes**: Markers are HTML comments, so the rendered pages are unchanged; no technical claim changed, `human_reviewed` unchanged. Without the tags a blackout of that family kept these mentions.
+
 ## [2026-12-04] manual | kb-scope tags in transformers-modeling-backend
 
 **Operation**: manual (human-directed: tag model-specific text so a per-eval knowledge-base blackout can hold models out)

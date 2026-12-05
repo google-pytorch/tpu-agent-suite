@@ -34,8 +34,16 @@ The pipeline has three layers:
   trainers and generators on separate GPU meshes with async calls. Training and generation scale
   independently.
 
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 The README's reference experiment is now DAPO Math on Qwen3-4B-Base
 ([dapo-math-rl-recipe](dapo-math-rl-recipe.md)), replacing the old `alphabet_sort` smoke test.
+
+<!-- kb-scope-generic
+The README's reference experiment is now DAPO Math, replacing the old `alphabet_sort` smoke test.
+-->
+
+<!-- /kb-scope -->
 
 ## In torchtitan (grounded)
 - **Launcher.** `python -m torchtitan.experiments.rl.train` runs

@@ -67,6 +67,9 @@ configuration: end-to-end KL 6.7634e-7 with 100% top-1/top-5 match, and vision f
 >   library; `attn-gym[linear]` comes from the base `.ci/docker/requirements.txt`.
 
 ## Why it matters / when it applies
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 Kimi K3 is the furthest core model from TPU in this checkout: no `experiments/tpu` package, a Triton
 KDA kernel imported at module level for 69 of 93 layers (a TPU port needs a chunked KDA kernel, for
 example in Pallas, much like Qwen3.5's GatedDeltaNet; see [qwen3-5-model](qwen3-5-model.md)), no
@@ -74,6 +77,18 @@ example in Pallas, much like Qwen3.5's GatedDeltaNet; see [qwen3-5-model](qwen3-
 parallelism. On shapes, LatentMoE narrows routed-expert GEMMs to the latent width (3584 in the
 released model, a multiple of 128) but 896 experts top-16 still gives small per-expert token groups
 (see [model-definitions](../concepts/model-definitions.md)).
+
+<!-- kb-scope-generic
+Kimi K3 is the furthest core model from TPU in this checkout: no `experiments/tpu` package, a Triton
+KDA kernel imported at module level for 69 of 93 layers (a TPU port needs a chunked KDA kernel, for
+example in Pallas, as other linear-attention layers need), no
+`torch.compile` support (the TPU backend compiles the model), and FSDP as the only dense
+parallelism. On shapes, LatentMoE narrows routed-expert GEMMs to the latent width (3584 in the
+released model, a multiple of 128) but 896 experts top-16 still gives small per-expert token groups
+(see [model-definitions](../concepts/model-definitions.md)).
+-->
+
+<!-- /kb-scope -->
 
 ## Connections
 - Code concepts: [model-definitions](../concepts/model-definitions.md),

@@ -24,9 +24,13 @@ generator: authored
 model:
   hf_id: Qwen/Qwen3.6-27B
   hf_revision: 1cda14dd71a3f47115850eb790f416f165da1cb5
-  family: qwen3.6
+  family: qwen
   license: apache-2.0
   gated: false
+  aliases:
+  - Qwen3.6-27B
+  version: '3.6'
+  size: 27B
 architecture:
   kind: dense
   layers: 64

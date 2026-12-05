@@ -275,9 +275,21 @@ Legend:
 - Which exact per-chunk permutation the head-tail and PTRR balancers produce, and the
   sequence-length divisibility constraints they impose, are defined in
   `torch.distributed.tensor.experimental`, outside this repo.
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - The models that call `prepare_context_parallel_input` directly (Qwen3.5, DeepSeek MTP,
   Kimi K2.7, the HF backend) bypass the `cp_shard` dispatch and always shard masks on Q;
   whether they are meant to support Ulysses is not settled by the source.
+
+<!-- kb-scope-generic
+- The models that call `prepare_context_parallel_input` directly (DeepSeek MTP,
+  Kimi K2.7, the HF backend and others) bypass the `cp_shard` dispatch and always shard masks on Q;
+  whether they are meant to support Ulysses is not settled by the source.
+-->
+
+<!-- /kb-scope -->
+
 - Whether FlexAttention plus the `spmd_types` redistributes have a TPU lowering; no TPU
   test in the evidence exercises CP.
 

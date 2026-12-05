@@ -21,6 +21,9 @@ report (`threshold=100.0`, `alpha=0.5`). Parallelism: FSDP/HSDP, EP and PP are s
 in the model but DistMuon recipes reject it; CP, video training and INT4 checkpoint loading are TODO.
 
 ## In torchtitan (grounded)
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - **Model.** [`KimiK25Model`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/model.py#L45 "torchtitan/models/kimi_k2_7/model#KimiK25Model") builds its decoder layers with the
   DeepSeek-V3 MLA + MoE builder ([`build_mla_moe_layers`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/__init__.py#L175 "torchtitan/models/deepseek_v3/__init__#build_mla_moe_layers"), with a QK-clip attention factory; see
   [deepseek-v3-model](deepseek-v3-model.md)) and owns a
@@ -29,6 +32,20 @@ in the model but DistMuon recipes reject it; CP, video training and INT4 checkpo
   step [`_tpool_patch_merger`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/vision_encoder.py#L191 "torchtitan/models/kimi_k2_7/vision_encoder#_tpool_patch_merger") and the
   [`VisionProjector`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/vision_encoder.py#L287 "torchtitan/models/kimi_k2_7/vision_encoder#VisionProjector"). The scatter uses the same shared
   helpers as Qwen3.5 ([`scatter_vision_embeds`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/multimodal.py#L115 "torchtitan/models/common/multimodal#scatter_vision_embeds")).
+
+<!-- kb-scope-generic
+- **Model.** [`KimiK25Model`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/model.py#L45 "torchtitan/models/kimi_k2_7/model#KimiK25Model") builds its decoder layers with the
+  DeepSeek-V3 MLA + MoE builder ([`build_mla_moe_layers`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/__init__.py#L175 "torchtitan/models/deepseek_v3/__init__#build_mla_moe_layers"), with a QK-clip attention factory; see
+  [deepseek-v3-model](deepseek-v3-model.md)) and owns a
+  [`KimiK25VisionEncoder`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/vision_encoder.py#L472 "torchtitan/models/kimi_k2_7/vision_encoder#KimiK25VisionEncoder"): a
+  [`MoonViTEncoder`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/vision_encoder.py#L328 "torchtitan/models/kimi_k2_7/vision_encoder#MoonViTEncoder"), the temporal-pool / spatial-merge
+  step [`_tpool_patch_merger`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/vision_encoder.py#L191 "torchtitan/models/kimi_k2_7/vision_encoder#_tpool_patch_merger") and the
+  [`VisionProjector`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/vision_encoder.py#L287 "torchtitan/models/kimi_k2_7/vision_encoder#VisionProjector"). The scatter uses the shared multimodal
+  helpers ([`scatter_vision_embeds`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/multimodal.py#L115 "torchtitan/models/common/multimodal#scatter_vision_embeds")).
+-->
+
+<!-- /kb-scope -->
+
 - **Naming.** The directory and `MODULE` are `kimi_k2_7`, but the code keeps K2.5 names: the
   `ModelSpec` is named `kimi_k2_5`, flavors live in
   [`kimi_k2_5_configs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/__init__.py#L498 "torchtitan/models/kimi_k2_7/__init__#kimi_k2_5_configs") (`debugmodel`, `moonlight-16B-A3B`,
@@ -77,6 +94,9 @@ in the model but DistMuon recipes reject it; CP, video training and INT4 checkpo
 
 ## Why it matters / when it applies
 There is no TPU package for this family, and two of its defining pieces depend on GPU-only paths:
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 QK clipping reads per-head max scores from FlexAttention and refuses any other backend, so a TPU run
 with `attn_backend="sdpa"` (the TPU recipes' choice) cannot use the shipped recipes as-is; the
 Splash path would need to return per-head max logits for the clip to work. The decoder inherits
@@ -84,6 +104,18 @@ DeepSeek-V3's TPU shape risks (192-wide MLA query/key heads, small per-expert gr
 top-8). The reusable parts are model-agnostic: the clipping math only needs per-head maxima and
 rescales weights after the step, and the MoonViT3d scatter has the same host-side placeholder search
 as Qwen3.5 (see [qwen3-5-model](qwen3-5-model.md) on dynamic vision shapes).
+
+<!-- kb-scope-generic
+QK clipping reads per-head max scores from FlexAttention and refuses any other backend, so a TPU run
+with `attn_backend="sdpa"` (the TPU recipes' choice) cannot use the shipped recipes as-is; the
+Splash path would need to return per-head max logits for the clip to work. The decoder inherits
+DeepSeek-V3's TPU shape risks (192-wide MLA query/key heads, small per-expert groups with 384 experts
+top-8). The reusable parts are model-agnostic: the clipping math only needs per-head maxima and
+rescales weights after the step, and the MoonViT3d scatter uses the shared host-side placeholder search
+of other multimodal models.
+-->
+
+<!-- /kb-scope -->
 
 ## Connections
 - Code concepts: [model-definitions](../concepts/model-definitions.md),

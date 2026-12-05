@@ -9,6 +9,9 @@ generated: {by: wikify/0.4.1, at: 2026-10-15T04:24:09Z}
 # NVFP4 training (experimental FP4 linears) on Blackwell GPUs
 
 ## Definition
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 The NVFP4 guide describes it as dynamically quantizing "linear GEMM activations, weights, and
 gradients to NVFP4 through TorchAO's training prototype", while "the model weights and
 distributed collectives remain in bf16". It targets NVIDIA Blackwell (SM100+), is marked
@@ -17,6 +20,19 @@ policy**: run most decoder blocks in NVFP4 but "leave approximately the final 15
 blocks in BF16", and keep the LM head in BF16. The doc's evidence is two 200M-token C4 runs:
 Llama 3 8B (NVFP4 30,040 tokens/s/GPU vs 21,919 BF16, loss on par, ~111 GiB vs ~174 GiB) and
 Qwen3 8B (28% more throughput than BF16 with 30% less peak reserved memory, loss 0.015 above BF16).
+
+<!-- kb-scope-generic
+The NVFP4 guide describes it as dynamically quantizing "linear GEMM activations, weights, and
+gradients to NVFP4 through TorchAO's training prototype", while "the model weights and
+distributed collectives remain in bf16". It targets NVIDIA Blackwell (SM100+), is marked
+experimental ("not guarded by CI"), and its central recipe is a **mixed-precision layer
+policy**: run most decoder blocks in NVFP4 but "leave approximately the final 15% of decoder
+blocks in BF16", and keep the LM head in BF16. The doc's evidence is two 200M-token C4 runs:
+Llama 3 8B (NVFP4 30,040 tokens/s/GPU vs 21,919 BF16, loss on par, ~111 GiB vs ~174 GiB) and
+a second 8B model.
+-->
+
+<!-- /kb-scope -->
 
 ## In torchtitan (grounded)
 - **Converter.** [`NVFP4LinearConverter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/nvfp4.py#L267 "torchtitan/components/quantization/nvfp4#NVFP4LinearConverter") swaps every

@@ -67,13 +67,13 @@ a change is chosen and judged; and what has been measured.
 | Collectives >= 25% of a prefill or mixed step | `D7_collective_bound` | a layout change (fewer TP ranks, more replicas) | see `vllm-sharding-heuristics` |
 | A device's KV-cache rows (K and V interleaved: two per KV head[^rpa-kv], one at head_dim 64[^vtt-hd64]) do not fill the KV dtype packing (2 for bf16, 4 for 8-bit), or TP exceeds the KV heads | `D8_kv_head_padding` | the largest TP whose rows fill the packing, freed devices as replicas (never TP 1 on vLLM-TorchTPU) | one bf16 KV head per device fills the packing: 8 KV heads at TP 8 is not padding |
 | Prefill steps interleaved with decode steps stall in-flight decodes | `D3_prefill_decode_interference` | a smaller prefill chunk (`--max-num-batched-tokens`) where the engine takes one | never below the benchmark's prompt length: a budget under the prompt splits every prefill (Gemma-3 at 8k inputs: TTFT +67%) |
-| The device idles between decode steps and `--async-scheduling` is unset | `D29_async_scheduling_off` | `--async-scheduling` | no gain twice on Qwen3.8-27B (TTFT +18% at 128 users); a tie at every measured point on Mistral-Small-24B |
+| The device idles between decode steps and `--async-scheduling` is unset | `D29_async_scheduling_off` | `--async-scheduling` | no gain in two A/Bs, with TTFT up at high concurrency (see Sources); a tie at every measured point on Mistral-Small-24B |
 | Ops sized by `--max-num-seqs` while far fewer requests are live | `D27_max_num_seqs_inflation` | a smaller `--max-num-seqs`, sized from the busiest benchmark point per DP replica | no change when that is not smaller than the current value (the server must still serve its busiest point) |
 | On a disaggregated decode engine (`kv_role` `kv_consumer`): sparse-attention indexer (`lightning_indexer` / `topk`) >= 8% of decode step time under `--decode-context-parallel-size` >= 16, `(TP * PCP) % 8 == 0`, and <= 16 concurrent decode sequences (or mean decode bucket <= 64 tokens) | `D18_attn_indexer` | `--decode-context-parallel-size=8` on the decode engine only | diagnostic on a unified or prefill engine, when the decode batch has more than 16 sequences and a mean decode bucket above 64 tokens, or when per-rank KV cache at DCP 8 exceeds `--kv-cache-memory-bytes` (36 GB assumed when unset); keep prefill DCP >= 16 (a symmetric DCP 8 halves the prefill KV capacity, and lowered prefix-cache hits and Mtok/$ in a measured 1P1D run: see Sources) |
 | MLA attention >= 5% of step time under `--tensor-parallel-size` > 1 | `D20_mla_attention_tp` | `--tensor-parallel-size=1` with `--data-parallel-size` replicas | suppressed when `--decode-context-parallel-size` > 1, `--prefill-context-parallel-size` > 1, or unsharded MLA KV cache would exceed `--kv-cache-memory-bytes` (36 GB assumed when unset) |
 | Decode RPA v3 kernel whose compute chunk far exceeds the sliding window or the context (kernel name `RPAd-...-bkv_<block>_<chunk>`) | `D45_rpa_decode_block_oversized` | `TPU_RPA_DECODE_BLOCK_SIZES`: per layer kind, a block and chunk of one window for sliding layers, the smallest page-aligned chunk covering the context for global layers | needs the RPA v3 kernel (`--attention-backend FLASH_ATTN`) and a plugin patch when the image lacks the knob |
 | Decode step spends >= 8% in XLA `all-reduce` at <= 64 rows | `D47_small_decode_allreduce` | `TPU_SMALL_ALL_REDUCE_MAX_ROWS` sized to the step bucket | requires an expert-parallel group and serves only supported row-parallel / MoE combine paths |
-| Separate Q/K RMSNorm and RoPE ops >= 3% of step time | `D48_unfused_qk_norm_rope` | `TPU_FUSED_QK_NORM_ROPE=1` | proposed only for Qwen3-Next models (diagnostic on others); the fused kernel covers Qwen3-Next-style gated attention on steps of <= 64 rows |
+| Separate Q/K RMSNorm and RoPE ops >= 3% of step time | `D48_unfused_qk_norm_rope` | `TPU_FUSED_QK_NORM_ROPE=1` | proposed only for the model families the detector names (diagnostic on others); the fused kernel covers their gated attention on steps of <= 64 rows (see Sources) |
 | Replicated latent-MoE projections >= 8% of step time on dual-core chips | `D49_replicated_latent_moe_proj` | `TPU_LATENT_PROJ_INTRA_CHIP_TP=1` | shards column-parallel across the two cores of each chip with an on-package all-gather |
 | Pallas `small_all_reduce` kernel (`oneshot` or `twoshot`) >= 8% of decode step | `D50_small_allreduce_form` | `TPU_SMALL_ALL_REDUCE_FORM` set to the other form (`oneshot` vs `twoshot`) | form trade-off depends on rows and devices |
 | TP-sharded MoE decode with MoE GMM >= 20% of decode step time and >= 50% of decode time in steps above 64 rows (`moe_tp_decode` hard limit, including `1 + num_speculative_tokens` per sequence) | `D52_moe_tp_decode_row_limit` | `--enable-expert-parallel` | below 64 decode rows `moe_tp_decode` stays active; suppressed on prefill-heavy unified workloads (inputs >= 2x outputs), not on disaggregated `kv_consumer` decode engines |
@@ -130,7 +130,7 @@ a change is chosen and judged; and what has been measured.
 | `D45_rpa_decode_block_oversized` | decode attention kernels whose compute chunk far exceeds the window or the context; proposes `TPU_RPA_DECODE_BLOCK_SIZES` with sizes computed from the kernel names and the workload's context (unmeasured) |
 | `D46_batched_rpa_decode_untunable` | decode attention on the batched RPA kernel (`--attention-backend CUSTOM`), which no knob tunes, while the stock RPA v3 decode blocks would be oversized; proposes `--attention-backend FLASH_ATTN` with D45's `TPU_RPA_DECODE_BLOCK_SIZES` (unmeasured against a CUSTOM baseline; reported without a change for models whose RPA v3 kernels failed to compile) |
 | `D47_small_decode_allreduce` | decode step spends >= 8% in XLA `all-reduce` at <= 64 rows; proposes `TPU_SMALL_ALL_REDUCE_MAX_ROWS` |
-| `D48_unfused_qk_norm_rope` | separate Q/K RMSNorm and RoPE ops >= 3% of step time; proposes `TPU_FUSED_QK_NORM_ROPE=1` on Qwen3-Next models (diagnostic on others) |
+| `D48_unfused_qk_norm_rope` | separate Q/K RMSNorm and RoPE ops >= 3% of step time; proposes `TPU_FUSED_QK_NORM_ROPE=1` for the model families it names (diagnostic on others) |
 | `D49_replicated_latent_moe_proj` | replicated latent-MoE projections >= 8% of step time on dual-core chips; proposes `TPU_LATENT_PROJ_INTRA_CHIP_TP=1` |
 | `D50_small_allreduce_form` | Pallas `small_all_reduce` kernel (`oneshot` or `twoshot`) >= 8% of decode step time; proposes A/B testing the other `TPU_SMALL_ALL_REDUCE_FORM` |
 | `D52_moe_tp_decode_row_limit` | TP-sharded MoE decode with MoE GMM >= 20% of decode step time and >= 50% of decode time in steps above 64 rows (`moe_tp_decode` hard limit); proposes `--enable-expert-parallel` |
@@ -197,6 +197,26 @@ var and holds no sizes itself; it changes only the RPA v3 kernel.
   halved the prefill KV capacity and lowered prefix-cache hits and Mtok/$
   (`D18_attn_indexer`'s prefill guard).
 -->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+
+- `D29_async_scheduling_off`: no gain twice on Qwen3.8-27B (TTFT +18% at 128
+  users), tpu7x 2x2x1 (`vllm-torchtpu-measured-serving-knobs`).
+
+<!-- kb-scope-generic
+- `D29_async_scheduling_off`: no gain in two A/Bs, with TTFT up at high
+  concurrency (`vllm-torchtpu-measured-serving-knobs`).
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-Next-80B-A3B-Instruct engine=vllm-torchtpu -->
+
+- `D48_unfused_qk_norm_rope` names Qwen3-Next models: it proposes the knob
+  only for them, and the fused kernel covers Qwen3-Next-style gated
+  attention.
 
 <!-- /kb-scope -->
 

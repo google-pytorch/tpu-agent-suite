@@ -391,12 +391,27 @@ Legend:
 - [TorchTPU backend](torchtpu-backend.md) - the TPU lane and its float8 converter subclass
 
 ## Recent changes
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - `fa627bf2` (upstream sync to `d771abb0`) restructured this subsystem: `mx.py` became the `mxfp8/`
   package with a TorchTitan-owned MXFP8 linear (32x32 weight tiles, FSDP-managed operands via the new
   `_fsdp_tensor.py`, selectable WGRAD input save format), NVFP4 linear training was added (`nvfp4.py`,
   with ~85%-NVFP4 Llama 3 / Qwen3 recipes), grouped experts switched from `quantize_` to a `_grouped_mm`
   override, all linear converters now reject router gates, and `swap_token_dispatcher` takes the
   routed-experts parent config.
+
+<!-- kb-scope-generic
+- `fa627bf2` (upstream sync to `d771abb0`) restructured this subsystem: `mx.py` became the `mxfp8/`
+  package with a TorchTitan-owned MXFP8 linear (32x32 weight tiles, FSDP-managed operands via the new
+  `_fsdp_tensor.py`, selectable WGRAD input save format), NVFP4 linear training was added (`nvfp4.py`,
+  with ~85%-NVFP4 Llama 3 and other recipes), grouped experts switched from `quantize_` to a `_grouped_mm`
+  override, all linear converters now reject router gates, and `swap_token_dispatcher` takes the
+  routed-experts parent config.
+-->
+
+<!-- /kb-scope -->
+
 - `9b288c48` removed withheld partner-model code; for this page it means the model base class now always
   raises when a submodule (quantized modules included) fails the Module protocol, with no warn-only
   exemption left.

@@ -53,6 +53,14 @@ FLASH = "zai-org/GLM-5.2-Flash"
 GLM5 = "zai-org/GLM-5"
 QWEN = "Qwen/Qwen3-32B"
 PAGES = "data/tpu-knowledge-base/pages"
+
+
+def _arch_spec(stem: str) -> set[str]:
+    """The model's arch-spec page, when the package ships one."""
+    path = f"{PAGES}/arch-spec-{stem}.md"
+    return {path} if (_PACKAGE / path).is_file() else set()
+
+
 WIKI = "data/knowledgebase/wiki/codebases/demo"
 REPO = "https://github.com/google-pytorch/tpu-agent-suite/blob/main/package/"
 
@@ -1364,7 +1372,7 @@ class ShippedPackageTest(unittest.TestCase):
                 "Rule (same concurrency and chip count)",
                 "## 6. XLA VMEM OOM gate",
                 "| Disaggregated P/D | `24` E2E runs |",
-                "| `Qwen3.5-397B-A17B-FP8` single-host (`2x2x1`)",
+                "| Single-host | `17` E2E runs |",
         ):
             self.assertIn(kept, page)
         # Measured outcomes and the measured deployment's layout are gone.
@@ -1431,6 +1439,181 @@ class ShippedGlmNewFamilyTest(unittest.TestCase):
         page = (root / WIKI.replace("demo", "torchtitan") / "doc-concepts" /
                 "transformers-modeling-backend.md").read_text("utf-8")
         self.assertIn("| DSA models | MLA + DSA | no | yes | no |", page)
+
+
+def _staged(test, plan) -> pathlib.Path:
+    """`plan` applied to a copy of the shipped package; verified and linted."""
+    tmp = pathlib.Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, tmp)
+    root = tmp / "package"
+    for tree in ("data", "references"):
+        shutil.copytree(_PACKAGE / tree, root / tree)
+    kb_blackout.apply_plan(plan, root)
+    findings = kb_blackout.verify(plan, root, _PACKAGE)
+    test.assertEqual(findings, [])
+    test.assertEqual(link_errors(root), [])
+    test.assertEqual(md_link_errors(root), [])
+    gc = kb_scope.golden_configs()
+    with kb_blackout._golden_root(root):  # pylint: disable=protected-access
+        test.assertEqual(gc.check_all(), [])
+    return root
+
+
+def _mentions(root: pathlib.Path, pattern: re.Pattern) -> dict[str, set]:
+    """Files under data/ (code-symbol catalogs aside) naming `pattern`."""
+    found = {}
+    for p in sorted((root / "data").rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if not p.is_file() or "/catalog/" in rel:
+            continue
+        hits = set(pattern.findall(p.read_bytes().decode("utf-8", "ignore")))
+        if hits:
+            found[rel] = hits
+    return found
+
+
+def _bare(family: str, version: str) -> re.Pattern:
+    """`family` and `version` written as a bare name ("Qwen3.5", "Qwen 3.5",
+    "Gemma-4"), which no registry name or alias matches. Code paths, code
+    spans and identifiers (`models/qwen3_5/`, `qwen3_8b`) are not names, and
+    neither is a size ("Gemma 7B")."""
+    return re.compile(
+        rf"(?<![/\w`]){family}[- ]?{version}(?![\w/`]|[.\d]*b\b)", re.I)
+
+
+QWEN35 = "Qwen/Qwen3.5-397B-A17B-FP8"
+
+
+class ShippedQwenNewVersionTest(unittest.TestCase):
+    """Qwen3.5-397B as a new version, planned on the shipped package."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.plan = kb_blackout.build_plan(
+            {
+                "mode": "new_version",
+                "family": "qwen",
+                "model_id": QWEN35,
+                "tpu_gen": "tpu7x"
+            }, _PACKAGE)
+
+    def test_the_plan_holds_the_qwen35_content(self):
+        plan = self.plan
+        for stem in ("qwen3-5-397b-a17b", "qwen3-5-35b-a3b", "qwen3-8-27b"):
+            self.assertIn(f"{PAGES}/golden-config-{stem}.md",
+                          plan["remove_paths"])
+        for kept in ("qwen3-32b", "qwen3-coder-480b-a35b", "glm-5-2"):
+            self.assertNotIn(f"{PAGES}/golden-config-{kept}.md",
+                             plan["remove_paths"])
+        self.assertTrue({
+            "vllm-torchtpu-serving-hillclimb",
+            "vllm-torchtpu-mesh-constraints", "vllm-tp-dp-plan",
+            "vllm-torchtpu-model-support"
+        } <= {r["id"]
+              for r in plan["replace_rows"]})
+
+    def test_apply_leaves_no_qwen35_397b_and_keeps_the_rules(self):
+        root = _staged(self, self.plan)
+        left = _mentions(root, re.compile(r"qwen[-_ ]?3[._-]?5[-_ ]?397b",
+                                          re.I))
+        self.assertEqual(left, {}, "Qwen3.5-397B left under data/")
+        # Siblings drop: the whole 3.5 version and the newer ones are held
+        # out, so a bare "Qwen3.5" or "Qwen 3.8" may not be left either.
+        self.assertEqual(_mentions(root, _bare("qwen", r"3\.[5-9]")), {})
+        hc = (root / PAGES /
+              "vllm-torchtpu-serving-hillclimb.md").read_text("utf-8")
+        for kept in (
+                "## 2. Fused TP MoE decode kernel cap",
+                "Rule: under TP MoE, keep `cap x (1 + speculative tokens)`",
+                "| Single-host | `17` E2E runs |"):
+            self.assertIn(kept, hc)
+        mesh = (root / PAGES /
+                "vllm-torchtpu-mesh-constraints.md").read_text("utf-8")
+        self.assertNotIn("kb-scope", mesh)
+        for kept in (
+                "## TP 1 on tpu7x: no single-device layout",
+                "## Gated DeltaNet v3 block size (seen on specific images; fixed in v0.34.0)",
+                "## Data-parallel replicas hang on first requests"):
+            self.assertIn(kept, mesh)
+        self.assertTrue(
+            (root / PAGES / "golden-config-qwen3-32b.md").is_file())
+
+
+class ShippedQwenIncrementalTest(unittest.TestCase):
+    """Qwen3.5-397B incremental from its TP1 x DP8 CI config."""
+
+    START = "q35-397b-tpu7x4-vtt-tp1dp8ep-ci"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.plan = kb_blackout.build_plan(
+            {
+                "mode": "incremental",
+                "family": "qwen",
+                "model_id": QWEN35,
+                "tpu_gen": "tpu7x",
+                "start_from": cls.START
+            }, _PACKAGE)
+
+    def test_only_the_start_config_is_served(self):
+        blocks = {b["config_id"] for b in self.plan["remove_golden_blocks"]}
+        self.assertEqual(
+            blocks, {
+                "q35-397b-tpu7x4-vtt-tp2dp4ep-ci",
+                "q35-397b-tpu7x4-vtt-tp8ep-ci",
+                "q35-397b-tpu7x4-tpuinf-tp8ep-dpattn",
+                "q35-397b-tpu7x4-vtt-tp8ep-recipe"
+            })
+        self.assertEqual(self.plan["remove_paths"], [])
+        root = _staged(self, self.plan)
+        page = (root / PAGES /
+                "golden-config-qwen3-5-397b-a17b.md").read_text("utf-8")
+        self.assertIn(f"id: {self.START}", page)
+        self.assertNotIn("kb-scope", page)
+        for gone in blocks | {
+                "## Which config for which use case",
+                "## Third-party reference: InferenceX", "InferenceX results",
+                "from the InferenceX API", "output_tput_per_gpu"
+        }:
+            self.assertNotIn(gone, page)
+        hc = (root / PAGES /
+              "vllm-torchtpu-serving-hillclimb.md").read_text("utf-8")
+        self.assertNotIn("Qwen3.5", hc)
+        self.assertIn("| Single-host | `17` E2E runs |", hc)
+        # Other models' configs stay.
+        self.assertIn("id: q3-32b-v6e4-tpuinf-tp4-bf16",
+                      (root / PAGES /
+                       "golden-config-qwen3-32b.md").read_text("utf-8"))
+
+
+class ShippedQwenNewFamilyTest(unittest.TestCase):
+    """The whole Qwen family held out."""
+
+    def test_no_qwen_model_is_left(self):
+        plan = kb_blackout.build_plan({
+            "mode": "new_family",
+            "family": "qwen"
+        }, _PACKAGE)
+        stems = {
+            p.rsplit("/", 1)[-1]
+            for p in plan["remove_paths"] if p.startswith(PAGES)
+        }
+        self.assertEqual(
+            stems, {
+                f"golden-config-{s}.md"
+                for s in ("qwen3-235b-a22b", "qwen3-30b-a3b", "qwen3-32b",
+                          "qwen3-5-35b-a3b", "qwen3-5-397b-a17b",
+                          "qwen3-6-27b", "qwen3-8-27b", "qwen3-coder-30b-a3b",
+                          "qwen3-coder-480b-a35b", "qwen3-next-80b-a3b")
+            }
+            | {p.rsplit("/", 1)[-1]
+               for p in _arch_spec("qwen3-5-397b-a17b")})
+        root = _staged(self, plan)
+        # Nor a bare family-version name ("Qwen3", "Qwen 3.5", "Qwen-2.5")
+        # in prose. Code names (`qwen3_8b`, `models/qwen3/`) are model
+        # knowledge in code (D6) and stay.
+        self.assertEqual(_mentions(root, _bare("qwen", r"\d(?:\.\d)?")), {})
+        self.assertTrue((root / PAGES / "golden-config-glm-5-2.md").is_file())
 
 
 if __name__ == "__main__":

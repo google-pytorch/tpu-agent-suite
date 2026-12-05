@@ -150,6 +150,9 @@ Legend:
   the per-module sharding pass [`Module.parallelize`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/module.py#L279 "torchtitan/protocols/module#Module.parallelize"),
   which those functions call with the same object (each `ShardingConfig` field resolves its mesh
   through `resolve_mesh`), and pipeline splitting ([`pipeline_llm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/pipeline_parallel.py#L65 "torchtitan/distributed/pipeline_parallel#pipeline_llm")).
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - The TPU wrappers [`parallelize_llama`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/infra/parallelize.py#L21 "torchtitan/experiments/tpu/llama3/infra/parallelize#parallelize_llama")
   and [`parallelize_muse_glimmer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/muse_glimmer/infra/parallelize.py#L124 "torchtitan/experiments/tpu/muse_glimmer/infra/parallelize#parallelize_muse_glimmer")
   pass the same object through to the upstream parallelize machinery. With SimpleFSDP, the Muse
@@ -159,6 +162,20 @@ Legend:
   (under `spmd_types` it instead asks for `["dp_shard","cp"]` with `include_singleton_axes=True`
   and flattens the result into an `fsdp` mesh itself); the Llama wrapper instead requests
   `["dp_replicate","fsdp"]` or `["fsdp"]` itself and calls SimpleFSDP's `data_parallel` directly.
+
+<!-- kb-scope-generic
+- The TPU wrappers [`parallelize_llama`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/infra/parallelize.py#L21 "torchtitan/experiments/tpu/llama3/infra/parallelize#parallelize_llama")
+  and [`parallelize_muse_glimmer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/muse_glimmer/infra/parallelize.py#L124 "torchtitan/experiments/tpu/muse_glimmer/infra/parallelize#parallelize_muse_glimmer")
+  pass the same object through to the upstream parallelize machinery. With SimpleFSDP, the Muse
+  Glimmer wrapper hands it to
+  [`apply_simple_fsdp`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/graph_trainer/common_utils.py#L503 "torchtitan/experiments/graph_trainer/common_utils#apply_simple_fsdp"),
+  which picks `["dp_replicate","fsdp"]`, `["dp_replicate"]` or `["fsdp"]` from the enabled flags
+  (under `spmd_types` it instead asks for `["dp_shard","cp"]` with `include_singleton_axes=True`
+  and flattens the result into an `fsdp` mesh itself); the Llama wrapper instead requests
+  `["dp_replicate","fsdp"]` or `["fsdp"]` itself and calls SimpleFSDP's `data_parallel` directly.
+-->
+
+<!-- /kb-scope -->
 
 ## Mechanism (step-by-step)
 1. **Validate and infer the leftover degree.** On construction, [`ParallelDims`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/parallel_dims.py#L105 "torchtitan/distributed/parallel_dims#ParallelDims") asserts every degree is `>= 1`, except [`dp_shard`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/parallel_dims.py#L107 "torchtitan/distributed/parallel_dims#ParallelDims.dp_shard"), which may be `-1` (the config default) meaning "whatever ranks are left": `world_size // (dp_replicate * cp * tp * pp)`. It then asserts `dp_replicate * dp_shard * cp * tp * pp == world_size`. Note that [`ep`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/parallel_dims.py#L111 "torchtitan/distributed/parallel_dims#ParallelDims.ep") is not in the product: EP does not consume extra devices, it re-partitions the dense ranks (the config docstring says "EP borrows ranks from FSDP and TP"). The same validation now raises a `ValueError` up front when `ep` does not divide the sparse region `dp_shard * cp * tp`.

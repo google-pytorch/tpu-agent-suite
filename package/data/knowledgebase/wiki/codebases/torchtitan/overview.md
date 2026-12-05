@@ -147,6 +147,8 @@ or explicit per-axis collectives (`spmd_types`); the `full_dtensor` backend and 
 See [parallel-dims-and-mesh](concepts/parallel-dims-and-mesh.md) and
 [dtensor-and-sharding-types](concepts/dtensor-and-sharding-types.md).
 
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-30B-A3B tpu_gen=tpu7x -->
+
 ### Parallelism composes per transformer block, and TPU recipes use FSDP only
 Each model's parallelize function applies TP/EP through one `model.parallelize(parallel_dims)` call
 that turns the config-declared `ShardingConfig`s into placements, then per-block activation
@@ -166,6 +168,27 @@ the strategy. See [fsdp-sharding](concepts/fsdp-sharding.md),
 [torch-compile-integration](concepts/torch-compile-integration.md) and
 [tpu-recipe-scaling-patterns](doc-concepts/tpu-recipe-scaling-patterns.md).
 
+<!-- kb-scope-generic
+### Parallelism composes per transformer block, and TPU recipes use FSDP only
+Each model's parallelize function applies TP/EP through one `model.parallelize(parallel_dims)` call
+that turns the config-declared `ShardingConfig`s into placements, then per-block activation
+checkpointing, then per-block `torch.compile(fullgraph=True)`, then FSDP2 with one group per block.
+CP is no longer a forward patch: a config transform swaps every inner attention for a CP kernel
+(FlexAttention only), and CP > 1 requires the `spmd_types` backend.
+FSDP is applied even at degree 1 because it also installs the bf16-param / fp32-reduce
+mixed-precision policy, and TorchTitan disables FSDP's gradient division (and forces plain-sum
+reductions on non-CUDA devices). PP is FQN-based stage splitting with the SPMD axes applied inside
+each chunk. Every recipe shipped under `experiments/tpu/recipes` is pure FSDP across all devices,
+with no TP, PP, CP or EP, even Llama3-70B and the MoE recipe (a few registry configs add EP); scaling out changes the slice size and the libtpu collective flags, not
+the strategy. See [fsdp-sharding](concepts/fsdp-sharding.md),
+[tensor-parallel](concepts/tensor-parallel.md), [pipeline-parallel](concepts/pipeline-parallel.md),
+[context-parallel](concepts/context-parallel.md), [expert-parallel](concepts/expert-parallel.md),
+[activation-checkpointing](concepts/activation-checkpointing.md),
+and [torch-compile-integration](concepts/torch-compile-integration.md).
+-->
+
+<!-- /kb-scope -->
+
 ### Loss is normalized by global valid tokens
 Every loss sums per-token losses (in fp32 at the softmax) and divides by a `global_valid_tokens`
 count all-reduced before the first forward and kept on device, so gradient accumulation, DP degree
@@ -176,6 +199,8 @@ device assertion. On TPU the recipes replace the
 LM-head-plus-CE with a Pallas fused linear-softmax-cross-entropy kernel that never writes logits to
 HBM. See [training-loop](concepts/training-loop.md) and
 [loss-and-validation](concepts/loss-and-validation.md).
+
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-8B,Qwen/Qwen3-32B,Qwen/Qwen3-30B-A3B,Qwen/Qwen3-235B-A22B tpu_gen=tpu7x,v6e -->
 
 ### Two TPU training lanes
 `python -m torchtitan.experiments.tpu.train` renders libtpu/XLA flags and a one-device-per-process
@@ -188,8 +213,23 @@ it has model registries only for Llama3, Qwen3, DeepSeek-V3 and Muse Glimmer (Fl
 lanes). The graph trainer is the lane used on TPU7x (Qwen3-8B, the highest-MFU recipe in the tree) and still
 OOMs on v6e, where the Qwen3 recipes use `TPUTrainer` instead. See
 [torchtpu-backend](concepts/torchtpu-backend.md), [graph-trainer](doc-concepts/graph-trainer.md),
-[ironwood-tpu7x-recipes](doc-concepts/ironwood-tpu7x-recipes.md) and
-[trillium-v6e-recipes](doc-concepts/trillium-v6e-recipes.md).
+[ironwood-tpu7x-recipes](doc-concepts/ironwood-tpu7x-recipes.md) and [trillium-v6e-recipes](doc-concepts/trillium-v6e-recipes.md).
+
+<!-- kb-scope-generic
+### Two TPU training lanes
+`python -m torchtitan.experiments.tpu.train` renders libtpu/XLA flags and a one-device-per-process
+topology into the environment before PJRT starts, then `start_trainer` picks a lane. `TPUTrainer` is
+the base `Trainer` plus per-block `torch.compile(backend="tpu")`, with optional graph split
+(`synchronize(loss, wait=False)` between forward and backward), a compiled grad norm and a compiled
+AdamW. `TpuGraphTrainer` traces forward + loss + backward (optionally + clip + AdamW) as one FX
+graph, runs TPU memory/remat/FSDP-schedule passes, and lowers it with torch_tpu's `StaticCompiler`;
+it has model registries only for a few model families, among them Llama3, DeepSeek-V3 and Muse
+Glimmer (Flux bypasses both lanes). The graph trainer is the lane used on TPU7x and still OOMs on v6e for some recipes, which use
+`TPUTrainer` there instead. See [torchtpu-backend](concepts/torchtpu-backend.md) and
+[graph-trainer](doc-concepts/graph-trainer.md).
+-->
+
+<!-- /kb-scope -->
 
 ### Checkpoints are sharded DCP; HF is an adapter away
 The `components/checkpointer` package puts load, save and retention policy on a shared base; the
@@ -203,6 +243,9 @@ multi-file exports: save DCP and convert offline with the conversion script. See
 and [checkpoint-conversion](doc-concepts/checkpoint-conversion.md).
 
 ### Numbers are per device, and TPU7x has two devices per chip
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 `torchtitan/tools` detects the device once at import and shims the CUDA-shaped device-module API onto
 `torch.tpu`. MFU divides by a hard-coded per-device peak: TPU7x exposes each chip's 2 TensorCores as
 separate devices, so its per-chip peak is halved. Ironwood recipe metrics are per TensorCore while v6e
@@ -213,6 +256,20 @@ peak memory is not reset between windows. See [profiling-and-tooling](concepts/p
 [metrics-and-observability](concepts/metrics-and-observability.md),
 [ironwood-tpu7x-recipes](doc-concepts/ironwood-tpu7x-recipes.md) and
 [trillium-v6e-recipes](doc-concepts/trillium-v6e-recipes.md).
+
+<!-- kb-scope-generic
+`torchtitan/tools` detects the device once at import and shims the CUDA-shaped device-module API onto
+`torch.tpu`. MFU divides by a hard-coded per-device peak: TPU7x exposes each chip's 2 TensorCores as
+separate devices, so its per-chip peak is halved. Ironwood recipe metrics are per TensorCore while v6e
+recipe metrics are per chip; double TPU7x throughput numbers before comparing per chip (MFU is
+already on one per-device basis). TPU MFU counts upstream
+torchtitan FLOPs except in `*maxtext*` recipes, so compare MFU only within one convention. On TPU,
+peak memory is not reset between windows. See [profiling-and-tooling](concepts/profiling-and-tooling.md),
+[metrics-and-observability](concepts/metrics-and-observability.md) and
+[trillium-v6e-recipes](doc-concepts/trillium-v6e-recipes.md).
+-->
+
+<!-- /kb-scope -->
 
 ## How a request flows
 `torchrun ... -m torchtitan.experiments.tpu.train --module=<pkg> --config=<fn>` starts one process
@@ -252,7 +309,7 @@ document, most consequential first, with the page that explains each.
 | `attn_backend` (SDPA / Splash), `compile.backend="tpu"` | the attention kernel and compile backend; `FlexInnerAttention` cannot use `tpu` | [torch-compile-integration](concepts/torch-compile-integration.md), [model-definitions](concepts/model-definitions.md) |
 | `enable_min_cost_redistribute` | HSDP gradient reduce-scatter before all-reduce, for multi-slice DCN | [training-loop](concepts/training-loop.md) |
 | token budgets (`num_tokens_per_microbatch_per_dp_rank`, `num_tokens_per_train_step`, `max_context_length`), packed flat `[T]` batches | static shapes, one compiled program per run | [dataloading-and-tokenizer](concepts/dataloading-and-tokenizer.md), [job-configuration](concepts/job-configuration.md) |
-| `tpu_config.bld_block_layout` (default on) | runs dense Llama3/Qwen3 blocks on `[B, L]` views, because folded `[T]` tensors make XLA pick slow TPU layouts | [torchtpu-backend](concepts/torchtpu-backend.md) |
+| `tpu_config.bld_block_layout` (default on) | runs dense decoder blocks (Llama3 and other dense models) on `[B, L]` views, because folded `[T]` tensors make XLA pick slow TPU layouts | [torchtpu-backend](concepts/torchtpu-backend.md) |
 | `TpuFloat8LinearConverter` in `converters=[...]` (`llama3_70b_float8`) | dense rowwise float8 linears on TPU v7x via TorchTPU's `_scaled_mm` | [quantization](concepts/quantization.md) |
 | `checkpoint.async_mode` | checkpoint blocking time vs host RAM | [checkpointing](concepts/checkpointing.md) |
 | `get_peak_flops`, `*maxtext*` FLOP convention, `profile_freq` / warmup / active, `use_jax_profiler` | MFU denominator and numerator, and the trace window | [profiling-and-tooling](concepts/profiling-and-tooling.md), [tpu-profiling-tensorboard](doc-concepts/tpu-profiling-tensorboard.md) |
@@ -270,7 +327,17 @@ Upstream bugs and pitfalls confirmed from source; each page gives the detail.
 2. In-training last-step HF export (DCP backend): `consolidate_safetensors_files_on_every_rank` is commented out on import but still called, a `NameError` on multi-file export -> [checkpointing](concepts/checkpointing.md), [checkpoint-conversion](doc-concepts/checkpoint-conversion.md).
 3. A resumable `step-N` left in the checkpoint folder silently wins over `initial_load_path` / `initial_load_in_hf`: a fine-tuning job pointed at a reused dump folder resumes the old run instead of loading HF weights -> [checkpointing](concepts/checkpointing.md).
 4. DeepSeek-V3 recipes that select `minimal_async_ep` leave EP at 1, which its validator rejects (the backend also demands full AC) -> [expert-parallel](concepts/expert-parallel.md).
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 5. Stale `output` reference after the `lm_head` rename: the Qwen3 MoE no-weight-decay group misses `lm_head`, which gets weight decay -> [optimizer-and-lr-schedule](concepts/optimizer-and-lr-schedule.md).
+
+<!-- kb-scope-generic
+5. Stale `output` reference after the `lm_head` rename: a debug MoE recipe's no-weight-decay group misses `lm_head`, which gets weight decay -> [optimizer-and-lr-schedule](concepts/optimizer-and-lr-schedule.md).
+-->
+
+<!-- /kb-scope -->
+
 6. Token budgets on the TPU fork: model code still expects sample counts, so the trainer re-derives them as `num_tokens_per_microbatch_per_dp_rank // max_context_length`, and a budget that is not a multiple of `max_context_length` silently truncates; the `TT-UNFLATTEN-SHIM` also needs `T` to be a multiple of `max_context_length` -> [job-configuration](concepts/job-configuration.md), [dataloading-and-tokenizer](concepts/dataloading-and-tokenizer.md), [model-definitions](concepts/model-definitions.md).
 7. CP > 1 with the default `spmd_backend` (`partial_dtensor`) raises in validation; CP needs `spmd_types` and a FlexAttention CP inner attention, so SDPA and varlen models cannot enable it -> [context-parallel](concepts/context-parallel.md), [job-configuration](concepts/job-configuration.md).
 8. LoRA on Llama 3: attention now uses a fused `wqkv` projection, so an old `["wq", "wkv", "wo"]` target list adapts only `wo`, with just a warning; the default targets (every `Linear`) also catch MoE router gates -> [lora](concepts/lora.md).

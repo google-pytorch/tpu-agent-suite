@@ -19,7 +19,17 @@ The RL README's "GKE KubeRay Deployment Walkthrough" is the production path for
 - **C.** Enable the GKE `RayOperator` add-on and `kubectl apply -f scripts/ray-v6e8-2.yaml`.
 - **D.** Port-forward the head service (`ray-tpu-v6e-cluster-head-svc`) on 8265 (dashboard) and
   10001 (client).
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **E.** Submit `scripts/e2e_recipe_gke.sh <0.6b|1.7b|4b>`, which picks the Qwen3 size.
+
+<!-- kb-scope-generic
+- **E.** Submit `scripts/e2e_recipe_gke.sh <0.6b|1.7b|4b>`, which picks the model size.
+-->
+
+<!-- /kb-scope -->
+
 - **F.** Monitor with `ray list jobs` and `ray job logs <raysubmit_id>`. Plot reward, loss and
   generation/training time with `scripts/plot_metrics_from_log.py`.
 

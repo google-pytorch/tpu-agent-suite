@@ -30,10 +30,23 @@ kb_scope = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(kb_scope)
 
 GLM52 = "zai-org/GLM-5.2-FP8"
+QWEN_MODELS = {
+    "Qwen/Qwen3.5-397B-A17B-FP8",
+    "Qwen/Qwen3.5-35B-A3B-FP8",
+    "Qwen/Qwen3.6-27B",
+    "Qwen/Qwen3.8-27B",
+    "Qwen/Qwen3-32B",
+    "Qwen/Qwen3-30B-A3B",
+    "Qwen/Qwen3-235B-A22B",
+    "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8",
+    "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
+    "Qwen/Qwen3-Next-80B-A3B-Instruct",
+}
 
 # Models whose untagged mentions fail the lint. The rest are printed, so the
-# list grows one model at a time as its content is tagged. GLM-5.2 is first.
-ENFORCED_MODELS = {GLM52}
+# list grows one model at a time as its content is tagged: GLM-5.2 first,
+# then the Qwen models.
+ENFORCED_MODELS = {GLM52} | QWEN_MODELS
 
 # Mentions that are generic and need no tag: row id or package-relative
 # path -> why.

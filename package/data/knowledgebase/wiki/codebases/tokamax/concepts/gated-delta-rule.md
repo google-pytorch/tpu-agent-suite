@@ -1,6 +1,6 @@
 ---
 title: Fused causal conv1d + gated delta rule (GDN) on TPU
-description: How tokamax's CausalConv1dGatedDeltaRule op runs a Qwen-style Gated DeltaNet layer (causal depthwise conv1d, SiLU, gated delta rule) for ragged serving batches in one Pallas Mosaic TPU kernel - the decode/prefill two-pass split, SMEM metadata, custom buffered refs and in-place state caches, VMEM-driven tile sizing and autotuning; read before changing the GDN kernel or tuning its tile sizes.
+description: How tokamax's CausalConv1dGatedDeltaRule op runs a Gated DeltaNet layer (causal depthwise conv1d, SiLU, gated delta rule) for ragged serving batches in one Pallas Mosaic TPU kernel - the decode/prefill two-pass split, SMEM metadata, custom buffered refs and in-place state caches, VMEM-driven tile sizing and autotuning; read before changing the GDN kernel or tuning its tile sizes.
 type: concept
 provenance: mixed
 concept: gated-delta-rule
@@ -25,6 +25,8 @@ sources:
 
 ## Overview
 
+<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen3.8-Max -->
+
 `CausalConv1dGatedDeltaRule` is the token-mixer of a Gated DeltaNet (GDN) linear-attention layer as
 served by a continuous-batching inference engine: a causal depthwise conv1d over the packed
 `qkv` projection, SiLU, then the gated delta rule that updates a per-sequence `[n_v, d_k, d_v]`
@@ -37,6 +39,23 @@ custom `BufferedRef`s inside `pltpu.emit_pipeline`. The batch is processed in tw
 BATCHED pass that packs many 1-token decodes (or speculative verify windows) per tile, and a
 PER_SEQ pass that chunks each prefill sequence into tiles and carries state between them. Tile
 sizes come from a VMEM footprint model and are the op's autotuning space.
+
+<!-- kb-scope-generic
+`CausalConv1dGatedDeltaRule` is the token-mixer of a Gated DeltaNet (GDN) linear-attention layer as
+served by a continuous-batching inference engine: a causal depthwise conv1d over the packed
+`qkv` projection, SiLU, then the gated delta rule that updates a per-sequence `[n_v, d_k, d_v]`
+recurrent state. The benchmark specs target the shapes of large hybrid linear-attention models.
+It is a forward-only, inference op: inputs are a ragged token batch (`query_start_loc`,
+`seq_lens`) plus slot-indexed conv and recurrent **state caches** (slot 0 is a null block), and it
+returns updated caches and the output. The key TPU design idea is that one Pallas kernel fuses
+conv1d and GDN per tile, while a scalar **metadata** table in SMEM drives hand-written DMA through
+custom `BufferedRef`s inside `pltpu.emit_pipeline`. The batch is processed in two passes - a
+BATCHED pass that packs many 1-token decodes (or speculative verify windows) per tile, and a
+PER_SEQ pass that chunks each prefill sequence into tiles and carries state between them. Tile
+sizes come from a VMEM footprint model and are the op's autotuning space.
+-->
+
+<!-- /kb-scope -->
 
 ## Diagram
 
@@ -227,9 +246,20 @@ Legend:
   and override `copy_in/wait_in/copy_out/wait_out` with metadata-driven dynamic-length DMAs.
 - [`Config`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/causal_conv1d_gated_delta_rule/pallas_mosaic_tpu.py#L35 "tokamax/_src/ops/causal_conv1d_gated_delta_rule/pallas_mosaic_tpu#Config") - the autotuning config:
   `decode_tile_size`, `mixed_tile_size` (each `None` = heuristic).
+
+<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen3.8-Max -->
+
 - [`_make_gdn_spec`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/causal_conv1d_gated_delta_rule/arg_specs.py#L155 "tokamax/_src/ops/causal_conv1d_gated_delta_rule/arg_specs#_make_gdn_spec") - builds benchmark `ArgSpec`s for
   Qwen 3.5 / 3.8 sharding layouts (TP8, ATTN_DP4+EP8, ATTN_DP8+EP8) and prefill / decode / mixed
   batches, including `distribution = [decode_end, prefill_end, mixed_end]`.
+
+<!-- kb-scope-generic
+- [`_make_gdn_spec`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/causal_conv1d_gated_delta_rule/arg_specs.py#L155 "tokamax/_src/ops/causal_conv1d_gated_delta_rule/arg_specs#_make_gdn_spec") - builds benchmark `ArgSpec`s for
+  large hybrid linear-attention model shapes under several TP / EP sharding layouts and prefill /
+  decode / mixed batches, including `distribution = [decode_end, prefill_end, mixed_end]`.
+-->
+
+<!-- /kb-scope -->
 
 ## Dynamics (design intent)
 

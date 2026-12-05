@@ -9,6 +9,9 @@ generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
 # TorchTitan repo conventions
 
 ## Definition
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 `.claude/CLAUDE.md` is the maintainers' guide for agents working in TorchTitan. It sets seven core
 principles: PyTorch-native training techniques only in core, root-cause before patching, reuse over
 duplication, "don't leak experiments into core", protect battle-tested code paths, audit all
@@ -23,6 +26,25 @@ details live in `.claude/rules/`; see
 [distributed-conventions](distributed-conventions.md),
 [model-authoring-conventions](model-authoring-conventions.md) and
 [experiments-policy](experiments-policy.md).
+
+<!-- kb-scope-generic
+`.claude/CLAUDE.md` is the maintainers' guide for agents working in TorchTitan. It sets seven core
+principles: PyTorch-native training techniques only in core, root-cause before patching, reuse over
+duplication, "don't leak experiments into core", protect battle-tested code paths, audit all
+callsites (every model variant: llama3, llama4, deepseek_v3, gpt_oss, flux, ...), and no
+speculative defensive checks. It adds a numerics bar for every change, a code-style section
+(ASCII-only comments, naming, shape-suffix tensor names, code placement, errors) and PR
+expectations. The top-level `README.md` frames the checkout itself: this is Google's distribution of
+TorchTitan that adds Cloud TPU training through TorchTPU, with TPU support confined to
+`torchtitan/experiments/tpu` and upstream TorchTitan otherwise working as documented. Path-scoped
+details live in `.claude/rules/`; see
+[config-system-conventions](config-system-conventions.md),
+[distributed-conventions](distributed-conventions.md),
+[model-authoring-conventions](model-authoring-conventions.md) and
+[experiments-policy](experiments-policy.md).
+-->
+
+<!-- /kb-scope -->
 
 ## In torchtitan (grounded)
 - **Numerics validation.** A non-computation change (activation checkpointing, refactors) must give

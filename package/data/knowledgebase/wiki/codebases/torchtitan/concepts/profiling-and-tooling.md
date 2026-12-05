@@ -357,6 +357,8 @@ Legend:
   [`__exit__`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/tools/profiler.py#L252 "torchtitan/tools/profiler#Profiler.__exit__")
   now takes.
 
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 > [!inferred]
 > MFU itself is computed outside this unit by the metrics processor as
 > `100 * flops_per_token * tokens_per_second_per_device / peak`, and it is suppressed when
@@ -368,6 +370,22 @@ Legend:
 > `tokens_per_second_per_device` is per torch_tpu device and the table is per device on every
 > generation (TPU7x halved because each chip is two devices), v7 MFU is comparable with the other
 > generations.
+
+<!-- kb-scope-generic
+> [!inferred]
+> MFU itself is computed outside this unit by the metrics processor as
+> `100 * flops_per_token * tokens_per_second_per_device / peak`, and it is suppressed when
+> quantization is active because the BF16 peak would be misleading. The TPU-specific inputs are
+> the denominator from this page's table and, for some TPU recipes, the numerator: recipes
+> whose name contains `maxtext` wrap their model config so FLOPs per token follow MaxText's
+> counting convention instead of upstream torchtitan's (see Recent changes), so MFU from a
+> `maxtext` recipe and a plain recipe are not directly comparable. Because
+> `tokens_per_second_per_device` is per torch_tpu device and the table is per device on every
+> generation (TPU7x halved because each chip is two devices), v7 MFU is comparable with the other
+> generations.
+-->
+
+<!-- /kb-scope -->
 
 ## Edge cases
 - **Unrecognized TPU names return `None`.** The TPU branch of
@@ -426,6 +444,16 @@ Legend:
 ## Recent changes
 - `c3487847`, `bbf91e7c`, `34ad42da`, `db492777` route torch.tpu's internal device APIs to `torch.accelerator` through a view module returned by `_patch_tpu_device_module`, first behind a PyTorch >= 2.11 version gate and then behind a single capability check, because "torch.accelerator first shipped in PyTorch 2.6 with every function _TpuDeviceModule calls".
 - `fa627bf2` (upstream rebase to `d771abb0`) brings `memory_snapshot_freq`, the `Profiler.Config.__post_init__` window check, OOM detection through the exception cause chain, CUDA graph annotations baked into the Chrome-trace export (replacing `trace_post_processor`), `get_cuda_flash_attention_impl`, and a second, unreachable TPU branch in `get_peak_flops`.
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - `552d351b`, `567dbe5d`, `e7964fec` settle how TPU Qwen3 recipes pick the MFU numerator: the `*maxtext*` recipes carry MaxText FLOPs in their model config (re-applied for GraphTrainer), replacing a short-lived `tpu_config.maxtext_flops` flag and train.py override.
+
+<!-- kb-scope-generic
+- `552d351b`, `567dbe5d`, `e7964fec` settle how TPU recipes pick the MFU numerator: the `*maxtext*` recipes carry MaxText FLOPs in their model config (re-applied for GraphTrainer), replacing a short-lived `tpu_config.maxtext_flops` flag and train.py override.
+-->
+
+<!-- /kb-scope -->
+
 - `f94af2bb` / `6f108364` add Muse Glimmer to the TPU experiments (TPUTrainer and TPU GraphTrainer); `bf6d10b2` and `0785a99b` touch the TPU `train.py` entry point that installs the profiler workaround.
 - [all changes in 033f131322](../changes/033f131322.md)

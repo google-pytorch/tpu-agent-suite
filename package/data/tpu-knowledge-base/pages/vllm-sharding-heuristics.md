@@ -45,12 +45,26 @@ Every TP x DP split of the deployment's devices, with expert parallelism on
 or off for MoE models (EP = TP x DP), plus pipeline, decode-context and
 prefill-context parallel variants. Each is checked before it is scored:
 
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - **Constraints**: layouts that fail at startup are rejected with their
   failure signature (no TP 1 layout on tpu7x[^tt-topo], pipeline parallelism with
   TP > 1, the Gated DeltaNet block rule, EP with more than 16 experts per
   group, known per-model failures such as Qwen3.8-27B at TP 8):
   `vllm-torchtpu-mesh-constraints`. A failure seen only on other images is
   a warning, not a rejection.
+
+<!-- kb-scope-generic
+- **Constraints**: layouts that fail at startup are rejected with their
+  failure signature (no TP 1 layout on tpu7x[^tt-topo], pipeline parallelism with
+  TP > 1, the Gated DeltaNet block rule, EP with more than 16 experts per
+  group, known per-model failures):
+  `vllm-torchtpu-mesh-constraints`. A failure seen only on other images is
+  a warning, not a rejection.
+-->
+
+<!-- /kb-scope -->
+
 - **Fit**: weights split over TP must fit in 80% of one device's HBM, and
   the KV cache must hold the target points' sequences (sliding-window
   layers counted at their window).
@@ -94,9 +108,15 @@ vLLM-TorchTPU with `--attention-backend CUSTOM`, one run per point:
   Both are single runs, about two points apart.
 - gpt-oss-20b TP 4 x DP 2 with expert parallelism failed at weight load on
   vLLM 0.31.0 (the MXFP4 loader passes no expert id to the EP map).
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - Qwen3.8-27B: every other layout is ruled out (TP 2 by the Gated DeltaNet
   block rule, TP 8 by its known engine-init failure), so no layout is
   proposed.
+
+<!-- /kb-scope -->
+
 - After Mistral-Small-24B moved to TP 2 x DP 4, the TP all-reduce fell from
   39% to 5.4% of the prefill step, and decode attention became the largest
   cost.

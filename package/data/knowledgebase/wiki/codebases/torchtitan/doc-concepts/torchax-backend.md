@@ -9,6 +9,9 @@ generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
 # torchax lane: PyTorch models executed as JAX on TPU (experiments/torchax)
 
 ## Definition
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 The torchax experiment is "LLM training on TPU using torchax - a PyTorch-on-JAX backend that
 lets you run PyTorch models on JAX devices with full XLA compilation". It keeps TorchTitan's
 config system, dataloader and PyTorch model definitions, and swaps the execution backend. The
@@ -17,6 +20,19 @@ JAX, the optimizer is optax, and parameters are sharded over a JAX named mesh `(
 the pure-JAX lane, it runs as one process per host, scans over stacked layers and uses Pallas
 splash attention. It adds optional CPU offload of decoder-layer inputs and a Pallas grouped
 matmul for MoE. The README's model list is Llama3, Qwen3, DeepSeek-V3 and Conformer.
+
+<!-- kb-scope-generic
+The torchax experiment is "LLM training on TPU using torchax - a PyTorch-on-JAX backend that
+lets you run PyTorch models on JAX devices with full XLA compilation". It keeps TorchTitan's
+config system, dataloader and PyTorch model definitions, and swaps the execution backend. The
+`nn.Module` is wrapped so that its ATen ops are carried out by JAX. The step is traced and jitted by
+JAX, the optimizer is optax, and parameters are sharded over a JAX named mesh `(fsdp, tp)`. Like
+the pure-JAX lane, it runs as one process per host, scans over stacked layers and uses Pallas
+splash attention. It adds optional CPU offload of decoder-layer inputs and a Pallas grouped
+matmul for MoE. The README's model list includes Llama3, DeepSeek-V3 and Conformer.
+-->
+
+<!-- /kb-scope -->
 
 ## In torchtitan (grounded)
 - **Entry and mesh.** `python -m torchtitan.experiments.torchax.train_minimal` runs
@@ -35,6 +51,9 @@ matmul for MoE. The README's model list is Llama3, Qwen3, DeepSeek-V3 and Confor
   all-gather; LoRA-only, see below) and `split_compile`. With `split_compile`, fwd+bwd and the optimizer update become
   two XLA programs, "mirroring torchtpu's default"
   ([`make_split_train_step`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/torchax/jit_utils.py#L14 "torchtitan/experiments/torchax/jit_utils#make_split_train_step")).
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - **Model reuse.** [`setup_model`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/torchax/trainer.py#L171 "torchtitan/experiments/torchax/trainer#TorchaxTrainer.setup_model") looks
   the model up in
   [`_TORCHAX_MODEL_MODULES`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/torchax/trainer.py#L29 "torchtitan/experiments/torchax/trainer#_TORCHAX_MODEL_MODULES") (exactly llama3,
@@ -44,6 +63,21 @@ matmul for MoE. The README's model list is Llama3, Qwen3, DeepSeek-V3 and Confor
   `torchax.interop.JittableModule` and builds the step with `torchax.train.make_train_step`.
   [`setup_optimizer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/torchax/trainer.py#L327 "torchtitan/experiments/torchax/trainer#TorchaxTrainer.setup_optimizer") translates the
   TorchTitan optimizer config into optax.
+
+<!-- kb-scope-generic
+- **Model reuse.** [`setup_model`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/torchax/trainer.py#L171 "torchtitan/experiments/torchax/trainer#TorchaxTrainer.setup_model") looks
+  the model up in
+  [`_TORCHAX_MODEL_MODULES`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/torchax/trainer.py#L29 "torchtitan/experiments/torchax/trainer#_TORCHAX_MODEL_MODULES") (llama3,
+  deepseek_v3, conformer and others). Each per-model package re-exports the *upstream*
+  PyTorch model (for example, llama3 exports `torchtitan.models.llama3.Llama3Model`) plus a
+  sharding map. [`train`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/torchax/trainer.py#L414 "torchtitan/experiments/torchax/trainer#TorchaxTrainer.train") wraps it in
+  `torchax.interop.JittableModule` and builds the step with `torchax.train.make_train_step`.
+  [`setup_optimizer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/torchax/trainer.py#L327 "torchtitan/experiments/torchax/trainer#TorchaxTrainer.setup_optimizer") translates the
+  TorchTitan optimizer config into optax.
+-->
+
+<!-- /kb-scope -->
+
 - **Sharding and scan.** [`create_sharded_weights`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/torchax/distributed.py#L67 "torchtitan/experiments/torchax/distributed#create_sharded_weights")
   applies the map. [`ModelWithScan`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/torchax/distributed.py#L191 "torchtitan/experiments/torchax/distributed#ModelWithScan") and
   its Conformer counterparts
@@ -78,6 +112,8 @@ the TorchTitan checkpointing, HF import and FSDP2/TP code paths do not apply. Th
 sharding maps are what count. It is the natural A/B partner for the torch_tpu lane on the same
 PyTorch model: `split_compile` exists to compare HLO module sizes between the two frameworks.
 
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 > [!warning] Doc vs code
 > - The README says `--torchax_config.use_scan` defaults to False. `TorchaxConfig` inherits
 >   `use_scan=True` from `JaxConfig`. The per-model registries set it explicitly (False for
@@ -93,6 +129,26 @@ PyTorch model: `split_compile` exists to compare HLO module sizes between the tw
 >   `--hf_assets_path`, and the trainer reads the dataset from `dataloader.dataset`.
 > - `trainer.py` imports `torch_xla2` (the earlier name of torchax) at module import time, so it
 >   must be installed alongside `torchax`.
+
+<!-- kb-scope-generic
+> [!warning] Doc vs code
+> - The README says `--torchax_config.use_scan` defaults to False. `TorchaxConfig` inherits
+>   `use_scan=True` from `JaxConfig`. The per-model registries set it explicitly (False for
+>   `llama3_debugmodel` and deepseek_v3, among others; True for Llama3 1B/8B/70B/405B and Conformer).
+> - The file layout lists `moe.py` (the file is `moe_utils.py`) and `metrics.py` (there is none;
+>   the trainer imports `JaxMetricsProcessor` from `experiments/jax/metrics.py`). It describes
+>   `distributed.py` as holding `apply_sharding_to_state, shard_input`; the torchax module has
+>   `create_sharded_weights` and the scan wrappers instead. It omits `conformer/` (although
+>   Conformer is in the model list) and `xpk/`.
+> - The quick start uses `--model.name/--model.flavor`, `--model.hf_assets_path` and
+>   `--training.dataset_path` (and `--training.dataset=fake`). None of these are config fields:
+>   models are selected through `--module/--config` registries, the asset path is the top-level
+>   `--hf_assets_path`, and the trainer reads the dataset from `dataloader.dataset`.
+> - `trainer.py` imports `torch_xla2` (the earlier name of torchax) at module import time, so it
+>   must be installed alongside `torchax`.
+-->
+
+<!-- /kb-scope -->
 
 ## Connections
 - Code concepts: [torchtpu-backend](../concepts/torchtpu-backend.md),

@@ -62,6 +62,9 @@ README gives two checks, in increasing strength:
   via [`_save_last_step`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/checkpointer/torch_checkpointing.py#L456 "torchtitan/components/checkpointer/torch_checkpointing#TorchCheckpointingManager._save_last_step"),
   which consolidates with the `torch_checkpointing` library's
   `consolidate_hf_safetensors_checkpoint` in a pre-finalize callback.
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - **Numerical tests.** `numerical_tests_example.py` holds the KL test for Llama 3.
   `numerical_tests_qwen3_5.py` adds top-k agreement and image inputs for Qwen 3.5, and
   `numerical_tests_qwen3_5_shard.py` checks logits across no-parallel, FSDP, FSDP+EP and
@@ -70,6 +73,18 @@ README gives two checks, in increasing strength:
   on the same text+image prompt and compare last-token logits, covering preprocessing, vision
   encoder, projector and decoder; the Kimi-VL script calls `--dtype float32` "the correctness
   gate".
+
+<!-- kb-scope-generic
+- **Numerical tests.** `numerical_tests_example.py` holds the KL test for Llama 3;
+  other model-specific scripts add top-k agreement, image inputs and cross-parallelism logit
+  checks. New at this pin, `numerical_tests_kimi.py` (Kimi-VL) and
+  `numerical_tests_kimi_k3.py` (Kimi K3) run the released HF model and TorchTitan in one process
+  on the same text+image prompt and compare last-token logits, covering preprocessing, vision
+  encoder, projector and decoder; the Kimi-VL script calls `--dtype float32` "the correctness
+  gate".
+-->
+
+<!-- /kb-scope -->
 
 ## Why it matters / when it applies
 Onboarding almost always starts from an HF release and ends with an HF export, so this is the
@@ -93,6 +108,8 @@ caveat is unverified here: upstream PyTorch implements the writer's consolidatio
 private `_consolidate_hf_safetensors` module that the fork's comment says is missing, so in that
 environment the offline route may also fail. Confirm it on your torch build.
 
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 **TPU notes.** The scripts are device-agnostic and run on CPU, so no TPU is needed to convert.
 They only accept models that have `torchtitan.models.<name>.model_registry` (at this pin:
 llama3, qwen3, qwen3_5, qwen3_6, qwen3_8, deepseek_v3, deepseek_v4, gpt_oss, flux, kimi_k2_7,
@@ -103,11 +120,38 @@ instead. [`sft_llama3_8b_metamath`](https://github.com/google-pytorch/torchtitan
 `initial_load_in_hf=True` with `load_only=True`, which also suppresses the last-step save and so
 avoids the export path entirely. See [torchtpu-backend](../concepts/torchtpu-backend.md).
 
+<!-- kb-scope-generic
+**TPU notes.** The scripts are device-agnostic and run on CPU, so no TPU is needed to convert.
+They only accept models that have `torchtitan.models.<name>.model_registry` (at this pin:
+llama3, deepseek_v3, deepseek_v4, gpt_oss, flux, kimi_k2_7, kimi_k3, muse_glimmer and
+others). TPU-lane registries under `experiments/tpu/*` reuse the
+upstream adapters, so a DCP checkpoint written by a TPU
+run of an upstream model converts the same way. TPU recipes usually import HF weights in-trainer
+instead. [`sft_llama3_8b_metamath`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/config_registry.py#L376 "torchtitan/experiments/tpu/llama3/config_registry#sft_llama3_8b_metamath") sets
+`initial_load_in_hf=True` with `load_only=True`, which also suppresses the last-step save and so
+avoids the export path entirely. See [torchtpu-backend](../concepts/torchtpu-backend.md).
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 > [!warning] Doc vs code
 > - The README does not mention the Qwen 3.5 or Kimi numerical tests in this directory.
 > - (Fixed at this pin: the README now names `numerical_tests_example.py` correctly and points
 >   the greedy-decode check at `experiments/rl/generate.py` instead of the missing
 >   `generation/test_generate.py`.)
+
+<!-- kb-scope-generic
+> [!warning] Doc vs code
+> - The README does not mention the newer model-specific numerical tests (Kimi among them) in
+>   this directory.
+> - (Fixed at this pin: the README now names `numerical_tests_example.py` correctly and points
+>   the greedy-decode check at `experiments/rl/generate.py` instead of the missing
+>   `generation/test_generate.py`.)
+-->
+
+<!-- /kb-scope -->
 
 ## Connections
 - Code concepts: [state-dict-adapters](../concepts/state-dict-adapters.md),

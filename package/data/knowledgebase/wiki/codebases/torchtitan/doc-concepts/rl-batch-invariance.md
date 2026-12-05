@@ -22,6 +22,9 @@ generator must still use the same tensor-parallel degree, sequence parallelism i
 models with randomness (dropout) also need a shared `seed`.
 
 ## In torchtitan (grounded)
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3-8B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - **Switch.** `debug.batch_invariant` on [`DebugConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/config/configs.py#L398 "torchtitan/config/configs#DebugConfig"), together
   with `deterministic=True`; [`Controller.Config.__post_init__`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/controller.py#L345 "torchtitan/experiments/rl/controller#Controller.Config.__post_init__")
   rejects `batch_invariant` without `deterministic`, and rejects it on ROCm (the varlen path there
@@ -29,6 +32,19 @@ models with randomness (dropout) also need a shared `seed`.
   [`rl_grpo_qwen3_0_6b_varlen_batch_invariant`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/examples/alphabet_sort/config_registry.py#L886 "torchtitan/experiments/rl/examples/alphabet_sort/config_registry#rl_grpo_qwen3_0_6b_varlen_batch_invariant")
   uses `DebugConfig(batch_invariant=True, deterministic=True)`; sibling variants cover Flex
   attention, GPT-OSS, a Qwen3 MoE debug model and Qwen3.5.
+
+<!-- kb-scope-generic
+- **Switch.** `debug.batch_invariant` on [`DebugConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/config/configs.py#L398 "torchtitan/config/configs#DebugConfig"), together
+  with `deterministic=True`; [`Controller.Config.__post_init__`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/controller.py#L345 "torchtitan/experiments/rl/controller#Controller.Config.__post_init__")
+  rejects `batch_invariant` without `deterministic`, and rejects it on ROCm (the varlen path there
+  cannot force `num_splits=1`). The alphabet_sort recipe
+  [`rl_grpo_qwen3_0_6b_varlen_batch_invariant`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/examples/alphabet_sort/config_registry.py#L886 "torchtitan/experiments/rl/examples/alphabet_sort/config_registry#rl_grpo_qwen3_0_6b_varlen_batch_invariant")
+  uses `DebugConfig(batch_invariant=True, deterministic=True)`; sibling variants cover Flex
+  attention, GPT-OSS and MoE debug models.
+-->
+
+<!-- /kb-scope -->
+
 - **Enable path.** [`set_batch_invariance`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/utils.py#L340 "torchtitan/distributed/utils#set_batch_invariance") is called by
   [`PolicyTrainer.__init__`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/actors/trainer.py#L95 "torchtitan/experiments/rl/actors/trainer#PolicyTrainer.__init__"),
   [`VLLMGenerator.__init__`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/rl/actors/generator.py#L804 "torchtitan/experiments/rl/actors/generator#VLLMGenerator.__init__") and the

@@ -130,6 +130,9 @@ Legend:
 > stages_per_rank`, which is exactly the condition the schedule builder warns about.
 
 ## Entry points
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - [`pipeline_llm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/pipeline_parallel.py#L65 "torchtitan/distributed/pipeline_parallel#pipeline_llm")
   is reached from [`Trainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/trainer.py#L74 "torchtitan/trainer#Trainer")
   initialization when `parallel_dims.pp_enabled` is true; the trainer raises if the model
@@ -138,6 +141,20 @@ Legend:
   for Llama 3 and the TPU experiment's
   [`model_registry`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/qwen3/__init__.py#L144 "torchtitan/experiments/tpu/qwen3/__init__#model_registry")
   for Qwen3, which passes the upstream Qwen3 `pipeline_llm` through unchanged.
+
+<!-- kb-scope-generic
+- [`pipeline_llm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/pipeline_parallel.py#L65 "torchtitan/distributed/pipeline_parallel#pipeline_llm")
+  is reached from [`Trainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/trainer.py#L74 "torchtitan/trainer#Trainer")
+  initialization when `parallel_dims.pp_enabled` is true; the trainer raises if the model
+  spec has no `pipelining_fn`. Model registries wire it in, for example the core
+  [`model_registry`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/__init__.py#L387 "torchtitan/models/llama3/__init__#model_registry")
+  for Llama 3; TPU experiment registries pass the upstream `pipeline_llm` through unchanged.
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - [`pipeline_with_first_stage_modules`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/pipeline_parallel.py#L144 "torchtitan/distributed/pipeline_parallel#pipeline_with_first_stage_modules")
   is the template for a model whose top level is not purely a decoder; it replaces the
   per-model wrappers such as the old Qwen3.5 one. When `module_fqns_per_model_part` is unset it calls
@@ -150,6 +167,23 @@ Legend:
   [`model_registry`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/muse_glimmer/__init__.py#L526 "torchtitan/models/muse_glimmer/__init__#model_registry")
   passes its whole perception front end (`vision_encoder`, `vision_adapter`,
   `vision_projection`, `perception_emb_norm`).
+
+<!-- kb-scope-generic
+- [`pipeline_with_first_stage_modules`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/pipeline_parallel.py#L144 "torchtitan/distributed/pipeline_parallel#pipeline_with_first_stage_modules")
+  is the template for a model whose top level is not purely a decoder; it replaces the
+  older per-model wrappers. When `module_fqns_per_model_part` is unset it calls
+  `_get_pipeline_metadata` and `_generate_llm_fqn_per_model_part` itself, prepends every
+  module in `first_stage_module_fqns` that is actually present on the model to stage 0's
+  FQN list, writes the result into a `dataclasses.replace`d copy of the parallelism config
+  and delegates to `pipeline_llm`. Registries bind it with `functools.partial` and pass the
+  modules that must sit on stage 0, for example the Muse Glimmer
+  [`model_registry`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/muse_glimmer/__init__.py#L526 "torchtitan/models/muse_glimmer/__init__#model_registry")
+  passes its whole perception front end (`vision_encoder`, `vision_adapter`,
+  `vision_projection`, `perception_emb_norm`).
+-->
+
+<!-- /kb-scope -->
+
 - [`graph_pipeline_llm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/graph_trainer/graph_pp/pipeline.py#L66 "torchtitan/experiments/graph_trainer/graph_pp/pipeline#graph_pipeline_llm")
   and [`pipeline_hf_transformers`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/pipeline.py#L290 "torchtitan/experiments/transformers_modeling_backend/pipeline#pipeline_hf_transformers")
   are the alternate `pipelining_fn`s (graph-captured stages, Hugging Face model trees) that
@@ -285,9 +319,21 @@ Legend:
   TP (with sequence parallel) and `2 x CP` sharding factors, checked per PP microbatch.
 
 ## Open questions
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - Whether the stock torchtitan PP path has been exercised end-to-end on TPU at this pin:
   the TPU experiment wires `pipelining_fn` for Qwen3 and one Qwen3 recipe names
   `Interleaved1F1B`, but its distributed tests and configs in the evidence all run PP=1.
+
+<!-- kb-scope-generic
+- Whether the stock torchtitan PP path has been exercised end-to-end on TPU at this pin:
+  the TPU experiment wires `pipelining_fn` for a model family and one of its recipes names
+  `Interleaved1F1B`, but its distributed tests and configs in the evidence all run PP=1.
+-->
+
+<!-- /kb-scope -->
+
 - The validator carries a TODO that "PP+FSDP unexpectedly puts the loss back to the CPU";
   the root cause is not in this module.
 - How the runtime-CSV schedule format is defined lives in `torch.distributed.pipelining`,
@@ -302,13 +348,39 @@ Legend:
 - [Checkpointing](checkpointing.md) - saving a list of model parts.
 
 ## Recent changes
+
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+
 - `fa627bf2` updates TorchTitan from upstream `d771abb0`; for PP it brings the explicit
   `parallelism.num_pp_microbatches` count (replacing the batch-size / microbatch-size
   derivation inside `_build_pipeline_schedule`), trainer-side microbatch splitting into
   `arg_mbs` / `kwarg_mbs` / `target_mbs`, and the shared `pipeline_with_first_stage_modules`
   wrapper, which replaces the Qwen3.5-specific PP function and is also registered by the
   newly added Qwen3.6, Qwen3.8, Kimi K2.7 and Muse Glimmer models.
+
+<!-- kb-scope-generic
+- `fa627bf2` updates TorchTitan from upstream `d771abb0`; for PP it brings the explicit
+  `parallelism.num_pp_microbatches` count (replacing the batch-size / microbatch-size
+  derivation inside `_build_pipeline_schedule`), trainer-side microbatch splitting into
+  `arg_mbs` / `kwarg_mbs` / `target_mbs`, and the shared `pipeline_with_first_stage_modules`
+  wrapper, which replaces a model-specific PP function and is also registered by newly
+  added models such as Kimi K2.7 and Muse Glimmer.
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 - `552d351b`, `ea1284ce`, `567dbe5d`, `e7964fec` touch the TPU Qwen3 registry only to choose
   the FLOP convention (torchtitan FLOPs by default, MaxText FLOPs in the `*maxtext*`
   recipes); its `pipelining_fn` wiring is unchanged.
+
+<!-- kb-scope-generic
+- `552d351b`, `ea1284ce`, `567dbe5d`, `e7964fec` touch a TPU model registry only to choose
+  the FLOP convention (torchtitan FLOPs by default, MaxText FLOPs in the `*maxtext*`
+  recipes); its `pipelining_fn` wiring is unchanged.
+-->
+
+<!-- /kb-scope -->
+
 - [all changes in 033f131322](../changes/033f131322.md)

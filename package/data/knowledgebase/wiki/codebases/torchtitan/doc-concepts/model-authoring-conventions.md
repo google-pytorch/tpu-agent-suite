@@ -9,6 +9,9 @@ generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
 # Model-authoring conventions
 
 ## Definition
+
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+
 `.claude/rules/models.md` (scoped to `torchtitan/models/**`) says model files hold architecture,
 not training infrastructure; weight initialization belongs in the config or a dedicated init
 function; original checkpoints must still load after any model change. A change to a shared
@@ -17,6 +20,19 @@ llama4, qwen3, deepseek_v3, gpt_oss, flux, ...). Near-identical code is consolid
 `torchtitan/models/common/` or `torchtitan/distributed/` with at most one general wrapper; a feature
 only one model needs stays in that model's folder; routing and other control flow stays visible in
 `forward`.
+
+<!-- kb-scope-generic
+`.claude/rules/models.md` (scoped to `torchtitan/models/**`) says model files hold architecture,
+not training infrastructure; weight initialization belongs in the config or a dedicated init
+function; original checkpoints must still load after any model change. A change to a shared
+component (attention, normalization, MoE routing) must be applied to **all** variants (llama3,
+llama4, deepseek_v3, gpt_oss, flux, ...). Near-identical code is consolidated into
+`torchtitan/models/common/` or `torchtitan/distributed/` with at most one general wrapper; a feature
+only one model needs stays in that model's folder; routing and other control flow stays visible in
+`forward`.
+-->
+
+<!-- /kb-scope -->
 
 ## In torchtitan (grounded)
 - **Shared components** named by the rule all exist in `torchtitan/models/common/`:
