@@ -446,6 +446,78 @@ class TestSealedJobs(unittest.TestCase):
             jobs.seal_artifacts(drv, sym_rec, self.home_dir / "out_sym")
         self.assertFalse(outside_target.exists())
 
+    def test_copy_tree_preserves_intra_tree_hardlinks_without_sharing_sealed_inodes(
+            self):
+        """Mirrored artifact views stay hardlinked inside dest without linking to sealed/."""
+        jid = "job-20261110070000-990077"
+        declared = [{"remote": "profile/rank0.xplane.pb"}]
+        rec = self._create_sealed(jid,
+                                  backend="local",
+                                  status="COMPLETED",
+                                  extra={"outputs": declared})
+        payload = b"xplane-trace-bytes" * 64
+
+        class _HardlinkFetchDriver:
+
+            def get_status(self, _jid):
+                return rec
+
+            def fetch_artifacts(self, _jid, dest):
+                dest = Path(dest)
+                p1 = (dest / "outputs" / "pod-0" / "tpu-agent-suite-outputs" /
+                      "profile" / "rank0.xplane.pb")
+                p2 = (dest / "tpu-agent-suite-outputs" / "profile" /
+                      "rank0.xplane.pb")
+                p3 = dest / "profile" / "rank0.xplane.pb"
+                p1.parent.mkdir(parents=True, exist_ok=True)
+                p1.write_bytes(payload)
+                for mirror in (p2, p3):
+                    mirror.parent.mkdir(parents=True, exist_ok=True)
+                    os.link(p1, mirror)
+                return [p1, p2, p3]
+
+            def fetch_logs(self, _jid):
+                return "done\n"
+
+        dest = self.home_dir / "served_hardlinks"
+        jobs.seal_artifacts(_HardlinkFetchDriver(), rec, dest)
+
+        sealed_dir = rec.directory / jobs.SEALED_ARTIFACTS_DIRNAME
+        rel_paths = [
+            Path(
+                "outputs/pod-0/tpu-agent-suite-outputs/profile/rank0.xplane.pb"
+            ),
+            Path("tpu-agent-suite-outputs/profile/rank0.xplane.pb"),
+            Path("profile/rank0.xplane.pb"),
+        ]
+        sealed_inodes = {(sealed_dir / r).stat().st_ino for r in rel_paths}
+        dest_inodes = {(dest / r).stat().st_ino for r in rel_paths}
+        self.assertEqual(len(sealed_inodes), 1)
+        self.assertEqual(len(dest_inodes), 1)
+        # Zero shared inodes between sealed/ and dest/.
+        self.assertNotEqual(sealed_inodes, dest_inodes)
+        self.assertEqual((dest / rel_paths[0]).stat().st_nlink, 3)
+
+        # Mutating dest must never mutate sealed/.
+        (dest / rel_paths[2]).write_bytes(b"tampered")
+        self.assertEqual((sealed_dir / rel_paths[2]).read_bytes(), payload)
+
+    def test_copy_tree_replaces_existing_directory_at_file_target(
+            self) -> None:
+        """_copy_tree replaces a colliding directory at `target` without raising IsADirectoryError."""
+        src = self.home_dir / "copy_src"
+        dest = self.home_dir / "copy_dest"
+        (src / "summary.json").parent.mkdir(parents=True, exist_ok=True)
+        (src / "summary.json").write_bytes(b'{"ok": true}')
+        colliding_dir = dest / "summary.json"
+        (colliding_dir / "nested").mkdir(parents=True, exist_ok=True)
+        (colliding_dir / "nested" / "old.txt").write_bytes(b"stale")
+
+        copied = jobs._copy_tree(src, dest)
+        self.assertEqual(copied, [dest / "summary.json"])
+        self.assertTrue((dest / "summary.json").is_file())
+        self.assertEqual((dest / "summary.json").read_bytes(), b'{"ok": true}')
+
 
 if __name__ == "__main__":
     unittest.main()

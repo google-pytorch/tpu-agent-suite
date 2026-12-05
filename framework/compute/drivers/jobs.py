@@ -485,18 +485,43 @@ def seal_artifacts(driver: Any, record: JobRecord,
 
 
 def _copy_tree(source: Path, dest: Path) -> list[Path]:
-    """Copy every file under `source` into `dest`, returning the copies."""
+    """Copy every file under `source` into `dest`, returning the copies.
+
+    Intra-tree hardlinks within `source` are recreated as hardlinks within
+    `dest` so mirrored artifact views do not multiply disk usage, while never
+    sharing an inode with `source` itself (preserving sealed-store isolation).
+    """
     copied: list[Path] = []
     if not source.is_dir():
         return copied
     same = dest.resolve() == source.resolve()
+    copied_inodes: dict[tuple[int, int], Path] = {}
     for item in sorted(source.rglob("*")):
         if item.is_symlink() or not item.is_file():
             continue
         target = dest / item.relative_to(source)
         if not same:
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(item, target)
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            elif target.is_symlink() or target.exists():
+                target.unlink()
+            try:
+                st = item.stat()
+            except OSError:
+                st = None
+            key = ((st.st_dev, st.st_ino) if
+                   (st is not None and st.st_nlink > 1) else None)
+            prior = copied_inodes.get(key) if key is not None else None
+            if prior is not None:
+                try:
+                    os.link(prior, target)
+                except OSError:
+                    shutil.copy2(item, target)
+            else:
+                shutil.copy2(item, target)
+                if key is not None:
+                    copied_inodes[key] = target
         copied.append(target)
     return copied
 
