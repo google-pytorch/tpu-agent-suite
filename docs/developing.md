@@ -213,6 +213,11 @@ Every pull request runs the following checks:
 | **Code owners** | Code-owner approval on protected onboarding, framework, documentation, and infrastructure paths | yes |
 | **Smoke evaluation** | The `smoke-check` Harbor evaluation when package, framework, or evaluation files change | reported |
 
+After a pull request merges, the push to `main` runs the **post-submit regression check** (`nexus-eval-postsubmit`):
+changed `nightly-functional` tasks, the user-scope install evaluation, and the
+workload-triage suite, each only when its own files change. They do not run on
+open pull requests and do not gate merging.
+
 Release builds validate `release-notes/v<version>.md` (copied from
 `release-notes/TEMPLATE.md`), compile standalone per-harness archives without
 internal overlays, scan the compiled `dist/` with `.ci/check_denylist.py`,
