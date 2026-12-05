@@ -3,12 +3,12 @@
 Append-only event log. Newest entries at the top.
 Parse recent entries: `grep "^## \[" log.md | head -10`
 
-## [2026-12-04] manual | kb-scope tags for GLM-4.7 and GLM-5 in transformers-modeling-backend
+## [2026-12-04] manual | kb-scope tags in transformers-modeling-backend
 
 **Operation**: manual (human-directed: tag model-specific text so a per-eval knowledge-base blackout can hold models out)
 **Pages created**: none
-**Pages updated**: `wiki/codebases/torchtitan/doc-concepts/transformers-modeling-backend.md` (the Definition, the Attention bullet and the MoE parallelism matrix are `kb-scope` sections, `kind=model_card`, for GLM-4.7 and GLM-5, each with a `kb-scope-generic` part that keeps the general rule without the model names)
-**Notes**: Markers are HTML comments, so the rendered page is unchanged; no technical claim changed, `human_reviewed` unchanged. Without the tags a `new_family` GLM blackout kept the GLM-4.7 and GLM-5 mentions.
+**Pages updated**: `wiki/codebases/torchtitan/doc-concepts/transformers-modeling-backend.md` (the Definition, the Attention bullet and the MoE parallelism matrix are `kb-scope` sections, `kind=model_card`, each with a `kb-scope-generic` part that keeps the general rule without the model names)
+**Notes**: Markers are HTML comments, so the rendered page is unchanged; no technical claim changed, `human_reviewed` unchanged. Without the tags a `new_family` blackout of those models kept their mentions.
 
 ## [2026-11-06] manual | update TorchTpu warning prefix in hardware-introspection
 
