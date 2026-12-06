@@ -24,8 +24,8 @@ time. This is the book's Part 5/6 procedure written as steps
   [expert-parallelism](../concepts/expert-parallelism.md)).
 - Inputs known: `L, D, F, N, K, H, V`; global batch `B` in tokens and sequence length `T`;
   chip count `N_chips` and slice shape; generation (`C`, HBM, ICI per axis, axes `M`).
-- Framework-neutral: maps to tpu-sharding shorthand (`fsdp=`, `tp=`, `dp=`, `remat=`) or any
-  mesh config; torch_tpu flag names are not yet ingested.
+- Framework-neutral: maps to any mesh config (`fsdp`, `tp`, `dp` axis sizes and the remat
+  policy); tpu-sharding's `start` mode with `workload: trainer` lists the legal meshes; torch_tpu flag names are not yet ingested.
 
 ## Steps
 

@@ -310,8 +310,8 @@ more while `VLLM_DCP_Q_REPLICATE` is on.
 - Trace-driven serving detector rules (`D1`–`D53`): `index.py get vllm-serving-heuristics`.
 - Attributing collectives and KV capacity in XProf traces: `index.py get serving-trace-attribution`.
 - In the experimental package, the `close-gaps` skill runs these rules as CPU
-  checks (`hillclimb_cli.py`, described in its `serving-hillclimb-gates`
-  reference).
+  checks (`arm_preflight/cli.py` before launch and `arm_verdict/cli.py`
+  after the run, described in its `serving-hillclimb-gates` reference).
 
 ## Sources
 
@@ -328,7 +328,8 @@ more while `VLLM_DCP_Q_REPLICATE` is on.
 
 <!-- /kb-scope -->
 
-- `package/scripts/optimization-heuristics/hillclimb/` and
+- `package/scripts/close-gaps/arm_preflight/`,
+  `package/scripts/close-gaps/arm_verdict/` and
   `package/references/close-gaps/serving-hillclimb-gates.md`.
 
 [^tt-envs]: [vllm-torchtpu `envs.py`](https://github.com/vllm-project/vllm-torchtpu/blob/main/src/vllm_torchtpu/envs.py). source-code. `VLLM_TPU_INDEXER_KV_CACHE_MODE`; no `TPU_KV_STRIPED_LAYOUT`, `TPU_MLA_ABSORB_Q_FROM_HEAD` or `VLLM_DCP_Q_REPLICATE`. Read 2026-11-18 at a609a33.

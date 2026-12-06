@@ -29,7 +29,7 @@ Serving knobs tried on vLLM-TorchTPU servers and measured against a
 baseline running at the same time on the same cluster: tpu7x 2x2x1 (8
 devices), `vllm bench serve` with random prompts, 5 x concurrency requests,
 two runs per point (mean shown). Each was proposed from an XProf trace by a
-fixed detector rule (tpu-diagnostics' `D` ids).
+fixed detector rule (tpu-sharding's `D` ids).
 
 ## Applies when
 
@@ -88,7 +88,7 @@ therefore never proposes a budget below the prompt length.
   the vLLM 0.22.1 build.
 
 Check an image's installed plugin source for a knob before spending a run on
-it (tpu-diagnostics' `knob_probe.py` does).
+it (tpu-sharding's `knob_probe.py` does).
 
 ## Related
 
@@ -101,4 +101,4 @@ it (tpu-diagnostics' `knob_probe.py` does).
 
 - A/B runs of 2026-10-14 and 2026-10-15 on tpu7x 2x2x1, each candidate
   beside a same-session baseline; profiles in a separate run per point.
-- `package/references/optimization-heuristics/detectors.md`.
+- `package/references/tpu-sharding/detectors.md`.

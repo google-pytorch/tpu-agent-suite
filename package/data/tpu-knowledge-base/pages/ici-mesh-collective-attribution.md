@@ -36,14 +36,16 @@ global synchronization, and avoids proposing meshes that split physical ICI
 torus dimensions or misreading pre-reserved serving KV memory.
 
 Section 2's scaling rules and section 3's hop counts and `2x` factor are the
-`ici-mesh-sharding` scripts' model, not measurements; the Evidence section
+trainer rules' model in tpu-sharding
+(`optimize` mode, `workload: trainer`; scripts under
+`package/scripts/tpu-sharding/training_mesh/`), not measurements; the Evidence section
 lists which rules are documented and where.
 
 ## 1. Resolving HLO collectives to logical mesh axes
 
 Exported XProf HLO op profiles and XLA HLO text/proto dumps (`index.py get
 openxla-hlo-dumps`) encode collective group membership at four levels of
-specificity. The `ici-mesh-sharding` breakdown resolves each collective
+specificity. tpu-sharding's trainer collective breakdown resolves each collective
 instruction in this order:
 
 1. **Explicit kernel metadata (`mesh_axes`).** Custom collective and Pallas
@@ -202,7 +204,7 @@ The HLO lines, replica groups and meshes in sections 1 and 3 are worked
 examples, not profile data: the scripts return the group sizes, labels and
 fit results given for them, and the scripts' tests check those results.
 
-Model assumptions of the `ici-mesh-sharding` scripts, not measured: the
+Model assumptions of tpu-sharding's trainer rules, not measured: the
 resolution order in section 1 and the `mesh['data'=8,'seq'=4] {'seq'}` group
 form it reads; the role classes and per-role scaling rules in section 2; the
 `L / 4` mean hop count per dimension; and the `2x` shared-dimension factor

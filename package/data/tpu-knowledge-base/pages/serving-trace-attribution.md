@@ -112,7 +112,7 @@ queueing, not communication.
 
 ## Sources
 
-- tpu-diagnostics's detector rules (`package/references/tpu-sharding/detectors.md`,
+- tpu-sharding's detector rules (`package/references/tpu-sharding/detectors.md`,
   `package/scripts/tpu-sharding/serving_analysis/`).
 
 <!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->

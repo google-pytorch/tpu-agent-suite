@@ -175,8 +175,8 @@ var and holds no sizes itself; it changes only the RPA v3 kernel.
 
 <!-- kb-scope kind=measured_result model_ids=zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
 
-- `package/references/optimization-heuristics/detectors.md` and `knobs.md`,
-  and `package/scripts/optimization-heuristics/` (`serving_analysis/`,
+- `package/references/tpu-sharding/detectors.md` and `knobs.md`,
+  and `package/scripts/tpu-sharding/` (`serving_analysis/`,
   `propose.py`).
 - Rounds on tpu7x 2x2x1 with vLLM-TorchTPU: vLLM 0.31.0 (2026-10-19 and
   2026-10-21) and vLLM 0.32.0 (2026-10-23).
@@ -187,8 +187,8 @@ var and holds no sizes itself; it changes only the RPA v3 kernel.
   guard).
 
 <!-- kb-scope-generic
-- `package/references/optimization-heuristics/detectors.md` and `knobs.md`,
-  and `package/scripts/optimization-heuristics/` (`serving_analysis/`,
+- `package/references/tpu-sharding/detectors.md` and `knobs.md`,
+  and `package/scripts/tpu-sharding/` (`serving_analysis/`,
   `propose.py`).
 - Rounds on tpu7x 2x2x1 with vLLM-TorchTPU: vLLM 0.31.0 (2026-10-19 and
   2026-10-21) and vLLM 0.32.0 (2026-10-23).

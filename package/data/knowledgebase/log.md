@@ -17,6 +17,13 @@ Parse recent entries: `grep "^## \[" log.md | head -10`
 **Pages updated**: `wiki/codebases/torchtitan/doc-concepts/transformers-modeling-backend.md` (the Definition, the Attention bullet and the MoE parallelism matrix are `kb-scope` sections, `kind=model_card`, each with a `kb-scope-generic` part that keeps the general rule without the model names)
 **Notes**: Markers are HTML comments, so the rendered page is unchanged; no technical claim changed, `human_reviewed` unchanged. Without the tags a `new_family` blackout of those models kept their mentions.
 
+## [2026-11-24] manual | size-training-parallelism names tpu-sharding
+
+**Operation**: manual
+**Pages created**: none
+**Pages updated**: `wiki/playbooks/size-training-parallelism.md` (the retired orchestrator's mesh shorthand -> tpu-sharding `start` with `workload: trainer`)
+**Notes**: Routing names only; the page's facts are unchanged. Its tpu-knowledge-base copy carries the same change.
+
 ## [2026-11-06] manual | update TorchTpu warning prefix in hardware-introspection
 
 **Operation**: manual

@@ -27,10 +27,11 @@ generator: authored
 
 Each layout below passes vLLM's configuration dry run and then fails when
 the server starts, or soon after. They are the table `KERNEL_CONSTRAINTS` in
-`oss_meshes.py`: tpu-diagnostics' serving candidates never propose a layout
-one of them rules out on the serving image. Onboarding's TP plan does not
-consult the table (it does not know the image digest), so a launch at a
-planned layout can still hit one. Search this page by the error a failed
+`oss_meshes.py`: tpu-sharding never proposes a layout one of them rules out
+on the serving image. Onboarding's TP plan always applies the structural
+entries; the image digest (`engine_compatibility_check.py --image`) adds the
+ones recorded only on particular images, so without it a launch at a planned
+layout can still hit one of those. Search this page by the error a failed
 launch printed; each section quotes it.
 
 A constraint is either **structural**, coming from the kernel or engine

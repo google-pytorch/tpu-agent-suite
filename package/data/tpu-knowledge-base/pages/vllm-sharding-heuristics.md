@@ -144,8 +144,8 @@ vLLM-TorchTPU with `--attention-backend CUSTOM`, one run per point:
 
 - `package/scripts/common/oss_meshes.py` (`enumerate_oss_meshes`,
   `KERNEL_CONSTRAINTS`, the layout score) and
-  `package/scripts/optimization-heuristics/propose.py`.
-- Optimization-heuristics rounds on tpu7x 2x2x1: vLLM 0.31.0 (2026-10-19 to
+  `package/scripts/tpu-sharding/propose.py`.
+- Proposer rounds (tpu-sharding, then named optimization-heuristics) on tpu7x 2x2x1: vLLM 0.31.0 (2026-10-19 to
   2026-10-21) and vLLM 0.32.0 (2026-10-23).
 
 [^tt-topo]: [torch_tpu `csrc/common/tpu_hardware.cc`](https://github.com/google-pytorch/torch_tpu/blob/main/csrc/common/tpu_hardware.cc). code-reference. Per-generation device topologies in the `TpuSpec` tables (v5e, v5p, v6e have 1 device; v7 starts at 2) and the `No TPU topology found for count` error; checked at commit 1658669, 2026-11-18. The Python `hardware.get_tpu_topology()` that used to hold them is deprecated since 0.2.1 in favour of `torch.tpu.get_device_properties().topology()`.
