@@ -233,7 +233,10 @@ golden config's engine arguments, keyed by vLLM's argument names. Copy each
 into the manifest under its own key when its flag appears in the flags file;
 list any whose flag does not in `parallelism.golden_skipped`. They take
 precedence over the values these rules derive, except the user's and the
-patch registry's `serving` settings; `max_num_seqs` follows item 1 above.
+patch registry's `serving` settings; `max_num_seqs` follows item 1 above,
+and `enable_prefix_caching` follows the request: when it turns prefix caching
+off, write `false` and keep the golden config and its `golden_id`. Never swap
+to another config on the page for a benchmark setting.
 Record `source: "golden"`, `golden_id` (the file's `config_id`), the page,
 and `golden_match` in `parallelism`, and copy the file's `caveats` into
 `parallelism.caveats`: follow them, and tell the user. `deployment.env`
