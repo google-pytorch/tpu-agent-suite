@@ -3,6 +3,13 @@
 Append-only event log. Newest entries at the top.
 Parse recent entries: `grep "^## \[" log.md | head -10`
 
+## [2026-12-04] manual | kb-scope tags in more wiki pages, incl. new_tpu
+
+**Operation**: manual (human-directed: tag model-specific text so a per-eval knowledge-base blackout can hold those models out, incl. new_tpu)
+**Pages created**: none
+**Pages updated**: `wiki/codebases/tokamax/concepts/linear-softmax-cross-entropy.md`, `wiki/codebases/torch_tpu/changes/6d2a45754b.md`, `wiki/codebases/torch_tpu/concepts/mlir-optimization-passes.md`, `wiki/codebases/torchtitan/changes/033f131322.md`, `wiki/codebases/torchtitan/doc-concepts/transformers-modeling-backend.md`, `wiki/concepts/tensor-parallelism.md`, `wiki/concepts/transformer-flops-accounting.md`, `wiki/kernel/attention-pallas-data-management.md`, `wiki/kernel/pallas-kernel.md`: those models' mentions are wrapped in `kb-scope` sections or lines, most with a `kb-scope-generic` part
+**Notes**: Markers are HTML comments, so the rendered pages are unchanged; no technical claim changed, `human_reviewed` unchanged.
+
 ## [2026-12-04] manual | kb-scope tags in the tokamax, torch_tpu and torchtitan wiki pages
 
 **Operation**: manual (human-directed: tag model-specific text so a per-eval knowledge-base blackout can hold one model family out)

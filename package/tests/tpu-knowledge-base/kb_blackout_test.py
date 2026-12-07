@@ -1460,11 +1460,14 @@ def _staged(test, plan) -> pathlib.Path:
 
 
 def _mentions(root: pathlib.Path, pattern: re.Pattern) -> dict[str, set]:
-    """Files under data/ (code-symbol catalogs aside) naming `pattern`."""
+    """Text files under data/ (code-symbol catalogs aside) naming `pattern`:
+    the files verify searches. Raw upstream captures (`raw/docs/*.html`) are
+    verbatim sources, not served text, and cannot carry tags."""
     found = {}
     for p in sorted((root / "data").rglob("*")):
         rel = p.relative_to(root).as_posix()
-        if not p.is_file() or "/catalog/" in rel:
+        if (not p.is_file() or "/catalog/" in rel
+                or p.suffix not in kb_blackout.MENTION_TEXT):
             continue
         hits = set(pattern.findall(p.read_bytes().decode("utf-8", "ignore")))
         if hits:
@@ -1614,6 +1617,163 @@ class ShippedQwenNewFamilyTest(unittest.TestCase):
         # knowledge in code (D6) and stay.
         self.assertEqual(_mentions(root, _bare("qwen", r"\d(?:\.\d)?")), {})
         self.assertTrue((root / PAGES / "golden-config-glm-5-2.md").is_file())
+
+
+G26 = "google/gemma-4-26B-A4B-it"
+_G4_31B = re.compile(r"gemma[-_ ]?4[-_ ]?31b", re.I)
+_G4_26B = re.compile(r"gemma[-_ ]?4[-_ ]?26b", re.I)
+
+
+class ShippedGemmaNewVersionTest(unittest.TestCase):
+    """Gemma-4-26B-A4B as a new version, with siblings dropped or kept."""
+
+    def plan(self, siblings):
+        return kb_blackout.build_plan(
+            {
+                "mode": "new_version",
+                "family": "gemma",
+                "model_id": G26,
+                "siblings": siblings
+            }, _PACKAGE)
+
+    def test_siblings_drop_removes_the_31b_too(self):
+        plan = self.plan("drop")
+        for stem in ("golden-config-gemma-4-26b-a4b",
+                     "golden-config-gemma-4-31b", "gemma-4-serving"):
+            self.assertIn(f"{PAGES}/{stem}.md", plan["remove_paths"])
+        root = _staged(self, plan)
+        self.assertEqual(_mentions(root, _G4_26B), {})
+        self.assertEqual(_mentions(root, _G4_31B), {})
+        # Siblings drop holds out the whole version: no bare "Gemma-4" or
+        # "Gemma 4" either.
+        self.assertEqual(_mentions(root, _bare("gemma", "4")), {})
+        page = (root / PAGES / "fp8-kv-cache-rpa.md").read_text("utf-8")
+        self.assertIn("roughly doubled the KV capacity per replica", page)
+        for gone in ("35.2%", "TP=4 x DP=2", "77,213"):
+            self.assertNotIn(gone, page)
+        plan_page = (root / PAGES / "vllm-tp-dp-plan.md").read_text("utf-8")
+        self.assertIn(
+            "| Point (input/output, concurrency) | Mistral-Small-24B "
+            "TP 4 x DP 2 | TP 2 x DP 4 |", plan_page)
+        self.assertNotIn("2443", plan_page)
+
+    def test_siblings_keep_keeps_the_31b_page_and_architecture(self):
+        plan = self.plan("keep")
+        self.assertEqual(set(plan["remove_paths"]),
+                         {f"{PAGES}/golden-config-gemma-4-26b-a4b.md"}
+                         | _arch_spec("gemma-4-26b-a4b"))
+        self.assertEqual(
+            {b["config_id"]
+             for b in plan["remove_golden_blocks"]},
+            {
+                "g4-31b-tpu7x4-vtt-fp8-tp2dp4-mm",
+                "g4-31b-tpu7x4-tpuinf-tp2dp4-qwixfp8", "g4-31b-v6e8-tpuinf-tp8"
+            })
+        root = _staged(self, plan)
+        self.assertEqual(_mentions(root, _G4_26B), {})
+        page = (root / PAGES /
+                "golden-config-gemma-4-31b.md").read_text("utf-8")
+        self.assertIn("hf_id: google/gemma-4-31B-it", page)
+        self.assertIn("layer_mix: {sliding_attention: 50, full_attention: 10}",
+                      page)
+        for gone in ("Only the CI config has measured numbers",
+                     "only one config has numbers", "kb-scope"):
+            self.assertNotIn(gone, page)
+        serving = (root / PAGES / "gemma-4-serving.md").read_text("utf-8")
+        self.assertIn("## The attention layout", serving)
+        self.assertNotIn("## Observed", serving)
+        self.assertNotIn("175 of 179", serving)
+
+
+class ShippedGemmaNewFamilyTest(unittest.TestCase):
+    """The whole Gemma family held out."""
+
+    def test_no_gemma_model_is_left(self):
+        plan = kb_blackout.build_plan({
+            "mode": "new_family",
+            "family": "gemma"
+        }, _PACKAGE)
+        root = _staged(self, plan)
+        self.assertEqual(
+            _mentions(root, kb_scope.mention_pattern(plan["search_terms"])),
+            {})
+        # Gemma-3-27B has no registry page; its tagged results go too.
+        left = _mentions(root, re.compile(r"gemma[-_ ]?3[-_ ]?27b", re.I))
+        self.assertEqual(left, {})
+        # Nor a bare family-version name ("Gemma-4", "Gemma 3", "Gemma 2").
+        self.assertEqual(_mentions(root, _bare("gemma", r"\d")), {})
+        self.assertTrue(
+            (root / PAGES / "golden-config-qwen3-32b.md").is_file())
+
+
+class ShippedGemmaNewTpuTest(unittest.TestCase):
+    """A Gemma 4 model on a new TPU (tpu7x): its tpu7x setup goes too."""
+
+    def staged_page(self, model_id, stem):
+        plan = kb_blackout.build_plan(
+            {
+                "mode": "new_tpu",
+                "family": "gemma",
+                "model_id": model_id,
+                "tpu_gen": "tpu7x"
+            }, _PACKAGE)
+        self.assertEqual(plan["remove_paths"], [])
+        root = _staged(self, plan)
+        page = (root / PAGES / f"{stem}.md").read_text("utf-8")
+        return plan, page.split("\n---\n", 1)[1]
+
+    def test_26b_keeps_no_tpu7x_setup(self):
+        plan, body = self.staged_page(G26, "golden-config-gemma-4-26b-a4b")
+        self.assertEqual(
+            [b["config_id"] for b in plan["remove_golden_blocks"]],
+            ["g4-26b-a4b-tpu7x4-vtt-tp2dp4-kvfp8"])
+        self.assertIn("Serving configs for this model (MoE", body)
+        self.assertIn("A TPU slice that fits the config you run", body)
+        for gone in ("TPU7x", "tpu7x", "2x2x1", "nightly-20261204",
+                     "sha256:6d7318d7", "kb-scope"):
+            self.assertNotIn(gone, body)
+
+    def test_31b_sources_name_no_tpu7x_checkpoint_or_image(self):
+        _, body = self.staged_page("google/gemma-4-31B-it",
+                                   "golden-config-gemma-4-31b")
+        self.assertIn("id: g4-31b-v6e8-tpuinf-tp8", body)
+        for gone in ("TPU7x", "tpu7x", "Hugging Face: `google/gemma-4-31B-it`",
+                     "Docker Hub tags", "nightly-20261124-ec99d51"):
+            self.assertNotIn(gone, body)
+
+
+class ShippedLlamaNewTpuTest(unittest.TestCase):
+    """Llama-3.3-70B on a new TPU (tpu7x): its tpu7x config goes."""
+
+    def test_only_the_tpu7x_config_goes(self):
+        plan = kb_blackout.build_plan(
+            {
+                "mode": "new_tpu",
+                "family": "llama",
+                "model_id": "meta-llama/Llama-3.3-70B-Instruct",
+                "tpu_gen": "tpu7x"
+            }, _PACKAGE)
+        self.assertEqual(plan["remove_paths"], [])
+        self.assertEqual(
+            [b["config_id"] for b in plan["remove_golden_blocks"]],
+            ["l33-70b-tpu7x4-sgljax-tp8-bf16"])
+        root = _staged(self, plan)
+        page = (root / PAGES /
+                "golden-config-llama-3-3-70b.md").read_text("utf-8")
+        for kept in ("l33-70b-v6e8-tpuinf-tp8-bf16-mbt512",
+                     "l33-70b-v6e8-tpuinf-tp8-bf16-mbt2048",
+                     "l33-70b-v6e16-sgljax-tp16-bf16"):
+            self.assertIn(f"id: {kept}", page)
+        for gone in ("l33-70b-tpu7x4-sgljax-tp8-bf16", "v7x", "TPU7x",
+                     "3,609.65", "kb-scope"):
+            self.assertNotIn(gone, page)
+        rows = {
+            r["id"]: r
+            for _, r in kb_blackout._read_rows(root)  # pylint: disable=protected-access
+        }
+        self.assertNotIn("Llama-3.3-70B",
+                         rows["tpu-inference-model-support-v7x"]["summary"])
+        self.assertIn("golden-config-llama-3-3-70b", rows)
 
 
 if __name__ == "__main__":

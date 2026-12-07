@@ -49,6 +49,8 @@ TPU generation each row ran on.
 
 ## Observed on v6e
 
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=v6e engine=vllm-torchtpu knowledge_date=2026-10-09 -->
+
 A tpu-agent hill-climb in October 2026 served Gemma-4-31B-it on one v6e-8
 (TP=4 x DP=2, vLLM 0.29.0 with torch_tpu, batched RPA, page size 128,
 8k in / 1k out at concurrency 128). These are that session's results, not
@@ -73,6 +75,22 @@ published figures:
 - The first prefill profile with FP8 found the K and V quantize, concat and
   pad run as 8-bit XLA fusions at 0.2% of roofline: 19.15 ms of a 159 ms
   mixed step. See `index.py get xla-8bit-layout-copies` for the fix.
+
+<!-- kb-scope-generic
+A serving run on v6e with batched RPA, vLLM and torch_tpu (one session's
+results, not published figures):
+
+- An FP8 KV cache roughly doubled the KV capacity per replica against bf16.
+  Greedy outputs on fixed prompts were identical to bf16, with static
+  per-tensor scales.
+- The throughput gain came from capacity: more sequences fit, so the decode
+  batch grew and queueing time fell. Per-step latency rose.
+- The first prefill profile with FP8 found the K and V quantize, concat and
+  pad running as slow 8-bit XLA fusions. See
+  `index.py get xla-8bit-layout-copies` for the fix.
+-->
+
+<!-- /kb-scope -->
 
 ## Evidence
 

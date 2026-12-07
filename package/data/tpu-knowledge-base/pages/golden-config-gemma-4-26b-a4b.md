@@ -24,9 +24,17 @@ generator: authored
 model:
   hf_id: google/gemma-4-26B-A4B-it
   hf_revision: 4d7ae4984b7db7de8f8457170b3f1a419ee76d52
-  family: gemma4
+  family: gemma
   license: apache-2.0
   gated: false
+  aliases:
+  - google/gemma-4-26B-A4B
+  - gemma-4-26B-A4B-it
+  - Gemma-4-26B-A4B
+  - Gemma-4-26B
+  - gemma4-26b
+  version: '4'
+  size: 26B-A4B
 architecture:
   kind: moe
   layers: 30
@@ -42,9 +50,19 @@ architecture:
 
 # Golden configs: Gemma-4-26B-A4B-it
 
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-26B-A4B-it tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-12-04 -->
+
 Serving config for Gemma-4-26B-A4B-it (MoE, 128 experts top-8 plus a shared
 expert, sliding-window plus global attention, vision tower) on one TPU7x
 2x2x1 host with vllm-torchtpu, measured for this page on a public nightly.
+
+<!-- kb-scope-generic
+Serving configs for this model (MoE, 128 experts top-8 plus a shared expert,
+sliding-window plus global attention, vision tower). This page may hold only
+some of its configs, or none.
+-->
+
+<!-- /kb-scope -->
 
 ## Model
 
@@ -69,8 +87,18 @@ expert, sliding-window plus global attention, vision tower) on one TPU7x
 
 ## Prerequisites
 
+<!-- kb-scope kind=recipe model_ids=google/gemma-4-26B-A4B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - A TPU7x 2x2x1 slice (4 chips, 8 devices, 1 host). Chip: `index.py get hw-tpu-7x`.
   GKE: `index.py get tpus-in-gke`. TPU VM: `index.py get tpu-vm-guide`.
+
+<!-- kb-scope-generic
+- A TPU slice that fits the config you run. GKE: `index.py get tpus-in-gke`.
+  TPU VM: `index.py get tpu-vm-guide`.
+-->
+
+<!-- /kb-scope -->
+
 - Docker on the TPU host. vllm-torchtpu images: `index.py get vllm-torchtpu-docker`.
 - No HF token: the model is not gated (`gated: false` on the HF API).
 
@@ -165,9 +193,14 @@ Measured for this page on the public nightly above, 2026-12-04; one run per poin
 
 ## Sources
 
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-26B-A4B-it tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-12-04 -->
+
 - Measurements made for this page on `vllm/vllm-torchtpu:nightly-20261204-08cbd64-v0.34.0`
   (digest `sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d`), 2026-12-04,
   tpu7x 2x2x1 on GKE; one run per concurrency point.
+
+<!-- /kb-scope -->
+
 - vllm-project/vllm-torchtpu@08cbd64, retrieved 2026-12-04:
   [`src/sitecustomize.py`](https://github.com/vllm-project/vllm-torchtpu/blob/08cbd646b22ea40c82ddf32ca08482cb6c878224/src/sitecustomize.py)
   (default of `TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS`).

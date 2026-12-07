@@ -68,7 +68,7 @@ vllm serve "$MODEL_PATH" "${args[@]}"
 read: the worker and the phased runner both take
 `profiler_config.torch_profiler_dir`.
 
-<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3-0.6B tpu_gen=v6e engine=vllm-torchtpu -->
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3-0.6B,google/gemma-4-31B-it tpu_gen=v6e,tpu7x engine=vllm-torchtpu -->
 
 | Flag | What happens without it |
 | --- | --- |
@@ -85,8 +85,8 @@ read: the worker and the phased runner both take
 | Flag | What happens without it |
 | --- | --- |
 | (A) `USE_PHASED_PROFILER=true` | You get the plain torch profiler: one long trace of the whole profiled window, much larger. |
-| (I) `PYTHON_TRACER_LEVEL=0` | On a large model the Python tracer can fill the 1,000,000-event buffer first. The server log says `Hit maximum event limit of 1000000, truncating`, and the traces come out **host-only**: no TPU timeline. Observed with gemma-4-31B on tpu7x; a small model on v6e kept its TPU planes at level 1, with traces 2-12% larger. Level 0 is the safe default either way, but it does not stop a long plain capture from hitting the limit: the same small-model run with the plain profiler hit it at level 0 too (146 MB, vs 202 MB at level 1). Short phased captures stayed under it (24-44 MB each). |
-| (C) small TP, no DP | One trace per rank, so trace size grows with the deployment. One observed example: gemma-4-31B on a tpu7x 2x2x1 slice wrote 600-780 MB per benchmark cell, 3 GB for four cells. Keep DP out of the profiling deployment, too: replicas can collide on trace names. |
+| (I) `PYTHON_TRACER_LEVEL=0` | On a large model the Python tracer can fill the 1,000,000-event buffer first. The server log says `Hit maximum event limit of 1000000, truncating`, and the traces come out **host-only**: no TPU timeline. Observed with a large model on tpu7x; a small model on v6e kept its TPU planes at level 1, with traces 2-12% larger. Level 0 is the safe default either way, but it does not stop a long plain capture from hitting the limit: the same small-model run with the plain profiler hit it at level 0 too (146 MB, vs 202 MB at level 1). Short phased captures stayed under it (24-44 MB each). |
+| (C) small TP, no DP | One trace per rank, so trace size grows with the deployment. A large model on one tpu7x host can write hundreds of MB per benchmark cell. Keep DP out of the profiling deployment, too: replicas can collide on trace names. |
 | (D)+(E) `profiler` + `torch_profiler_dir` | With (A) set, the server **refuses to start**: `USE_PHASED_PROFILER is set but there is nowhere to write traces`. Without `--profiler-config` at all, vLLM ≥ 0.22 does not register `/start_profile`, so the server cannot be profiled. |
 | (F) `max_iterations` | 0 falls back to 15 steps per phase. 5 is enough to see the steady-state step. |
 | (G) `delay_iterations` | Decode steps skipped before the **decode-heavy** capture only (it becomes `num_decode_steps_to_skip`). The decode-only capture ignores it; move that one with the `*_kv_len_threshold` keys (see Capturing long-context steps). |
@@ -237,11 +237,22 @@ Two flags, and they are not interchangeable:
 | `--xla_xprof_register_llo_debug_info=true` | LLO debug info, opcodes and metadata: static analysis (`xprof get_llo_analysis`, `get_llo_debug_string`) | jax ≥ 0.10.2, libtpu ≥ 0.0.42 |
 | `--xla_xprof_enable_custom_call_tracing=true` | the runtime LLO detail inside each custom call: `Pallas Primitives` and `LLO Ops` lanes in Trace Viewer, an LLO utilization line per core | jax ≥ 0.11.0, libtpu ≥ 0.0.44 (it aborts the backend on 0.0.42) |
 
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-10-28 -->
+
 With only the first, `get_llo_analysis` can report `"success": true` yet hold
 no LLO data for the kernels: a gemma-4-31B-it capture on tpu7x 2x2x1
 (2026-10-28) showed exactly that for its RPA kernels. Validate a kernel
 capture by checking the kernels in question appear with LLO data, not by
 lane names.
+
+<!-- kb-scope-generic
+With only the first, `get_llo_analysis` can report `"success": true` yet hold
+no LLO data for the kernels: a capture on tpu7x (2026-10-28) showed exactly
+that for its RPA kernels. Validate a kernel capture by checking the kernels in
+question appear with LLO data, not by lane names.
+-->
+
+<!-- /kb-scope -->
 
 - **Cost:** custom-call tracing grows traces 6–12× and can overflow the trace
   buffer, dropping HLO begin/end events (`NO_DATA`/`IDLE` in `get_hlo_stats`).
@@ -279,7 +290,19 @@ Read from the installed packages, not from upstream docs:
 `vllm_torchtpu/runner/utils.py` (`PhaseBasedProfiler`, the phase thresholds),
 `vllm/benchmarks/serve.py` (warmup before `/start_profile`),
 `vllm_torchtpu/worker/tpu_worker.py` (`profiler_config.torch_profiler_dir`).
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-10-09 -->
+
 Directory layout and trace sizes are from a gemma-4-31B-it campaign on tpu7x
 2x2x1, 2026-10-09. The Kernels flags, versions and costs are from the OpenXLA
 xprof custom-call profiling doc (index entry `xprof-custom-call`), read
 2026-10-29; the static-only result is from a tpu7x 2x2x1 capture, 2026-10-28.
+
+<!-- kb-scope-generic
+Directory layout and trace sizes are from a serving campaign on tpu7x,
+2026-10-09. The Kernels flags, versions and costs are from the OpenXLA
+xprof custom-call profiling doc (index entry `xprof-custom-call`), read
+2026-10-29; the static-only result is from a tpu7x capture, 2026-10-28.
+-->
+
+<!-- /kb-scope -->

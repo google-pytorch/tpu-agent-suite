@@ -17,6 +17,9 @@ server on TPU to its layout (TP, DP, EP), before changing the layout.
   after the attention output projection and one after the MLP down
   projection, whenever TP > 1, however the KV heads are split. There is no
   backward pass, so no gradient all-reduce.
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - **A collective-bound prefill favors fewer TP ranks.** When collectives take
   a large share of the prefill step (25% or more; 43% on Gemma-4-31B at
   TP 4 at 8k/1k with 128 users), halving TP shortens the all-reduce group
@@ -24,6 +27,18 @@ server on TPU to its layout (TP, DP, EP), before changing the layout.
   weight each step, so fewer TP ranks make each decode step slower: the
   change wins only at prefill-heavy points. See `index.py get
   vllm-tp-dp-plan` for the measured table.
+
+<!-- kb-scope-generic
+- **A collective-bound prefill favors fewer TP ranks.** When collectives take
+  a large share of the prefill step (25% or more), halving TP shortens the
+  all-reduce group and doubles the replicas that prefill in parallel. Decode
+  reads every weight each step, so fewer TP ranks make each decode step
+  slower: the change wins only at prefill-heavy points. See `index.py get
+  vllm-tp-dp-plan` for the measured table.
+-->
+
+<!-- /kb-scope -->
+
 - **MoE dispatch and combine show as all-gather / reduce-scatter pairs**, not
   all-to-all, and are the expert-parallel collective, not FSDP. The experts
   per device are in the grouped-matmul kernel name (`gmm_v2-g_<E>`). Adding
@@ -53,14 +68,27 @@ queueing, not communication.
   when TP exceeds the KV heads and heads are replicated.
 - MLA keeps one latent per token on every TP rank, so TP does not divide the
   KV cache; only DP (and context parallelism) multiplies capacity.
+
+<!-- kb-scope kind=arch_spec model_ids=google/gemma-4-31B-it -->
+
 - Sliding-window layers keep only their window per sequence under vLLM's
   hybrid KV-cache manager; Gemma-4-31B keeps 1024 tokens in 50 of 60 layers.
+
+<!-- kb-scope-generic
+- Sliding-window layers keep only their window per sequence under vLLM's
+  hybrid KV-cache manager.
+-->
+
+<!-- /kb-scope -->
 
 ## Decode attention
 
 - `--attention-backend CUSTOM`, which onboarding passes by default, runs the
   plugin's batched RPA kernel (trace names `RPAd-snh-...`); no knob sets its
   decode blocks.
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-3-27b-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - `FLASH_ATTN` runs the RPA v3 kernel (`RPAd-...-bkv_<block>_<chunk>`), whose
   stock decode branch sets block = chunk = min(a VMEM-sized cap,
   max_model_len). The cap is 16 MiB worth of KV rows for the device's KV
@@ -70,9 +98,33 @@ queueing, not communication.
   blocks outside their window. `TPU_RPA_DECODE_BLOCK_SIZES` (with a plugin
   patch) sets per-layer blocks; on Gemma-3-27B it cut the decode step from
   21.9 to 11.9 ms.
+
+<!-- kb-scope-generic
+- `FLASH_ATTN` runs the RPA v3 kernel (`RPAd-...-bkv_<block>_<chunk>`), whose
+  stock decode branch sets block = chunk = min(a VMEM-sized cap,
+  max_model_len). The cap is 16 MiB worth of KV rows for the device's KV
+  heads (32768 tokens for one bf16 KV head at head_dim 128), so at the
+  usual context lengths block = chunk = max_model_len: every decode step
+  computes over max_model_len slots, and sliding-window layers cannot skip
+  blocks outside their window. `TPU_RPA_DECODE_BLOCK_SIZES` (with a plugin
+  patch) sets per-layer blocks.
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - So when batched decode attention dominates a CUSTOM server's decode step,
   RPA v3 with sized decode blocks is the alternative to measure; models
   whose RPA v3 kernels fail to compile (Gemma-4-31B, VMEM) stay on CUSTOM.
+
+<!-- kb-scope-generic
+- So when batched decode attention dominates a CUSTOM server's decode step,
+  RPA v3 with sized decode blocks is the alternative to measure; models
+  whose RPA v3 kernels fail to compile (VMEM) stay on CUSTOM.
+-->
+
+<!-- /kb-scope -->
 
 ## Related
 
@@ -90,14 +142,13 @@ queueing, not communication.
 - tpu-sharding's detector rules (`package/references/tpu-sharding/detectors.md`,
   `package/scripts/tpu-sharding/serving_analysis/`).
 
-<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B,google/gemma-4-31B-it,google/gemma-3-27b-it tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 - Profiles of Gemma-3-27B, Gemma-4-31B and Qwen3.8-27B on tpu7x 2x2x1,
   2026-10-14 and 2026-10-15.
 
 <!-- kb-scope-generic
-- Profiles of Gemma-3-27B and Gemma-4-31B on tpu7x 2x2x1, 2026-10-14 and
-  2026-10-15.
+- Serving profiles on tpu7x, 2026-10-14 and 2026-10-15.
 -->
 
 <!-- /kb-scope -->

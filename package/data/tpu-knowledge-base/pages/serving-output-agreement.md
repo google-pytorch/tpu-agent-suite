@@ -86,46 +86,65 @@ concrete, against the perturbation the change measurably produced.
 
 ## Observed
 
-<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3-32B tpu_gen=tpu7x -->
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3-32B,google/gemma-4-31B-it tpu_gen=tpu7x -->
 
 Two tpu-agent sessions on TPU7x in September 2026, with vLLM and
 torch_tpu. These are their results, not published figures:
 
-| comparison | top-1 agreement | \|Δlogprob\| | control |
-| --- | --- | --- | --- |
-| Qwen3-32B, optimized `batched_rpa` decode kernel against baseline | 508 / 512 (99.2%) | mean 0.007, max 0.25 | baseline against itself: 512 / 512, no difference |
-| Gemma-4-31B-it, TPU server against the Transformers model on CPU, bf16 | 175 / 179 | not recorded | none, so it doesn't meet step 3 |
-
-The Gemma session reported each of its four disagreements as a near-tie. The
-Qwen session recorded the agreement and |Δlogprob| but not its four
-disagreements' margins, so whether it passes the rule above is not settled.
-Its control was exact, so its nonzero |Δlogprob| is the kernel's own effect:
-the change isn't bit-exact. Neither session wrote down a pass/fail rule
-before it measured, which is why this page exists.
-
 <!-- kb-scope-generic
-A tpu-agent session on TPU7x in September 2026, with vLLM and torch_tpu.
-This is its result, not a published figure:
-
-| comparison | top-1 agreement | \|Δlogprob\| | control |
-| --- | --- | --- | --- |
-| Gemma-4-31B-it, TPU server against the Transformers model on CPU, bf16 | 175 / 179 | not recorded | none, so it doesn't meet step 3 |
-
-The session reported each of its four disagreements as a near-tie. It wrote
-down no pass/fail rule before it measured, which is why this page exists.
+tpu-agent sessions on TPU7x in September 2026, with vLLM and torch_tpu.
+These are their results, not published figures:
 -->
 
 <!-- /kb-scope -->
 
+| comparison | top-1 agreement | \|Δlogprob\| | control |
+| --- | --- | --- | --- |
+| Qwen3-32B, optimized `batched_rpa` decode kernel against baseline | 508 / 512 (99.2%) | mean 0.007, max 0.25 | baseline against itself: 512 / 512, no difference <!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3-32B tpu_gen=tpu7x --> |
+| Gemma-4-31B-it, TPU server against the Transformers model on CPU, bf16 | 175 / 179 | not recorded | none, so it doesn't meet step 3 <!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x --> |
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x -->
+
+The Gemma session reported each of its four disagreements as a near-tie.
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3-32B tpu_gen=tpu7x -->
+
+The Qwen session recorded the agreement and |Δlogprob| but not its four
+disagreements' margins, so whether it passes the rule above is not settled.
+Its control was exact, so its nonzero |Δlogprob| is the kernel's own effect:
+the change isn't bit-exact.
+
+<!-- kb-scope-generic
+With an exact control, a nonzero |Δlogprob| is the change's own effect: the
+change isn't bit-exact.
+-->
+
+<!-- /kb-scope -->
+
+No session wrote down a pass/fail rule before it measured, which is why this
+page exists.
+
 ## What it doesn't cover
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x -->
 
 - Only the sequences you scored. Long-context and multimodal inputs need their
   own probes; the Gemma session sent no image.
+
+<!-- kb-scope-generic
+- Only the sequences you scored. Long-context and multimodal inputs need their
+  own probes.
+-->
+
+<!-- /kb-scope -->
+
 - Speed. Pair it with a benchmark on the same server.
 
 ## Evidence
 
 This entry has no source URL. The method follows from how greedy decoding
 works, and is the rule the package's tpu-model-onboarding numerical-parity step
-uses. The numbers come from two sessions and are on no public page; re-verify
+uses. The numbers come from tpu-agent sessions and are on no public page; re-verify
 by running the method.

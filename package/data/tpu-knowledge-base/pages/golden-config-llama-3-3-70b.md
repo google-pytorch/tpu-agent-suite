@@ -45,9 +45,19 @@ architecture:
 
 # Golden configs: Llama-3.3-70B-Instruct
 
+<!-- kb-scope kind=recipe model_ids=meta-llama/Llama-3.3-70B-Instruct tpu_gen=tpu7x engine=sglang-jax -->
+
 Published serving configs for `meta-llama/Llama-3.3-70B-Instruct` (BF16) on TPU:
 tpu-inference on v6e (8 chips) from tpu-recipes, and sglang-jax on v6e (16 chips, 4 hosts)
 and v7x (4 chips) from the sglang-jax cookbook.
+
+<!-- kb-scope-generic
+Published serving configs for `meta-llama/Llama-3.3-70B-Instruct` (BF16) on TPU:
+tpu-inference on v6e (8 chips) from tpu-recipes, and sglang-jax on v6e (16 chips, 4 hosts)
+from the sglang-jax cookbook.
+-->
+
+<!-- /kb-scope -->
 
 ## Model
 
@@ -75,7 +85,7 @@ and v7x (4 chips) from the sglang-jax cookbook.
   `index.py get cloud-tpu-queued-resources`). The recipe itself: `index.py get tpu-recipes-trillium-llama3`.
 - sglang-jax v6e config: a v6e-16 slice, topology 4x4, 4 hosts, run as a GKE Indexed Job
   (`index.py get tpus-in-gke`, `index.py get gke-tpu-concepts`).
-- sglang-jax v7x config: one TPU7x host, topology 2x2x1 (`index.py get hw-tpu-7x`).
+- sglang-jax v7x config: one TPU7x host, topology 2x2x1 (`index.py get hw-tpu-7x`). <!-- kb-scope kind=recipe model_ids=meta-llama/Llama-3.3-70B-Instruct tpu_gen=tpu7x engine=sglang-jax -->
 - Docker on the host. Backends: `index.py get tpu-inference`, `index.py get sglang-tpu`.
 - An HF token whose account has accepted the Llama 3.3 license (the model is gated). Export it on the host (`export HF_TOKEN=...`); the Run-it command passes it into the container with `-e HF_TOKEN`.
 
@@ -87,6 +97,7 @@ and v7x (4 chips) from the sglang-jax cookbook.
 id: l33-70b-v6e8-tpuinf-tp8-bf16-mbt512
 slice: {chip_gen: v6e, topology: 2x4, chips: 8, devices: 8, hosts: 1}
 backend: tpu-inference
+scope: {kind: golden_config, model_family: llama, model_ids: [meta-llama/Llama-3.3-70B-Instruct], tpu_gen: [v6e], engine: [tpu-inference]}
 completeness: full
 image: vllm/vllm-tpu:nightly-20251129-28607fc-39e63de
 required:
@@ -168,6 +179,7 @@ Published recipe, tpu-recipes@09a37a1 (numbers from b005d564, 2025-12-03, image 
 id: l33-70b-v6e8-tpuinf-tp8-bf16-mbt2048
 slice: {chip_gen: v6e, topology: 2x4, chips: 8, devices: 8, hosts: 1}
 backend: tpu-inference
+scope: {kind: golden_config, model_family: llama, model_ids: [meta-llama/Llama-3.3-70B-Instruct], tpu_gen: [v6e], engine: [tpu-inference]}
 completeness: full
 image: vllm/vllm-tpu:v0.12.0
 required:
@@ -225,6 +237,7 @@ sudo docker run --rm --privileged --net=host -v /dev/shm:/dev/shm --shm-size 150
 id: l33-70b-v6e16-sgljax-tp16-bf16
 slice: {chip_gen: v6e, topology: 4x4, chips: 16, devices: 16, hosts: 4}
 backend: sglang-jax
+scope: {kind: golden_config, model_family: llama, model_ids: [meta-llama/Llama-3.3-70B-Instruct], tpu_gen: [v6e], engine: [sglang-jax]}
 completeness: partial
 missing:
 - image
@@ -292,6 +305,7 @@ Published recipe, sglang-jax@b3e3e16; sglang-jax 0.1.0, date not stated; one cel
 id: l33-70b-tpu7x4-sgljax-tp8-bf16
 slice: {chip_gen: tpu7x, topology: 2x2x1, chips: 4, devices: 8, hosts: 1}
 backend: sglang-jax
+scope: {kind: golden_config, model_family: llama, model_ids: [meta-llama/Llama-3.3-70B-Instruct], tpu_gen: [tpu7x], engine: [sglang-jax]}
 completeness: partial
 missing:
 - image
@@ -360,7 +374,7 @@ share a source, commit and slice.
   cookbook table from `sgl_jax.bench_serving`).
 - Per chip: slice total / chips.
 - Median / P99 TTFT and TPOT (ms) (tpu-recipes): `vllm bench serve` output; TPOT excludes the first token.
-- Mean TTFT and Mean TPOT (ms) (sglang-jax v7x): the cookbook's columns from `sgl_jax.bench_serving`.
+- Mean TTFT and Mean TPOT (ms) (sglang-jax v7x): the cookbook's columns from `sgl_jax.bench_serving`. <!-- kb-scope kind=recipe model_ids=meta-llama/Llama-3.3-70B-Instruct tpu_gen=tpu7x engine=sglang-jax -->
 - ISL/OSL: random-dataset input/output lengths; 1k = 1024. range_ratio 1 means fixed length;
   tpu-recipes does not set a range ratio.
 
@@ -375,6 +389,9 @@ share a source, commit and slice.
     `--disable-log-requests`.
 - Docker Hub tag API, retrieved 2026-11-24: `https://hub.docker.com/v2/repositories/vllm/vllm-tpu/tags/v0.12.0`
   and `.../tags/nightly-20251129-28607fc-39e63de` (both `tag_status: active`).
+
+<!-- kb-scope kind=recipe model_ids=meta-llama/Llama-3.3-70B-Instruct tpu_gen=tpu7x engine=sglang-jax -->
+
 - sgl-project/sglang-jax@b3e3e16 (2026-10-20; shallow clone, file history not available), retrieved 2026-11-24:
   - `docs/cookbook/autoregressive/Llama/Llama3.3-70B.md` (status :7, hardware :31-34, v6e launch :48-61,
     tips :67-82, v7x environment :155-160, v7x flags :164-177, benchmark :181-192, results :196-198,
@@ -383,11 +400,33 @@ share a source, commit and slice.
     (v6e-16 / v7x-4).
   - `docs/deployment/gke-indexed-job.md` (launcher image, added flags and env, :66-104).
   - `docs/get_started/install.md:40-45` (image `lmsysorg/sglang-jax:<TAG>`, no tag).
+
+<!-- kb-scope-generic
+- sgl-project/sglang-jax@b3e3e16 (2026-10-20; shallow clone, file history not available), retrieved 2026-11-24:
+  - `docs/cookbook/autoregressive/Llama/Llama3.3-70B.md` (status :7, hardware :31-34, v6e launch :48-61,
+    tips :67-82, v6e baseline :200).
+  - `docs/cookbook/index.md:61` (lists the recipe under v6e-32); `docs/cookbook/autoregressive/index.md:58`.
+  - `docs/deployment/gke-indexed-job.md` (launcher image, added flags and env, :66-104).
+  - `docs/get_started/install.md:40-45` (image `lmsysorg/sglang-jax:<TAG>`, no tag).
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=recipe model_ids=meta-llama/Llama-3.3-70B-Instruct tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - vllm-project/vllm-torchtpu@ec99d51 (2026-11-24), retrieved 2026-11-24, not used as configs here:
   - `scripts/vllm/benchmarking/configs/llama-3.3-70b-eagle3.sh`: an EAGLE3 speculative-decoding
     `spec_bench` config on v7x-8 (4 chips), TP 8, draft `nvidia/Llama-3.3-70B-Instruct-Eagle3`,
     K 0-4, batch size 1. There is no baseline for it under `baselines/perf/`, so it has no numbers.
   - `docs/deployment/v6e_recipes.md:63-74`: a doc-only v6e-8 TP 8 command with no numbers.
+
+<!-- kb-scope-generic
+- vllm-project/vllm-torchtpu@ec99d51 (2026-11-24), retrieved 2026-11-24, not used as configs here:
+  - `docs/deployment/v6e_recipes.md:63-74`: a doc-only v6e-8 TP 8 command with no numbers.
+-->
+
+<!-- /kb-scope -->
+
 - Hugging Face `meta-llama/Llama-3.3-70B-Instruct` at 6f6073b423013f6a7d4d9f39144961bfbfbc386b
   (`README.md`; `config.json` via the byte-identical public copy above), retrieved 2026-11-24 via
   https://huggingface.co/api/models/meta-llama/Llama-3.3-70B-Instruct and `.../tree/<revision>`.

@@ -41,8 +41,8 @@ fixed detector rule (tpu-sharding's `D` ids).
 
 | Model, layout | Point | Throughput | TTFT |
 | --- | --- | --- | --- |
-| Gemma-4-31B, TP 8 | 1k/1k, 1 | +1.0% | -3.0% |
-| Gemma-4-31B, TP 8 | 8k/1k, 1 | -0.2% | +2.1% |
+| Gemma-4-31B, TP 8 | 1k/1k, 1 | +1.0% | -3.0% <!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu --> |
+| Gemma-4-31B, TP 8 | 8k/1k, 1 | -0.2% | +2.1% <!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu --> |
 | Qwen3.8-27B, TP 4 x DP 2 | 1k/1k, 1 | +0.2% | +0.2% <!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu --> |
 | Qwen3.8-27B, TP 4 x DP 2 | 1k/1k, 128 | +2.3% (within run spread) | +17.8% <!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu --> |
 | Mistral-Small-24B, TP 4 x DP 2 (vLLM 0.32.0) | 1k/1k, 1 to 256 (9 points) | -1.5% to +0.1%, mean -0.4% (tie at every point) | not measured |
@@ -52,34 +52,41 @@ scheduling" line says whether it is.
 
 ## A larger `--max-num-batched-tokens`: TTFT regression
 
-<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B,google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 Raising the prefill token budget raised median time to first token on both
 models tried, with no throughput gain:
 
-| Model | Change | Throughput | Median TTFT |
-| --- | --- | --- | --- |
-| Gemma-4-31B | default -> 8192 | -0.9% to -5.5% | +42% to +124% |
-| Qwen3.8-27B | default -> 4096 | -2.6% to +0.3% | +24% to +89% |
-
 <!-- kb-scope-generic
-Raising the prefill token budget raised median time to first token on every
-model tried, with no throughput gain:
-
-| Model | Change | Throughput | Median TTFT |
-| --- | --- | --- | --- |
-| Gemma-4-31B | default -> 8192 | -0.9% to -5.5% | +42% to +124% |
+Raising the prefill token budget raised median time to first token on the
+models tried, with no throughput gain:
 -->
 
 <!-- /kb-scope -->
 
+| Model | Change | Throughput | Median TTFT |
+| --- | --- | --- | --- |
+| Gemma-4-31B | default -> 8192 | -0.9% to -5.5% | +42% to +124% <!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu --> |
+| Qwen3.8-27B | default -> 4096 | -2.6% to +0.3% | +24% to +89% <!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu --> |
+
 Raise it only when time to first token does not matter, or when a profile
 shows prefill chunks stalling decode for a large share of the step.
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-3-27b-it tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 Lowering it has the opposite limit: a budget below the benchmark's prompt
 length splits every prefill across steps and raises time to first token
 (Gemma-3-27B at 8k inputs: +67%). The prefill-interference rule (D3)
 therefore never proposes a budget below the prompt length.
+
+<!-- kb-scope-generic
+Lowering it has the opposite limit: a budget below the benchmark's prompt
+length splits every prefill across steps and raises time to first token. The
+prefill-interference rule (D3) therefore never proposes a budget below the
+prompt length.
+-->
+
+<!-- /kb-scope -->
 
 ## Knobs an image did not have
 
@@ -93,7 +100,7 @@ it (tpu-sharding's `knob_probe.py` does).
 ## Related
 
 - The rules that propose these knobs: `index.py get vllm-serving-heuristics`.
-- TP versus replicas, measured on Gemma-4-31B: `index.py get vllm-tp-dp-plan`.
+- TP versus replicas, measured: `index.py get vllm-tp-dp-plan`.
 - Layouts that fail to start: `index.py get vllm-torchtpu-mesh-constraints`.
 - Reading a serving trace: `index.py get serving-trace-attribution`.
 

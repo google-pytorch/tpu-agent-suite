@@ -531,12 +531,25 @@ computation into a dense-load-over-sparse-offsets pattern.
 
 ### Why It Matters for TPU Performance
 
+<!-- kb-scope kind=arch_spec model_family=gemma model_version=2 -->
+
 On long-context sliding-window workloads (such as Gemma local-attention layers
 with a 4K window on a 128K sequence), the fraction of unmasked blocks can be as
 low as ~3%. Skipping the remaining 97% of blocks converts the attention
 operation from a compute-bound dense bottleneck into a highly efficient,
 memory-bound sparse operation. The resulting wall-clock speedup is roughly
 proportional to the ratio of total KV blocks to unmasked KV blocks:
+
+<!-- kb-scope-generic
+On long-context sliding-window workloads (such as local-attention layers
+with a 4K window on a 128K sequence), the fraction of unmasked blocks can be as
+low as ~3%. Skipping the remaining 97% of blocks converts the attention
+operation from a compute-bound dense bottleneck into a highly efficient,
+memory-bound sparse operation. The resulting wall-clock speedup is roughly
+proportional to the ratio of total KV blocks to unmasked KV blocks:
+-->
+
+<!-- /kb-scope -->
 
 $$\text{Speedup} \approx \frac{\text{Total KV Blocks}}{\text{Unmasked KV Blocks}}$$
 

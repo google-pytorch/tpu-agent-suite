@@ -38,11 +38,23 @@ ratio between attention and MLP FLOPs decides when context length starts to matt
 
 ## When attention dominates
 
+<!-- kb-scope kind=arch_spec model_family=gemma model_version=2 -->
+
 With `F = 4D`, `D = NH`, `N = K`: attention FLOPs / matmul FLOPs = `T / 8D`, so
 dot-product attention dominates only when **`T > 8D`** (~64k tokens for `D = 8k`; ~37k for
 Gemma-27B's `D = 4608`). Attention FLOPs equal the QKVO projection FLOPs at `T = 2D`
 ([scaling-book, Part 4](../sources/2025-scaling-book-transformers.md)). Local attention and other
 variants change this ([scaling-book, Part 4](../sources/2025-scaling-book-transformers.md)).
+
+<!-- kb-scope-generic
+With `F = 4D`, `D = NH`, `N = K`: attention FLOPs / matmul FLOPs = `T / 8D`, so
+dot-product attention dominates only when **`T > 8D`** (~64k tokens for `D = 8k`; ~37k for
+`D = 4608`). Attention FLOPs equal the QKVO projection FLOPs at `T = 2D`
+([scaling-book, Part 4](../sources/2025-scaling-book-transformers.md)). Local attention and other
+variants change this ([scaling-book, Part 4](../sources/2025-scaling-book-transformers.md)).
+-->
+
+<!-- /kb-scope -->
 
 ## Worked: LLaMA 3-70B
 

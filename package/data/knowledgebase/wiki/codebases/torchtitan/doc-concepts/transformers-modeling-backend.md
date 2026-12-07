@@ -8,7 +8,7 @@ generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
 ---
 # HF Transformers modeling backend: training HF model classes with TorchTitan parallelism
 
-<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen2.5-7B,Qwen/Qwen3-4B,zai-org/GLM-4.7,zai-org/GLM-5 -->
+<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen2.5-7B,Qwen/Qwen3-4B,zai-org/GLM-4.7,zai-org/GLM-5,google/gemma-4-26B-A4B-it -->
 
 ## Definition
 This experiment lets "HF transformers models be trained with 4D parallelism + torch.compile".
@@ -30,7 +30,7 @@ model ID and plugs it into the standard TorchTitan trainer, parallelizers, pipel
 checkpointer. It "requires `--parallelism.spmd_backend spmd_types`". The README reports dense
 models tested with FSDP/CP/TP/PP and `torch.compile` (Llama-3.2-1B, Mistral-7B, phi-2,
 OLMo-7B, and others) and, new at this pin, MoE models (Mixtral-8x7B, OLMoE-1B-7B,
-DeepSeek-V2-Lite/V3, Gemma-4-26B-A4B) whose MoE block
+DeepSeek-V2-Lite/V3) whose MoE block
 is swapped for TorchTitan's grouped-experts MoE.
 -->
 
@@ -68,7 +68,7 @@ is swapped for TorchTitan's grouped-experts MoE.
   [`hf_model`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/config_registry.py#L32 "torchtitan/experiments/transformers_modeling_backend/config_registry#TransformersBackendConfig.hf_model")
   on [`TransformersBackendConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/config_registry.py#L31 "torchtitan/experiments/transformers_modeling_backend/config_registry#TransformersBackendConfig").
 - **Parallelism.** [`parallelize_hf_transformers`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/parallelize.py#L87 "torchtitan/experiments/transformers_modeling_backend/parallelize#parallelize_hf_transformers") first refuses any `spmd_backend` other than `spmd_types`. It then un-ties
-  a shared embedding/`lm_head` weight (Gemma-4) for FSDP, swaps each HF MoE block for a Titan MoE
+  a shared embedding/`lm_head` weight (tied-embedding models) for FSDP, swaps each HF MoE block for a Titan MoE
   ([`build_and_swap_native_moe`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/moe_replacement.py#L92 "torchtitan/experiments/transformers_modeling_backend/moe_replacement#build_and_swap_native_moe")), converts the remaining HF modules to the TorchTitan `Module` protocol
   ([`convert_hf_to_module`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/module_conversion.py#L42 "torchtitan/experiments/transformers_modeling_backend/module_conversion#convert_hf_to_module")), and, when TP, EP or CP is on, attaches a declarative sharding config to every module
   ([`set_hf_sharding_configs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/hf_sharding.py#L104 "torchtitan/experiments/transformers_modeling_backend/hf_sharding#set_hf_sharding_configs")). One `model.parallelize(parallel_dims)` call then applies TP/EP/CP; under CP
@@ -128,7 +128,7 @@ is swapped for TorchTitan's grouped-experts MoE.
 
 <!-- /kb-scope -->
 
-<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-30B-A3B,zai-org/GLM-4.7,zai-org/GLM-5 -->
+<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-30B-A3B,zai-org/GLM-4.7,zai-org/GLM-5,google/gemma-4-26B-A4B-it -->
 
 - **MoE parallelism matrix.** The README's table, validated at debug scale (2-step loss
   decreasing), with FSDP composing with every axis:
@@ -156,13 +156,10 @@ is swapped for TorchTitan's grouped-experts MoE.
   | Mixtral-8x7B, OLMoE-1B-7B | GQA | yes | yes | yes |
   | DeepSeek-V2-Lite, V3 | MLA | yes | yes | yes (flex+CP verified on V2-Lite) |
   | DSA models | MLA + DSA | no | yes | no |
-  | Gemma-4-26B-A4B | GQA | no | yes | no |
 
   The README's reasons for the gaps: the DSA indexer "fails loud under TP" and CP is not
-  wired for it, and Gemma-4 attention TP is not viable with `num_global_key_value_heads=2`.
-  PP is not yet wired for the MoE path. `MODEL_COMPATIBILITY.md` in the same folder records the
-  per-model numerical comparison of the Titan MoE swap against unmodified HF (Gemma-4-26B is the
-  one FAIL there). The recipe [`transformers_modeling_backend_debugmodel_moe`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/config_registry.py#L74 "torchtitan/experiments/transformers_modeling_backend/config_registry#transformers_modeling_backend_debugmodel_moe") uses one of the MoE models above.
+  wired for it. PP is not yet wired for the MoE path. `MODEL_COMPATIBILITY.md` in the same folder records the
+  per-model numerical comparison of the Titan MoE swap against unmodified HF. The recipe [`transformers_modeling_backend_debugmodel_moe`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/config_registry.py#L74 "torchtitan/experiments/transformers_modeling_backend/config_registry#transformers_modeling_backend_debugmodel_moe") uses one of the MoE models above.
 -->
 
 <!-- /kb-scope -->

@@ -60,6 +60,8 @@ Both have 32 query heads. The config also sets `attention_k_eq_v: true`.
   passes, so on a `tpu7x-standard-4t` (8 devices) TP=8 is a candidate here
   even though the global layers have 4 KV heads.
 
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 ## Observed
 
 A tpu-agent session served this model on TPU7x in September 2026 with
@@ -74,9 +76,22 @@ vLLM and torch_tpu. These are that session's results, not published figures:
 - The model is multimodal, but the session sent no image. Its checks and
   benchmarks cover text only.
 
+<!-- /kb-scope -->
+
 ## Evidence
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 The attention layout is the published `config.json`, read at
 commit `842da3794eaa0b77d5f08bae87a17459d91ff475`. The TP consequences are
 derived from it and the cache page above; they are arithmetic, not
 measurements. The "Observed" section is one session and is on no public page.
+
+<!-- kb-scope-generic
+The attention layout is the published `config.json`, read at
+commit `842da3794eaa0b77d5f08bae87a17459d91ff475`. The TP consequences are
+derived from it and the cache page above; they are arithmetic, not
+measurements.
+-->
+
+<!-- /kb-scope -->

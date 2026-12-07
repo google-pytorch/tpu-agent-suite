@@ -66,6 +66,8 @@ The optimized HLO shows the same thing: an `f8e4m3fn` parameter in
 `T(32,128)(4,1)` relaid out to `T(8,128)(4,1)` (a `copy` or a fusion) before
 the `dot`.
 
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=v6e engine=vllm-torchtpu knowledge_date=2026-10-09 -->
+
 **FP8 weights in vLLM on v6e (observed).** A tpu-agent hill-climb in
 October 2026 (Gemma-4-31B-it, v6e-8, TP=4 x DP=2, vLLM 0.29.0 with torch_tpu)
 tried `--quantization fp8`: per-channel `f8e4m3fn` weights and dynamic
@@ -86,6 +88,27 @@ KV write prep from 19.15 to 9.62 ms per prefill-heavy step. Output
 throughput went from 1,771.03 to 1,831.60 tok/s (+3.4%), with greedy outputs
 unchanged. The change was a local patch, not an upstream option. With
 per-tensor scales, scaling before or after the concat is the same math.
+
+<!-- kb-scope-generic
+**FP8 weights in vLLM on v6e (observed).** A serving session on v6e (vLLM
+with torch_tpu) tried `--quantization fp8`: per-channel `f8e4m3fn` weights
+and dynamic per-token activations. The f8 x f8 dots compiled to convolution
+fusions with an in-fusion `T(32,128)(4,1)` -> `T(8,128)(4,1)` relayout,
+running at a small fraction of HBM bandwidth, and decode became several
+times slower. Numerics had passed. Even without the copies there was
+nothing to gain, because v6e's FP8 peak equals its BF16 peak (`index.py get
+hw-tpu-v6e`, `index.py get torch-tpu-precision-ladder`).
+
+**FP8 KV-cache writes (observed, same session).** With an FP8 KV cache,
+K and V were quantized to FP8 first and then concatenated, padded and
+reshaped into the attention kernel's packed layout as 8-bit arrays, and the
+concat-and-pad fusion ran far below roofline. Building K|V in bf16 and
+converting once, after the relayout, cut the KV write prep, with greedy
+outputs unchanged. The change was a local patch, not an upstream option.
+With per-tensor scales, scaling before or after the concat is the same math.
+-->
+
+<!-- /kb-scope -->
 
 ## What to check
 

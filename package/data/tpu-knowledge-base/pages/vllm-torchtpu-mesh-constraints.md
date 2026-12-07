@@ -58,13 +58,13 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
   v5p and v6e have a 1-device layout[^tt-topo].
 - Fails with: `No TPU topology found for count: 1`
 
-<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B,google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 - Seen on: vLLM 0.29.0, Qwen3.8-27B (2026-10-13) and Gemma-4-31B
   (2026-10-14).
 
 <!-- kb-scope-generic
-- Seen on: vLLM 0.29.0, Gemma-4-31B (2026-10-14).
+- Seen on: vLLM 0.29.0 (2026-10-13 and 2026-10-14).
 -->
 
 <!-- /kb-scope -->
@@ -165,16 +165,15 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
   the first benchmark requests never complete.
 - Fails with: `TimeoutError: RPC call ... timed out`
 
-<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B,google/gemma-4-31B-it,google/gemma-3-27b-it tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 - Seen on: vLLM 0.22.1, Gemma-3-27B TP 4 x DP 2, and a 2026-08-04 nightly
   build, gpt-oss-20b (2026-10-14). On vLLM 0.29.0, Gemma-4-31B and
   Qwen3.8-27B serve at TP 4 x DP 2.
 
 <!-- kb-scope-generic
-- Seen on: vLLM 0.22.1, Gemma-3-27B TP 4 x DP 2, and a 2026-08-04 nightly
-  build, gpt-oss-20b (2026-10-14). On vLLM 0.29.0, replicas served without
-  the hang.
+- Seen on: vLLM 0.22.1 and a 2026-08-04 nightly build, gpt-oss-20b
+  (2026-10-14). On vLLM 0.29.0, replicas served without the hang.
 -->
 
 <!-- /kb-scope -->

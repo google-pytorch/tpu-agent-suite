@@ -115,6 +115,8 @@ Legend:
   rebuilds the outer broadcast after the rank check passes. A failed match therefore leaves the
   IR untouched, which is the contract the greedy rewrite driver expects.
 
+<!-- kb-scope kind=arch_spec model_family=gemma -->
+
 > [!inferred]
 > Why reassociate `x * (1 + w)` at all: in bf16, `1 + w` for a small learned offset `w` rounds
 > `w` to the few mantissa bits left next to 1.0, so the scale applied to the normalized
@@ -122,6 +124,18 @@ Legend:
 > full precision. The source does not state the motive; this is the usual reason for this
 > rewrite in Gemma-style RMSNorm (`weight` stored as an offset from 1). The rewrite is not
 > bit-identical to the original expression.
+
+<!-- kb-scope-generic
+> [!inferred]
+> Why reassociate `x * (1 + w)` at all: in bf16, `1 + w` for a small learned offset `w` rounds
+> `w` to the few mantissa bits left next to 1.0, so the scale applied to the normalized
+> activations is coarser than `w` itself. Computing `x * w` first and adding `x` keeps `w` at
+> full precision. The source does not state the motive; this is the usual reason for this
+> rewrite in RMSNorm variants that store `weight` as an offset from 1. The rewrite is not
+> bit-identical to the original expression.
+-->
+
+<!-- /kb-scope -->
 
 ## Entry points
 - [`RunTorchTpuOptimizationPasses`](https://github.com/google-pytorch/torch_tpu/blob/6d2a45754bdb52743883f75fbf753408345f6d1b/csrc/mlir/pipeline.cc#L61 "csrc/mlir/pipeline.cc#RunTorchTpuOptimizationPasses"):

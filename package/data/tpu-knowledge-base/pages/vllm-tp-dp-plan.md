@@ -116,6 +116,9 @@ KV check (`oss_meshes.py`) and the traffic rule added after it.
    `smallest_fitting_tp` and `reason` says that it "may serve faster". Any
    benchmark of the deployment must then say it was measured at the larger
    TP. Measuring the smaller one is opt-in, with `--tp`.
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-3-27b-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 7. **Check the KV cache at the target points.** With `--points`, the plan's
    `kv_warnings` lists each point whose sequences (concurrency ÷ DP of them,
    each input plus output length long) do not fit the HBM left on a device
@@ -125,6 +128,20 @@ KV check (`oss_meshes.py`) and the traffic rule added after it.
    and a 5 GiB runtime reserve, which matches a Gemma-3-27B TP 8 server log
    within 3%), so a warning is a point to watch, not a refusal. It needs the
    weight size, so it is skipped when that could not be read.
+
+<!-- kb-scope-generic
+7. **Check the KV cache at the target points.** With `--points`, the plan's
+   `kv_warnings` lists each point whose sequences (concurrency ÷ DP of them,
+   each input plus output length long) do not fit the HBM left on a device
+   after the weights. A sliding-window layer counts only its window, as
+   vLLM's hybrid KV-cache manager allocates it. The free HBM is an estimate
+   (vLLM's default `--gpu-memory-utilization` of 0.92, less the weight shard
+   and a 5 GiB runtime reserve, checked against a server log), so a warning
+   is a point to watch, not a refusal. It needs the weight size, so it is
+   skipped when that could not be read.
+-->
+
+<!-- /kb-scope -->
 
 If the weight size cannot be read, the plan takes the largest
 head-compatible TP without checking the fit, and `reason` says so.
@@ -158,6 +175,8 @@ second.
 
 ## TP versus replicas, measured
 
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-10-16 -->
+
 Fewer TP ranks with more replicas helps one kind of traffic and hurts the
 rest. Measured on Gemma-4-31B, tpu7x 2x2x1 (8 devices), vLLM 0.29.0,
 `--max-model-len 10240`, the plan's
@@ -189,6 +208,23 @@ and flags, 2026-10-16:
   (inter-token latency +38% to +45% at 8 to 32 users), and the extra replicas
   do not make up for it.
 
+<!-- kb-scope-generic
+Fewer TP ranks with more replicas helps one kind of traffic and hurts the
+rest. Measured on a dense model on tpu7x, the plan's layout against one with
+half the TP and twice the replicas:
+
+- At long prompts with many users the prefill step was collective-bound:
+  halving TP shortened the all-reduces, and twice the replicas prefilled in
+  parallel, so throughput rose.
+- Everywhere else decode dominates, and decode reads every weight each step.
+  At half the TP each device holds twice the weights, so each step is slower,
+  and the extra replicas do not make up for it.
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-10-16 -->
+
 ### TP 8 against TP 4 x DP 2 and TP 2 x DP 4, two models
 
 Same stack (vLLM 0.31.0), `--attention-backend
@@ -207,6 +243,27 @@ TP 8 output tokens/s at 8k/1k, 128: 2443 (Gemma-4), 3692 (Mistral). Up to
 742 ms Gemma-4, 474 to 502 ms Mistral, against 1235 to 1255 and 784 to 894
 at TP 4 x DP 2).
 
+<!-- kb-scope-generic
+### TP 8 against TP 4 x DP 2 and TP 2 x DP 4
+
+vLLM 0.31.0, `--attention-backend CUSTOM`, `--max-model-len 10240`,
+`--max-num-seqs 256`, two runs per point, 2026-10-16. Change in output
+tokens/s against TP 8 x DP 1:
+
+| Point (input/output, concurrency) | Mistral-Small-24B TP 4 x DP 2 | TP 2 x DP 4 |
+| --- | --- | --- |
+| 1k/1k, 32 | -12% | -33% |
+| 1k/1k, 128 | -1% | -4% |
+| 8k/1k, 32 | +2% | -5% |
+| 8k/1k, 128 | +15% | +40% |
+
+TP 8 output tokens/s at 8k/1k, 128: 3692. Up to 128 users TP 8 had the
+lowest median time to first token at 8k/1k (474 to 502 ms, against 784 to
+894 at TP 4 x DP 2).
+-->
+
+<!-- /kb-scope -->
+
 ### Onboarding with and without the rule
 
 Main's onboarding task, A = main (TP 8 x DP 1), B = with the traffic rule
@@ -217,14 +274,24 @@ at different concurrencies):
 
 | Model, input/output | 32 users | 128 users | 256 users | Peak against peak |
 | --- | --- | --- | --- | --- |
-| Gemma-4-31B, 1k/1k | -8% | -2% | +8% | +16.5% (both at 512) |
-| Gemma-4-31B, 8k/1k | +9% | +24% | +25% | +25.4% (both at 256) |
+| Gemma-4-31B, 1k/1k | -8% | -2% | +8% | +16.5% (both at 512) <!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu --> |
+| Gemma-4-31B, 8k/1k | +9% | +24% | +25% | +25.4% (both at 256) <!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu --> |
 | Mistral-Small-24B, 1k/1k | -12% | -1% | +17% | +44.2% (A at 256, B at 1024) |
 | Mistral-Small-24B, 8k/1k | +2% | +14% | not measured in A | +31.8% (A at 128, B at 512) |
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 At 128 users these agree with the table above within noise. From 1 to 16 users B was 15
 to 20% slower. At 256 users and 8k/1k B's median time to first token was
 lower (Gemma-4: 2.5 s against 11.3 s), because one TP 8 engine queues.
+
+<!-- kb-scope-generic
+At 128 users these agree with the table above within noise. At few users B
+was slower. At 256 users and 8k/1k B's median time to first token was lower,
+because one TP 8 engine queues.
+-->
+
+<!-- /kb-scope -->
 
 So the rule for this choice: keep the largest TP for short prompts, few
 users, or when time to first token matters; for long prompts at high
@@ -265,7 +332,7 @@ at the planned TP (see the first caveat).
 
 ## Evidence
 
-<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x,v6e engine=vllm-torchtpu -->
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B,google/gemma-4-31B-it tpu_gen=tpu7x,v6e engine=vllm-torchtpu -->
 
 | Run | Hardware | Rule | Layout | Outcome |
 | --- | --- | --- | --- | --- |
@@ -284,7 +351,7 @@ at the planned TP (see the first caveat).
 | Patch registry entry for GPT-OSS-20B, validated 2026-10-13 (vLLM 0.29.0, torch_tpu 0.1.1 release 2026.9.22) | tpu7x 2x2x1, 8 x 96 GiB | registry | TP 8 x DP 1 | Serves; TP 2 x DP 4 and TP 4 x DP 2 also verified; TP 1 has no torch_tpu layout on this stack. On the earlier vLLM 0.22.1 stack it served at TP 1 x DP 8 |
 | An onboarding run under the smallest-TP rule, 2026-10-13 (tpu-agent-suite 0.5.0) | v6e 2x4, 8 x 32 GiB | smallest | TP 4 x DP 2 | Served and answered; no throughput, because every benchmark attempt lost the node or sat Pending |
 | A serve on vLLM 0.29.0, 2026-10-14 | tpu7x 2x2x1, 8 x 96 GiB | largest | TP 8 x DP 1 | Engine init fails: `Worker failed with error '(384, 256)'` |
-| Gemma-4-31B TP 4 x DP 2 vs TP 2 x DP 4 on vLLM 0.29.0, 2026-10-14 | tpu7x 2x2x1, 8 x 96 GiB | measured | both | See "TP versus replicas, measured"; TP 1 x DP 8 fails at startup (`No TPU topology found for count: 1`) |
+| A TP 4 x DP 2 vs TP 2 x DP 4 comparison on vLLM 0.29.0, 2026-10-14 | tpu7x 2x2x1, 8 x 96 GiB | measured | both | See "TP versus replicas, measured"; TP 1 x DP 8 fails at startup (`No TPU topology found for count: 1`) |
 -->
 
 <!-- /kb-scope -->
@@ -314,10 +381,24 @@ at the planned TP (see the first caveat).
 
 <!-- /kb-scope -->
 
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - **Two models, one image for the full comparison.** TP 8 against
   TP 4 x DP 2 and TP 2 x DP 4 was measured for Gemma-4-31B and
   Mistral-Small-24B on vLLM 0.31.0; other models, images and
   concurrency levels between 32 and 128 are not measured.
+
+<!-- kb-scope-generic
+- **One image for the full comparison.** TP 8 against TP 4 x DP 2 and
+  TP 2 x DP 4 was measured only for the models in the table above, on
+  vLLM 0.31.0; other models, images and concurrency levels between 32 and
+  128 are not measured.
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-3-27b-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - **DP replicas hang on some older images.** On vLLM 0.22.1
   (Gemma-3-27B) and a 2026-08-04 nightly development image (gpt-oss-20b),
   TP 4 x DP 2 reported healthy, then the
@@ -325,6 +406,18 @@ at the planned TP (see the first caveat).
   check does not know the image, so the traffic rule still halves there: on
   those images serve the plan's `instead_of`. The vLLM 0.29.0 and 0.31.0
   images measured above serve replicas.
+
+<!-- kb-scope-generic
+- **DP replicas hang on some older images.** On vLLM 0.22.1 and a
+  2026-08-04 nightly development image (gpt-oss-20b), TP 4 x DP 2 reported
+  healthy, then the first requests timed out (`TimeoutError: RPC call ...
+  timed out`). The check does not know the image, so the traffic rule still
+  halves there: on those images serve the plan's `instead_of`. The vLLM
+  0.29.0 and 0.31.0 images measured above serve replicas.
+-->
+
+<!-- /kb-scope -->
+
 - **The fit check counts weights only.** Expect less KV-cache room than 20% of
   HBM implies.
 
@@ -363,7 +456,7 @@ at the planned TP (see the first caveat).
 - The smallest-TP onboarding run of 2026-10-13 on v6e 2x4: its
   `tp_plan.json`, serve attempts and benchmark failure table.
 
-<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B tpu_gen=tpu7x engine=vllm-torchtpu -->
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B,google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 - The Gemma-4-31B and Qwen3.8-27B serves of 2026-10-14 on vLLM 0.29.0:
   `vllm bench serve` against the live server, random
@@ -372,10 +465,10 @@ at the planned TP (see the first caveat).
   point.
 
 <!-- kb-scope-generic
-- The Gemma-4-31B serves of 2026-10-14 on vLLM 0.29.0: `vllm bench serve`
-  against the live server, random prompts, 5 x concurrency requests, two runs
-  per point, baseline and candidate running at the same time; profiles taken
-  in a separate run per point.
+- The serves of 2026-10-14 on vLLM 0.29.0: `vllm bench serve` against the
+  live server, random prompts, 5 x concurrency requests, two runs per point,
+  baseline and candidate running at the same time; profiles taken in a
+  separate run per point.
 -->
 
 <!-- /kb-scope -->

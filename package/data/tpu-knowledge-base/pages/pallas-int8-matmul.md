@@ -75,6 +75,8 @@ o_ref[...] = acc.astype(jnp.int8)  # or scale to bf16 and store that
 
 ## Outside Pallas
 
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=v6e engine=vllm-torchtpu knowledge_date=2026-10-09 -->
+
 These are Mosaic rules. Plain XLA `dot_general` on int8 operands isn't
 covered by them. A tpu-agent session in October 2026 (Gemma-4-31B-it,
 v6e-8, TP=4 x DP=2, vLLM 0.29.0 with torch_tpu) ran the dense layers as int8
@@ -86,6 +88,20 @@ known-answer probe, where bf16 scored 210. The session put the loss down to
 int8 activations, so the change was reverted. Speed is the easy part on v6e;
 whether activations can be int8 is an accuracy question
 (`index.py get concept-quantization`).
+
+<!-- kb-scope-generic
+These are Mosaic rules. Plain XLA `dot_general` on int8 operands isn't
+covered by them. A serving session on v6e (vLLM with torch_tpu) ran a dense
+model's layers as int8 x int8 `dot_general` with
+`preferred_element_type=int32`, then a scale multiply, through XLA. Weights
+were per-channel int8; activations were per-token dynamic int8. It compiled
+and ran faster than bf16, but lost accuracy on the session's known-answer
+probe. The session put the loss down to int8 activations, so the change was
+reverted. Speed is the easy part on v6e; whether activations can be int8 is
+an accuracy question (`index.py get concept-quantization`).
+-->
+
+<!-- /kb-scope -->
 
 ## Evidence
 

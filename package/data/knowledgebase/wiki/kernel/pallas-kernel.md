@@ -49,7 +49,7 @@ Grounded implementations of **pallas-kernel** across the ingested repos:
 - `easydel`: `easydel/caching/ragged_page/cache` — paged KV cache with a TPU Pallas update kernel
 - `maxtext`: `MegaBlox GMM v2` — pipelined grouped-matmul kernel for MoE
 - `pallas-forge`: `pallas_forge/tune/runner` — warmup-disciplined kernel benchmarking
-- `recurrentgemma`: `recurrentgemma.jax.pallas` — the TPU Pallas kernel for the RG-LRU scan
+- `recurrentgemma`: `recurrentgemma.jax.pallas` — the TPU Pallas kernel for the RG-LRU scan <!-- kb-scope kind=model_card model_family=gemma -->
 - `ringattention`: `Ring Flash Attention` — TPU Pallas kernel
 - `sglang-jax`: `sgl_jax.srt.kernels.fused_moe.v1.kernel` — fused expert-parallel MoE Pallas kernel with inline all-to-all
 - `simply`: `simply.kernels.ragged_paged_attention` — the Pallas double-buffered flash-attention-over-pages kernel

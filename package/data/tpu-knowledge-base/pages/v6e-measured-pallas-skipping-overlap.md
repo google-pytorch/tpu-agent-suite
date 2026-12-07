@@ -273,9 +273,19 @@ The interleaving itself was not separated from the larger query block.
 
 ### Wide heads (D=256) in flash attention
 
+<!-- kb-scope kind=arch_spec model_family=gemma model_version=2 -->
+
 Flash attention forward with head width 256 (as in Gemma 2 2B and 9B), 16
 batch-heads, 128-row KV blocks, 2048 or 4096 tokens, bf16 with an fp32
 output accumulator. The baseline uses 128-row query blocks.
+
+<!-- kb-scope-generic
+Flash attention forward with head width 256 (as in some small open models), 16
+batch-heads, 128-row KV blocks, 2048 or 4096 tokens, bf16 with an fp32
+output accumulator. The baseline uses 128-row query blocks.
+-->
+
+<!-- /kb-scope -->
 
 - **256-row query blocks:** 1.9×
   faster.[^25]

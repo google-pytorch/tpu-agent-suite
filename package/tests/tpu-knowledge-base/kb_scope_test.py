@@ -42,11 +42,13 @@ QWEN_MODELS = {
     "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
     "Qwen/Qwen3-Next-80B-A3B-Instruct",
 }
+GEMMA_MODELS = {"google/gemma-4-31B-it", "google/gemma-4-26B-A4B-it"}
+LLAMA33 = "meta-llama/Llama-3.3-70B-Instruct"
 
 # Models whose untagged mentions fail the lint. The rest are printed, so the
 # list grows one model at a time as its content is tagged: GLM-5.2 first,
-# then the Qwen models.
-ENFORCED_MODELS = {GLM52} | QWEN_MODELS
+# then the Qwen models, then Gemma 4 and Llama-3.3-70B.
+ENFORCED_MODELS = {GLM52, LLAMA33} | QWEN_MODELS | GEMMA_MODELS
 
 # Mentions that are generic and need no tag: row id or package-relative
 # path -> why.

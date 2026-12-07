@@ -99,13 +99,18 @@ vLLM-TorchTPU with `--attention-backend CUSTOM`, one run per point:
 | Model | Baseline -> candidate | 1k/1k peak | 8k/1k peak | At low concurrency | vLLM |
 | --- | --- | --- | --- | --- | --- |
 | Mistral-Small-24B | TP 4 x DP 2 -> TP 2 x DP 4 | +32.5% (c512) | +35.4% (c512) | -24% to -31% at 1 to 32 users | 0.32.0 |
-| Gemma-4-31B | TP 4 x DP 2 -> TP 2 x DP 4 | +14.8% (c512) | +29.2% (c256) | -16% to -30% at 1 to 64 users | 0.32.0 |
-| Gemma-4-31B | TP 4 x DP 2 -> TP 2 x DP 4 | +13.4% (c256) | +25.9% (c128) | -13% to -32% at 1 to 64 users | 0.31.0 |
+| Gemma-4-31B | TP 4 x DP 2 -> TP 2 x DP 4 | +14.8% (c512) | +29.2% (c256) | -16% to -30% at 1 to 64 users | 0.32.0 <!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu --> |
+| Gemma-4-31B | TP 4 x DP 2 -> TP 2 x DP 4 | +13.4% (c256) | +25.9% (c128) | -13% to -32% at 1 to 64 users | 0.31.0 <!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu --> |
 | gpt-oss-20b | TP 8 x DP 1 -> TP 4 x DP 2 | +16.3% (c256) | +43.1% (c256) | -46% at 1 to 2 users | 0.31.0 |
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 - The Gemma-4-31B vLLM 0.31.0 row is the 2026-10-21 round; an earlier pair
   at 8k/1k with 128 users (2026-10-16) measured +27.6% (`vllm-tp-dp-plan`).
   Both are single runs, about two points apart.
+
+<!-- /kb-scope -->
+
 - gpt-oss-20b TP 4 x DP 2 with expert parallelism failed at weight load on
   vLLM 0.31.0 (the MXFP4 loader passes no expert id to the EP map).
 

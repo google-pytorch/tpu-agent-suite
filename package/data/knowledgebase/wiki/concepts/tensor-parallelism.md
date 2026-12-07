@@ -23,6 +23,8 @@ compute-bound when
 
 `Y < M_Y · F / α`, with `α = C / W_ici`
 
+<!-- kb-scope kind=arch_spec model_family=gemma model_version=1 -->
+
 — independent of batch size and of precision (int8 halves both comms and FLOPs time)
 ([scaling-book, Part 5](../sources/2025-scaling-book-training.md)). On v5p (`α = 2550`) that is 8–16 way
 for most models: LLaMA-3 70B (`F ≈ 30k`) is fine 8-way and comms-bound 16-way; Gemma 7B
@@ -31,6 +33,19 @@ per-generation `α` table on [critical-batch-size](critical-batch-size.md) shows
 is several times tighter on v6e and TPU7x. The chaining of the two matmuls is what makes
 this cheap: gather once before `W_in`, reduce-scatter once after `W_out`, no AllReduce in
 between ([scaling-book, Part 5](../sources/2025-scaling-book-training.md)).
+
+<!-- kb-scope-generic
+— independent of batch size and of precision (int8 halves both comms and FLOPs time)
+([scaling-book, Part 5](../sources/2025-scaling-book-training.md)). On v5p (`α = 2550`) that is 8–16 way
+for most models: LLaMA-3 70B (`F ≈ 30k`) is fine 8-way and comms-bound 16-way; a model with
+`F ≈ 50k` allows ~19-way ([scaling-book, Part 5](../sources/2025-scaling-book-training.md)). The
+per-generation `α` table on [critical-batch-size](critical-batch-size.md) shows the limit
+is several times tighter on v6e and TPU7x. The chaining of the two matmuls is what makes
+this cheap: gather once before `W_in`, reduce-scatter once after `W_out`, no AllReduce in
+between ([scaling-book, Part 5](../sources/2025-scaling-book-training.md)).
+-->
+
+<!-- /kb-scope -->
 
 ## Combining with FSDP
 

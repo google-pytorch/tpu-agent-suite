@@ -38,6 +38,8 @@ ratio between attention and MLP FLOPs decides when context length starts to matt
 
 ## When attention dominates
 
+<!-- kb-scope kind=arch_spec model_family=gemma model_version=2 -->
+
 With `F = 4D`, `D = NH`, `N = K`: attention FLOPs / matmul FLOPs = `T / 8D`, so
 dot-product attention dominates only when **`T > 8D`** (~64k tokens for `D = 8k`; the book's
 ~37k for Gemma-27B's `D = 4608` is rough, since that model does not have `F = 4D`, `D = NH`,
@@ -45,6 +47,18 @@ dot-product attention dominates only when **`T > 8D`** (~64k tokens for `D = 8k`
 blocks, which doubles the crossover to `T > 16D`. Attention FLOPs equal the QKVO projection FLOPs at `T = 2D`
 (scaling-book, Part 4 (`index.py get scaling-book-transformers`)). Local attention and other
 variants change this (scaling-book, Part 4 (`index.py get scaling-book-transformers`)).
+
+<!-- kb-scope-generic
+With `F = 4D`, `D = NH`, `N = K`: attention FLOPs / matmul FLOPs = `T / 8D`, so
+dot-product attention dominates only when **`T > 8D`** (~64k tokens for `D = 8k`; the book's
+~37k for `D = 4608` is rough, since that model does not have `F = 4D`, `D = NH`,
+`N = K`). A causal mask halves the attention FLOPs only with a kernel that skips masked
+blocks, which doubles the crossover to `T > 16D`. Attention FLOPs equal the QKVO projection FLOPs at `T = 2D`
+(scaling-book, Part 4 (`index.py get scaling-book-transformers`)). Local attention and other
+variants change this (scaling-book, Part 4 (`index.py get scaling-book-transformers`)).
+-->
+
+<!-- /kb-scope -->
 
 ## Worked: LLaMA 3-70B
 

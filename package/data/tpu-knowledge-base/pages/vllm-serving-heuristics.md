@@ -44,11 +44,25 @@ a change is chosen and judged; and what has been measured.
 1. **Target.** The point to optimize: one the user picks from the baseline's
    measured (input/output length, concurrency) points, else each regime's
    peak, the concurrency where the baseline's output tokens/s peaked.
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 2. **Phase.** At each target point, the phase that dominates its time:
    per engine, prefill runs input length x concurrency / DP tokens in steps
    of the captured prefill bucket, decode runs output-length steps, each at
    its captured step time. Gemma-4-31B at 1k/1k with 512 users was 24%
    prefill (decode-dominated); at 8k/1k with 256 users, 65% prefill.
+
+<!-- kb-scope-generic
+2. **Phase.** At each target point, the phase that dominates its time:
+   per engine, prefill runs input length x concurrency / DP tokens in steps
+   of the captured prefill bucket, decode runs output-length steps, each at
+   its captured step time. The same model can be decode-dominated at short
+   inputs and prefill-dominated at long ones.
+-->
+
+<!-- /kb-scope -->
+
 3. **Candidates.** Each detector that fires with a knob change gives one
    candidate (at most three in total, layouts included); candidates whose
    findings fired in a target point's dominant phase rank first. A knob the
@@ -66,7 +80,7 @@ a change is chosen and judged; and what has been measured.
 | --- | --- | --- | --- |
 | Collectives >= 25% of a prefill or mixed step | `D7_collective_bound` | a layout change (fewer TP ranks, more replicas) | see `vllm-sharding-heuristics` |
 | A device's KV-cache rows (K and V interleaved: two per KV head[^rpa-kv], one at head_dim 64[^vtt-hd64]) do not fill the KV dtype packing (2 for bf16, 4 for 8-bit), or TP exceeds the KV heads | `D8_kv_head_padding` | the largest TP whose rows fill the packing, freed devices as replicas (never TP 1 on vLLM-TorchTPU) | one bf16 KV head per device fills the packing: 8 KV heads at TP 8 is not padding |
-| Prefill steps interleaved with decode steps stall in-flight decodes | `D3_prefill_decode_interference` | a smaller prefill chunk (`--max-num-batched-tokens`) where the engine takes one | never below the benchmark's prompt length: a budget under the prompt splits every prefill (Gemma-3 at 8k inputs: TTFT +67%) |
+| Prefill steps interleaved with decode steps stall in-flight decodes | `D3_prefill_decode_interference` | a smaller prefill chunk (`--max-num-batched-tokens`) where the engine takes one | never below the benchmark's prompt length: a budget under the prompt splits every prefill (see Sources) |
 | The device idles between decode steps and `--async-scheduling` is unset | `D29_async_scheduling_off` | `--async-scheduling` | no gain in two A/Bs, with TTFT up at high concurrency (see Sources); a tie at every measured point on Mistral-Small-24B |
 | Ops sized by `--max-num-seqs` while far fewer requests are live | `D27_max_num_seqs_inflation` | a smaller `--max-num-seqs`, sized from the busiest benchmark point per DP replica | no change when that is not smaller than the current value (the server must still serve its busiest point) |
 | On a disaggregated decode engine (`kv_role` `kv_consumer`): sparse-attention indexer (`lightning_indexer` / `topk`) >= 8% of decode step time under `--decode-context-parallel-size` >= 16, `(TP * PCP) % 8 == 0`, and <= 16 concurrent decode sequences (or mean decode bucket <= 64 tokens) | `D18_attn_indexer` | `--decode-context-parallel-size=8` on the decode engine only | diagnostic on a unified or prefill engine, when the decode batch has more than 16 sequences and a mean decode bucket above 64 tokens, or when per-rank KV cache at DCP 8 exceeds `--kv-cache-memory-bytes` (36 GB assumed when unset); keep prefill DCP >= 16 (a symmetric DCP 8 halves the prefill KV capacity, and lowered prefix-cache hits and Mtok/$ in a measured 1P1D run: see Sources) |
@@ -77,7 +91,7 @@ a change is chosen and judged; and what has been measured.
 | Replicated latent-MoE projections >= 8% of step time on dual-core chips | `D49_replicated_latent_moe_proj` | `TPU_LATENT_PROJ_INTRA_CHIP_TP=1` | shards column-parallel across the two cores of each chip with an on-package all-gather |
 | Pallas `small_all_reduce` kernel (`oneshot` or `twoshot`) >= 8% of decode step | `D50_small_allreduce_form` | `TPU_SMALL_ALL_REDUCE_FORM` set to the other form (`oneshot` vs `twoshot`) | form trade-off depends on rows and devices |
 | TP-sharded MoE decode with MoE GMM >= 20% of decode step time and >= 50% of decode time in steps above 64 rows (`moe_tp_decode` hard limit, including `1 + num_speculative_tokens` per sequence) | `D52_moe_tp_decode_row_limit` | `--enable-expert-parallel` | below 64 decode rows `moe_tp_decode` stays active; suppressed on prefill-heavy unified workloads (inputs >= 2x outputs), not on disaggregated `kv_consumer` decode engines |
-| Decode attention >= 40% of the decode step on the batched RPA kernel (`--attention-backend CUSTOM`), whose decode blocks no knob tunes | `D46_batched_rpa_decode_untunable` | `--attention-backend FLASH_ATTN` with D45's `TPU_RPA_DECODE_BLOCK_SIZES` | reported without a change for models whose RPA v3 kernels fail to compile (Gemma-4-31B: VMEM, vLLM 0.29.0) |
+| Decode attention >= 40% of the decode step on the batched RPA kernel (`--attention-backend CUSTOM`), whose decode blocks no knob tunes | `D46_batched_rpa_decode_untunable` | `--attention-backend FLASH_ATTN` with D45's `TPU_RPA_DECODE_BLOCK_SIZES` | reported without a change for models whose RPA v3 kernels fail to compile (see Sources) |
 | MoE token padding in the expert kernels at the benchmarked loads | `D2_padding_waste` | `TPU_MOE_SKIP_PADDED_TOKENS=1` (vLLM-TorchTPU)[^vtt-envs] | tied at every point on gpt-oss-20b |
 | MoE experts sharded by TP in decode, no expert parallelism | `D24_moe_tp_without_ep` | expert parallelism | not on prefill-heavy traffic (inputs >= 2x outputs), where TP won |
 | A transfer driven by per-shard host copies while the device idles | `D25_host_driven_transfer` | nothing (diagnostic): pack KV / prefix buffers into fewer arrays | disaggregated serving |
@@ -208,6 +222,31 @@ var and holds no sizes itself; it changes only the RPA v3 kernel.
 <!-- kb-scope-generic
 - `D29_async_scheduling_off`: no gain in two A/Bs, with TTFT up at high
   concurrency (`vllm-torchtpu-measured-serving-knobs`).
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-3-27b-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
+- `D3_prefill_decode_interference`: a prefill budget under the prompt length
+  raised TTFT 67% on Gemma-3-27B at 8k inputs
+  (`vllm-torchtpu-measured-serving-knobs`).
+
+<!-- kb-scope-generic
+- `D3_prefill_decode_interference`: a prefill budget under the prompt length
+  raised TTFT in a measured A/B (`vllm-torchtpu-measured-serving-knobs`).
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
+- `D46_batched_rpa_decode_untunable`: Gemma-4-31B's RPA v3 kernels fail to
+  compile (VMEM) on vLLM 0.29.0, so D46 is reported without a change for it.
+
+<!-- kb-scope-generic
+- `D46_batched_rpa_decode_untunable`: where a model's RPA v3 kernels fail to
+  compile (VMEM), D46 is reported without a change for it.
 -->
 
 <!-- /kb-scope -->

@@ -49,9 +49,18 @@ architecture:
 
 # Golden configs: Gemma-4-31B-it
 
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x,v6e engine=vllm-torchtpu,tpu-inference knowledge_date=2026-08-14 -->
+
 Serving configs for Gemma-4-31B-it (dense, sliding-window plus global
 attention, vision tower) on TPU7x and v6e, from the vllm-torchtpu CI and
 tpu-recipes. Only the CI config has measured numbers.
+
+<!-- kb-scope-generic
+Serving configs for this model (dense, sliding-window plus global attention,
+vision tower). This page may hold only some of its configs, or none.
+-->
+
+<!-- /kb-scope -->
 
 ## Model
 
@@ -77,9 +86,20 @@ tpu-recipes. Only the CI config has measured numbers.
 
 ## Prerequisites
 
+<!-- kb-scope kind=recipe model_ids=google/gemma-4-31B-it tpu_gen=tpu7x,v6e -->
+
 - A TPU7x 2x2x1 slice (4 chips, 8 devices, 1 host), or a v6e 2x4 slice (8 chips, 1 host).
   Chips: `index.py get hw-tpu-7x`, `index.py get hw-tpu-v6e`.
   GKE: `index.py get tpus-in-gke`. TPU VM: `index.py get tpu-vm-guide`.
+
+<!-- kb-scope-generic
+- A TPU slice sized for the config you run (each config block states its slice).
+  Chips: `index.py get hw-tpu-7x`, `index.py get hw-tpu-v6e`.
+  GKE: `index.py get tpus-in-gke`. TPU VM: `index.py get tpu-vm-guide`.
+-->
+
+<!-- /kb-scope -->
+
 - Docker on the TPU host. vllm-torchtpu images: `index.py get vllm-torchtpu-docker`. tpu-inference: `index.py get tpu-inference`.
 - No HF token: the model is not gated (`gated: false` on the HF API). Both tpu-recipes still pass one.
 
@@ -91,6 +111,7 @@ tpu-recipes. Only the CI config has measured numbers.
 id: g4-31b-tpu7x4-vtt-fp8-tp2dp4-mm
 slice: {chip_gen: tpu7x, topology: 2x2x1, chips: 4, devices: 8, hosts: 1}
 backend: vllm-torchtpu
+scope: {kind: golden_config, model_family: gemma, model_ids: [google/gemma-4-31B-it, RedHatAI/gemma-4-31B-it-FP8-Dynamic], tpu_gen: [tpu7x], engine: [vllm-torchtpu], knowledge_date: '2026-08-14'}
 completeness: full
 image: vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0
 hf_id: RedHatAI/gemma-4-31B-it-FP8-Dynamic
@@ -199,6 +220,7 @@ CI baseline, measured at ef505510c (2026-08-14), single run; 320 of 320 requests
 id: g4-31b-tpu7x4-tpuinf-tp2dp4-qwixfp8
 slice: {chip_gen: tpu7x, topology: 2x2x1, chips: 4, devices: 8, hosts: 1}
 backend: tpu-inference
+scope: {kind: golden_config, model_family: gemma, model_ids: [google/gemma-4-31B-it], tpu_gen: [tpu7x], engine: [tpu-inference]}
 completeness: full
 image: vllm/vllm-tpu:nightly-20260604-2aaa59e-4f423bd
 required:
@@ -280,7 +302,7 @@ sudo docker run --rm --privileged --net=host -v /dev/shm:/dev/shm --shm-size 150
 - The README's "Min TPUs 1x" row does not match the manifest's TP2 x DP4 on 4 chips.
 - The README says standard images need vision-stability env vars (`VLLM_WORKER_MULTIPROC_METHOD=fork`, "etc.") that the `gemma4` image sets. The manifest uses a nightly image and sets none; image inputs are disabled by `--limit-mm-per-prompt`.
 - Benchmark client: InferenceX `utils/bench_serving/benchmark_serving.py` at 89ce6098, run from image `vllm/vllm-tpu:gemma4` (not the server's image). It samples lengths in [ratio x len, len]; its default ratio is 1.0. No `--max-concurrency` is passed, so all prompts are sent at once.
-- The model id in the README targets the 31B; the README lists Gemma-4-26B-A4B as a variant of the same manifest. That variant is a separate model and is not on this page.
+- The model id in the README targets the 31B; the README lists Gemma-4-26B-A4B as a variant of the same manifest. That variant is a separate model and is not on this page. <!-- kb-scope kind=recipe model_ids=google/gemma-4-26B-A4B-it -->
 
 ### v6e 2x4 (8 chips, 8 devices, 1 host): tpu-inference, TP8, BF16
 
@@ -288,6 +310,7 @@ sudo docker run --rm --privileged --net=host -v /dev/shm:/dev/shm --shm-size 150
 id: g4-31b-v6e8-tpuinf-tp8
 slice: {chip_gen: v6e, topology: 2x4, chips: 8, devices: 8, hosts: 1}
 backend: tpu-inference
+scope: {kind: golden_config, model_family: gemma, model_ids: [google/gemma-4-31B-it], tpu_gen: [v6e], engine: [tpu-inference]}
 completeness: full
 image: vllm/vllm-tpu:gemma4
 required:
@@ -342,18 +365,38 @@ sudo docker run --rm --privileged --net=host -v /dev/shm:/dev/shm --shm-size 150
 
 ## Which config for which use case
 
+<!-- kb-scope kind=measured_result model_ids=google/gemma-4-31B-it tpu_gen=tpu7x,v6e engine=vllm-torchtpu,tpu-inference knowledge_date=2026-08-14 -->
+
 No ranking is possible: only one config has numbers.
+
+<!-- kb-scope-generic
+No ranking is possible from the configs on this page.
+-->
+
+<!-- /kb-scope -->
 
 ## Metrics
 
 - **Output tok/s:** `output_token_throughput` in the CI baseline JSON, written by `vllm bench serve --save-result`, for the whole slice.
+
+<!-- kb-scope kind=recipe model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - **Per chip:** output tok/s for the slice / chips (4).
+
+<!-- kb-scope-generic
+- **Per chip:** output tok/s for the slice / chips.
+-->
+
+<!-- /kb-scope -->
+
 - **Total tok/s:** `total_token_throughput` (input + output tokens) for the slice.
 - **Median TPOT (ms):** `median_tpot_ms`, time per output token after the first.
 
 ## Sources
 
 Retrieved 2026-11-24.
+
+<!-- kb-scope kind=recipe model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 - vllm-torchtpu @ ec99d51 (2026-11-24):
   - [`scripts/vllm/benchmarking/configs/gemma-4-31b-fp8-dp4-tp2-multimodal.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/scripts/vllm/benchmarking/configs/gemma-4-31b-fp8-dp4-tp2-multimodal.sh) (last changed 3b91430, 2026-10-23).
@@ -363,10 +406,19 @@ Retrieved 2026-11-24.
   - [`scripts/vllm/benchmarking/configs/gemma-4-31b-it-mtp.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/scripts/vllm/benchmarking/configs/gemma-4-31b-it-mtp.sh) (spec-decoding config, no perf baseline).
   - Config history: commits ef505510c, 186da87, bd01782, 3b91430 (GitHub commits API).
 - vllm-torchtpu @ ef505510c (2026-08-14), the measured commit and the source of the CI config's settings: [`configs/gemma-4-31b-fp8-dp4-tp2-multimodal.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ef505510c8b2af2fe5ecf359a66b073eda73288e/scripts/vllm/benchmarking/configs/gemma-4-31b-fp8-dp4-tp2-multimodal.sh), [`run_benchmarks.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ef505510c8b2af2fe5ecf359a66b073eda73288e/scripts/vllm/benchmarking/run_benchmarks.sh), [`.buildkite/pipeline_perf.yml`](https://github.com/vllm-project/vllm-torchtpu/blob/ef505510c8b2af2fe5ecf359a66b073eda73288e/.buildkite/pipeline_perf.yml).
+
+<!-- kb-scope-generic
+- vllm-torchtpu @ ec99d51 (2026-11-24):
+  - [`scripts/vllm/benchmarking/run_benchmarks.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/scripts/vllm/benchmarking/run_benchmarks.sh) (server defaults, `start_vllm_server`, `vllm bench serve` arguments).
+  - [`.buildkite/pipeline_perf.yml`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/.buildkite/pipeline_perf.yml) (one warmup run).
+-->
+
+<!-- /kb-scope -->
+
 - tpu-recipes @ 09a37a1 (2026-11-23):
-  - [`inference/ironwood/vLLM/Gemma4/gemma4-server.yaml`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/ironwood/vLLM/Gemma4/gemma4-server.yaml) and [`README.md`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/ironwood/vLLM/Gemma4/README.md).
-  - [`inference/trillium/vLLM/Gemma4/README.md`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/trillium/vLLM/Gemma4/README.md) and [`docker-compose-gemma4-31B.yml`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/trillium/vLLM/Gemma4/docker-compose-gemma4-31B.yml).
-- InferenceX @ 89ce6098: [`utils/bench_serving/benchmark_serving.py`](https://github.com/SemiAnalysisAI/InferenceX/blob/89ce6098ef2bc4576a735c43f39c7d972b091cfc/utils/bench_serving/benchmark_serving.py) (length sampling, default range ratio), the client the Ironwood recipe runs.
-- Hugging Face: `google/gemma-4-31B-it` @ 842da37 (config.json, README.md); `RedHatAI/gemma-4-31B-it-FP8-dynamic` @ d4ab4f5 (config.json).
-- Docker Hub tags (2026-11-24): `vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0` (pushed 2026-11-24), `vllm/vllm-tpu:nightly-20260604-2aaa59e-4f423bd` (pushed 2026-06-04), `vllm/vllm-tpu:gemma4` (pushed 2026-04-02).
-- Not on this page: Gemma-4-26B-A4B is a separate model with its own recipes and CI configs: tpu-recipes `inference/{ironwood,trillium}/vLLM/vLLM-TorchTPU/Gemma4-26B`, the 26B compose file in `trillium/vLLM/Gemma4`, and vllm-torchtpu `configs/gemma-4-26b-fp8-dp4-tp2-{ep-text,multimodal}.sh`.
+  - [`inference/ironwood/vLLM/Gemma4/gemma4-server.yaml`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/ironwood/vLLM/Gemma4/gemma4-server.yaml) and [`README.md`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/ironwood/vLLM/Gemma4/README.md). <!-- kb-scope kind=recipe model_ids=google/gemma-4-31B-it tpu_gen=tpu7x engine=tpu-inference -->
+  - [`inference/trillium/vLLM/Gemma4/README.md`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/trillium/vLLM/Gemma4/README.md) and [`docker-compose-gemma4-31B.yml`](https://github.com/AI-Hypercomputer/tpu-recipes/blob/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/trillium/vLLM/Gemma4/docker-compose-gemma4-31B.yml). <!-- kb-scope kind=recipe model_ids=google/gemma-4-31B-it tpu_gen=v6e engine=tpu-inference -->
+- InferenceX @ 89ce6098: [`utils/bench_serving/benchmark_serving.py`](https://github.com/SemiAnalysisAI/InferenceX/blob/89ce6098ef2bc4576a735c43f39c7d972b091cfc/utils/bench_serving/benchmark_serving.py) (length sampling, default range ratio), the client the Ironwood recipe runs. <!-- kb-scope kind=recipe model_ids=google/gemma-4-31B-it tpu_gen=tpu7x -->
+- Hugging Face: `google/gemma-4-31B-it` @ 842da37 (config.json, README.md); `RedHatAI/gemma-4-31B-it-FP8-dynamic` @ d4ab4f5 (config.json). <!-- kb-scope kind=recipe model_ids=google/gemma-4-31B-it tpu_gen=tpu7x,v6e -->
+- Docker Hub tags (2026-11-24): `vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0` (pushed 2026-11-24), `vllm/vllm-tpu:nightly-20260604-2aaa59e-4f423bd` (pushed 2026-06-04), `vllm/vllm-tpu:gemma4` (pushed 2026-04-02). <!-- kb-scope kind=recipe model_ids=google/gemma-4-31B-it tpu_gen=tpu7x,v6e engine=vllm-torchtpu,tpu-inference -->
+- Not on this page: Gemma-4-26B-A4B is a separate model with its own recipes and CI configs: tpu-recipes `inference/{ironwood,trillium}/vLLM/vLLM-TorchTPU/Gemma4-26B`, the 26B compose file in `trillium/vLLM/Gemma4`, and vllm-torchtpu `configs/gemma-4-26b-fp8-dp4-tp2-{ep-text,multimodal}.sh`. <!-- kb-scope kind=recipe model_ids=google/gemma-4-26B-A4B-it -->
