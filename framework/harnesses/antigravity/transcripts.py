@@ -224,18 +224,43 @@ class AntigravityTranscripts(base.HarnessTranscripts):
                     bytes=resolvers.file_size(child_transcript),
                     source=child_source))
 
-        # Antigravity records neither the model nor its own version anywhere
-        # in the transcript, so both stay unknown.
+        # Aggregate token counts (and any model names) from root (post-cut) and
+        # subagent transcripts; Antigravity does not stamp its own CLI version.
+        from framework import \
+            token_usage  # lazy: token_usage imports harnesses
+        from framework.trajectory import bundle as trajectory_bundle
+
+        post_cut = trajectory_bundle.slice_root_records(cut, records)
+        usage: dict[str, dict[str, int]] = {}
+        observed: set[str] = set()
+        for ref in transcripts:
+            recs = (post_cut if ref.kind == "root" else
+                    (resolvers.read_transcript(ref.path)
+                     if ref.path.is_file() else []))
+            inp, _, cr, out, _, seen, _ = token_usage._accumulate_records(recs)
+            observed.update(seen)
+            if not (inp or cr or out):
+                continue
+            key = next(iter(seen)) if len(seen) == 1 else "unknown"
+            bucket = usage.setdefault(key, {
+                "inputTokens": 0,
+                "outputTokens": 0,
+                "cacheReadInputTokens": 0,
+            })
+            bucket["inputTokens"] += inp
+            bucket["outputTokens"] += out
+            bucket["cacheReadInputTokens"] += cr
+        models: dict[str, Any] = {
+            "observed": sorted(observed),
+            "usage": usage,
+            "source": "transcript" if (observed or usage) else "none",
+        }
         return resolvers.SessionBundle(harness=harness,
                                        session_id=session_id,
                                        cut=cut,
                                        transcripts=transcripts,
                                        harness_version="",
-                                       models={
-                                           "observed": [],
-                                           "usage": {},
-                                           "source": "none"
-                                       },
+                                       models=models,
                                        missing=missing)
 
     def convert_to_atif(self, session_dir: Path, logs_dir: Path) -> Any:

@@ -343,6 +343,57 @@ class AntigravityResolverTest(AntigravityTestCase):
         with self.assertRaises(TpuAgentSuiteError):
             trajectory.resolve_session("antigravity", self.ROOT, "tpu-agent")
 
+    def test_token_usage_aggregates_post_cut_root_and_children(self) -> None:
+        """Pre-cut root tokens are excluded; post-cut root and child tokens are keyed per model."""
+        self._transcript(self.ROOT, [
+            {
+                "step_index": 1,
+                "model": "gemini-3-pro",
+                "input_tokens": 999,
+                "output_tokens": 999
+            },
+            {
+                **_skill_file_read(2), "model": "gemini-3-pro",
+                "input_tokens": 10,
+                "output_tokens": 2
+            },
+            {
+                "step_index": 3,
+                "model": "gemini-3-pro",
+                "input_tokens": 100,
+                "cache_read_tokens": 50,
+                "output_tokens": 10
+            },
+        ])
+        self._descriptor(self.ROOT, "child", 4, "kernel-worker")
+        self._transcript("child", [
+            {
+                "step_index": 1,
+                "model": "gemini-3-flash",
+                "input_tokens": 20,
+                "cache_read_tokens": 5,
+                "output_tokens": 4
+            },
+        ])
+        bundle = trajectory.resolve_session("antigravity", self.ROOT,
+                                            "tpu-agent")
+        self.assertEqual(bundle.models["source"], "transcript")
+        self.assertEqual(bundle.models["observed"],
+                         ["gemini-3-flash", "gemini-3-pro"])
+        self.assertEqual(
+            bundle.models["usage"], {
+                "gemini-3-pro": {
+                    "inputTokens": 110,
+                    "outputTokens": 12,
+                    "cacheReadInputTokens": 50,
+                },
+                "gemini-3-flash": {
+                    "inputTokens": 20,
+                    "outputTokens": 4,
+                    "cacheReadInputTokens": 5,
+                },
+            })
+
 
 class SlicingAndCapTest(unittest.TestCase):
     """Generic slicing and the per-artifact size cap."""
