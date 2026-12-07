@@ -275,6 +275,11 @@ That mode is for `vllm bench serve` only: with no TPU platform, vllm
 commands that build an engine config, even `--version`, fail with `Failed
 to infer device type`.
 
+One client measures every shape and concurrency against the one server that
+was deployed. Split the sweep only as "A sweep inside a time limit" below
+says, when a real runtime limit applies; never start a server, or submit a
+job, per shape for any other reason.
+
 ### Beside the server (`gke_job`)
 
 A `gke_job` server, with or without `--serve`, is reachable in its namespace

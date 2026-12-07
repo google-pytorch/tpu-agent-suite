@@ -304,6 +304,12 @@ next.
     sweep on several servers, only slower; say in your result which route ran
     and, for one client, that the shapes ran one after another.
 
+    With one client, one server takes every shape and concurrency of the
+    request: do not start a server, or submit a job, per shape. A startup
+    can take most of an hour on a large model, and each new server pays it
+    again. The only exception is a real runtime limit, where the
+    reference's "A sweep inside a time limit" sizes the chunks.
+
     For a sweep on several servers, this server (submitted with `--serve` in
     serving mode) is its `--leader`, and the recipe, `--input`s, image and
     other flags Step 3 submitted it with are the sweep's server recipe. Pass
