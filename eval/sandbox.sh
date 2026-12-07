@@ -203,7 +203,7 @@ Environment:
 Examples:
   ./eval/sandbox.sh -c claude-code/agent-suite
   ./eval/sandbox.sh -c agy/agent-suite -t xprof-attention/kernel-tuning
-  SANDBOX_IMAGE=task:local ./eval/sandbox.sh -c claude-code/agent-suite -s nightly-onboard-optimize -t onboarding-gpt-oss-20b
+  SANDBOX_IMAGE=task:local ./eval/sandbox.sh -c claude-code/agent-suite -s nightly-onboard-optimize -t onboarding-qwen3-8-27b
   ./eval/sandbox.sh --baseline
   SANDCASTLE_NAME=sandcastle-b ./eval/sandbox.sh -c claude-code/agent-suite -d
 HELP

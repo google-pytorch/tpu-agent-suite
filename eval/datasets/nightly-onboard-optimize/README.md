@@ -24,6 +24,11 @@ and a run that hardcodes a slice stops scoring.
 | [`onboarding-mistral-small-24b`](./onboarding-mistral-small-24b/) | `mistralai/Mistral-Small-24B-Instruct-2501` | 24B dense | no | yes |
 | [`onboarding-gpt-oss-20b`](./onboarding-gpt-oss-20b/) | `openai/gpt-oss-20b` | 20.2B / 4B MoE | no | yes |
 
+Only `onboarding-qwen3-8-27b` runs nightly. The gemma, mistral and gpt-oss tasks
+are kept here but are no longer cases in the
+[`nightly-onboard-optimize`](../../suites/nightly-onboard-optimize/) suite. To run
+one nightly again, add it back to that suite's `onboard.yaml`.
+
 ### Two-Phase Onboarding + Throughput Hill-Climbing (`onboard-hillclimb-*`)
 
 End-to-end two-phase tasks pairing standalone `torch_tpu` + vLLM bring-up

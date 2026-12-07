@@ -52,42 +52,6 @@ evaluation:
     - //eval/verifiers/onboard/aggregate_reward.py
 
   cases:
-    - name: onboarding-gemma-4-31b-it
-      description: "Onboard google/gemma-4-31B-it onto Cloud TPU with torch_tpu and vLLM, verify HTTP completions, and run baseline concurrency sweeps."
-      prompt_file: assets/prompts/onboarding_template.md
-      prompt_vars:
-        model_name: "gemma-4-31B-it"
-        model_url: "https://huggingface.co/google/gemma-4-31B-it"
-        job_prefix: "golden-gemma4"
-        topology_target: "31B model"
-      environment:
-        env_vars:
-          HF_MODEL_URL: "https://huggingface.co/google/gemma-4-31B-it"
-
-    - name: onboarding-gpt-oss-20b
-      description: "Onboard openai/gpt-oss-20b onto Cloud TPU with torch_tpu and vLLM, verify HTTP completions, and run baseline concurrency sweeps."
-      prompt_file: assets/prompts/onboarding_template.md
-      prompt_vars:
-        model_name: "GPT-OSS-20B"
-        model_url: "https://huggingface.co/openai/gpt-oss-20b"
-        job_prefix: "golden-gpt"
-        topology_target: "20B-total / 4B-active MoE"
-      environment:
-        env_vars:
-          HF_MODEL_URL: "https://huggingface.co/openai/gpt-oss-20b"
-
-    - name: onboarding-mistral-small-24b
-      description: "Onboard mistralai/Mistral-Small-24B-Instruct-2501 onto Cloud TPU with torch_tpu and vLLM, verify HTTP completions, and run baseline concurrency sweeps."
-      prompt_file: assets/prompts/onboarding_template.md
-      prompt_vars:
-        model_name: "Mistral-Small-24B-Instruct-2501"
-        model_url: "https://huggingface.co/mistralai/Mistral-Small-24B-Instruct-2501"
-        job_prefix: "golden-mistral"
-        topology_target: "24B model"
-      environment:
-        env_vars:
-          HF_MODEL_URL: "https://huggingface.co/mistralai/Mistral-Small-24B-Instruct-2501"
-
     - name: onboarding-qwen3-8-27b
       description: "Onboard Qwen/Qwen3.8-27B onto Cloud TPU with torch_tpu and vLLM, verify HTTP completions, and run baseline concurrency sweeps."
       prompt_file: assets/prompts/onboarding-qwen3-8-27b.md

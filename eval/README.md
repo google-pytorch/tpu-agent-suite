@@ -124,7 +124,7 @@ To iterate on a single task without Harbor scoring, `sandbox.sh` launches a pers
 
    ```bash
    ./eval/sandbox.sh -c claude-code/agent-suite -t tpu-hello-world/baseline
-   SANDBOX_IMAGE=task:local ./eval/sandbox.sh -c claude-code/agent-suite -s nightly-onboard-optimize -t onboarding-gpt-oss-20b
+   SANDBOX_IMAGE=task:local ./eval/sandbox.sh -c claude-code/agent-suite -s nightly-onboard-optimize -t onboarding-qwen3-8-27b
    ./eval/sandbox.sh --baseline                      # control arm (installs nothing)
    ./eval/sandbox.sh -c claude-code/agent-suite --sleep   # background daemon without shell
    ```

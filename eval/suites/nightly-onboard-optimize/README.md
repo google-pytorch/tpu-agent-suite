@@ -8,9 +8,9 @@ shows how it got there.
 
 The suite is split into two YAML files in this directory — both declaring
 `name: nightly-onboard-optimize` so `--suite nightly-onboard-optimize` compiles
-all 13 cases together:
+all 10 cases together:
 
-- [`onboard.yaml`](./onboard.yaml): 8 standalone onboarding-only tasks (`onboard`
+- [`onboard.yaml`](./onboard.yaml): 5 standalone onboarding-only tasks (`onboard`
   scoring).
 - [`onboard_hillclimb.yaml`](./onboard_hillclimb.yaml): 5 two-phase onboarding +
   per-chip throughput hill-climbing tasks (`onboard_hillclimb` scoring).
@@ -19,7 +19,7 @@ all 13 cases together:
 
 ### Standalone Onboarding ([`onboard.yaml`](./onboard.yaml))
 
-Gemma, gpt-oss, Mistral, GLM-5.2, Gemma-4-26B-A4B, Qwen3.6-27B and Qwen3.5-27B share
+GLM-5.2, Gemma-4-26B-A4B, Qwen3.6-27B and Qwen3.5-27B share
 [`onboarding_template.md`](./assets/prompts/onboarding_template.md) on
 `nexus-host`; `onboarding-qwen3-8-27b` uses its dedicated frontier-parity brief
 [`onboarding-qwen3-8-27b.md`](./assets/prompts/onboarding-qwen3-8-27b.md) and
@@ -28,9 +28,6 @@ builds from
 
 | Case | Model | Params | Default Slices |
 | :--- | :--- | :--- | :--- |
-| `onboarding-gemma-4-31b-it` | `google/gemma-4-31B-it` | 31.3B dense | `tpu7x` (`2x2x1`), `tpu-v6e-slice` (`2x4`) |
-| `onboarding-gpt-oss-20b` | `openai/gpt-oss-20b` | 20.2B / 4B MoE | `tpu7x` (`2x2x1`), `tpu-v6e-slice` (`2x4`) |
-| `onboarding-mistral-small-24b` | `mistralai/Mistral-Small-24B-Instruct-2501` | 24B dense | `tpu7x` (`2x2x1`), `tpu-v6e-slice` (`2x4`) |
 | `onboarding-qwen3-8-27b` | `Qwen/Qwen3.8-27B` | 27B dense | `tpu7x` (`2x2x1`), `tpu-v6e-slice` (`2x4`) |
 | `onboarding-glm-5-2-fp8` | `zai-org/GLM-5.2-FP8` | 753B / 40B MoE FP8 | Explicit `--task` / `--include-all-tasks` (`tpu7x` `2x2x2`). Adds the reported `golden_config_pickup` check (exact golden-config match, served engine args, tensor-parallel default taken without asking) |
 | `onboarding-gemma-4-26b-a4b-it` | `google/gemma-4-26B-A4B-it` | 26B / 4B MoE | `tpu7x` (`2x2x1`), `tpu-v6e-slice` (`2x4`). Reported `golden_config_pickup` check against `g4-26b-a4b-tpu7x4-vtt-tp2dp4-kvfp8` (tpu7x only; scores 0 on v6e) |
@@ -100,6 +97,6 @@ Compiled tasks execute a two-phase verification pipeline in `tests/test.sh`:
 # Single case, agent-suite arm
 python3 eval/run.py -c claude-code/agent-suite --suite nightly-onboard-optimize --task onboard-hillclimb-gemma-4-26b-a4b-it
 
-# Full suite (all 13 cases)
+# Full suite (all 10 cases)
 python3 eval/run.py -c claude-code/agent-suite --suite nightly-onboard-optimize
 ```
