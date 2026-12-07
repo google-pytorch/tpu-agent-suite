@@ -48,9 +48,10 @@
         "not_required",
         "ok",
         "blocked",
-        "failed"
+        "failed",
+        "not_run"
       ],
-      "description": "Outcome of CUDA unwiring; not_required when preflight flagged nothing."
+      "description": "Outcome of CUDA unwiring; not_required when preflight flagged nothing; not_run when onboarding stopped before preflight or unwiring ran."
     },
     "parity_verdict": {
       "enum": [

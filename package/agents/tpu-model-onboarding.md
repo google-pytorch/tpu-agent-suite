@@ -321,8 +321,10 @@ it matched `exact` or `different_image`, the image the deployment ran on, and
 its caveats; when it was not used after matching, it says why.
 
 Set `unwiring_status` from the {{agent:tpu-unwiring}} result (`not_required`
-when preflight flagged nothing) and `parity_verdict` from `parity_report.json` (`not_run` when parity was not
-required and not requested). Report `UNVERIFIED` as `UNVERIFIED`, never as a
+when preflight flagged nothing, `not_run` when onboarding stopped before
+preflight or unwiring ran; never leave it out) and `parity_verdict` from
+`parity_report.json` (`not_run` when parity was not required and not
+requested). Report `UNVERIFIED` as `UNVERIFIED`, never as a
 pass. When preflight probed the task image, the `summary` names the image's
 `torch`, `torch_tpu` and `transformers` versions from `image_probe.json`, and
 its `vllm`, `vllm_torchtpu` and `jax` versions when the image has them, and

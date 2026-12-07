@@ -223,6 +223,11 @@ class TestModelOnboardingSchemas(unittest.TestCase):
             "summary": "unwiring blocked",
             "unwiring_status": "blocked",
             "parity_verdict": "not_run",
+        }, {
+            "status": "needs_input",
+            "summary": "stopped before preflight",
+            "unwiring_status": "not_run",
+            "parity_verdict": "not_run",
         }],
     }
 
