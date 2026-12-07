@@ -111,8 +111,9 @@ fail with `COMPUTE_NOT_CONFIGURED` until setup is done.
 ## Fields set later
 
 Some fields only matter to some workflows, so setup does not ask for them
-(for example `staging_bucket`, `pod_service_account`). A
-command that needs one fails with an error like:
+(for example `declared_duration_minutes`, `staging_service_account_key`). A
+command that needs an unset optional or on-demand field fails with an error
+like:
 
 ```json
 {

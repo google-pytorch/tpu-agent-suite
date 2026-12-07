@@ -218,21 +218,23 @@ class ComputeDriver(abc.ABC):
         return {}
 
     def not_configured(self, field: str, detail: str = "") -> NotConfigured:
-        """The error for a setting that's asked only when needed, and is unset.
+        """The error for an optional or on-demand setting that is unset.
 
         The error code is named after the group of checks the setting
         belongs to in CHECK_FIELDS: `staging_bucket` is in `staging:bucket`,
         so its code is STAGING_NOT_CONFIGURED. A setting in no group gets a
-        code named after itself. The message says why the setting is needed,
-        then adds `detail` about this command.
+        code named after itself. When the field has an `on_demand` reason, the
+        message includes it before adding `detail` about this command.
         """
         group = next(
             (g for g, fields in self.CHECK_FIELDS.items() if field in fields),
             field)
-        reason = self.SETUP_FIELDS.on_demand[field]
-        return NotConfigured(
-            f"'{field}' is not set; it is needed for {reason}. {detail}".strip(
-            ), f"{group.split(':')[0].upper()}_NOT_CONFIGURED", [field])
+        reason = self.SETUP_FIELDS.on_demand.get(field)
+        msg = (f"'{field}' is not set; it is needed for {reason}."
+               if reason else f"'{field}' is not set.")
+        return NotConfigured(f"{msg} {detail}".strip(),
+                             f"{group.split(':')[0].upper()}_NOT_CONFIGURED",
+                             [field])
 
     def _new_record(self, **fields: Any) -> jobs.JobRecord:
         """Create a job record that names this driver's compute profile."""

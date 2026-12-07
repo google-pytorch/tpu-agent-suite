@@ -460,7 +460,8 @@ Example answers for a `tpu7x` cluster admitting work through Kueue LocalQueue
 | `queue` | `default` |
 | `kube_context` | *(suggested: current `kubectl` context)* |
 | `priority`, `declared_duration_minutes`, `kubeconfig` | *(blank)* |
-| `staging_bucket` and service-account fields | *(blank unless inputs > 900 KiB or outputs > 1 MiB; see below)* |
+| `staging_bucket` | *(optional; set for XProf traces > 1 MiB or inputs > 900 KiB — see below)* |
+| `pod_service_account`, `staging_service_account` | *(asked if `staging_bucket` is set)* |
 | `python_interpreter` | *(blank: image `python3` has `torch_tpu`)* |
 
 ### Large files on `gke_job`: the staging bucket

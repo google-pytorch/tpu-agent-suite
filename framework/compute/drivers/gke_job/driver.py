@@ -112,13 +112,12 @@ class GkeJobDriver(base.ComputeDriver):
     }
     SETUP_FIELDS = base.SetupFields(
         required=("image", "tpu_accelerator", "tpu_topology"),
-        optional=("kube_context", "namespace", "queue", "hf_cache_pvc"),
+        optional=("kube_context", "namespace", "queue", "hf_cache_pvc",
+                  "staging_bucket"),
         conditional={
             "priority": "queue",
         },
         on_demand={
-            "staging_bucket":
-            "staging files too large to send inline",
             "staging_service_account":
             "signing staging URLs as a service account you can impersonate",
             "staging_service_account_key":

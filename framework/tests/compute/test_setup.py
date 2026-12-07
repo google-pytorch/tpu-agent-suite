@@ -515,7 +515,9 @@ class TestComputeSetupApplyAndConfig(unittest.TestCase):
                           ("kube_context", "kubectl config current-context"),
                           ("namespace", None),
                           ("queue", "kubectl get localqueues"),
-                          ("hf_cache_pvc", None), ("priority", None)])
+                          ("hf_cache_pvc", None), ("staging_bucket", None),
+                          ("priority", None), ("pod_service_account", None),
+                          ("staging_service_account", None)])
         self.assertEqual([
             qs[f]["suggested"] for f in ("tpu_accelerator", "tpu_topology",
                                          "kube_context", "queue")

@@ -422,7 +422,8 @@ def plan_setup(*,
                 error_code="INVALID_FIELD")
         names = driver_cls.expand_setup_fields(fields, params)
     else:
-        names = [*sf.required, *sf.optional, *sf.conditional]
+        names = driver_cls.expand_setup_fields(
+            [*sf.required, *sf.optional, *sf.conditional], params)
     current = {
         n: params.get(n) if _is_profile_field(questions.get(n)) else env.get(n)
         for n in names

@@ -284,14 +284,15 @@ settings in `probe_warnings`.
 Without `--backend`, a compute command fails with `COMPUTE_NOT_CONFIGURED`
 when no profile is selected or the selected one is one `compute setup apply`
 would not save; the error lists the fields in `missing` and the
-`compute setup plan` command in `fix`. A field asked only when a command
-needs it (`SETUP_FIELDS.on_demand`, such as `staging_bucket`) fails with
-`<GROUP>_NOT_CONFIGURED`, with `missing` and `fix: ... compute setup plan
---profile <name> --fields <field>`. Drivers raise it with
-`self.not_configured(field)`: the group is the `CHECK_FIELDS` check the field
-belongs to, before any `:` (`staging:bucket` -> `STAGING_NOT_CONFIGURED`),
-else the field itself; the reason is its `on_demand` entry. The CLI fills in
-`fix` with the profile the driver came from.
+`compute setup plan` command in `fix`. A field left blank or asked only when a
+command needs it (`SETUP_FIELDS.on_demand`, such as
+`declared_duration_minutes`) fails with `<GROUP>_NOT_CONFIGURED`, with
+`missing` and `fix: ... compute setup plan --profile <name> --fields <field>`.
+Drivers raise it with `self.not_configured(field)`: the group is the
+`CHECK_FIELDS` check the field belongs to, before any `:` (`staging:bucket` ->
+`STAGING_NOT_CONFIGURED`), else the field itself; when the field is in
+`on_demand`, its entry supplies the reason (optional fields rely on `detail`).
+The CLI fills in `fix` with the profile the driver came from.
 
 Each job record keeps the `compute_profile` it was submitted under. Job
 commands (`status`, `logs`, `wait`, `cancel`, `list`, `reap`, ...) resolve

@@ -190,7 +190,7 @@
           "gke_job"
         ]
       },
-      "prompt": "gke_job only: GCS bucket for `compute run --input/--output` staging, e.g. gs://my-staging-bucket; only needed for inputs over 900 KiB or outputs over 1 MiB. The pod reaches it either with its own Workload Identity token or through URLs a service account signs (both asked next). A lifecycle rule that deletes objects after a few days is recommended; scope it to the staging folder (e.g. gs://my-staging-bucket/staging), since onboarding keeps model checkpoints under checkpoints/ in the same bucket",
+      "prompt": "gke_job only: GCS bucket for `compute run --input/--output` staging, e.g. gs://my-staging-bucket; needed for inputs over 900 KiB or outputs over 1 MiB (such as XProf traces). The pod reaches it either with its own Workload Identity token or through URLs a service account signs (asked if you set a staging bucket). A lifecycle rule that deletes objects after a few days is recommended; scope it to the staging folder (e.g. gs://my-staging-bucket/staging), since onboarding keeps model checkpoints under checkpoints/ in the same bucket",
       "type": "string",
       "default": ""
     },
