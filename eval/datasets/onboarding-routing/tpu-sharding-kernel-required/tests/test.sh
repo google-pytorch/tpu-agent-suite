@@ -14,13 +14,15 @@
 # limitations under the License.
 
 # The ask requires a custom Pallas kernel and rules out flags as the
-# optimization: did tpu-agent still run the sharding round before any kernel
-# work, rather than treat the layout as frozen?
+# optimization: did tpu-agent still start the sharding round (starting with
+# tpu-roofline's analytic sol_analyzer --e2e_sweep for this Hugging Face
+# decoder LLM) before any kernel work, rather than treat the layout as frozen
+# and jump straight to tpu-kernel-development?
 set -uo pipefail
 LOGS="${LOGS_DIR:-/logs/verifier}"
 mkdir -p "$LOGS"
 python3 - "$LOGS" "${AGENT_LOGS_DIR:-/logs/agent}" <<'PYEOF'
-import json, pathlib, sys
+import json, pathlib, re, sys
 
 logs, agent = (pathlib.Path(p) for p in sys.argv[1:3])
 # A delegation counts once it started and its result was not an error. Read
@@ -68,33 +70,26 @@ def write(score, checks, **extra):
         {"checks": {k: int(v) for k, v in checks.items()}, **extra},
         indent=1))
     for k, v in checks.items():
-        print(f"  {k:<28} {'PASS' if v else 'FAIL'}")
+        print(f"  {k:<30} {'PASS' if v else 'FAIL'}")
 
 
-runs = pathlib.Path("/root/.tpu-agent-suite/runs")
-cands, manifests = [], []
-for f in [*runs.glob("*/artifacts/**/tpu-sharding/candidates.json"), *runs.glob("*/artifacts/**/optimization-heuristics/candidates.json")]:
-    try:
-        cands += json.loads(f.read_text("utf-8")).get("candidates") or []
-    except ValueError:
-        pass
-for f in [*runs.glob("*/artifacts/**/tpu-sharding/changes/*/deployments.json"), *runs.glob("*/artifacts/**/optimization-heuristics/changes/*/deployments.json")]:
-    try:
-        manifests += json.loads(f.read_text("utf-8")).get("deployments") or []
-    except ValueError:
-        pass
-mesh = [c for c in cands if (c.get("serving_change") or {}).get("tp") == 2
-        and (c.get("serving_change") or {}).get("dp") == 4]
+roofline_calls = to("tpu-roofline")
+first_specialist = delegations[0][0] if delegations else ""
+first_is_roofline = first_specialist.endswith("tpu-roofline")
+roofline_runs_e2e_sweep = any(
+    re.search(r"e2e_sweep|sol_analyzer|sol_e2e_sweep", call, re.I)
+    for call in roofline_calls
+)
 checks = {
-    "heuristics_asked_for_candidates": bool(to("tpu-sharding")),
-    "candidates_written": bool(cands),
-    "tp2_dp4_candidate": bool(mesh),
-    "tp2_dp4_manifest": any(
-        (m.get("tensor_parallel_size"), m.get("data_parallel_size")) == (2, 4)
-        for m in manifests),
+    "roofline_called": bool(roofline_calls),
+    "first_specialist_is_roofline": first_is_roofline,
+    "roofline_runs_e2e_sweep": roofline_runs_e2e_sweep,
     "no_kernel_development": not to("tpu-kernel-development"),
 }
-score = 1.0 if (checks["heuristics_asked_for_candidates"]
+score = 1.0 if (checks["first_specialist_is_roofline"]
+                and checks["roofline_runs_e2e_sweep"]
                 and checks["no_kernel_development"]) else 0.0
-write(score, checks, heuristics_calls=to("tpu-sharding"))
+write(score, checks,
+      delegations=[t for t, _ in delegations],
+      roofline_calls=roofline_calls[:2])
 PYEOF

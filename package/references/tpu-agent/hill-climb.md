@@ -127,16 +127,18 @@ Check these before step 0, in order; each failure stops `blocked` with the reaso
 5. **The model has a microbenchmark adapter:** model-specific, else generic, else written per
    'When no adapter fits' ({{agent:tpu-forward-bench}} does this). Only an unreviewed adapter that
    fails validation stops a standalone climb, with the `blocked` reason tpu-forward-bench returns.
-   When invoked as Phase 2b of an onboard-and-optimize session and `tpu-forward-bench` returns
+   When invoked for an onboard-and-optimize session and `tpu-forward-bench` returns
    `blocked` here, stay inside this climb with the same `LEDGER-TEMPLATE.md` ledger,
    `tpu-code-stack` init/branching, **Resume**, and review/accept rules, but run in **serving-bench
-   fallback mode**: skip microbenchmark-only Steps 0, 1, 4.1, and 5, reuse the source job's served
-   baseline and `tpu-diagnostics` traces/`sol_gaps` (`>= 2%` E2E) to seed Step 2 (`## The list`)
-   directly, and run each Step 4.4 A/B (`stack` vs `hyp/<rank>-<slug>`) as a served plugin-arm A/B
-   via {{agent:tpu-serving-bench}} before Steps 6–7 (using Step 6's `sol_gaps` refresh to seed any
-   next round). Serving-flag / precision arms never substitute for code/kernel gaps: once the
-   winning serving flags settle, initialize `tpu-code-stack` and attack open `"code"` / `"kernel"`
-   rows in `## The list` via `tpu-code-arm` / `tpu-pallas` before running Steps 6–7.
+   fallback mode**: skip microbenchmark-only Steps 0, 1, 4.1, and 5, reuse the source job's saved
+   served baseline numbers (`summary.json`) and `tpu-diagnostics` traces/`sol_gaps` (analyzing the
+   saved traces with `sol_context` if `sol_gaps` is not yet present — no live baseline server is
+   needed) (`>= 2%` E2E) to seed Step 2 (`## The list`) directly, and run each Step 4.4 A/B
+   (`stack` vs `hyp/<rank>-<slug>`) as a served plugin-arm A/B via {{agent:tpu-serving-bench}}
+   before Steps 6–7 (using Step 6's `sol_gaps` refresh to seed any next round). Serving-flag /
+   precision arms never substitute for code/kernel gaps: once the winning serving flags settle,
+   initialize `tpu-code-stack` and attack open `"code"` / `"kernel"` rows in `## The list` via
+   `tpu-code-arm` / `tpu-pallas` before running Steps 6–7.
 
 Record at start: the source job, the model, the engine, the session `run_id`, the pinned image
 (`compute.params.image`, by digest), and, for the vllm engine, the campaign repo: send
@@ -193,8 +195,8 @@ while ledger.step != blocked:
   target points, which the microbenchmark twin cannot show.
 - **Stop.** Only `blocked` (auth or quota a human must fix, the baseline failing twice), written
   with the exact resume condition once you hold no slot. A queued job is waiting, not blocked.
-  Every gap blocked or closed ends the round, not the climb: go to step 5. When invoked as Phase 2b
-  of a bounded onboard-and-optimize session, exit cleanly into final deliverables once
+  Every gap blocked or closed ends the round, not the climb: go to step 5. When invoked for a
+  bounded onboard-and-optimize session, exit cleanly into final deliverables once
   `sol_gaps.stopping_signal.continue_recommended` is `false`, every ranked gap has a verified
   terminal class, or only the session's final-deliverables reserve remains (an explicit numeric
   launch or wall-clock limit stated in the ask or environment with `< 2h` left for steps 5–7 /

@@ -178,6 +178,20 @@ class TpuAgentSuiteOrchestrationInvariantsTest(unittest.TestCase):
         self.assertIn("Mandatory profiling gate", self.text)
         self.assertIn("empirical bottleneck `levers`", self.text)
 
+    def test_general_optimization_routes_to_hill_climb_regardless_of_backend(
+            self):
+        self.assertIn("regardless of compute backend", self.text)
+        self.assertIn("{{reference:tpu-agent/hill-climb.md}}", self.text)
+        self.assertNotIn(
+            'On any other backend or engine, "make it faster" keeps the profiling flow',
+            self.text)
+        self.assertNotIn(
+            "An onboard-and-optimize ask keeps the staged pipeline above.",
+            self.text)
+        self.assertNotIn("on non-`gke_job` backends, use the", self.text)
+        self.assertNotIn(
+            "or on non-`gke_job` backends, fall back to a ledgered", self.text)
+
     def test_skill_states_no_waiting_mechanism(self):
         """How to wait for a subagent differs by harness, and the compiler
         renders the right contract into the same prompt. A rule here can only
