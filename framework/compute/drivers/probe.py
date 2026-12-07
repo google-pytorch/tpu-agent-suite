@@ -66,6 +66,7 @@ _ALIASES: dict[str, tuple[str, ...]] = {
     "v5p": ("v5p", "ct5p"),
     "v6e": ("v6e", "v6", "ct6e", "trillium"),
     "tpu7x": ("tpu7x", "tpu7", "v7", "7x"),
+    "tpu8i": ("tpu8i", ),
 }
 
 # 2D torus for v5e/v6e; 3D torus for v4/v5p/tpu7x.
