@@ -153,6 +153,17 @@ def register_compute_parser(sub: Any) -> None:
     p_run.add_argument("--json",
                        action="store_true",
                        help="Output raw JSON format")
+    p_run.add_argument(
+        "--require-protected-code",
+        action="store_true",
+        default=False,
+        help=("Reject execution unless --code lives inside an installed "
+              "package scripts/ or campaign scripts/ directory."))
+    p_run.add_argument(
+        "--expected-code-sha256",
+        default=None,
+        help=("Reject execution unless --code matches this SHA-256 hex "
+              "digest (prevents tampered verifier/script copies)."))
     p_run.add_argument("run_args",
                        nargs=argparse.REMAINDER,
                        help="Arguments passed to code")
@@ -196,6 +207,17 @@ def register_compute_parser(sub: Any) -> None:
     p_submit.add_argument("--json",
                           action="store_true",
                           help="Output raw JSON format")
+    p_submit.add_argument(
+        "--require-protected-recipe",
+        action="store_true",
+        default=False,
+        help=("Reject submission unless --recipe lives inside an installed "
+              "package scripts/ or campaign scripts/ directory."))
+    p_submit.add_argument(
+        "--expected-recipe-sha256",
+        default=None,
+        help=("Reject submission unless --recipe matches this SHA-256 hex "
+              "digest (prevents tampered recipe copies)."))
     p_submit.add_argument("submit_args",
                           nargs=argparse.REMAINDER,
                           help="Arguments passed to recipe")

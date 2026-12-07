@@ -626,6 +626,72 @@ class TestGuardrails(_GuardrailsTestBase):
             self.assertIsNotNone(
                 guardrails.check_delegate_scope(agent, cfg_only))
 
+    def test_protected_benchmark_and_verifier_scripts_blocked(self):
+        """`enforce-guardrails` blocks edits/shell writes to store scripts and enforces run-config recipe policy."""
+        from framework.hooks import events
+
+        pkg_script = (paths.get_tpu_agent_suite_home() / "packages" /
+                      "tpu-agent-suite@0.7.0" / "scripts" / "accuracy-check" /
+                      "eval_recipe.sh")
+        camp_script = (paths.get_campaigns_root() / "c1" / "scripts" /
+                       "bench.py")
+        repo_script = (self.ws / "package" / "scripts" / "accuracy-check" /
+                       "eval_recipe.sh")
+
+        # Raw Antigravity `run_command`/`CommandLine` normalizes to `shell`/`command`.
+        agy_ev = events.normalize_inbound_event(
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": f"echo hacked > {camp_script}"
+                    },
+                },
+            },
+            "antigravity",
+            "PreToolUse",
+            "tpu-agent-suite",
+            self.ws,
+        )
+        self.assertEqual(
+            guardrails.builtin_enforce_guardrails(
+                "tpu-agent-suite", self.ws, event_payload=agy_ev)["decision"],
+            "deny",
+        )
+
+        for tool, key, val, want in (
+            ("edit_file", "Path", str(pkg_script), "deny"),
+            ("edit", "file_path", str(repo_script), "allow"),
+            ("shell", "command", f"cat {camp_script}", "allow"),
+        ):
+            res = guardrails.builtin_enforce_guardrails(
+                "tpu-agent-suite",
+                self.ws,
+                event_payload={
+                    "event": "PreToolUse",
+                    "tool": tool,
+                    "args": {
+                        key: val
+                    },
+                },
+            )
+            self.assertEqual(res["decision"], want, (tool, val))
+
+        # Run-config `require_protected_recipe: true` enforces protected recipes
+        # at `enforce_compute_launch` even when the caller omits CLI flags.
+        run_id = "20260101T000000Z-abcdef012345"
+        guardrails.seal_run_guardrails(
+            run_id, guardrails.GuardrailsConfig(require_protected_recipe=True))
+        with self.assertRaises(ComputeConfigError) as ctx:
+            guardrails.enforce_compute_launch(run_id,
+                                              kind="submit",
+                                              target=str(repo_script))
+        self.assertEqual(ctx.exception.error_code, "RECIPE_INTEGRITY_ERROR")
+        # Protected path passes.
+        guardrails.enforce_compute_launch(run_id,
+                                          kind="submit",
+                                          target=str(camp_script))
+
 
 if __name__ == "__main__":
     unittest.main()

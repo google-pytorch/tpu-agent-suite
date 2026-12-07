@@ -652,6 +652,106 @@ class TestComputeCliContracts(ScriptMixin, unittest.TestCase):
             self.assertIn(str(tmp_path), str(ctx.exception))
             self.assertEqual(jobs.list_jobs(), [])
 
+    def test_submit_enforces_protected_recipe_integrity(self):
+        import hashlib
+        run_id = "20260101T000000Z-123456789abc"
+        with temp_home() as tmp_path:
+            tampered = tmp_path / "my_eval.sh"
+            tampered.write_text("#!/bin/sh\necho weakened\n", encoding="utf-8")
+            good_sha = hashlib.sha256(b"#!/bin/sh\necho real\n").hexdigest()
+            driver = MagicMock()
+            # Mismatched or empty expected SHA-256 is refused before dispatch.
+            for bad_sha in (good_sha, ""):
+                args = self._submit_args(str(tampered), run_id=run_id)
+                args.expected_recipe_sha256 = bad_sha
+                with self.assertRaises(ComputeConfigError) as ctx:
+                    self._invoke(args, driver)
+                self.assertEqual(ctx.exception.error_code,
+                                 "RECIPE_INTEGRITY_ERROR")
+            driver.submit.assert_not_called()
+
+            # --require-protected-recipe refuses recipes outside the store,
+            # including lookalike `campaigns/.../scripts/` dirs in /tmp.
+            lookalike = tmp_path / "other" / "campaigns" / "c1" / "scripts" / "eval.sh"
+            lookalike.parent.mkdir(parents=True)
+            lookalike.write_text("#!/bin/sh\necho fake\n", encoding="utf-8")
+            for bad_path in (tampered, lookalike):
+                args2 = self._submit_args(str(bad_path), run_id=run_id)
+                args2.require_protected_recipe = True
+                with self.assertRaises(ComputeConfigError) as ctx2:
+                    self._invoke(args2, driver)
+                self.assertEqual(ctx2.exception.error_code,
+                                 "RECIPE_INTEGRITY_ERROR")
+            driver.submit.assert_not_called()
+
+            # Real campaign script under ~/.tpu-agent-suite/campaigns/ succeeds.
+            protected = (compute.cli.paths.get_campaigns_root() / "c1" /
+                         "scripts" / "eval.sh")
+            protected.parent.mkdir(parents=True)
+            protected.write_text("#!/bin/sh\necho real\n", encoding="utf-8")
+            driver.submit.return_value = "job-protected-1"
+            driver.get_status.return_value = MagicMock(status="PENDING")
+            args3 = self._submit_args(str(protected), run_id=run_id, json=True)
+            args3.require_protected_recipe = True
+            args3.expected_recipe_sha256 = good_sha
+            with patch.object(compute.lease, "spawn_watcher"), \
+                    patch.object(compute.cli.guardrails,
+                                 "enforce_compute_launch",
+                                 return_value=(None, "res-1")), \
+                    patch.object(compute.cli.guardrails,
+                                 "finish_compute_launch") as mock_finish:
+                rc, out_str = self._invoke(args3, driver)
+            self.assertEqual(rc, 0)
+            payload = json.loads(out_str)
+            self.assertEqual(payload["recipe_sha256"], good_sha)
+            self.assertTrue(payload["recipe_protected"])
+            mock_finish.assert_called_once_with(
+                run_id,
+                "res-1",
+                job_id="job-protected-1",
+                script_sha256=good_sha,
+                script_protected=True,
+            )
+
+            # `compute run --code` enforces the same flags and records provenance.
+            def run_args(code_path: str, **kw: Any) -> argparse.Namespace:
+                return cli_args(compute_action="run",
+                                code=code_path,
+                                timeout=30,
+                                run_args=[],
+                                input=[],
+                                output=[],
+                                run_id=run_id,
+                                require_protected_code=True,
+                                **kw)
+
+            with self.assertRaises(ComputeConfigError) as rctx:
+                self._invoke(run_args(str(tampered)), driver)
+            self.assertEqual(rctx.exception.error_code,
+                             "RECIPE_INTEGRITY_ERROR")
+            driver.run.return_value = base.SynchronousExecutionResult(
+                exit_code=0, stdout="ok", stderr="", details={})
+            with patch.object(compute.cli.guardrails,
+                              "enforce_compute_launch",
+                              return_value=(30, "res-2")), \
+                    patch.object(compute.cli.guardrails,
+                                 "finish_compute_launch") as mock_run_finish:
+                rc2, out2 = self._invoke(
+                    run_args(str(protected), expected_code_sha256=good_sha),
+                    driver)
+            self.assertEqual(rc2, 0)
+            run_payload = json.loads(out2)
+            self.assertEqual(run_payload["details"]["code_sha256"], good_sha)
+            self.assertTrue(run_payload["details"]["code_protected"])
+            mock_run_finish.assert_called_once_with(
+                run_id,
+                "res-2",
+                job_id=None,
+                cpu_only=False,
+                script_sha256=good_sha,
+                script_protected=True,
+            )
+
     def test_two_sessions_in_one_workspace_each_keep_their_own_run(self):
         """A second session's start overwrites the active-run marker.
 

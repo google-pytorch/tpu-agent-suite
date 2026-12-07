@@ -367,3 +367,23 @@ def latest_installed_package(package: str) -> Path | None:
     if not candidates:
         return None
     return max(candidates, key=lambda pair: pair[0])[1]
+
+
+def is_protected_script_path(raw_path: str) -> bool:
+    """True when `raw_path` lives under installed package or campaign `scripts/`."""
+    if not raw_path:
+        return False
+    try:
+        resolved = Path(raw_path).expanduser().resolve()
+    except (OSError, ValueError):
+        return False
+    for root in (get_tpu_agent_suite_home() / PACKAGES_DIRNAME,
+                 get_campaigns_root()):
+        try:
+            rel = resolved.relative_to(root.resolve()).as_posix()
+        except (OSError, ValueError):
+            continue
+        parts = rel.split("/")
+        if len(parts) >= 3 and parts[1] == "scripts":
+            return True
+    return False

@@ -119,6 +119,7 @@ class GuardrailsConfig:
     optimization_scope: str = DEFAULT_SCOPE
     allowed_paths: tuple[str, ...] = ()
     denied_paths: tuple[str, ...] = ()
+    require_protected_recipe: bool = False
 
     def is_default(self) -> bool:
         """Return True when no caps, non-default scope, or path globs are set."""
@@ -140,6 +141,8 @@ class GuardrailsConfig:
         for k in ("allowed_paths", "denied_paths"):
             if vals := getattr(self, k):
                 out[k] = list(vals)
+        if self.require_protected_recipe:
+            out["require_protected_recipe"] = True
         return out
 
 
@@ -154,6 +157,16 @@ def _parse_globs(field: str, raw: Any) -> tuple[str, ...]:
         return ()
     items = utils.parse_answer({"name": field, "type": "array"}, raw)
     return tuple(validate_glob_pattern(item, field) for item in items)
+
+
+def _parse_bool(name: str, raw: Any) -> bool:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return False
+    val = {
+        "1": "true",
+        "0": "false"
+    }.get(raw.strip(), raw) if isinstance(raw, str) else raw
+    return bool(utils.parse_answer({"name": name, "type": "boolean"}, val))
 
 
 def parse_guardrails_dict(data: Mapping[str, Any] | None) -> GuardrailsConfig:
@@ -171,6 +184,8 @@ def parse_guardrails_dict(data: Mapping[str, Any] | None) -> GuardrailsConfig:
         optimization_scope=scope,
         allowed_paths=_parse_globs("allowed_paths", data.get("allowed_paths")),
         denied_paths=_parse_globs("denied_paths", data.get("denied_paths")),
+        require_protected_recipe=_parse_bool(
+            "require_protected_recipe", data.get("require_protected_recipe")),
     )
 
 
@@ -627,6 +642,13 @@ def enforce_compute_launch(
         return timeout, ""
     _activate_run(run_id)
     config, rem = _load_and_check_compute(run_id, package, workspace)
+    if (kind == "submit" and config.require_protected_recipe
+            and not paths.is_protected_script_path(target)):
+        raise compute_errors.ComputeConfigError(
+            f"--recipe {target!r} is outside protected package/campaign "
+            "scripts/ directories (enforced by run guardrails).",
+            error_code="RECIPE_INTEGRITY_ERROR",
+        )
     clamped = None if rem is None else max(1, math.ceil(rem))
     eff = (timeout if clamped is None else
            (clamped if timeout is None else min(timeout, clamped)))
@@ -656,7 +678,9 @@ def finish_compute_launch(run_id: str | None,
                           *,
                           job_id: Any = None,
                           failed: bool = False,
-                          cpu_only: bool = False) -> None:
+                          cpu_only: bool = False,
+                          script_sha256: str = "",
+                          script_protected: bool | None = None) -> None:
     """Finalize a launch reservation by linking `job_id` or dropping failed/CPU-only ones."""
     if not run_id or not reservation_id:
         return
@@ -673,6 +697,10 @@ def finish_compute_launch(run_id: str | None,
                 entry["completed"] = True
                 if jid:
                     entry["job_id"] = jid
+                if script_sha256:
+                    entry["script_sha256"] = script_sha256
+                if script_protected is not None:
+                    entry["script_protected"] = script_protected
             return True
         return False
 

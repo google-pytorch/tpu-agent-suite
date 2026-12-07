@@ -19,6 +19,7 @@ import argparse
 import dataclasses
 import datetime
 import functools
+import hashlib
 import json
 import pathlib
 import re
@@ -678,8 +679,35 @@ def _setup_fix(driver: Any, args: argparse.Namespace,
         f"--fields {','.join(fields)}")
 
 
+def _check_script_integrity(path: str, flag: str, *, expected_sha: str | None,
+                            require_protected: bool) -> tuple[str, bool]:
+    """Compute SHA-256 + protected status for `--code`/`--recipe` and enforce flags."""
+    script_sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    script_protected = paths.is_protected_script_path(path)
+    if expected_sha is not None and script_sha256 != expected_sha.strip(
+    ).lower():
+        raise base.ComputeConfigError(
+            f"{flag} {path!r} SHA-256 ({script_sha256}) does not "
+            f"match expected digest ({expected_sha.strip().lower()}).",
+            error_code="RECIPE_INTEGRITY_ERROR",
+        )
+    if require_protected and not script_protected:
+        raise base.ComputeConfigError(
+            f"{flag} {path!r} is outside protected package/campaign "
+            "scripts/ directories.",
+            error_code="RECIPE_INTEGRITY_ERROR",
+        )
+    return script_sha256, script_protected
+
+
 def _action_run(driver: ComputeDriver, args: argparse.Namespace) -> int:
     _require_local_file(args.code, "--code")
+    code_sha256, code_protected = _check_script_integrity(
+        args.code,
+        "--code",
+        expected_sha=getattr(args, "expected_code_sha256", None),
+        require_protected=getattr(args, "require_protected_code", False),
+    )
     inputs, outputs = _staged_files(args)
     # A scheduled driver tags the job its `run` creates with this run (see
     # `ComputeDriver.run_id`), so a bad id is refused before anything starts.
@@ -719,7 +747,12 @@ def _action_run(driver: ComputeDriver, args: argparse.Namespace) -> int:
     guardrails.finish_compute_launch(run_id,
                                      res_id,
                                      job_id=job_id,
-                                     cpu_only=stayed_cpu_only)
+                                     cpu_only=stayed_cpu_only,
+                                     script_sha256=code_sha256,
+                                     script_protected=code_protected)
+    if isinstance(res.details, dict):
+        res.details["code_sha256"] = code_sha256
+        res.details["code_protected"] = code_protected
     if run_id and res.exit_code != 0:
         halt = guardrails.expire_wall_clock_after_wait(
             run_id,
@@ -812,6 +845,12 @@ def _require_valid_run_id(run_id: str) -> None:
 
 def _action_submit(driver: ComputeDriver, args: argparse.Namespace) -> int:
     _require_local_file(args.recipe, "--recipe")
+    recipe_sha256, recipe_protected = _check_script_integrity(
+        args.recipe,
+        "--recipe",
+        expected_sha=getattr(args, "expected_recipe_sha256", None),
+        require_protected=getattr(args, "require_protected_recipe", False),
+    )
     inputs, outputs = _staged_files(args)
     run_id = _resolve_run_id(args)
     if not run_id:
@@ -860,8 +899,19 @@ def _action_submit(driver: ComputeDriver, args: argparse.Namespace) -> int:
     except BaseException:
         guardrails.finish_compute_launch(run_id, res_id, failed=True)
         raise
-    guardrails.finish_compute_launch(run_id, res_id, job_id=job_id)
-    payload: dict[str, Any] = {"job_id": job_id, "status": "PENDING"}
+    guardrails.finish_compute_launch(
+        run_id,
+        res_id,
+        job_id=job_id,
+        script_sha256=recipe_sha256,
+        script_protected=recipe_protected,
+    )
+    payload: dict[str, Any] = {
+        "job_id": job_id,
+        "status": "PENDING",
+        "recipe_sha256": recipe_sha256,
+        "recipe_protected": recipe_protected,
+    }
     if serve:
         payload["serve"] = True
     else:
