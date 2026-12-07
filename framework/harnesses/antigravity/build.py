@@ -35,20 +35,16 @@ Path = pathlib.Path
 # - `invoke_subagent` returns a handle; the result later arrives as a message
 #   that wakes an idle parent.
 # - `manage_subagents` stays for stopping a subagent, not for waiting.
-# - But a headless run drops a *root* agent that stays idle for 30 minutes
-#   (changelog 1.2.9; not exposed by any flag, setting or env var, and not
-#   lifted by `--print-timeout`), with a clean exit and partial output. Short
-#   delegations pass; long ones are silently abandoned. So the root (the
+# - But a headless run drops a *root* agent that stays idle for too long
+#   (`Capabilities.run_modes.headless_idle_root_timeout_s`, 30 minutes), with
+#   a clean exit and partial output. Short delegations pass; long ones are
+#   silently abandoned. So the root (the
 #   skill, and its agent twin that `--agent` starts from) is also granted
 #   `schedule` and arms a heartbeat on the subagent id that wakes it before
 #   the cap and cancels itself when the result arrives. Nested delegators
 #   need none: their idleness ends nothing. Staying in the turn and reading
 #   the transcript instead is a context-filling busy-wait.
 DELEGATION_TOOLS = ["invoke_subagent", "manage_subagents"]
-
-# Root heartbeat interval: a 2x margin under the 30-minute cap, so an
-# hour-long delegation costs a few near-empty turns. 10 minutes was tested.
-HEARTBEAT_SECONDS = 900
 
 # Granted to the root alone: the heartbeat, and `manage_task` to cancel it
 # when a subagent fails -- a headless run waits for a pending timer, so one
@@ -82,10 +78,12 @@ class AntigravityBuild(base.HarnessBuild):
     def delegation_lines(self, tool: str, *, root: bool, shell: bool) -> str:
         """The call returns a handle; the result arrives as a waking message.
 
-        A headless run drops an idle *root* after 30 minutes, so the root
-        alone keeps a heartbeat; see the note above DELEGATION_TOOLS.
+        A headless run ends if the root agent sits idle too long, so the
+        root sets a heartbeat; see the note above DELEGATION_TOOLS.
         """
         del shell
+        idle_limit_s = (
+            self.harness.capabilities.run_modes.headless_idle_root_timeout_s)
         wait = (
             f"\n- `{tool}` returns a handle (the subagent's conversation id),"
             " not a result. The result arrives later as a message that wakes"
@@ -93,13 +91,16 @@ class AntigravityBuild(base.HarnessBuild):
             " that it went idle without reporting, stopped, or failed to"
             " start: that message is its result, a failure, not a result"
             " still to come.")
-        if root:
+        if root and idle_limit_s is not None:
+            # Wake at half the limit. A 10-minute interval also worked.
+            heartbeat_s = idle_limit_s // 2
             wait += (
                 "\n- Before ending the turn, call `schedule` with"
-                f" `DurationSeconds: {HEARTBEAT_SECONDS}` and"
+                f" `DurationSeconds: {heartbeat_s}` and"
                 " `TimerCondition` set to that conversation id: a headless run"
-                " drops a root agent idle for 30 minutes, and this wakes you"
-                " first. It cancels itself when the result arrives."
+                f" drops a root agent idle for {idle_limit_s // 60} minutes,"
+                " and this wakes you first. It cancels itself when the result"
+                " arrives."
                 "\n- Then end your turn and wait idle: never read the"
                 " subagent's transcript, and never act on a result that has"
                 " not arrived. What wakes you decides what you do. The result:"
@@ -147,7 +148,9 @@ class AntigravityBuild(base.HarnessBuild):
 
         if agent.get("delegates"):
             tools.extend(t for t in DELEGATION_TOOLS if t not in tools)
-            if root:
+            # Only for the heartbeat, which needs an idle limit to beat.
+            run_modes = self.harness.capabilities.run_modes
+            if root and run_modes.headless_idle_root_timeout_s is not None:
                 tools.extend(t for t in ROOT_TOOLS if t not in tools)
 
         tools_yaml = "\n".join(f"  - {t}" for t in tools)

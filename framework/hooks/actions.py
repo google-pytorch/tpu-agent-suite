@@ -457,13 +457,32 @@ def _builtin_start_run(
         if guard_line := guardrails.format_guardrails_context(
                 guardrails.load_run_guardrails(run_id)):
             message = f"{message} ({guard_line})"
-    _lease_run(package, workspace, run_id)
+    _lease_run(package, workspace, run_id, harness)
+    if notice := _no_crash_cleanup_notice(package, run_id, harness):
+        message = f"{message}. {notice}"
     return _allow_run(package,
                       workspace,
                       run_id,
                       message,
                       timeout,
                       harness=harness)
+
+
+def _no_crash_cleanup_notice(package: str, run_id: str,
+                             harness: str) -> str | None:
+    """A warning for harnesses where a crashed session can't be detected.
+
+    On those harnesses, a crashed session's compute jobs keep running until
+    someone cancels them.
+    """
+    adaptor = harnesses.get(harness)
+    if adaptor is None or adaptor.capabilities.session_process_names:
+        return None
+    reap = compute.config.runtime_command(package, "compute",
+                                          f"job reap --run-id {run_id}")
+    return (f"If this {adaptor.display_name} session crashes or is killed,"
+            " its compute jobs are not cancelled automatically; to cancel"
+            f" them, run `{reap}`.")
 
 
 def _legacy_workspace_install_note(workspace: Path) -> str:
@@ -534,11 +553,12 @@ def _allow_run(package: str,
     return result
 
 
-def _lease_run(package: str, workspace: Path, run_id: str) -> None:
-    """Claim the run lease for the current harness process and spawn an orphan sweep."""
+def _lease_run(package: str, workspace: Path, run_id: str,
+               harness: str) -> None:
+    """Lease the run to the harness process and spawn an orphan sweep."""
     try:
-        compute.lease.claim(run_id, compute.lease.session_owner(), workspace,
-                            package)
+        compute.lease.claim(run_id, compute.lease.session_owner(harness),
+                            workspace, package)
         compute.lease.spawn_sweep(run_id)
     except Exception as exc:  # noqa: BLE001 - reported, the reply still owed
         print(f"runtime: could not lease run {run_id} -- {exc}",

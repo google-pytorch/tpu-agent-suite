@@ -13,10 +13,11 @@
 # limitations under the License.
 """The interface every harness adaptor implements.
 
-An adaptor holds what is particular to one harness: its identity, which
-block of `tool-mappings.json` and `event-mappings.json` it reads, the
-inbound, dispatch, and outbound sides of a hook call, how a package is built
-for it (`Harness.build`, a `HarnessBuild`), where an install puts it
+An adaptor holds what is particular to one harness: its identity, what it
+can do (`Harness.capabilities`, a `Capabilities`), which block of
+`tool-mappings.json` and `event-mappings.json` it reads, the inbound,
+dispatch, and outbound sides of a hook call, how a package is built for it
+(`Harness.build`, a `HarnessBuild`), where an install puts it
 (`Harness.install`, a `HarnessInstall`), and how a session's transcripts are
 exported (`Harness.transcripts`, a `HarnessTranscripts`). Ships with the
 runtime; imports no build tooling.
@@ -25,9 +26,10 @@ runtime; imports no build tooling.
 from __future__ import annotations
 
 import dataclasses
+import os
 import pathlib
 import sys
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from framework import utils
 
@@ -102,15 +104,73 @@ HANDBACK_ASSUMED_SKIP = (
     "and its result is not checked")
 
 
+@dataclasses.dataclass(frozen=True)
+class RunModes:
+    """How a harness behaves in headless vs. interactive runs.
+
+    Behaviour that isn't known is declared as False or None.
+    """
+
+    # Env var that is set to one of `interactive_env_values` in an
+    # interactive session. None if the harness has no such variable, in
+    # which case every run is treated as headless.
+    interactive_env_var: str | None
+    interactive_env_values: frozenset[str]
+    # Whether a subagent that stopped with background work still running is
+    # woken up again when that work finishes.
+    resumes_paused_subagents_interactive: bool
+    resumes_paused_subagents_headless: bool
+    # Seconds a headless run lets the root agent sit idle before ending the
+    # run. None if there is no limit.
+    headless_idle_root_timeout_s: int | None
+
+    def resumes_paused_subagents(self) -> bool:
+        """Whether a subagent that stopped with work running is woken again.
+
+        Depends on whether this run is interactive, which
+        `interactive_env_var` tells.
+        """
+        env_value = (os.environ.get(self.interactive_env_var)
+                     if self.interactive_env_var else None)
+        if env_value in self.interactive_env_values:
+            return self.resumes_paused_subagents_interactive
+        return self.resumes_paused_subagents_headless
+
+
+@dataclasses.dataclass(frozen=True)
+class Capabilities:
+    """What a harness can do. Each adaptor declares one."""
+
+    # Each agent runs as a separate subagent with its own context. If False,
+    # the build puts all agents into one context, so there is nothing to
+    # delegate to.
+    subagents: bool
+    # The `tools` list in a skill's frontmatter is enforced.
+    skill_tool_limits: bool
+    # The harness honours `effort` in an agent's frontmatter.
+    effort: bool
+    # A session's trajectory can be exported. Needs `Harness.transcripts`.
+    trajectory_export: bool
+    # Executable names of the harness process that runs a session. At session
+    # start the run is leased to that process, and once it is gone (a crash
+    # or an interrupt) the run's compute jobs are cancelled. Empty if no
+    # such process can be identified: the run gets no lease, and its jobs
+    # are not cleaned up after a crash.
+    session_process_names: frozenset[str]
+    run_modes: RunModes
+    # The longest a hook may run, in seconds, for each canonical event. An
+    # event that is not listed has no limit.
+    max_event_timeout_s: Mapping[str, int]
+
+
 class Harness:
     """One harness's identity, mapping-table access, and runtime hook behaviour."""
 
     name: str
     display_name: str
     config_dir: str  # e.g. `.claude`, under the workspace and under `~`
-    # Executable names of the harness's own process, which a run's compute
-    # lease can be held by. Empty when runs on the harness go unleased.
-    process_names: frozenset[str] = frozenset()
+    # What this harness can do. Each adaptor sets its own.
+    capabilities: Capabilities
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"{type(self).__name__}({self.name!r})"
@@ -136,8 +196,8 @@ class Harness:
     def transcripts(self) -> HarnessTranscripts | None:
         """How a session's transcripts are exported (its `transcripts.py`).
 
-        None where exporting a trajectory is not supported. Imported on first
-        use, so hook dispatch never loads it.
+        None if the harness doesn't declare `trajectory_export`. Imported
+        on first use, so hook dispatch never loads it.
         """
         return None
 
@@ -214,11 +274,6 @@ class Harness:
     def is_session_over(self, event_payload: dict[str, Any]) -> bool:
         """Whether `event_payload` marks the actual end of the root session."""
         return event_payload.get("event") == "SessionEnd"
-
-    def max_event_timeout(self, canonical_event: str) -> int | None:
-        """The harness's hard ceiling (seconds) on `canonical_event` hooks, or None."""
-        del canonical_event
-        return None
 
     def is_encrypted_delegation(self, prompt: Any) -> bool:
         """Whether a `delegate` prompt was encrypted by the harness before PreToolUse."""
@@ -315,18 +370,9 @@ class Harness:
         raise NotImplementedError(f"{self.name}: {reply.event}")
 
 
-# How a harness handles the `tools` limit a skill declares
-# (`HarnessBuild.skill_tools`). `hook`: the skill-tools hook enforces it.
-# `unenforced`: the harness cannot, so the build warns instead of silently
-# dropping the limit.
-SKILL_TOOLS_HOOK = "hook"
-
-SKILL_TOOLS_UNENFORCED = "unenforced"
-
-# A delegation mechanism other than a tool name
-# (`HarnessBuild.delegation_tool`): the harness runs every agent in one
-# context, by construction, so there is no subagent to call and saying
-# otherwise would be a lie.
+# What `HarnessBuild.delegation_tool` returns, instead of a tool name, for a
+# harness without `subagents`. The build puts every agent in one context
+# there, so there is no subagent to call.
 DELEGATION_NONE = "@none"
 
 # Closes the delegation lines of every harness that has a subagent to call.
@@ -344,13 +390,10 @@ class HarnessBuild:
     reached only through `Harness.build` and never shipped.
     """
 
-    # How the harness handles a skill's `tools` limit: SKILL_TOOLS_HOOK or
-    # SKILL_TOOLS_UNENFORCED.
-    skill_tools: str = SKILL_TOOLS_UNENFORCED
-
-    # Tools the skill-tools hook always allows under SKILL_TOOLS_HOOK, as the
-    # hook sees them (portable names for mapped tools, native names
-    # otherwise).
+    # Tools the skill-tools hook always allows, whatever a skill's `tools`
+    # list says. Only used where the harness has `skill_tool_limits`. Named
+    # as the hook sees them: portable names for mapped tools, native names
+    # otherwise.
     skill_always_allowed_tools: tuple[str, ...] = ()
 
     # What `{{built-in:ask_user_question}}` renders to; None for a harness
@@ -381,11 +424,14 @@ class HarnessBuild:
     def delegation_tool(self) -> str:
         """The tool call that performs a delegation, or DELEGATION_NONE.
 
-        Read from the `delegate` entry of `tool-mappings.json`, which the
+        DELEGATION_NONE if the harness has no `subagents`. Otherwise read
+        from the `delegate` entry of `tool-mappings.json`, which the
         runtime matches hook events against: deriving the compiler's answer
         from it keeps one registry. Empty when the harness has no entry,
         which fails any build that delegates.
         """
+        if not self.harness.capabilities.subagents:
+            return DELEGATION_NONE
         blocks = ((utils.get_tool_mappings() or {}).get("delegate")
                   or {}).get("harnesses") or {}
         names = self.harness.mapping_block(blocks).get("tools") or []

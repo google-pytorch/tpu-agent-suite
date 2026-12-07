@@ -132,11 +132,6 @@ def subagent_idle_mapping(harness: str) -> dict[str, Any] | None:
     * `launches`: per portable tool, how `PostToolUse` shows a launch:
       `requires` (payload paths and required values), `task_id` (path of the
       task id), `task_type` (label for messages).
-    * `pause_resumes`: `{"env": VAR, "values": [...]}`; the harness resumes
-      a paused subagent when VAR in the hook's environment holds a listed
-      value. Claude Code: `CLAUDE_CODE_ENTRYPOINT` is `cli` interactive
-      (resumes) or `sdk-cli` headless (does not). Otherwise the stop is
-      refused.
 
     A block without `source`, `live_tasks`, or `launches` counts as absent.
     """

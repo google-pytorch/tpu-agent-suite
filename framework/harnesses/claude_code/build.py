@@ -36,14 +36,8 @@ class ClaudeCodeBuild(base.HarnessBuild):
     """How a package is built for Claude Code."""
 
     # Enforced by the skill-tools hook, which limits the main thread only.
-    #
-    # Not Claude Code's own `disallowed-tools` skill field: that removes the
-    # tools from the session's pool for the rest of the turn, and subagents
-    # started in that turn draw from the same pool. A headless trial is one
-    # turn, so every specialist tpu-agent delegated to ran without Bash.
-    skill_tools = base.SKILL_TOOLS_HOOK
-
-    # None of these run commands or edit files.
+    # These are always allowed, whatever a skill's `tools` list says. None of
+    # them run commands or edit files.
     skill_always_allowed_tools = (
         "delegate",
         "Skill",
@@ -95,11 +89,10 @@ class ClaudeCodeBuild(base.HarnessBuild):
         if agent.get("delegates"):
             tools.append(self.delegation_tool)
 
-        # Claude Code reads it from an agent's own definition; the Agent tool
-        # has no per-call effort. Other harnesses get nothing until an
-        # equivalent is confirmed, and run the agent at their default.
-        optional = f"effort: {agent['effort']}\n" if agent.get(
-            "effort") else ""
+        # Claude Code reads effort from the agent's own file; the Agent tool
+        # has no per-call effort.
+        optional = (f"effort: {agent['effort']}\n" if agent.get("effort")
+                    and self.harness.capabilities.effort else "")
         return ("---\n"
                 f"name: {agent['name']}\n"
                 f"description: {agent['description']}\n"

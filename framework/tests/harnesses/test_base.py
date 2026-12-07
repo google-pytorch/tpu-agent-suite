@@ -11,10 +11,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The registry and `mapping_block`."""
+"""The registry, `mapping_block`, and the capability model."""
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import sys
 import unittest
@@ -70,6 +71,22 @@ class MappingBlockTest(unittest.TestCase):
         self.assertEqual(harnesses.harness_mapping(blocks, "other"),
                          {"tools": ["o"]})
         self.assertEqual(harnesses.harness_mapping(blocks, "unknown"), {})
+
+
+class CapabilitiesTest(unittest.TestCase):
+    """Shape of the capability model."""
+
+    def test_every_capability_must_be_declared(self):
+        """Every field must be set explicitly.
+
+        Otherwise a forgotten field would look the same as a capability the
+        harness doesn't have.
+        """
+        for model in (base.Capabilities, base.RunModes):
+            for field in dataclasses.fields(model):
+                with self.subTest(model=model.__name__, field=field.name):
+                    self.assertIs(field.default, dataclasses.MISSING)
+                    self.assertIs(field.default_factory, dataclasses.MISSING)
 
 
 if __name__ == "__main__":

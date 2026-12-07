@@ -19,8 +19,8 @@
 - `install`: where an install puts them.
 
 All but `hooks` are imported on first use, so hook dispatch never loads
-them. With no `transcripts` module, exporting a trajectory is not
-supported here.
+them. There is no `transcripts` module, so Cursor doesn't declare
+`trajectory_export`.
 """
 
 from __future__ import annotations
@@ -37,6 +37,25 @@ class Cursor(hooks.CursorHooks):
     name = "cursor"
     display_name = "Cursor"
     config_dir = ".cursor"
+    # A Cursor build puts every agent into one rules file as a persona, so the
+    # package has no subagents to delegate to. Cursor can still start its own
+    # subagents (its `Task` tool, the `delegate` mapping), so SubagentStop
+    # hooks stay registered.
+    capabilities = base.Capabilities(
+        subagents=False,
+        skill_tool_limits=False,
+        effort=False,
+        trajectory_export=False,
+        session_process_names=frozenset(),
+        run_modes=base.RunModes(
+            interactive_env_var=None,
+            interactive_env_values=frozenset(),
+            resumes_paused_subagents_interactive=False,
+            resumes_paused_subagents_headless=False,
+            headless_idle_root_timeout_s=None,
+        ),
+        max_event_timeout_s={},
+    )
 
     @functools.cached_property
     def build(self) -> base.HarnessBuild:

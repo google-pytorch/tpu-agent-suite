@@ -152,7 +152,7 @@ class TestSkillToolRestriction(helpers.CompilerTestCase):
         skill = {"name": "entry", "tools": ["read"]}
         with self.assertRaisesRegex(utils.TpuAgentSuiteError,
                                     "no skill tool restriction mode"):
-            hook_config.skill_tools_enforced(skill, "no-such-harness")
+            hook_config.warn_if_skill_tools_ignored(skill, "no-such-harness")
 
 
 class TestHookTranslation(helpers.CompilerTestCase):

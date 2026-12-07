@@ -55,11 +55,8 @@ REAP_RETRY_SECONDS = 30 * 60
 # explicit `compute job reap`, so a deleted cluster does not slow every start.
 SWEEP_ATTEMPTS = 3
 
-# The harness processes a run can be leased to (`Harness.process_names`). Any
-# other process chain leaves the run unleased: a wrapper taken for the owner
-# exits as soon as the hook does, and would get a live session's jobs reaped.
-_OWNERS = frozenset(name for adaptor in harnesses.HARNESSES.values()
-                    for name in adaptor.process_names)
+# How many processes up from the hook to look for the harness process.
+_MAX_ANCESTORS = 8
 
 # Leases sit under the home directory, which may be shared between machines.
 _HOST = socket.gethostname()
@@ -75,24 +72,40 @@ def _holder(pid: int, started: str | None) -> dict[str, Any]:
     return {"pid": pid, "started": started, "host": _HOST}
 
 
-def session_owner(pid: int | None = None) -> dict[str, Any] | None:
-    """The harness process above `pid` (default: this process's parent).
+def _ancestors(pid: int | None = None) -> list[tuple[int, str, str]]:
+    """`(pid, start token, name)` for `pid` and its parents, nearest first.
 
-    None when it cannot be identified: the run then goes unleased rather than
-    tied to a guess that may outlive the session, or die before it.
+    `pid` defaults to this process's parent.
     """
+    found: list[tuple[int, str, str]] = []
     current = os.getppid() if pid is None else pid
-    for _ in range(8):
+    for _ in range(_MAX_ANCESTORS):
         try:
             info = jobs.process_info(current) if current > 1 else None
         except jobs.ProcessUnknown:
-            return None
+            break
         if info is None:
-            return None
+            break
         parent, started, name = info
-        if Path(name.lstrip("-")).name in _OWNERS:
-            return _holder(current, started)
+        found.append((current, started, Path(name.lstrip("-")).name))
         current = parent
+    return found
+
+
+def session_owner(harness: str,
+                  pid: int | None = None) -> dict[str, Any] | None:
+    """The lease holder for the `harness` process above `pid`, or None.
+
+    Walks up from `pid` (default: this process's parent) to the nearest
+    process named in `session_process_names`.
+    """
+    adaptor = harnesses.get(harness)
+    names = adaptor.capabilities.session_process_names if adaptor else ()
+    if not names:
+        return None
+    for current, started, name in _ancestors(pid):
+        if name in names:
+            return _holder(current, started)
     return None
 
 
@@ -165,22 +178,26 @@ def has_ended(run_id: str) -> bool:
 def session_run(pid: int | None = None) -> tuple[str, Path] | None:
     """The run, and its workspace, leased to the session `pid` runs under.
 
-    The session-start hook leases its run to the harness process, and every
-    command the agent runs is that process's descendant wherever it `cd`s, so
-    the lease finds the session's run when the current directory cannot.
-    When one harness process has started several sessions (`/clear`), the
-    newest claim is the session still running. None when the harness cannot
-    be identified or holds no lease.
+    Every command the agent runs is a child of the harness process, so this
+    finds the session's run even when the current directory doesn't. Uses
+    the nearest parent of `pid` that holds a lease. If that process has
+    several runs (after `/clear`), the newest one wins. None if no parent
+    holds a lease.
     """
-    me = session_owner(pid)
-    if me is None:
+    # How far up each parent is, so only leases they hold are looked at:
+    # checking every old lease's workspace would touch unrelated directories.
+    above = {
+        (current, started): depth
+        for depth, (current, started, _) in enumerate(_ancestors(pid))
+    }
+    if not above:
         return None
-    found: list[tuple[str, str, Path]] = []
+    best: tuple[int, str, str, Path] | None = None
     for owner_file in paths.get_runs_root().glob(f"*/{OWNER_FILE}"):
         owner = jsonio.load_json_or_empty(owner_file)
-        if not owner.get("workspace") or any(
-                owner.get(key) != me[key]
-                for key in ("pid", "started", "host")):
+        key = (owner.get("pid"), owner.get("started"))
+        if (owner.get("host") != _HOST or key not in above
+                or not owner.get("workspace")):
             continue
         run_id = owner_file.parent.name
         try:
@@ -188,13 +205,13 @@ def session_run(pid: int | None = None) -> tuple[str, Path] | None:
         except utils.TpuAgentSuiteError:
             continue
         workspace = Path(owner["workspace"])
-        if not workspace.is_dir():
+        if not paths.safe_is_dir(workspace):
             continue  # Deleted or moved since: nothing there to resolve.
-        found.append((str(owner.get("claimed_at") or ""), run_id, workspace))
-    if not found:
-        return None
-    _, run_id, workspace = max(found)
-    return run_id, workspace
+        # Nearest parent first, then the newest claim.
+        claimed = str(owner.get("claimed_at") or "")
+        found = (-above[key], claimed, run_id, workspace)
+        best = found if best is None else max(best, found)
+    return (best[2], best[3]) if best else None
 
 
 def _failed_sweeps(run_id: str) -> int:

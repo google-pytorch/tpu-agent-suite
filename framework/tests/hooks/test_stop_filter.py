@@ -224,10 +224,11 @@ class TestBackgroundIdleGate(unittest.TestCase):
         self.assertFalse(
             bg_ledger.ledger_dir(self.SESSION, self.PARENT).parent.exists())
 
-    def test_pause_on_a_headless_run_is_refused_with_the_live_handles(self):
+    def test_pause_is_refused_only_on_a_headless_run(self):
         """Headless (`sdk-cli`), nothing resumes the agent: the stop is refused.
 
-        The stop is final. An unset variable refuses the same way.
+        The stop is final. An unset variable refuses the same way. In an
+        interactive session (`cli`) the agent is woken again, so it passes.
         """
         self._record_launches()
         stderr = io.StringIO()
@@ -251,6 +252,12 @@ class TestBackgroundIdleGate(unittest.TestCase):
                                 self._stop([(self.CHILD, "subagent")]),
                                 "record-event")
         self.assertEqual(res.get("decision"), "block")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"}), \
+                contextlib.redirect_stderr(io.StringIO()):
+            res, _ = self._dispatch("SubagentStop",
+                                    self._stop([(self.CHILD, "subagent")]),
+                                    "validate-schema")
+        self.assertNotEqual(res.get("decision"), "block")
 
     def test_finished_work_is_pruned_and_the_stop_validated(self):
         self._record_launches()

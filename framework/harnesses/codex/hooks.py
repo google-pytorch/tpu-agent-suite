@@ -60,10 +60,6 @@ class CodexHooks(base.Harness):
         return isinstance(prompt, str) and bool(
             _ENCRYPTED_DELEGATION_PROMPT_RE.fullmatch(prompt))
 
-    def max_event_timeout(self, canonical_event: str) -> int | None:
-        """Codex clamps `SessionEnd` hook timeouts to 3 seconds."""
-        return 3 if canonical_event == "SessionEnd" else None
-
     # Runtime: outbound.
     #
     # Replies follow Codex's `ClaudeHooksEngine` schemas (`additionalProperties:

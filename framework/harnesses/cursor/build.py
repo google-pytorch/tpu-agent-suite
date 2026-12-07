@@ -34,11 +34,6 @@ Path = pathlib.Path
 class CursorBuild(base.HarnessBuild):
     """How a package is built for Cursor."""
 
-    # `translate` inlines each agent into one rules file as a persona, so
-    # there is no subagent to call. The `delegate` mapping still lists a tool
-    # for Cursor; that tool is for intercepting a call this build never emits.
-    delegation_tool = base.DELEGATION_NONE
-
     def translate(
         self,
         package_dir: Path,

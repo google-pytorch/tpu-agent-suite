@@ -38,6 +38,24 @@ class Antigravity(hooks.AntigravityHooks):
     display_name = "Antigravity"
     config_dir = ".agents"
     brain_dir = "antigravity-cli"
+    capabilities = base.Capabilities(
+        subagents=True,
+        skill_tool_limits=False,
+        effort=False,
+        trajectory_export=True,
+        session_process_names=frozenset({"agy"}),
+        run_modes=base.RunModes(
+            interactive_env_var=None,
+            interactive_env_values=frozenset(),
+            # Antigravity reports idleness itself and wakes the agent again.
+            resumes_paused_subagents_interactive=True,
+            resumes_paused_subagents_headless=True,
+            # From changelog 1.2.9. No flag, setting or `--print-timeout`
+            # lifts it.
+            headless_idle_root_timeout_s=30 * 60,
+        ),
+        max_event_timeout_s={},
+    )
 
     @functools.cached_property
     def build(self) -> base.HarnessBuild:

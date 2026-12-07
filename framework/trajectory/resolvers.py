@@ -29,6 +29,7 @@ import pathlib
 from typing import Any, Callable
 
 from framework import harnesses, jsonio, utils
+from framework.harnesses import base
 
 Path = pathlib.Path
 TpuAgentSuiteError = utils.TpuAgentSuiteError
@@ -151,14 +152,14 @@ def included_agents(
 
 
 def supported(harness: str) -> bool:
-    """Whether `harness` is registered and can export its transcripts.
+    """Whether `harness` is registered and declares `trajectory_export`.
 
-    A harness without a `transcripts` module is what produces the "not
-    supported" refusal, so supporting one is that module, with no change to
-    any skill document.
+    Harnesses that don't declare it get the "not supported" error. Adding
+    support takes a `transcripts` module and the declaration; no skill
+    document needs to change.
     """
     adaptor = harnesses.get(harness)
-    return adaptor is not None and adaptor.transcripts is not None
+    return adaptor is not None and adaptor.capabilities.trajectory_export
 
 
 def unsupported_message(harness: str) -> str:
@@ -166,11 +167,17 @@ def unsupported_message(harness: str) -> str:
     return f"exporting trajectories is not supported on {harness} at this time"
 
 
+def harness_transcripts(harness: str) -> base.HarnessTranscripts:
+    """The transcripts adaptor for `harness`. Raises if unsupported."""
+    adaptor = harnesses.get(harness)
+    found = (adaptor.transcripts if adaptor is not None
+             and adaptor.capabilities.trajectory_export else None)
+    if found is None:
+        raise TpuAgentSuiteError(unsupported_message(harness))
+    return found
+
+
 def resolve_session(harness: str, session_id: str,
                     entrypoint: str) -> SessionBundle:
     """Dispatch to the resolver for `harness`, or refuse if there is none."""
-    adaptor = harnesses.get(harness)
-    harness_transcripts = adaptor.transcripts if adaptor is not None else None
-    if harness_transcripts is None:
-        raise TpuAgentSuiteError(unsupported_message(harness))
-    return harness_transcripts.resolve(session_id, entrypoint)
+    return harness_transcripts(harness).resolve(session_id, entrypoint)

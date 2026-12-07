@@ -308,8 +308,8 @@ def _dispatch_hook_body(
         # The skip check and the idle gate both ask whether a not-idle stop
         # is a pause the harness resumes; ask once.
         stop_args = normalized_event.get("args")
-        harness_resumes = (bg_ledger.harness_resumes_agent(
-            normalized_event, harness) if isinstance(stop_args, dict)
+        harness_resumes = (bg_ledger.harness_resumes_agent(harness)
+                           if isinstance(stop_args, dict)
                            and stop_args.get("fully_idle") is False else None)
         if not events.is_handback_event(normalized_event) and (
             (adaptor is not None

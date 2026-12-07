@@ -83,13 +83,15 @@ class HarnessConformance(unittest.TestCase):
             self.assertIsInstance(spec[key], list, key)
 
     def test_transcripts_decide_export_support(self):
-        """Export is supported exactly where the adaptor has transcripts."""
+        """Export is declared exactly when the adaptor has transcripts."""
         harness_transcripts = self.harness.transcripts
         if harness_transcripts is not None:
             self.assertIsInstance(harness_transcripts, base.HarnessTranscripts)
             self.assertIs(harness_transcripts.harness, self.harness)
             self.assertIs(self.harness.transcripts, harness_transcripts,
                           "transcripts is cached")
+        self.assertEqual(self.harness.capabilities.trajectory_export,
+                         harness_transcripts is not None)
         self.assertEqual(trajectory.supported(self.harness.name),
                          harness_transcripts is not None)
 

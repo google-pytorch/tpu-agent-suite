@@ -37,10 +37,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from framework import harnesses, items, journal, jsonio, utils
+from framework import items, journal, jsonio, utils
 
 from .resolvers import (Cut, SessionBundle, TranscriptRef, file_size,
-                        read_transcript, resolve_session, unsupported_message)
+                        harness_transcripts, read_transcript, resolve_session)
 
 Path = pathlib.Path
 TpuAgentSuiteError = utils.TpuAgentSuiteError
@@ -477,11 +477,8 @@ def _build_trajectory(harness: str, session_dir: Path, logs_dir: Path):
 
     Each harness converts differently (`HarnessTranscripts.convert_to_atif`).
     """
-    adaptor = harnesses.get(harness)
-    harness_transcripts = adaptor.transcripts if adaptor is not None else None
-    if harness_transcripts is None:
-        raise TpuAgentSuiteError(unsupported_message(harness))
-    trajectory = harness_transcripts.convert_to_atif(session_dir, logs_dir)
+    trajectory = harness_transcripts(harness).convert_to_atif(
+        session_dir, logs_dir)
     if trajectory is None:
         raise ValueError(
             f"No trajectory could be read from {session_dir}. A session that"

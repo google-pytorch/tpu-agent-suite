@@ -32,7 +32,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from framework import run_state, runtime  # noqa: E402
-from framework.hooks import dispatch  # noqa: E402
+from framework.hooks import actions, dispatch  # noqa: E402
 from framework.tests.hooks import helpers  # noqa: E402
 
 Path = pathlib.Path
@@ -104,16 +104,16 @@ class TestSessionStartLease(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _start(self, owner):
+    def _start(self, owner, harness="claude-code"):
         """Dispatch start-run; returns the lease the sweep saw."""
         seen = []
         with mock.patch("framework.compute.lease.session_owner",
-                        return_value=owner), \
+                        return_value=owner) as session_owner, \
                 mock.patch("framework.compute.lease.spawn_sweep",
                            side_effect=lambda run: seen.append(
                                runtime.compute.lease.read_owner(run))):
             _, code = dispatch.dispatch_hook(
-                harness="claude-code",
+                harness=harness,
                 package=self.PKG,
                 hook_name="hook",
                 event="SessionStart",
@@ -122,6 +122,7 @@ class TestSessionStartLease(unittest.TestCase):
                 raw_input_text=json.dumps({"session_id": "sess-1"}),
             )
         self.assertEqual(code, 0)
+        session_owner.assert_called_once_with(harness)
         return seen[0] if seen else None
 
     def test_failures_never_fail_the_session_start(self):
@@ -130,6 +131,19 @@ class TestSessionStartLease(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertIsNone(self._start(self.OWNER))
         self.assertIn("could not lease run", err.getvalue())
+
+    def test_warns_where_a_crashed_session_goes_unnoticed(self):
+        """Only a harness that can't detect a crash tells the user to reap."""
+        with mock.patch("framework.compute.cli.check_target_at_session_start",
+                        return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self._start(None, harness="cursor")
+        # Cursor shows a hook's message on stderr.
+        self.assertIn("job reap --run-id", err.getvalue())
+        for harness in ("claude-code", "codex", "antigravity"):
+            with self.subTest(harness=harness):
+                self.assertIsNone(
+                    actions._no_crash_cleanup_notice(self.PKG, "run", harness))
 
 
 class TestSessionEndReapHook(unittest.TestCase):

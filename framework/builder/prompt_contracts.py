@@ -25,7 +25,8 @@ import json
 import pathlib
 from typing import Any
 
-from framework import compute, frontmatter, journal, jsonio, paths, utils
+from framework import (compute, frontmatter, harnesses, journal, jsonio, paths,
+                       utils)
 from framework.builder import (harness_rules, hook_config, package_loader,
                                tokens)
 
@@ -222,8 +223,9 @@ def skill_package_contract(
     # skill can run at all, so it also goes where the harness can't remove
     # the shell.
     declares_shell = not skill.get("tools") or "shell" in skill["tools"]
-    shell_available = (declares_shell or hook_config.skill_tools_mode(harness)
-                       == hook_config.SKILL_TOOLS_UNENFORCED)
+    shell_available = (
+        declares_shell
+        or not harnesses.require(harness).capabilities.skill_tool_limits)
     targets = ", ".join(delegates) or "none"
     pkg_tag, pkg_path, runtime = tokens.package_runtime_paths(manifest)
 
@@ -275,8 +277,7 @@ def skill_document(
     plain document: it drives a runtime command rather than orchestrating.
     """
     header = skill_frontmatter(skill["name"], skill["description"])
-    # Called for its warning when the harness can't enforce `tools`.
-    hook_config.skill_tools_enforced(skill, target["harness"])
+    hook_config.warn_if_skill_tools_ignored(skill, target["harness"])
 
     source_path = utils.rooted(package_dir, skill["instructions"],
                                f"instructions for skill {skill['name']}")

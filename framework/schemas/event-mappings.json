@@ -122,7 +122,6 @@
             "agent_type": ["agent_type"],
             "live_tasks": "background_tasks",
             "live_statuses": ["running"],
-            "pause_resumes": {"env": "CLAUDE_CODE_ENTRYPOINT", "values": ["cli"]},
             "launches": {
               "delegate": {
                 "requested": "tool_input.run_in_background",

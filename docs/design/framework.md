@@ -170,11 +170,16 @@ are kept there rather than repeated here.
   `tool-mappings.json` and `event-mappings.json`. Each harness has one
   adaptor package under `framework/harnesses/`; a test keeps the adaptors
   and the tables naming the same harnesses.
+- Each adaptor also declares what its harness can do, in its `__init__.py`.
+  [`Capabilities`](../../framework/harnesses/base.py) lists the fields and
+  what each one means.
 
 ## Guarantees
 
-Beyond what each stage guarantees, these hold for the framework as a whole, for
-every package on every harness.
+The framework promises the following. Some of them depend on what the
+harness supports, and those only apply where the harness has that
+capability. Each harness lists its capabilities in
+`framework/harnesses/<harness>/__init__.py`.
 
 - **Contracts are generated.** The execution contract in every prompt is
   written from frontmatter, and an agent's `tools` are enforced as an upper

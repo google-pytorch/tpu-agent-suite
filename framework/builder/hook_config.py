@@ -26,7 +26,6 @@ from typing import Any
 
 from framework import harnesses, paths, utils
 from framework.builder import package_checks, package_loader
-from framework.harnesses import base
 
 # Margin the harness allows a hook over the hook's own timeout. hook-dispatch
 # enforces the declared timeout on the action it runs, but finishes a little
@@ -81,51 +80,37 @@ def fail_safe_hook_command(dispatch_cmd: str, hook_name: str, on_failure: str,
             f">&2; exit {exit_code}; }}")
 
 
-# A harness's `HarnessBuild.skill_tools` says how it handles the tool limit a
-# skill declares in its frontmatter: the skill-tools hook enforces it, or the
-# harness can't and the build warns instead of silently dropping it. A skill
-# that delegates also ships as an agent of the same name, and its `tools`
-# there are the agent's: a harness started with `--agent <skill>`
-# (Antigravity's runner starts tpu-agent that way) enforces them as it does
-# any agent's.
-SKILL_TOOLS_HOOK = base.SKILL_TOOLS_HOOK
+def warn_if_skill_tools_ignored(skill: dict[str, Any], harness: str) -> None:
+    """Warn when a skill lists tools the harness can't enforce.
 
-SKILL_TOOLS_UNENFORCED = base.SKILL_TOOLS_UNENFORCED
-
-
-def skill_tools_mode(harness: str) -> str | None:
-    """`harness`'s SKILL_TOOLS_* mode, or None if it is not registered."""
-    adaptor = harnesses.get(harness)
-    return adaptor.build.skill_tools if adaptor is not None else None
-
-
-def skill_tools_enforced(skill: dict[str, Any], harness: str) -> bool:
-    """Whether the harness enforces the skill's `tools` limit; warns if it can't."""
+    Only harnesses with `skill_tool_limits` enforce a skill's `tools`, through
+    the skill-tools hook. A skill that delegates is also built as an agent
+    with the same name, and a run started from it (`--agent <skill>`) gets
+    its `tools` enforced like any agent's.
+    """
     granted = skill.get("tools") or []
     if not granted:
-        return False
-    mode = skill_tools_mode(harness)
-    if mode is None:
+        return
+    adaptor = harnesses.get(harness)
+    if adaptor is None:
         raise utils.TpuAgentSuiteError(
             f"Skill '{skill['name']}' declares tools {sorted(granted)}, but"
             f" harness '{harness}' is not registered, so it has no skill tool"
             " restriction mode.")
-    if mode == SKILL_TOOLS_UNENFORCED:
+    if not adaptor.capabilities.skill_tool_limits:
         print(
             f"WARNING: Skill '{skill['name']}' declares tools {sorted(granted)}, but harness "
             f"'{harness}' cannot enforce tool restrictions on skills. All tools will remain available.",
             file=sys.stderr,
         )
-        return False
-    return True
 
 
 def hook_allowed_skill_tools(manifest: dict[str, Any],
                              harness: str) -> dict[str, list[str] | None]:
     """Map each skill to the tool names the skill-tools hook allows (None = no limit)."""
-    enforced = skill_tools_mode(harness) == SKILL_TOOLS_HOOK
-    always = (harnesses.require(harness).build.skill_always_allowed_tools
-              if enforced else ())
+    adaptor = harnesses.require(harness)
+    enforced = adaptor.capabilities.skill_tool_limits
+    always = adaptor.build.skill_always_allowed_tools if enforced else ()
     return {
         skill["name"]: (sorted({*skill["tools"], *always})
                         if enforced and skill.get("tools") else None)
@@ -174,7 +159,7 @@ def build_harness_hooks_config(
             continue
         # Skip the skill-tools hook on harnesses that can't enforce skill tools.
         if (hook.get("action") == "builtin:skill-tools"
-                and harness_build.skill_tools != SKILL_TOOLS_HOOK):
+                and not adaptor.capabilities.skill_tool_limits):
             continue
 
         hook_name = hook["name"]
@@ -211,7 +196,7 @@ def build_harness_hooks_config(
         # keep --timeout below that cap so dispatch settles on_failure itself.
         on_failure = hook.get("on_failure", utils.DEFAULT_HOOK_ON_FAILURE)
         on_failure_args = f" --on-failure {on_failure}"
-        max_timeout = adaptor.max_event_timeout(event)
+        max_timeout = adaptor.capabilities.max_event_timeout_s.get(event)
         harness_timeout = timeout + HOOK_DISPATCH_HEADROOM_S
         if max_timeout is not None:
             harness_timeout = min(harness_timeout, max_timeout)

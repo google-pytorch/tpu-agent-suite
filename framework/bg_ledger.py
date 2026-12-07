@@ -26,14 +26,12 @@ pieces.
 
 from __future__ import annotations
 
-import os
 import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
-from framework import jsonio, paths, utils
-from framework.harnesses import subagent_idle_mapping
+from framework import harnesses, jsonio, paths, utils
 
 
 def ledger_dir(session_id: str, agent_id: str) -> Path:
@@ -106,7 +104,7 @@ def background_launch_without_shell(
     `agent_tools`. Returns "" when the request is foreground, or from the root
     or an agent not in the table.
     """
-    idle_mapping = subagent_idle_mapping(harness) or {}
+    idle_mapping = harnesses.subagent_idle_mapping(harness) or {}
     requested = (idle_mapping.get("launches", {}).get(tool)
                  or {}).get("requested")
     if not (requested and utils.extract_by_path(raw_payload, str(requested))):
@@ -147,7 +145,7 @@ def outstanding_work(
     a package's runs outlast any ceiling, and dropping a live task on age
     would pass a stop while a healthy job runs.
     """
-    idle_mapping = subagent_idle_mapping(harness)
+    idle_mapping = harnesses.subagent_idle_mapping(harness)
     if idle_mapping is None or idle_mapping.get("source") != "ledger":
         return None, []
     live_tasks = utils.extract_by_path(raw_payload,
@@ -200,7 +198,7 @@ def reported_launch(
     background run needs none, which also catches a command the harness
     backgrounded on its own.
     """
-    idle_mapping = subagent_idle_mapping(harness)
+    idle_mapping = harnesses.subagent_idle_mapping(harness)
     if idle_mapping is None:
         return None
     launch = idle_mapping["launches"].get(tool)
@@ -218,30 +216,16 @@ def reported_launch(
     return task_id, str(launch.get("task_type") or "task")
 
 
-def harness_resumes_agent(event_payload: dict[str, Any], harness: str) -> bool:
-    """Whether the harness wakes this subagent once its background work ends.
+def harness_resumes_agent(harness: str) -> bool:
+    """Whether the harness wakes this subagent when its background work ends.
 
-    If it will, a stop made with work still running is a pause and may pass
-    unchecked; if not, the stop is final and must be refused.
-
-    A harness that reports idleness itself (`fully_idle_source` is
-    `harness`) resumes the agent. For a derived answer the idle mapping's
-    `pause_resumes` decides: the named environment variable of this hook
-    process must hold one of the listed values. Claude Code sets
-    `CLAUDE_CODE_ENTRYPOINT` to `cli` in an interactive session, which
-    resumes, and to `sdk-cli` headless, which does not. Anything else
-    answers no: a wrong refusal costs a short wait, a wrong pass delivers
-    the pause as the result and orphans the work.
+    If it does, stopping now is only a pause and is allowed. If it doesn't,
+    the stop is final and is refused. Read from the harness's `run_modes`,
+    which declare False where it isn't known.
     """
-    args = event_payload.get("args")
-    source = args.get("fully_idle_source") if isinstance(args, dict) else None
-    if source != "ledger":
-        return True
-    policy = (subagent_idle_mapping(harness) or {}).get("pause_resumes")
-    if isinstance(policy, dict) and policy.get("env"):
-        value = os.environ.get(str(policy["env"]))
-        return value is not None and value in (policy.get("values") or [])
-    return False
+    adaptor = harnesses.get(harness)
+    return (adaptor is not None
+            and adaptor.capabilities.run_modes.resumes_paused_subagents())
 
 
 def idle_gate_verdict(
@@ -257,7 +241,7 @@ def idle_gate_verdict(
     exists to validate. Refusing keeps the agent in its turn, where the
     completions do reach it, and the stop after them is the one checked.
 
-    `harness_resumes` is `harness_resumes_agent` for this event, if the
+    `harness_resumes` is `harness_resumes_agent` for this harness, if the
     caller already asked, as the dispatcher does for this and the skip filter.
     """
     args = event_payload.get("args")
@@ -265,7 +249,7 @@ def idle_gate_verdict(
             and args.get("fully_idle_source") == "ledger"):
         return None
     if harness_resumes is None:
-        harness_resumes = harness_resumes_agent(event_payload, harness)
+        harness_resumes = harness_resumes_agent(harness)
     if harness_resumes:
         return None
     outstanding = [

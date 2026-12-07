@@ -37,7 +37,21 @@ class Codex(hooks.CodexHooks):
     name = "codex"
     display_name = "Codex"
     config_dir = ".codex"
-    process_names = frozenset({"codex"})
+    capabilities = base.Capabilities(
+        subagents=True,
+        skill_tool_limits=False,
+        effort=False,
+        trajectory_export=True,
+        session_process_names=frozenset({"codex"}),
+        run_modes=base.RunModes(
+            interactive_env_var=None,
+            interactive_env_values=frozenset(),
+            resumes_paused_subagents_interactive=False,
+            resumes_paused_subagents_headless=False,
+            headless_idle_root_timeout_s=None,
+        ),
+        max_event_timeout_s={"SessionEnd": 3},
+    )
 
     @functools.cached_property
     def build(self) -> base.HarnessBuild:

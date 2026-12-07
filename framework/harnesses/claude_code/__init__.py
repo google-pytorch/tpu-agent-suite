@@ -37,7 +37,23 @@ class ClaudeCode(hooks.ClaudeCodeHooks):
     name = "claude-code"
     display_name = "Claude Code"
     config_dir = ".claude"
-    process_names = frozenset({"claude"})
+    capabilities = base.Capabilities(
+        subagents=True,
+        skill_tool_limits=True,
+        effort=True,
+        trajectory_export=True,
+        session_process_names=frozenset({"claude"}),
+        run_modes=base.RunModes(
+            # `cli` in an interactive session, `sdk-cli` in a headless one.
+            interactive_env_var="CLAUDE_CODE_ENTRYPOINT",
+            interactive_env_values=frozenset({"cli"}),
+            resumes_paused_subagents_interactive=True,
+            # Measured: in headless runs it is not woken up again.
+            resumes_paused_subagents_headless=False,
+            headless_idle_root_timeout_s=None,
+        ),
+        max_event_timeout_s={},
+    )
 
     @functools.cached_property
     def build(self) -> base.HarnessBuild:

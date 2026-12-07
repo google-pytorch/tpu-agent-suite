@@ -101,14 +101,14 @@ class TestProcessInfo(unittest.TestCase):
 
 class TestSessionOwner(unittest.TestCase):
 
-    def _owner(self, *chain: str):
+    def _owner(self, *chain: str, harness: str = "claude-code"):
         """The owner above pid 40, whose ancestors are named `chain`."""
         tree = {
             40 - 10 * i: (30 - 10 * i, str(i), name)
             for i, name in enumerate(chain)
         }
         with patch.object(jobs, "process_info", side_effect=tree.get):
-            return lease.session_owner(40)
+            return lease.session_owner(harness, 40)
 
     def test_only_a_known_harness_process_is_the_owner(self):
         owner = self._owner("bash", "-zsh", "claude")
@@ -119,7 +119,13 @@ class TestSessionOwner(unittest.TestCase):
         with patch.object(jobs,
                           "process_info",
                           side_effect=jobs.ProcessUnknown):
-            self.assertIsNone(lease.session_owner(40))
+            self.assertIsNone(lease.session_owner("claude-code", 40))
+        # Each harness accepts only its own process.
+        self.assertIsNone(self._owner("bash", "claude", harness="codex"))
+        self.assertEqual(
+            self._owner("bash", "agy", harness="antigravity")["pid"], 30)
+        # Cursor has no session process, so its runs are never leased.
+        self.assertIsNone(self._owner("bash", "cursor", harness="cursor"))
 
 
 class TestSessionRun(_LeaseTestCase):
@@ -143,10 +149,13 @@ class TestSessionRun(_LeaseTestCase):
         self._lease(RUN, harness, "2026-01-01T00:00:01Z", "ws-old")
         # The same process after `/clear`: its newer session is the one live.
         self._lease(OTHER_RUN, harness, "2026-01-01T00:00:02Z", "ws-new")
-        # Another session's harness, however recent, is not ours.
+        # An outer harness, however recent, is not ours: the nearest leased
+        # parent wins, whatever its name.
         self._lease(third, dict(harness, pid=99), "2026-01-01T00:00:09Z",
                     "ws-other")
-        with patch.object(lease, "session_owner", return_value=harness):
+        # The command runs under a shell, under the harness process.
+        above = [(4300, "x", "bash"), (4242, "s", "agy"), (99, "s", "claude")]
+        with patch.object(lease, "_ancestors", return_value=above):
             self.assertEqual(lease.session_run(),
                              (OTHER_RUN, self.tmp / "ws-new"))
             # A workspace deleted since its claim has nothing to resolve.
@@ -154,8 +163,8 @@ class TestSessionRun(_LeaseTestCase):
             self.assertEqual(lease.session_run(), (RUN, self.tmp / "ws-old"))
         # A pid reused by a later process is not the harness that leased.
         with patch.object(lease,
-                          "session_owner",
-                          return_value=dict(harness, started="t")):
+                          "_ancestors",
+                          return_value=[(4242, "t", "claude")]):
             self.assertIsNone(lease.session_run())
 
 
