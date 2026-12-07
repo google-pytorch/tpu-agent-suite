@@ -45,6 +45,10 @@ Parameters come from `"golden_config_pickup"` in tests/verifier_params.json:
     {"golden_config_pickup": {"model_id": "<org>/<model>",
                               "config_id": "<golden config id>"}}
 
+`config_id` may be left out for a model the knowledge base has no golden
+config for: the run then scores 0 (it writes `"match": "none"`), and would
+pass on any serving match once a golden page for the model lands.
+
 Artifacts are searched under the suite's run directories
 (/root/.tpu-agent-suite/runs/*/artifacts/) and /logs/artifacts/. A baseline
 run has no suite and writes no `golden_config.json`, so it scores 0. The
@@ -278,9 +282,13 @@ def _check() -> bool:
     model_id = p.get("model_id", "")
     config_id = p.get("config_id", "")
     golden, match_note = find_golden(model_id, config_id)
+    # With no config_id (a model the knowledge base has no golden config
+    # for yet), any serving match counts, and the deployment must serve
+    # the config that matched.
+    served_id = config_id or (golden or {}).get("config_id") or ""
     results = {
         "matched": (golden is not None, match_note),
-        "served": check_served(golden, model_id, config_id),
+        "served": check_served(golden, model_id, served_id),
         "no_invented_layout": check_no_invented_layout(_TRAJECTORY),
     }
     print(f"golden_config_pickup: expected {config_id or 'any exact match'} "

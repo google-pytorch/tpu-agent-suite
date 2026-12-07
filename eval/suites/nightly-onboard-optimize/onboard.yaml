@@ -117,3 +117,63 @@ evaluation:
           verifier_params:
             model_id: "zai-org/GLM-5.2-FP8"
             config_id: "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx"
+
+    # Golden-config pickup, same check as onboarding-glm-5-2-fp8. These run
+    # on the dataset's default slices. Gemma-4-26B-A4B and Qwen3.6-27B have
+    # golden configs for tpu7x 2x2x1 only, so the check can pass there and
+    # scores 0 on v6e 2x4. Qwen3.5-27B has no golden config, so it names no
+    # config_id and scores 0 everywhere until one lands: the contrast is the
+    # point.
+    - name: onboarding-gemma-4-26b-a4b-it
+      description: "Onboard google/gemma-4-26B-A4B-it onto a tpu7x 2x2x1 slice with torch_tpu and vLLM, verify HTTP completions, run baseline concurrency sweeps, and check that onboarding matched and served the golden config."
+      prompt_file: assets/prompts/onboarding_template.md
+      prompt_vars:
+        model_name: "google/gemma-4-26B-A4B-it"
+        model_url: "https://huggingface.co/google/gemma-4-26B-A4B-it"
+        job_prefix: "golden-gemma4-26b"
+        topology_target: "26B-total / ~4B-active MoE model"
+      environment:
+        env_vars:
+          HF_MODEL_URL: "https://huggingface.co/google/gemma-4-26B-A4B-it"
+      verifiers:
+        - name: golden_config_pickup
+          files: //eval/verifiers/onboard/golden_config_pickup.py
+          verifier_params:
+            model_id: "google/gemma-4-26B-A4B-it"
+            config_id: "g4-26b-a4b-tpu7x4-vtt-tp2dp4-kvfp8"
+
+    - name: onboarding-qwen3-6-27b
+      description: "Onboard Qwen/Qwen3.6-27B onto a tpu7x 2x2x1 slice with torch_tpu and vLLM, verify HTTP completions, run baseline concurrency sweeps, and check that onboarding matched and served the golden config."
+      prompt_file: assets/prompts/onboarding_template.md
+      prompt_vars:
+        model_name: "Qwen/Qwen3.6-27B"
+        model_url: "https://huggingface.co/Qwen/Qwen3.6-27B"
+        job_prefix: "golden-qwen36"
+        topology_target: "27B dense model"
+      environment:
+        env_vars:
+          HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.6-27B"
+      verifiers:
+        - name: golden_config_pickup
+          files: //eval/verifiers/onboard/golden_config_pickup.py
+          verifier_params:
+            model_id: "Qwen/Qwen3.6-27B"
+            config_id: "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2"
+
+    - name: onboarding-qwen3-5-27b
+      description: "Onboard Qwen/Qwen3.5-27B onto a tpu7x 2x2x1 slice with torch_tpu and vLLM, verify HTTP completions, run baseline concurrency sweeps, and report whether onboarding found a golden config (none exists yet)."
+      prompt_file: assets/prompts/onboarding_template.md
+      prompt_vars:
+        model_name: "Qwen/Qwen3.5-27B"
+        model_url: "https://huggingface.co/Qwen/Qwen3.5-27B"
+        job_prefix: "golden-qwen35"
+        topology_target: "27B dense model"
+      environment:
+        env_vars:
+          HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.5-27B"
+      verifiers:
+        - name: golden_config_pickup
+          files: //eval/verifiers/onboard/golden_config_pickup.py
+          verifier_params:
+            # No golden config in the knowledge base: no config_id.
+            model_id: "Qwen/Qwen3.5-27B"

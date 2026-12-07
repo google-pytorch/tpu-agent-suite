@@ -179,6 +179,28 @@ class GoldenConfigPickupTest(unittest.TestCase):
         self.write_golden(config_id="glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci")
         self.assertFalse(self.passes())
 
+    def write_params_without_config_id(self):
+        (self.tmp / "verifier_params.json").write_text(
+            json.dumps({"golden_config_pickup": {
+                "model_id": MODEL
+            }}))
+
+    def test_without_config_id_no_golden_match_fails(self):
+        # A model with no golden page: golden_configs.py writes "none".
+        self.write_params_without_config_id()
+        self.write_golden(match="none", config_id=None)
+        self.assertFalse(self.passes())
+
+    def test_without_config_id_any_served_exact_match_passes(self):
+        self.write_params_without_config_id()
+        self.assertTrue(self.passes())
+
+    def test_without_config_id_served_id_must_match_the_golden(self):
+        self.write_params_without_config_id()
+        self.write_deployment(TYPED_ARGS,
+                              golden_id="glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci")
+        self.assertFalse(self.passes())
+
     # served
 
     def test_string_values_as_the_package_writes_them_pass(self):
