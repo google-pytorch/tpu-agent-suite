@@ -115,7 +115,7 @@ families:
     source_paths:
     - eval/datasets/kernel-set1/*/tests
     - eval/datasets/nightly-functional/jaxbench-*/tests
-    - eval/suites/jaxbench
+    - eval/suites/kernel/jaxbench
     - eval/verifiers/common
     history:
       v1: initial
@@ -124,7 +124,7 @@ families:
     inputs_sha256:
       v1: sha256:4917f33ff69d13505dac2106623076a06ae527a08dc0756c1ea455799434f746
       v2: sha256:04ce1cace4b9922864220e0a41b87642a9d16794540257631b79ca1466e2bf12
-      v3: sha256:36c2869bfd4737d7d919fec00f82267a8c498f5c9276f5107fae417bc0c29b47
+      v3: sha256:33ce24059707d0e61b8d3daef7ef08fe787ea1bef49f1cd080e54c4b0cd3a9c6
   knowledgebase:
     current: v2
     description: TPU Knowledge QA rubric suite

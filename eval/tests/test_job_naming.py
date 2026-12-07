@@ -337,6 +337,7 @@ class TestJobNamingCI(unittest.TestCase):
             # JAXBench markers & case slug regex
             ("jaxbench", None, "jaxbench"),
             ("suites/jaxbench/level1", None, "jaxbench"),
+            ("suites/kernel/jaxbench/level1", None, "jaxbench"),
             (None, ["kernel-set1/foo"], "jaxbench"),
             (None, ["1p-softmax"], "jaxbench"),
             (None, ["32p-gemm"], "jaxbench"),
