@@ -165,6 +165,8 @@ developer who wants to check a file directly.
 Two rules apply to every result. Its `status` must come from the list the
 schema allows, and each status names the fields that must accompany it. A
 `completed` result must point to at least one artifact file under its run.
+For both requests and results, any schema that declares `run_id` also requires
+a provided `run_id` string to match the active session's run.
 
 ### Compute
 

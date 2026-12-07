@@ -200,6 +200,21 @@ def _delegation_denial_reason(
     return reason
 
 
+def _check_session_run_id(schema: dict[str, Any], payload: Any,
+                          ctx_run_id: str | None) -> list[str]:
+    """Reject payloads whose `run_id` disagrees with the active session's run."""
+    if (not ctx_run_id or not isinstance(payload, dict)
+            or "run_id" not in schema.get("properties", {})):
+        return []
+    got = payload.get("run_id")
+    if isinstance(got, str) and got != ctx_run_id:
+        return [
+            f"$.run_id: '{got}' does not match this session's run_id "
+            f"'{ctx_run_id}' (do not copy example run_ids)."
+        ]
+    return []
+
+
 def result_problems(schema: dict[str, Any], result: Any) -> list[str]:
     """Everything wrong with `result` against a `produces` schema.
 
@@ -212,8 +227,12 @@ def result_problems(schema: dict[str, Any], result: Any) -> list[str]:
     return problems + check_status_payload(schema, result)
 
 
-def contract_problems(package: str, agent_name: str, payload: Any, *,
-                      result: bool) -> list[str]:
+def contract_problems(package: str,
+                      agent_name: str,
+                      payload: Any,
+                      *,
+                      result: bool,
+                      run_id: str | None = None) -> list[str]:
     """Check a request (`accepts`) or a result (`produces`) for an agent.
 
     Empty when schema verification is disabled or the agent has no such
@@ -226,8 +245,9 @@ def contract_problems(package: str, agent_name: str, payload: Any, *,
     schema = produces if result else accepts
     if not schema:
         return []
-    return (result_problems(schema, payload)
-            if result else utils.validate_instance(payload, schema))
+    problems = (result_problems(schema, payload)
+                if result else utils.validate_instance(payload, schema))
+    return problems + _check_session_run_id(schema, payload, run_id)
 
 
 def _schema_verifiers_disabled() -> bool:
@@ -310,8 +330,10 @@ def builtin_validate_schema(
                     for k, v in cand.items()
                     if k not in routing_keys or k in schema_props
                 }
-                cand_errors = utils.validate_instance(payload_to_test,
-                                                      accepts_schema)
+                cand_errors = (
+                    utils.validate_instance(payload_to_test, accepts_schema) +
+                    _check_session_run_id(accepts_schema, payload_to_test,
+                                          ctx_run_id))
                 if not cand_errors:
                     matched = True
                     break
@@ -370,7 +392,9 @@ def builtin_validate_schema(
         # schema wins.
         all_errors: list[str] = []
         for cand in reversed(candidates):
-            cand_errors = result_problems(produces_schema, cand)
+            cand_errors = (
+                result_problems(produces_schema, cand) +
+                _check_session_run_id(produces_schema, cand, ctx_run_id))
             if not cand_errors:
                 _record_schema_check("produces",
                                      subagent_name, [],

@@ -169,6 +169,8 @@ class SchemaComplianceTest(unittest.TestCase):
 
                 # 2. Denied PreToolUse (missing required `query`).
                 bad_req = dict(example("tpu-knowledge-base", "accepts"))
+                if "run_id" in bad_req:
+                    bad_req["run_id"] = run_id
                 del bad_req["query"]
                 res = agent_contracts.builtin_validate_schema(
                     package="tpu-agent-suite",
@@ -188,7 +190,9 @@ class SchemaComplianceTest(unittest.TestCase):
                 self.assertEqual(res["decision"], "deny")
 
                 # 3. Allowed PreToolUse.
-                good_req = example("tpu-knowledge-base", "accepts")
+                good_req = dict(example("tpu-knowledge-base", "accepts"))
+                if "run_id" in good_req:
+                    good_req["run_id"] = run_id
                 res = agent_contracts.builtin_validate_schema(
                     package="tpu-agent-suite",
                     workspace=pkg_root,
@@ -222,7 +226,9 @@ class SchemaComplianceTest(unittest.TestCase):
                 self.assertEqual(res["decision"], "deny")
 
                 # 5. Allowed SubagentStop.
-                good_out = example("tpu-knowledge-base", "produces")
+                good_out = dict(example("tpu-knowledge-base", "produces"))
+                if "run_id" in good_out:
+                    good_out["run_id"] = run_id
                 res = agent_contracts.builtin_validate_schema(
                     package="tpu-agent-suite",
                     workspace=pkg_root,

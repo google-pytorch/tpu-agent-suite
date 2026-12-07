@@ -454,7 +454,7 @@ def queue(
                    if requester else "a request with no --parent")
             raise ItemError(f"no skill declares {to} in delegates, so {who}"
                             " cannot go to it")
-        _check_contract(package, to, request, result=False)
+        _check_contract(package, to, request, result=False, run_id=run_id)
         for ref in refs:
             # Raises for an unknown item: such a row could never run.
             ref_satisfied(document, ref)
@@ -487,11 +487,15 @@ def queue(
         return item
 
 
-def _check_contract(package: str, to: str, payload: Any, *,
-                    result: bool) -> None:
+def _check_contract(package: str,
+                    to: str,
+                    payload: Any,
+                    *,
+                    result: bool,
+                    run_id: str | None = None) -> None:
     """Refuse a request (`accepts`) or answer (`produces`) `to` would reject."""
     problems = (agent_contracts.contract_problems(
-        package, to, payload, result=result) if package else [])
+        package, to, payload, result=result, run_id=run_id) if package else [])
     if problems:
         side = "answer from" if result else "request to"
         raise ItemError(f"{side} {to} violates its contract: " +
@@ -661,7 +665,11 @@ def answer(run_id: str,
 
     def change(document: dict[str, Any], item: dict[str,
                                                     Any]) -> dict[str, str]:
-        _check_contract(package, item["to"], response, result=True)
+        _check_contract(package,
+                        item["to"],
+                        response,
+                        result=True,
+                        run_id=run_id)
         item.update(status=STATUS_COMPLETED,
                     response=response,
                     blocked_on=[],

@@ -71,18 +71,20 @@ class TestBuiltinValidateSchema(unittest.TestCase):
             "prompt": string,
             "run_id": string
         })
-        schema("helper-result.json", ["status"], {
-            "status": string,
-            "summary": string,
-            "artifacts": {
-                "type": "array"
-            },
-        }, {
-            "status": "completed",
-            "artifacts": [{
-                "file": "summary.json"
-            }]
-        })
+        schema(
+            "helper-result.json", ["status"], {
+                "status": string,
+                "summary": string,
+                "run_id": string,
+                "artifacts": {
+                    "type": "array"
+                },
+            }, {
+                "status": "completed",
+                "artifacts": [{
+                    "file": "summary.json"
+                }]
+            })
         # Like the shipped request schemas that make run_id mandatory; its
         # placeholder example is what the denial must not let win.
         schema("strict-request.json", ["prompt", "run_id"], {
@@ -373,6 +375,50 @@ class TestBuiltinValidateSchema(unittest.TestCase):
                 }, harness, "PreToolUse", "test-pkg@1.0.0", self.workspace_dir)
             with self.subTest(harness=harness, msg=msg[:12]):
                 self.assertEqual(self._validate(ev)["decision"], expected)
+
+    def test_rejects_mismatched_session_run_id_on_request_and_result(self):
+        """`validate-schema` and `contract_problems` reject wrong/empty `run_id`s."""
+        real_run_id = "20261203T180000Z-abcdef012345"
+        bad_run_ids = (
+            "20260914T120000Z-000000000000",  # schema-example placeholder
+            "20261101T090000Z-112233445566",  # stale non-placeholder run_id
+            "",  # explicit empty string
+        )
+        for event in ("PreToolUse", "SubagentStop"):
+            for run_id, want in (*((bad, "deny") for bad in bad_run_ids),
+                                 (real_run_id, "allow")):
+                body = ({
+                    "prompt": "work",
+                    "run_id": run_id
+                } if event == "PreToolUse" else {
+                    "status": "in_progress",
+                    "run_id": run_id
+                })
+                payload: dict[str, Any] = {
+                    "event": event,
+                    "subagent": "helper",
+                    "context": {
+                        "run_id": real_run_id
+                    },
+                }
+                if event == "PreToolUse":
+                    payload["tool"] = "delegate"
+                    payload["args"] = {"prompt": json.dumps(body)}
+                else:
+                    payload["output"] = json.dumps(body)
+                with self.subTest(event=event, run_id=run_id):
+                    res = self._validate(payload)
+                    self.assertEqual(res["decision"], want)
+                    if want == "deny":
+                        self.assertIn(real_run_id, res["reason"])
+                    problems = agent_contracts.contract_problems(
+                        "test-pkg@1.0.0",
+                        "helper",
+                        body,
+                        result=(event == "SubagentStop"),
+                        run_id=real_run_id,
+                    )
+                    self.assertEqual(bool(problems), want == "deny")
 
 
 class TestBuiltinSkillTools(unittest.TestCase):
