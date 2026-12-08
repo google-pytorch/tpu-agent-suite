@@ -255,6 +255,18 @@ class ComputeDriver(abc.ABC):
         return python_interpreter or self.python_interpreter or "python3"
 
     @classmethod
+    def merge_params(cls, env_params: dict[str, Any],
+                     overrides: dict[str, Any]) -> dict[str, Any]:
+        """Merge profile params from environment.json with CLI overrides.
+
+        By default, explicit CLI overrides overwrite matching keys. A driver
+        with paired aliases (e.g. a generic topology flag and a backend-native
+        slice flag) can override this so a CLI override on one drops a stale
+        paired value from the profile.
+        """
+        return {**env_params, **overrides}
+
+    @classmethod
     @abc.abstractmethod
     def from_params(cls, params: dict[str, Any]) -> ComputeDriver:
         """Validate required parameters and construct the driver instance.

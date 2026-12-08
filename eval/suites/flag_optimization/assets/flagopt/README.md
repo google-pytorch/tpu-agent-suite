@@ -1,11 +1,12 @@
 # flagopt
 
 `flagopt` runs, measures and compares MaxText training runs of this task's
-workload on its TPU slice. It is one Python file,
-`/opt/flagopt/flagopt.py`, and reads this task's spec (`$FLAGOPT_TASK`) from
-`/opt/flagopt/tasks.json`: the fixed settings, the tunable knobs with their
-allowed values, the baseline config, the slice and the measurement.
-`flagopt spec --json` prints the resolved spec.
+workload on its TPU slice through the eval run's configured compute backend
+(`$COMPUTE_BACKEND`, default `gke_job`). It lives under `/opt/flagopt/` and
+reads this task's spec (`$FLAGOPT_TASK`) from `/opt/flagopt/tasks.json`: the
+fixed settings, the tunable knobs with their allowed values, the baseline
+config, the slice and the measurement. `flagopt spec --json` prints the
+resolved spec.
 
 ## Commands
 
@@ -15,11 +16,11 @@ allowed values, the baseline config, the slice and the measurement.
 | `flagopt example > cfg.json` | the current (baseline) config in the deliverable format, a starting point for edits |
 | `flagopt validate cfg.json` | checks a config and prints the exact MaxText overrides and `LIBTPU_INIT_ARGS` |
 | `flagopt aot cfg.json` | ahead-of-time compiles the config for the task's slice **on your CPU** (no TPU): catches configs that do not compile and reports peak HBM per device against the slice's HBM |
-| `flagopt render cfg.json` | prints the Kubernetes manifests a run would submit, without submitting |
-| `flagopt run cfg.json --label NAME` | submits one TPU Job (one pod per host), waits for it, collects logs and metrics, deletes the Job; the Job name is the label plus a unique suffix, so repeating a label never overwrites an earlier run |
+| `flagopt render cfg.json` | prints the backend target flags and pod recipe script a run would submit, without submitting |
+| `flagopt run cfg.json --label NAME` | submits one TPU job on the configured compute backend, waits for it, collects logs and metrics, and cancels/deletes the job; the job name is the label plus a unique suffix, so repeating a label never overwrites an earlier run |
 | `flagopt run baseline --label base` | the same for the current config |
 | `flagopt compare RUN_A RUN_B` | speedup of B over A and the accuracy check between two finished runs |
-| `flagopt logs JOB [--tail N]`, `flagopt list`, `flagopt delete JOB` | inspect and clean up Jobs |
+| `flagopt logs JOB [--tail N]`, `flagopt list`, `flagopt delete JOB` | inspect and clean up your own `flagopt` jobs |
 | `flagopt timer` | time used and remaining in the time budget |
 
 `flagopt run` options:
@@ -28,8 +29,8 @@ allowed values, the baseline config, the slice and the measurement.
 |---|---|
 | `--steps N` | training steps (default: the measurement's step count) |
 | `--weights random` | random init instead of loading the model checkpoint: starts faster, same step time |
-| `--profile` | captures an XProf trace of steps 2..4 (before the measured steps) into the leader pod's `/tmp/flagopt/out` |
-| `--hold-sec N` | keeps the leader pod up for N seconds after training, e.g. to `kubectl cp <pod>:/tmp/flagopt/out ./prof` and open the trace with `xprof` / TensorBoard |
+| `--profile` | captures an XProf trace of steps 2..4 (before the measured steps) into `$FLAGOPT_GCS_SCRATCH` when set, otherwise the leader pod's `/tmp/flagopt/out` |
+| `--hold-sec N` | keeps worker 0 up for N seconds after training (on GKE / `gke_job`, e.g. to `kubectl cp <pod>:/tmp/flagopt/out ./prof` and inspect traces with `xprof` / TensorBoard; on other backends, set `FLAGOPT_GCS_SCRATCH=gs://...` to persist profiles) |
 | `--keep` | does not delete the Job when it finishes (delete it yourself with `flagopt delete`) |
 | `--queue-timeout S`, `--run-timeout S` | override how long to wait for capacity and for the run |
 | `--runs-dir DIR` | where results go (default `/workspace/runs`) |
@@ -62,7 +63,7 @@ not allow XLA flags.
   skipped steps).
 - Results go to `/workspace/runs/<job>/` (`flagopt run` prints the Job name): `result.json` (status, per-step
   loss / gradient norm / step time, p50 / p90 / CV step time, tokens/s),
-  `leader.log`, `job.json` and `pod_script.sh`. Every submit and delete is
+  `leader.log`, `candidate.json` and `pod_script.sh`. Every submit and delete is
   appended to `/workspace/runs/job_log.md`.
 - `flagopt compare` reports the speedup (baseline median step time /
   candidate median step time) and checks that, over the first 15 steps, the
@@ -74,10 +75,10 @@ not allow XLA flags.
 
 ## Waiting for capacity
 
-The cluster is shared. A Job waiting for capacity stays queued (Kueue) and
-`flagopt run` waits for it, within its queue timeout; a full cluster is not a
-failure. Once running, a Job is stopped at its run timeout. Use only these
-bounded waits.
+The cluster is shared. A Job waiting for capacity stays queued until capacity
+is available and `flagopt run` waits for it, within its queue timeout; a full
+cluster is not a failure. Once running, a Job is stopped at its run timeout.
+Use only these bounded waits.
 
 ## Time budget
 

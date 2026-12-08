@@ -18,7 +18,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# measure.py and flagopt.py are staged once, in tests/, the parent dir.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import measure  # noqa: E402  (one shared, cached measurement)
 from rewardkit import criterion  # noqa: E402
 

@@ -14,21 +14,26 @@
 """The one measurement every rewardkit criterion of this task reads.
 
 rewardkit runs the criteria under tests/ concurrently, in threads of one
-process. Each criterion directory carries a copy of this module and the first
-one on PYTHONPATH wins, so they all share one `evaluate()`, which measures the
-agent's config once and caches the result:
+process. This module and flagopt.py are staged once, in tests/ itself; each
+criterion (tests/<criterion>/<criterion>.py) puts tests/ on sys.path and
+imports it, so they all share one `evaluate()`, which measures the agent's
+config once and caches the result:
 
   1. Validate <workspace>/output/best_config.json against the task's spec:
-     $FLAGOPT_TASK in the root-owned /opt/flagopt/tasks.json, read with the
-     root-owned /opt/flagopt/flagopt.py (the agent runs as an unprivileged
-     user and cannot change either).
-  2. Delete any Job the agent left behind in this trial.
+     $FLAGOPT_TASK in tests/tasks.json, read with flagopt.py. Both reach the
+     container only after the agent's session, like the rest of tests/.
+  2. Pick the trial's compute backend ($COMPUTE_BACKEND from the config's
+     verifier.env, default gke_job) and free the slice: on gke_job, delete any
+     Job, Service or ConfigMap the agent left behind in this trial.
   3. Baseline: tests/baselines/<task>.json, recorded once per task
      (eval/suites/flag_optimization/record_baseline.py). A task without a
      recording measures the baseline live (TODO: record them).
-  4. Run the agent's config in a fresh Job, measured exactly as `flagopt run`
-     (one retry if its step time is noisy; one retry with random init, against
-     the recorded random-init baseline, if it fails with checkpoint weights).
+  4. Run the agent's config as a fresh batch job through the compute backend
+     (compute_client.py: the same `runtime.py compute` the agent uses, from a
+     root-owned copy staged in tests/__compute_runtime__/), measured by
+     flagopt (one retry if its step time is noisy; one retry with random init,
+     against the recorded random-init baseline, if it fails with checkpoint
+     weights).
   5. Accuracy gate: per-step loss and gradient norm over the first
      `gate_steps` steps must match the baseline's within tolerance.
   6. speedup = baseline p50 step time / candidate p50 step time; the reward
@@ -41,29 +46,48 @@ verification.md under the verifier log dir hold every detail.
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
 from pathlib import Path
+from typing import Any
 
-# The verifier's environment comes from task.toml, not from the agent, so these
-# overrides exist for the unit tests only.
-FLAGOPT_HOME = Path(os.environ.get("FLAGOPT_HOME", "/opt/flagopt"))
-TESTS = Path(os.environ.get("TESTS_DIR", Path(__file__).resolve().parents[1]))
-if str(FLAGOPT_HOME) not in sys.path:
-    sys.path.insert(0, str(FLAGOPT_HOME))
-import flagopt  # noqa: E402  (the root-owned copy in the image)
+HERE = Path(__file__).resolve().parent
+TESTS = HERE  # staged in tests/, next to flagopt.py, compute_client.py, tasks.json and baselines/
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+if not (HERE / "flagopt.py").is_file():
+    # Direct source-tree import (e.g. unit tests outside a compiled tests/ dir).
+    _repo_flagopt = (HERE.parents[1] / "suites" / "flag_optimization" /
+                     "assets" / "flagopt")
+    if _repo_flagopt.is_dir() and str(_repo_flagopt) not in sys.path:
+        sys.path.insert(0, str(_repo_flagopt))
+import compute_client  # noqa: E402
+import flagopt  # noqa: E402
+
+# A root-owned copy of the agent suite's compute runtime (framework/, the
+# package version file and the external drivers/), staged after the agent's
+# session by the suite's `verifier_compute_runtime` (suite_to_harbor's
+# COMPUTE_RUNTIME_DIRNAME).
+COMPUTE_RUNTIME = TESTS / "__compute_runtime__"
 
 BASELINES_DIR = TESTS / "baselines"
+# Resources the agent may leave behind: its Jobs, their headless Services, and
+# the per-Job ConfigMap the compute backend's gke_job driver creates (it has
+# no owner reference, so deleting the Job does not remove it).
+LEFTOVER_KINDS = ("jobs", "services", "configmaps")
 # eval/adapter/kube_gate_setup.sh installs this in every trial and puts
 # /usr/local/bin/kubectl in front of it: every kubectl call is scoped to the
 # trial's own resources (the `eval-trial-id` label).
 KUBE_GATE_WRAPPER = Path("/usr/libexec/kubectl-wrapper")
-# Offline regrade gate marker: flag optimization launches live MaxText GKE/TPU Jobs.
+# Offline regrade gate marker: flag optimization launches live MaxText TPU jobs.
 REQUIRES_LIVE_TPU = True  # REQUIRES_LIVE_TPU=1
 
 _LOCK = threading.Lock()
@@ -123,6 +147,250 @@ def _kube_gated() -> bool:
     ) and not os.environ.get("FLAGOPT_VERIFIER_KUBECTL")
 
 
+def cleanup_leftovers(namespace: str) -> None:
+    """Delete this trial's leftover workloads; only call it under the gate."""
+    for kind in LEFTOVER_KINDS:
+        try:
+            subprocess.run(
+                _kubectl_cmd() +
+                ["delete", kind, "--all", "--wait=false", "-n", namespace],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log(f"cleanup of leftover {kind} failed: {exc}")
+
+
+def _staged_runtime() -> tuple[Path, tuple[Path, ...]]:
+    """The verifier's tamper-proof staged runtime (or $FLAGOPT_COMPUTE_RUNTIME)."""
+    runtime = Path(
+        os.environ.get("FLAGOPT_COMPUTE_RUNTIME")
+        or COMPUTE_RUNTIME / "framework" / "runtime.py")
+    drivers_dir = COMPUTE_RUNTIME / "drivers"
+    drivers = (drivers_dir, ) if drivers_dir.is_dir() else ()
+    return runtime, drivers
+
+
+def make_compute(backend: str, flags: list[str]) -> compute_client.Compute:
+    """A Compute on the staged runtime, in a fresh root-owned home.
+
+    The home is world-readable (not writable): gke_job hands files under it to
+    kubectl, which runs as the kube-gate user. $FLAGOPT_COMPUTE_RUNTIME
+    replaces the runtime (the tests' fake).
+    """
+    runtime, drivers = _staged_runtime()
+    home = Path(tempfile.mkdtemp(prefix="flagopt-compute-"))
+    home.chmod(0o755)
+    # The run's job records live there; nothing reads them after this
+    # process (rewardkit, one per trial) ends.
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    return compute_client.Compute(runtime,
+                                  backend,
+                                  flags,
+                                  home,
+                                  drivers=drivers)
+
+
+def _find_agent_compute_homes(workspace: Path,
+                              max_depth: int = 3) -> list[Path]:
+    """Locate `.compute_home` directories with a valid `flagopt_run_id`."""
+    candidates: list[Path] = []
+    runs_dir = Path(os.environ.get("FLAGOPT_RUNS_DIR") or (workspace / "runs"))
+    candidates.append(runs_dir / ".compute_home")
+    skip_dirs = frozenset({
+        ".git",
+        ".claude",
+        ".tpu-agent-suite",
+        "__pycache__",
+        "node_modules",
+        ".venv",
+        "venv",
+    })
+    if workspace.is_dir() and not workspace.is_symlink():
+        base_depth = len(workspace.parts)
+        for root, dirs, _ in os.walk(workspace, followlinks=False):
+            root_path = Path(root)
+            if ".compute_home" in dirs:
+                candidates.append(root_path / ".compute_home")
+                dirs.remove(".compute_home")
+            if len(root_path.parts) - base_depth >= max_depth:
+                dirs[:] = []
+                continue
+            dirs[:] = [
+                d for d in dirs
+                if d not in skip_dirs and not (root_path / d).is_symlink()
+            ]
+    homes: list[Path] = []
+    seen: set[Path] = set()
+    for home in candidates:
+        if home.is_symlink() or not home.is_dir():
+            continue
+        rid_file = home / "flagopt_run_id"
+        if rid_file.is_symlink() or not rid_file.is_file():
+            continue
+        resolved = home.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            homes.append(home)
+    return homes
+
+
+def _read_active_agent_jobs(agent_home: Path, backend: str,
+                            run_id: str) -> list[dict[str, Any]]:
+    """Read untrusted job records from `agent_home/runs/jobs/` safely.
+
+    Returns only sanitized non-terminal records matching `backend` and
+    `run_id`, refusing symlinks and malformed IDs so the verifier never
+    points `TPU_AGENT_SUITE_HOME` at an agent-writable directory.
+    """
+    terminal = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
+    runs_dir = agent_home / "runs"
+    if runs_dir.is_symlink() or not runs_dir.is_dir():
+        return []
+    jobs_dir = runs_dir / "jobs"
+    if jobs_dir.is_symlink() or not jobs_dir.is_dir():
+        return []
+    active: list[dict[str, Any]] = []
+    try:
+        entries = sorted(jobs_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return []
+    for entry in entries:
+        if (entry.is_symlink() or not entry.is_dir()
+                or not flagopt._SAFE_ID_RE.fullmatch(entry.name)):
+            continue
+        job_file = entry / "job.json"
+        if job_file.is_symlink() or not job_file.is_file():
+            continue
+        try:
+            data = json.loads(job_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        jid = data.get("job_id")
+        if (not isinstance(jid, str) or jid != entry.name
+                or not flagopt._SAFE_ID_RE.fullmatch(jid)):
+            continue
+        if data.get("backend") != backend:
+            continue
+        if data.get("run_id") != run_id:
+            continue
+        if str(data.get("status") or "").upper() in terminal:
+            continue
+        active.append({
+            "job_id": jid,
+            "job_name": str(data.get("job_name") or ""),
+            "status": str(data.get("status") or "RUNNING"),
+            "run_id": run_id,
+            "backend": backend,
+        })
+    return active
+
+
+# Bounds on reaping agent-recorded jobs so a failing agent cannot exhaust the
+# verifier's deadline (and turn a 0 score into an infra_error) by planting
+# dozens of fake active job.json records.
+MAX_REAP_JOBS_PER_HOME = 8
+MAX_REAP_JOBS_TOTAL = 16
+REAP_BUDGET_S = 180.0
+REAP_CANCEL_TIMEOUT_S = 60.0
+
+
+def reap_agent_flagopt_jobs(
+    workspace: Path,
+    backend: str,
+    flags: list[str],
+    *,
+    max_per_home: int = MAX_REAP_JOBS_PER_HOME,
+    max_total: int = MAX_REAP_JOBS_TOTAL,
+    budget_s: float = REAP_BUDGET_S,
+) -> list[str]:
+    """Cancel unfinished `flagopt` jobs from the agent's compute homes.
+
+    Used on non-`gke_job` backends where `kube-gate` does not reach the
+    backend's jobs. Scans `<runs_dir>/.compute_home` and any custom
+    `--runs-dir` `.compute_home` under `workspace`, copies only validated
+    non-terminal job records into a fresh verifier-owned home (never using
+    an agent-writable directory as `TPU_AGENT_SUITE_HOME`, which would load
+    `<home>/drivers/`), and cancels them through the verifier's own staged
+    compute runtime, bounded by job-count caps and `budget_s`.
+    """
+    homes = _find_agent_compute_homes(workspace)
+    if not homes:
+        return []
+    runtime, drivers = _staged_runtime()
+    reaped: list[str] = []
+    attempted = 0
+    reap_deadline = time.monotonic() + budget_s
+    for agent_home in homes:
+        if attempted >= max_total:
+            log(f"reaper reached max total job cap ({max_total}); "
+                "skipping remaining compute homes")
+            break
+        if time.monotonic() >= reap_deadline:
+            log(f"reaper reached time budget ({budget_s:.0f}s); "
+                "skipping remaining compute homes")
+            break
+        rid_file = agent_home / "flagopt_run_id"
+        try:
+            run_id = rid_file.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if not flagopt._SAFE_ID_RE.fullmatch(run_id):
+            continue
+        all_records = _read_active_agent_jobs(agent_home, backend, run_id)
+        if not all_records:
+            continue
+        limit = min(max_per_home, max_total - attempted)
+        records = all_records[:limit]
+        if len(all_records) > len(records):
+            log(f"capping agent job reap in {agent_home} to {len(records)} "
+                f"of {len(all_records)} active records")
+        reap_home = Path(tempfile.mkdtemp(prefix="flagopt-reap-"))
+        reap_home.chmod(0o755)
+        try:
+            for rec in records:
+                jid = rec["job_id"]
+                job_dir = reap_home / "runs" / "jobs" / jid
+                job_dir.mkdir(parents=True, exist_ok=True)
+                (job_dir / "job.json").write_text(json.dumps(rec, indent=2),
+                                                  encoding="utf-8")
+            reap_compute = compute_client.Compute(
+                runtime,
+                backend,
+                flags,
+                reap_home,
+                drivers=drivers,
+                run_id=run_id,
+                call_timeout=REAP_CANCEL_TIMEOUT_S,
+            )
+            for rec in records:
+                if attempted >= max_total:
+                    break
+                left = reap_deadline - time.monotonic()
+                if left <= 0:
+                    log(f"reaper reached time budget ({budget_s:.0f}s); "
+                        "skipping remaining agent jobs")
+                    break
+                reap_compute.call_timeout = min(REAP_CANCEL_TIMEOUT_S,
+                                                max(1.0, left))
+                jid = rec["job_id"]
+                attempted += 1
+                try:
+                    reap_compute.cancel(jid)
+                    reaped.append(jid)
+                    log(f"reaped leftover agent flagopt job {jid} on {backend}"
+                        )
+                except compute_client.ComputeError as exc:
+                    log(f"could not reap agent flagopt job {jid} on {backend}: "
+                        f"{exc}")
+        finally:
+            shutil.rmtree(reap_home, ignore_errors=True)
+    return reaped
+
+
 def load_recorded_baseline(spec: dict, steps: int) -> dict | None:
     """{weights: {"metrics", "summary", ...}} from tests/baselines/, if valid.
 
@@ -166,17 +434,35 @@ def _stable(spec: dict, res: dict) -> bool:
                        spec["measurement"]["max_step_time_cv"]))
 
 
+def _infra_failure(res: dict) -> bool:
+    """Whether a failed run says nothing about the config it ran.
+
+    Its slice never had every host running (worker 0 can start, and even
+    fail, while it waits for the others), it errored without a sign of
+    MaxText failing, the verifier's own deadline cut it short, or its log
+    could not be read.
+    """
+    status = res.get("status")
+    diag = res.get("diagnosis") or {}
+    return bool(status == "QUEUE_TIMEOUT"
+                or (isinstance(diag, dict) and diag.get("never_started"))
+                or (status == "ERROR" and not res.get("error_signatures"))
+                or (status == "RUN_TIMEOUT" and res.get("timeout_shortened"))
+                or (res.get("log_error") and not res.get("metrics")))
+
+
 def _brief(res: dict) -> dict:
-    keep = ("name", "status", "ok", "weights", "steps", "exit_code",
-            "error_signatures", "pod_diagnosis", "summary", "wall_time_s",
-            "queued_s", "ran_s", "detail", "error")
+    keep = ("name", "job_id", "backend", "status", "job_status", "ok",
+            "weights", "steps", "exit_code", "error_signatures", "diagnosis",
+            "summary", "wall_time_s", "queued_s", "ran_s", "detail", "error",
+            "error_code", "log_error", "cancel_error")
     out = {k: res[k] for k in keep if k in res}
     out["metrics_head"] = res.get("metrics", [])[:20]
     return out
 
 
 def _measure(workspace: Path) -> dict:
-    spec = flagopt.load_spec(FLAGOPT_HOME / "tasks.json",
+    spec = flagopt.load_spec(TESTS / "tasks.json",
                              os.environ.get("FLAGOPT_TASK"))
     meas = spec["measurement"]
     loss_rtol = float(os.environ.get("LOSS_RTOL", meas["loss_rtol"]))
@@ -222,23 +508,39 @@ def _measure(workspace: Path) -> dict:
         log(out["error"])
         return out
 
-    kube = flagopt.Kube(cmd=_kubectl_cmd(),
-                        namespace=flagopt.cluster_settings(spec)["namespace"])
     runs_dir = log_dir() / "runs"
+    cluster = flagopt.cluster_settings(spec)
 
-    # 2. Free the slice. Through the kube-gate wrapper, `--all` is rewritten
-    # to this trial's label; with a plain kubectl (local testing) only flagopt
-    # agent Jobs are touched.
-    for kind in ("jobs", "services"):
-        sel = ["--all"] if _kube_gated() and kind == "jobs" else [
-            "-l", "app=tpu-flagopt,flagopt-role=agent"
-        ]
-        try:
-            kube.run(["delete", kind] + sel + ["--wait=false"],
-                     timeout=180,
-                     check=False)
-        except flagopt.KubeError as exc:
-            log(f"cleanup of leftover {kind} failed: {exc}")
+    # 2. The trial's compute backend, and a run of the verifier's own on it.
+    try:
+        backend = compute_client.detect_backend()
+        flags = compute_client.backend_flags(backend, cluster)
+        out["backend"] = backend
+        compute = make_compute(backend, flags)
+        compute.start()
+    except compute_client.ComputeError as exc:
+        out["infra_error"] = True
+        out["error"] = f"{exc.code}: {exc}"
+        log(out["error"])
+        return out
+    log(f"compute backend {backend}, verifier run {compute.run_id}")
+
+    # Free the slice before running verification jobs.
+    # - On `gke_job` under the kube-gate wrapper, `--all` is rewritten to this
+    #   trial's label, so it removes every Job/Service/ConfigMap the agent
+    #   launched and nothing else. Without the wrapper (local testing with
+    #   FLAGOPT_VERIFIER_KUBECTL), `--all` would reach other people's
+    #   workloads, so nothing is deleted.
+    # - On other backends (where kubectl does not reach the backend's jobs and
+    #   `flagopt` keeps its own `<runs_dir>/.compute_home` run), reap any
+    #   unfinished jobs recorded under `flagopt`'s run ID using the verifier's
+    #   own staged runtime.
+    if backend != "gke_job":
+        reap_agent_flagopt_jobs(workspace, backend, flags)
+    elif _kube_gated():
+        cleanup_leftovers(cluster["namespace"])
+    else:
+        log("no kube-gate wrapper: not deleting leftovers")
 
     def remaining() -> float:
         return deadline - time.time()
@@ -255,7 +557,7 @@ def _measure(workspace: Path) -> dict:
                                     weights=w,
                                     out_dir=runs_dir,
                                     role="verifier",
-                                    kube=kube,
+                                    compute=compute,
                                     queue_timeout_s=int(
                                         min(meas["queue_timeout_sec"] * 2,
                                             budget * 0.6)),
@@ -330,13 +632,9 @@ def _measure(workspace: Path) -> dict:
     if not cand_res["ok"]:
         out["error"] = (
             f"candidate run did not complete: status={cand_res.get('status')} "
-            f"errors={cand_res.get('error_signatures')} diag={cand_res.get('pod_diagnosis')}"
+            f"errors={cand_res.get('error_signatures')} detail={cand_res.get('detail') or cand_res.get('error')}"
         )
-        status = cand_res.get("status")
-        if (status in ("QUEUE_TIMEOUT", "ERROR", "VANISHED")
-                and not cand_res.get("error_signatures")) or (
-                    status == "RUN_TIMEOUT"
-                    and cand_res.get("timeout_shortened")):
+        if _infra_failure(cand_res):
             out["infra_error"] = True
         log(out["error"])
         return out
@@ -420,8 +718,11 @@ def _write_report(result: dict, workspace: Path) -> None:
         for name in ("output", "runs"):
             src = workspace / name
             if src.exists():
+                ignore = (shutil.ignore_patterns(".compute_home")
+                          if name == "runs" else None)
                 shutil.copytree(src,
                                 artifacts / "agent" / name,
+                                ignore=ignore,
                                 dirs_exist_ok=True)
     except OSError as exc:
         log(f"could not write the verification report: {exc}")

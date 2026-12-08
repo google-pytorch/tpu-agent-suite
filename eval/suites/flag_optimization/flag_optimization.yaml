@@ -38,10 +38,12 @@ environment:
     - openssh-client
     - procps
     - unzip
-  # Staged into the workspace, then moved to a root-owned /opt/flagopt by
-  # install_flagopt.sh (setup scripts run after the workspace is copied in).
+  # Staged into the workspace (with a copy of the compute runtime for any
+  # backend, including baseline arms), then moved to root-owned /opt/flagopt
+  # by install_flagopt.sh (setup scripts run after the workspace is copied in).
   workspace_files:
     - "assets/flagopt:.flagopt"
+  compute_runtime_dir: ".flagopt/__compute_runtime__"
   setup_scripts:
     - assets/install_flagopt.sh
   cpus: 8
@@ -59,8 +61,11 @@ evaluation:
   # reward = throughput_improvement (speedup - 1, uncapped; 0 for an invalid,
   # failed, gate-failing or slower config). The other criteria are reported in
   # reward.json with weight 0. They all read one cached measurement
-  # (measure.py), which launches the TPU Jobs through the trial's kube-gate.
+  # (measure.py), staged into tests/ with its own tamper-proof copies of
+  # flagopt.py, compute_client.py, tasks.json, baselines/ and
+  # __compute_runtime__/ after the agent session ends.
   reward_aggregation: weighted_sum
+  verifier_compute_runtime: true
   verifier_env:
     VERIFY_WEIGHTS: checkpoint
     LOSS_RTOL: "0.001"
@@ -71,31 +76,26 @@ evaluation:
   script_verifiers:
     - name: throughput_improvement
       script: eval/verifiers/flag_optimization/throughput_improvement.py
-      deps:
-        - eval/verifiers/flag_optimization/measure.py
       weight: 1.0
     - name: config_valid
       script: eval/verifiers/flag_optimization/config_valid.py
-      deps:
-        - eval/verifiers/flag_optimization/measure.py
       weight: 0.0
     - name: candidate_ran
       script: eval/verifiers/flag_optimization/candidate_ran.py
-      deps:
-        - eval/verifiers/flag_optimization/measure.py
       weight: 0.0
     - name: accuracy_gate
       script: eval/verifiers/flag_optimization/accuracy_gate.py
-      deps:
-        - eval/verifiers/flag_optimization/measure.py
       weight: 0.0
     - name: infra_error
       script: eval/verifiers/flag_optimization/infra_error.py
-      deps:
-        - eval/verifiers/flag_optimization/measure.py
       weight: 0.0
-  # Baselines recorded with record_baseline.py, as baselines/<task>.json.
+  # Verifier library, catalog, compute client and recorded baselines staged
+  # into tests/ after the agent finishes (never trusting /opt/flagopt).
   verifier_files:
+    - "eval/verifiers/flag_optimization/measure.py:measure.py"
+    - "assets/flagopt/flagopt.py:flagopt.py"
+    - "assets/flagopt/compute_client.py:compute_client.py"
+    - "assets/flagopt/tasks.json:tasks.json"
     - "assets/baselines:baselines"
 
   cases:

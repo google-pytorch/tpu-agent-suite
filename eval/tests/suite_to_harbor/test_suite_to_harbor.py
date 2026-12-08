@@ -1808,5 +1808,169 @@ class CompileSuiteSpecTest(unittest.TestCase):
             self.assertIn(f"Suite file: {broken}", ctx.exception.__notes__)
 
 
+class TestComputeRuntimeStaging(unittest.TestCase):
+    """Opt-in compute runtime staging for task environments and verifiers."""
+
+    def _compile(self,
+                 root: Path,
+                 *,
+                 verifier_enabled: bool = False,
+                 env_dir: str | None = None) -> Path:
+        suite = root / "suite.yaml"
+        env_block = (f"environment:\n  compute_runtime_dir: {env_dir}\n"
+                     if env_dir is not None else "")
+        suite.write_text(
+            f"suite_name: runtime-test\n"
+            f"{env_block}"
+            f"evaluation:\n"
+            f"  verifier_compute_runtime: {'true' if verifier_enabled else 'false'}\n"
+            f"  cases:\n"
+            f"    - name: case-a\n"
+            f"      prompt: Run the task.\n"
+            f"      environment:\n"
+            f"        env_vars:\n"
+            f"          CASE_ID: case-a\n"
+            f"      expectations:\n"
+            f"        - The output exists.\n",
+            encoding="utf-8",
+        )
+        suite_to_harbor.compile_suite(suite, root / "out")
+        return root / "out" / "case-a"
+
+    def test_runtime_and_external_drivers_staged_for_verifier_and_env(
+            self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            driver = root / "my_driver.py"
+            driver.write_text("# an external compute driver\n",
+                              encoding="utf-8")
+            pkg_driver = root / "pkg_driver"
+            pkg_driver.mkdir()
+            (pkg_driver / "__init__.py").write_text("# package driver\n",
+                                                    encoding="utf-8")
+            with mock.patch.dict(
+                    os.environ, {
+                        "TPU_AGENT_SUITE_HOME":
+                        str(root / "home"),
+                        "TPU_AGENT_SUITE_COMPUTE_DRIVERS":
+                        os.pathsep.join((str(driver), str(pkg_driver))),
+                    }):
+                task_dir = self._compile(
+                    root,
+                    verifier_enabled=True,
+                    env_dir=".tool/__compute_runtime__",
+                )
+            for runtime in (
+                    task_dir / "tests" /
+                    suite_to_harbor.COMPUTE_RUNTIME_DIRNAME,
+                    task_dir / "environment" / "data" / ".tool" /
+                    "__compute_runtime__",
+            ):
+                self.assertTrue(
+                    (runtime / "framework" / "runtime.py").is_file())
+                self.assertTrue(
+                    (runtime / "framework" / "compute" / "cli.py").is_file())
+                self.assertFalse((runtime / "framework" / "tests").exists())
+                build_meta = json.loads(
+                    (runtime /
+                     "tpu-agent-suite-build.json").read_text("utf-8"))
+                self.assertEqual(
+                    build_meta.get("version"),
+                    suite_to_harbor.framework_utils.TPU_AGENT_SUITE_VERSION)
+                self.assertTrue(
+                    (runtime / "drivers" / "my_driver.py").is_file())
+                self.assertTrue((runtime / "drivers" / "pkg_driver" /
+                                 "__init__.py").is_file())
+            # Not a reward dimension: verify directly against rewardkit's
+            # criterion discovery when installed, as well as reward.toml.
+            tests = task_dir / "tests"
+            reward = (tests / "reward.toml").read_text(encoding="utf-8")
+            self.assertNotIn(suite_to_harbor.COMPUTE_RUNTIME_DIRNAME, reward)
+            try:
+                from rewardkit import runner as rewardkit_runner
+            except ImportError:
+                pass
+            else:
+                discovered = [p.name for p in rewardkit_runner._subdirs(tests)]
+                self.assertNotIn(suite_to_harbor.COMPUTE_RUNTIME_DIRNAME,
+                                 discovered)
+
+    def test_runtime_is_not_staged_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            task_dir = self._compile(Path(tmp),
+                                     verifier_enabled=False,
+                                     env_dir=None)
+            self.assertFalse(
+                (task_dir / "tests" /
+                 suite_to_harbor.COMPUTE_RUNTIME_DIRNAME).exists())
+            self.assertFalse((task_dir / "environment" / "data").exists())
+
+    def test_missing_external_driver_path_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = root / "does_not_exist.py"
+            with mock.patch.dict(
+                    os.environ, {
+                        "TPU_AGENT_SUITE_HOME": str(root / "home"),
+                        "TPU_AGENT_SUITE_COMPUTE_DRIVERS": str(missing),
+                    }):
+                with self.assertRaisesRegex(FileNotFoundError,
+                                            "does_not_exist.py"):
+                    self._compile(root, verifier_enabled=True)
+
+    def test_user_drivers_skipped_and_name_collisions_preserve_first_wins(
+            self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            user_drivers = root / "home" / "drivers"
+            user_drivers.mkdir(parents=True)
+            (user_drivers / "personal_driver.py").write_text("# personal\n",
+                                                             encoding="utf-8")
+            first_dir, second_dir = root / "first", root / "second"
+            (first_dir / "dup").mkdir(parents=True)
+            (first_dir / "dup" / "__init__.py").write_text("# first pkg\n",
+                                                           encoding="utf-8")
+            second_dir.mkdir()
+            (second_dir / "dup.py").write_text("# second file\n",
+                                               encoding="utf-8")
+            with mock.patch.dict(
+                    os.environ, {
+                        "TPU_AGENT_SUITE_HOME":
+                        str(root / "home"),
+                        "TPU_AGENT_SUITE_COMPUTE_DRIVERS":
+                        os.pathsep.join((str(first_dir), str(second_dir))),
+                    }):
+                task_dir = self._compile(root, verifier_enabled=True)
+            staged = (task_dir / "tests" /
+                      suite_to_harbor.COMPUTE_RUNTIME_DIRNAME / "drivers")
+            self.assertFalse((staged / "personal_driver.py").exists())
+            self.assertTrue((staged / "dup" / "__init__.py").is_file())
+            self.assertEqual(
+                (staged / "dup" / "__init__.py").read_text("utf-8"),
+                "# first pkg\n")
+            self.assertFalse((staged / "dup.py").exists())
+
+    def test_unstaged_driver_names_rejected_at_compile_time(self) -> None:
+        for fname in ("_private_driver.py", "not_python.txt"):
+            with self.subTest(fname=fname):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    bad = root / fname
+                    bad.write_text("# skipped by directory scan\n",
+                                   encoding="utf-8")
+                    with mock.patch.dict(
+                            os.environ, {
+                                "TPU_AGENT_SUITE_COMPUTE_DRIVERS": str(bad),
+                            }):
+                        with self.assertRaisesRegex(ValueError, fname):
+                            self._compile(root, verifier_enabled=True)
+
+    def test_unsafe_compute_runtime_dir_rejected(self) -> None:
+        for bad in ("/abs/path", "../escape", "a/../b"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    schema.EnvironmentConfig(compute_runtime_dir=bad)
+
+
 if __name__ == "__main__":
     unittest.main()

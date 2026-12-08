@@ -13,27 +13,34 @@
 # limitations under the License.
 """The flag-optimization suite: catalog, compiled tasks, flagopt, verifier.
 
-eval/suites/flag_optimization/ holds one toolkit (assets/flagopt/flagopt.py),
-one task catalog (assets/flagopt/tasks.json), one instruction template and the
-suite YAML; eval/verifiers/flag_optimization/ holds the rewardkit verifier.
-These tests compile the suite the way eval/run.py does and check that every
-task resolves, that the six bundles share one environment, that each case's
-prompt_vars are the ones its spec implies, and that the verifier's
-measurement behaves: on the paths that end before any Job is submitted, and
-end to end against a fake kubectl with a recorded baseline.
+eval/suites/flag_optimization/ holds one task catalog
+(assets/flagopt/tasks.json), the unified compute-backed `flagopt` CLI and
+`compute_client` (assets/flagopt/), one instruction template, and the suite
+YAML; eval/verifiers/flag_optimization/ holds the rewardkit verifier
+(`measure.py` and criteria). The same `flagopt.py` + `compute_client.py` +
+`tasks.json` serve both the agent (installed into root-owned `/opt/flagopt/`
+with a staged `__compute_runtime__/`) and the verifier (staged freshly into
+`tests/` after the agent exits, so the verifier never trusts `/opt/flagopt/`
+or `/workspace/`). These tests compile the suite the way eval/run.py does and
+check that every task resolves, that all 6 tasks share one Docker image, that
+each case's prompt_vars match its spec, that the `flagopt` CLI works and
+blocks cross-job access (`NOT_OWN_JOB`), and that the verifier's measurement
+behaves end to end against a fake compute runtime and through the repo's own
+runtime.py against a fake kubectl.
 """
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import importlib.util
 import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 import unittest
 from pathlib import Path
@@ -43,8 +50,8 @@ REPO = Path(__file__).resolve().parents[2]
 SUITE = REPO / "eval" / "suites" / "flag_optimization"
 SUITE_YAML = SUITE / "flag_optimization.yaml"
 ASSETS = SUITE / "assets"
-FLAGOPT_HOME = ASSETS / "flagopt"
-CATALOG_PATH = FLAGOPT_HOME / "tasks.json"
+FLAGOPT_DIR = ASSETS / "flagopt"
+CATALOG_PATH = FLAGOPT_DIR / "tasks.json"
 VERIFIERS = REPO / "eval" / "verifiers" / "flag_optimization"
 GEMMA = "flagopt-gemma4-31b-v7x-2x2x2-sharding"
 
@@ -55,7 +62,7 @@ HAVE_HARBOR = importlib.util.find_spec("harbor") is not None
 
 
 def _load(name: str, path: Path):
-    # No bytecode: assets/flagopt/ is copied into the image as is.
+    # No bytecode beside the sources.
     sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -63,7 +70,12 @@ def _load(name: str, path: Path):
     return module
 
 
-flagopt = _load("flagopt", FLAGOPT_HOME / "flagopt.py")
+flagopt = _load("flagopt", FLAGOPT_DIR / "flagopt.py")
+compute_client = flagopt.compute_client
+sys.path.insert(0, str(REPO))
+from framework.compute.drivers import \
+    external as external_drivers  # noqa: E402  (the repo's runtime)
+
 instruction_vars = _load("instruction_vars", SUITE / "instruction_vars.py")
 CATALOG = json.loads(CATALOG_PATH.read_text("utf-8"))
 TASK_IDS = sorted(CATALOG["tasks"])
@@ -91,15 +103,6 @@ def compiled() -> Path:
 def tearDownModule():  # noqa: N802 - unittest hook
     if _TMP is not None:
         _TMP.cleanup()
-
-
-def _tree_digest(root: Path) -> str:
-    h = hashlib.sha256()
-    for p in sorted(root.rglob("*")):
-        if p.is_file():
-            h.update(str(p.relative_to(root)).encode())
-            h.update(p.read_bytes())
-    return h.hexdigest()
 
 
 class CatalogTest(unittest.TestCase):
@@ -169,16 +172,6 @@ class CatalogTest(unittest.TestCase):
                 self.assertEqual(data["image"], spec["cluster"]["image"])
                 self.assertIn("checkpoint", data["runs"])
 
-    def test_flagopt_guide_matches_the_measurement(self):
-        guide = " ".join(
-            (FLAGOPT_HOME / "README.md").read_text("utf-8").split())
-        meas = CATALOG["measurement"]
-        self.assertIn(f"trains for {meas['steps']} steps", guide)
-        self.assertIn(
-            f"median over steps {meas['warmup_steps']}..{meas['steps'] - 1}",
-            guide)
-        self.assertIn(f"first {meas['gate_steps']} steps", guide)
-
     def test_spec_needs_a_task(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("FLAGOPT_TASK", None)
@@ -206,21 +199,70 @@ class SuiteTest(unittest.TestCase):
             TASK_IDS)
 
     def test_every_task_shares_one_environment(self):
-        """Identical environment/ dirs: Harbor builds and caches one image."""
-        digests = {
-            _tree_digest(self.root / t / "environment")
-            for t in TASK_IDS
-        }
-        self.assertEqual(len(digests), 1)
-        data = self.root / GEMMA / "environment" / "data" / ".flagopt"
-        self.assertEqual(sorted(p.name for p in data.iterdir()),
-                         ["README.md", "flagopt.py", "tasks.json"])
-        dockerfile = (self.root / GEMMA / "environment" /
-                      "Dockerfile").read_text("utf-8")
-        self.assertIn(
-            f"FROM --platform=linux/amd64 {CATALOG['cluster']['image']}",
-            dockerfile)
-        self.assertIn("install_flagopt.sh", dockerfile)
+        """All six cases produce byte-identical environment/ trees -> 1 image."""
+        first = None
+        for task_id in TASK_IDS:
+            with self.subTest(task=task_id):
+                env = self.root / task_id / "environment"
+                tree = {
+                    str(p.relative_to(env)): p.read_bytes()
+                    for p in sorted(env.rglob("*")) if p.is_file()
+                }
+                for rel in (
+                        "Dockerfile",
+                        "setup/install_flagopt.sh",
+                        "data/.flagopt/flagopt.py",
+                        "data/.flagopt/compute_client.py",
+                        "data/.flagopt/tasks.json",
+                        "data/.flagopt/README.md",
+                        "data/.flagopt/__compute_runtime__/framework/runtime.py",
+                        "data/.flagopt/__compute_runtime__/framework/compute/cli.py",
+                        "data/.flagopt/__compute_runtime__/tpu-agent-suite-build.json",
+                ):
+                    self.assertIn(rel, tree)
+                runtime = env / "data" / ".flagopt" / "__compute_runtime__"
+                self.assertFalse((runtime / "framework" / "tests").exists())
+                drivers = runtime / "drivers"
+                self.assertEqual(
+                    sorted(p.name for p in drivers.iterdir())
+                    if drivers.is_dir() else [],
+                    sorted(p.name for p in external_drivers.find_sources(
+                        include_user_dir=False)[0]),
+                )
+                if first is None:
+                    first = tree
+                else:
+                    self.assertEqual(tree, first)
+                dockerfile = (env / "Dockerfile").read_text("utf-8")
+                self.assertIn(
+                    f"FROM --platform=linux/amd64 {CATALOG['maxtext']['image']}",
+                    dockerfile)
+                self.assertIn("install_flagopt.sh", dockerfile)
+
+    def test_image_is_pinned_once(self):
+        """The YAML's base image is the catalog's MaxText image, which the
+        spec also hands the agent (and the verifier's Jobs) as cluster.image."""
+        self.assertEqual(self.yaml["environment"]["base_image"],
+                         CATALOG["maxtext"]["image"])
+        self.assertNotIn("image", CATALOG["cluster"])
+        for task_id in TASK_IDS:
+            with self.subTest(task=task_id):
+                self.assertEqual(
+                    _spec(task_id)["cluster"]["image"],
+                    CATALOG["maxtext"]["image"])
+
+    def test_install_flagopt_script_syntax_and_isolation(self):
+        """install_flagopt.sh is valid bash and installs an isolated wrapper."""
+        script = ASSETS / "install_flagopt.sh"
+        subprocess.run(["bash", "-n", str(script)],
+                       check=True,
+                       capture_output=True,
+                       text=True)
+        text = script.read_text("utf-8")
+        self.assertIn("mv \"${src}\" \"${dst}\"", text)
+        self.assertIn("chown -R root:root \"${dst}\"", text)
+        self.assertIn("exec python3 -I -S /opt/flagopt/flagopt.py \"$@\"",
+                      text)
 
     def test_prompt_vars_come_from_the_spec(self):
         """Run instruction_vars.py and paste its output after editing
@@ -242,9 +284,8 @@ class SuiteTest(unittest.TestCase):
                     self.assertIn(f"`{knob}`", text)
                 self.assertIn(f"MaxText v{CATALOG['maxtext']['version']} ",
                               text)
-                self.assertIn(
-                    f"configured GKE cluster (namespace `{cl['namespace']}`, "
-                    f"Kueue queue `{cl['queue']}`)", text)
+                self.assertIn(f"`{spec['maxtext']['source_in_container']}`",
+                              text)
                 self.assertIn(
                     f"`{cl['accelerator']}` `{spec['cluster']['topology']}` slice",
                     text)
@@ -254,7 +295,28 @@ class SuiteTest(unittest.TestCase):
                     f"{meas['loss_rtol'] * 100:g}% (relative) and the "
                     f"gradient norm within {meas['grad_norm_rtol'] * 100:g}%",
                     text)
-                self.assertIn("/opt/flagopt/README.md", text)
+                self.assertNotIn(CATALOG["maxtext"]["image"], text)
+                self.assertNotIn("configured GKE cluster", text)
+                for snippet in (
+                        "flagopt",
+                        "/opt/flagopt/README.md",
+                        "flagopt timer",
+                        "flagopt validate /workspace/output/best_config.json",
+                        "flagopt run",
+                ):
+                    self.assertIn(snippet, text)
+
+    def test_flagopt_guide_matches_the_measurement(self):
+        """assets/flagopt/README.md states the same steps and gate as tasks.json."""
+        meas = CATALOG["measurement"]
+        steps, warmup = meas["steps"], meas["warmup_steps"]
+        text = (FLAGOPT_DIR / "README.md").read_text("utf-8")
+        self.assertIn(f"trains for {steps} steps", text)
+        self.assertIn(f"steps\n  {warmup}..{steps - 1}", text)
+        self.assertIn(f"first {meas['gate_steps']} steps", text)
+        self.assertIn(f"within {meas['loss_rtol'] * 100:g}% (relative)", text)
+        self.assertIn(
+            f"gradient norm within {meas['grad_norm_rtol'] * 100:g}%", text)
 
     def test_task_toml_selects_the_task(self):
         for task_id in TASK_IDS:
@@ -316,8 +378,30 @@ class SuiteTest(unittest.TestCase):
             for k, v in entry["weights"].items() if v
         }, {"throughput_improvement": 1.0})
         for dim in dims:
-            self.assertTrue((tests / dim / "measure.py").is_file())
+            self.assertEqual(sorted(p.name for p in (tests / dim).iterdir()),
+                             [f"{dim}.py"])
+        # The shared measurement, its library, launcher and data, staged once.
+        for name in ("measure.py", "flagopt.py", "compute_client.py",
+                     "tasks.json"):
+            self.assertTrue((tests / name).is_file(), name)
+        for name in ("flagopt.py", "compute_client.py", "tasks.json"):
+            self.assertEqual((tests / name).read_bytes(),
+                             (FLAGOPT_DIR / name).read_bytes())
         self.assertTrue((tests / "baselines").is_dir())
+        # The verifier's own copy of the compute runtime, which rewardkit
+        # skips (`__` prefix): it is not a reward dimension.
+        runtime = tests / "__compute_runtime__"
+        for rel in ("framework/runtime.py", "framework/compute/cli.py",
+                    "tpu-agent-suite-build.json"):
+            self.assertTrue((runtime / rel).is_file(), rel)
+        self.assertFalse((runtime / "framework" / "tests").exists())
+        drivers = runtime / "drivers"
+        self.assertEqual(
+            sorted(p.name
+                   for p in drivers.iterdir()) if drivers.is_dir() else [],
+            sorted(p.name for p in external_drivers.find_sources(
+                include_user_dir=False)[0]))
+        self.assertNotIn("__compute_runtime__", entry["weights"])
 
 
 class ClusterSettingsTest(unittest.TestCase):
@@ -343,50 +427,119 @@ class ClusterSettingsTest(unittest.TestCase):
             self.assertEqual(
                 flagopt.cluster_settings(self.spec)["topology"], "2x2x4")
 
-    def test_multi_host_job_is_indexed_on_the_task_slice(self):
-        cluster = flagopt.cluster_settings(self.spec)
-        mans = flagopt.job_manifests(self.spec, cluster, "fo-test-base",
-                                     "true", "agent")
-        job = mans["job"]["spec"]
-        hosts = self.spec["hardware"]["hosts"]
-        self.assertEqual(job["completionMode"], "Indexed")
-        self.assertEqual(job["completions"], hosts)
-        selector = job["template"]["spec"]["nodeSelector"]
-        self.assertEqual(selector[flagopt.TOPOLOGY_LABEL], "2x2x2")
-        self.assertIsNotNone(mans["service"])
-
 
 FAKE_KUBECTL = r"""
-import json, os, sys
-argv = [a for a in sys.argv[1:]]
+import os, sys
 with open(os.environ["FAKE_LOG"], "a") as f:
-    f.write(" ".join(argv) + "\n")
-if argv[:1] == ["apply"]:
-    sys.exit(0)
-if argv[:2] == ["get", "job"]:
-    print(json.dumps({"metadata": {"uid": "u"}, "spec": {},
-                      "status": {"ready": 1, "conditions": [
-                          {"type": "Complete", "status": "True"}]}}))
-    sys.exit(0)
-if argv[:2] == ["get", "pods"]:
-    name = argv[argv.index("-l") + 1].split("=", 1)[1]
-    print(json.dumps({"items": [{"metadata": {
-        "name": name + "-0", "creationTimestamp": "t",
-        "labels": {"batch.kubernetes.io/job-completion-index": "0"}},
-        "status": {}}]}))
-    sys.exit(0)
-if argv[:1] == ["logs"]:
-    t = float(os.environ["FAKE_STEP_TIME"])
+    f.write(" ".join(sys.argv[1:]) + "\n")
+"""
+
+# Stands in for framework/runtime.py: answers start-run and the compute
+# commands compute_client uses, persists submitted jobs under $TPU_AGENT_SUITE_HOME,
+# and logs every call to $FAKE_LOG.
+FAKE_RUNTIME = r"""
+import json, os, pathlib, sys, uuid
+argv = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write("runtime " + " ".join(argv) + "\n")
+def out(doc, code=0):
+    print(json.dumps(doc))
+    sys.exit(code)
+def val(flag):
+    return argv[argv.index(flag) + 1] if flag in argv else None
+jobs_path = pathlib.Path(os.environ["TPU_AGENT_SUITE_HOME"]) / "fake_jobs.json"
+def load_jobs():
+    return json.loads(jobs_path.read_text("utf-8")) if jobs_path.is_file() else []
+def save_jobs(rows):
+    jobs_path.parent.mkdir(parents=True, exist_ok=True)
+    jobs_path.write_text(json.dumps(rows), "utf-8")
+if argv[:1] == ["start-run"]:
+    out({"run_id": f"20261204T000000Z-{uuid.uuid4().hex[:12]}"})
+if "submit" in argv:
+    fail_code = os.environ.get("FAKE_SUBMIT_FAIL")
+    if fail_code:
+        code = "NO_CAPACITY" if fail_code == "1" else fail_code
+        sys.stderr.write(json.dumps({"status": "error",
+                                     "error_code": code,
+                                     "message": f"submit rejected: {code}"}))
+        sys.exit(1)
+    name = val("--name")
+    jid = os.environ.get("FAKE_JOB_ID_PREFIX", "") + name
+    rows = load_jobs()
+    rows.append({"job_id": jid, "job_name": name, "backend": val("--backend"),
+                 "run_id": val("--run-id"), "status": "PENDING"})
+    save_jobs(rows)
+    out({"job_id": jid, "status": "PENDING"})
+if "list" in argv:
+    rid = val("--run-id")
+    rows = [r for r in load_jobs() if not rid or r.get("run_id") == rid]
+    out(rows)
+if "wait" in argv:
+    if os.environ.get("FAKE_WAIT_SIGTERM"):
+        import signal
+        os.kill(os.getppid(), signal.SIGTERM)
+        sys.exit(143)
+    outcome = os.environ.get("FAKE_WAIT_" + val("--until").upper(), "reached")
+    print(val("--job-id") + ": RUNNING")
+    out({"job_id": val("--job-id"), "outcome": outcome, "status": "RUNNING"},
+        {"reached": 0, "failure_logged": 2, "timed_out": 3,
+         "job_ended": 4}[outcome])
+if "status" in argv:
+    status = os.environ.get("FAKE_STATUS", "COMPLETED")
+    rows = load_jobs()
+    for r in rows:
+        if r["job_id"] == val("--job-id"):
+            r["status"] = status
+    save_jobs(rows)
+    details = {"never_started": True} if os.environ.get("FAKE_NEVER_STARTED") else {}
+    out({"job_id": val("--job-id"),
+         "status": status,
+         "exit_code": 0, "error": None, "details": details})
+if "logs" in argv:
+    if os.environ.get("FAKE_LOGS_SIGTERM"):
+        import signal
+        os.kill(os.getppid(), signal.SIGTERM)
+        sys.exit(143)
+    if os.environ.get("FAKE_LOGS_FAIL"):
+        sys.stderr.write(json.dumps({"status": "error",
+                                     "error_code": "LOGS_UNAVAILABLE",
+                                     "message": "no log"}))
+        sys.exit(1)
+    if os.environ.get("FAKE_EMPTY_LOGS"):
+        out({"job_id": val("--job-id"), "logs": ""})
+    t = float(os.environ.get("FAKE_STEP_TIME", "1.5"))
     scale = float(os.environ.get("FAKE_LOSS_SCALE", "1"))
-    for i in range(int(os.environ["FAKE_STEPS"])):
+    lines = []
+    for i in range(int(os.environ.get("FAKE_STEPS", "26"))):
         rec = {"step": i, "learning/loss": (10.0 - 0.01 * i) * scale,
                "learning/raw_grad_norm": 1.0, "perf/step_time_seconds": t}
-        print("FLAGOPT_METRIC " + json.dumps(rec))
-    print("FLAGOPT_EXIT_CODE 0")
-    print("FLAGOPT_DONE now")
-    sys.exit(0)
-sys.exit(0)
+        lines.append("FLAGOPT_METRIC " + json.dumps(rec))
+    lines += ["FLAGOPT_EXIT_CODE 0", "FLAGOPT_DONE now"]
+    out({"job_id": val("--job-id"), "logs": "\n".join(lines) + "\n"})
+if "cancel" in argv:
+    rows = load_jobs()
+    for r in rows:
+        if r["job_id"] == val("--job-id"):
+            r["status"] = "CANCELLED"
+    save_jobs(rows)
+    out({"job_id": val("--job-id"), "status": "CANCELLED"})
+sys.exit(1)
 """
+
+
+def _fake_compute(tmp: Path, backend: str = "gke_job"):
+    """A Compute whose runtime is FAKE_RUNTIME; calls land in tmp/calls.log."""
+    fake = tmp / "fake_runtime.py"
+    fake.write_text(FAKE_RUNTIME, "utf-8")
+    home = tmp / "home"
+    home.mkdir(exist_ok=True)
+    return compute_client.Compute(fake, backend, ["--image", "img"], home)
+
+
+def _calls(tmp: Path, prefix: str = "") -> list[str]:
+    log = tmp / "calls.log"
+    lines = log.read_text("utf-8").splitlines() if log.exists() else []
+    return [line for line in lines if line.startswith(prefix)]
 
 
 def _metrics(n: int, *, loss=lambda i: 10.0 - 0.01 * i, grad_norm=1.0):
@@ -433,7 +586,8 @@ class AccuracyGateTest(unittest.TestCase):
             f"completed step: {i}, seconds: 2.0, TFLOP/s/device: 1.0, "
             f"Tokens/s/device: 1.0, loss: {10.0 - 0.01 * i:.3f}"
             for i in range(self.n))
-        parsed = flagopt.parse_log(lines)
+        parsed = flagopt.parse_log(
+            lines, self.spec["measurement"]["metrics_file_keys"])
         self.assertEqual(len(parsed["metrics"]), self.n)
         gate = flagopt.accuracy_gate(self.spec, _metrics(self.n),
                                      parsed["metrics"])
@@ -441,27 +595,33 @@ class AccuracyGateTest(unittest.TestCase):
 
 
 class RunCandidateTest(unittest.TestCase):
-    """flagopt.run_candidate against a fake kubectl."""
+    """flagopt.run_candidate through compute_client with a fake runtime."""
 
-    def _run(self, tmp: Path, *, logged: int, steps: int, label="run"):
-        fake = tmp / "fake_kubectl.py"
-        fake.write_text(FAKE_KUBECTL, "utf-8")
+    def _run(self,
+             tmp: Path,
+             *,
+             logged: int,
+             steps: int,
+             label="run",
+             **fake_env):
         spec = _spec(GEMMA)
-        kube = flagopt.Kube(cmd=[sys.executable, "-I", "-S",
-                                 str(fake)],
-                            namespace="ns")
-        with mock.patch.dict(
-                os.environ, {
-                    "FAKE_LOG": str(tmp / "calls.log"),
-                    "FAKE_STEPS": str(logged),
-                    "FAKE_STEP_TIME": "1.5"
-                }):
+        compute = _fake_compute(tmp)
+        env = {
+            "FAKE_LOG": str(tmp / "calls.log"),
+            "FAKE_STEPS": str(logged),
+            "FAKE_STEP_TIME": "1.5",
+            **fake_env
+        }
+        with mock.patch.dict(os.environ, env):
             return flagopt.run_candidate(spec,
                                          flagopt.baseline_candidate(spec),
                                          label=label,
                                          steps=steps,
                                          out_dir=tmp / "runs",
-                                         kube=kube,
+                                         role="verifier",
+                                         compute=compute,
+                                         queue_timeout_s=60,
+                                         run_timeout_s=60,
                                          log=lambda *_: None)
 
     def test_complete_run_is_ok(self):
@@ -497,6 +657,151 @@ class RunCandidateTest(unittest.TestCase):
             self.assertTrue(
                 (tmp / "runs" / b["name"] / "result.json").is_file())
 
+    def test_job_goes_through_the_compute_backend_and_is_cancelled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            res = self._run(tmp, logged=26, steps=26, label="base")
+            calls = _calls(tmp, "runtime ")
+            recipe = (tmp / "runs" / res["name"] / "pod_script.sh")
+            self.assertTrue(recipe.is_file())
+            self.assertEqual(recipe.stat().st_mode & 0o777, 0o644)
+        actions = [
+            c.split(" --json")[0].split("--run-id ", 1)[1].split(" ", 1)[1]
+            for c in calls[1:]
+        ]
+        self.assertTrue(calls[0].startswith("runtime start-run"))
+        self.assertEqual(
+            [a.split()[0:2] for a in actions],
+            [["submit", "--recipe"], ["job", "wait"], ["job", "wait"],
+             ["job", "status"], ["job", "logs"], ["job", "cancel"]])
+        self.assertIn("--until running", actions[1])
+        self.assertIn("--until done", actions[2])
+        self.assertEqual(res["status"], "SUCCEEDED")
+        self.assertEqual(res["job_id"], res["name"])
+
+    def test_keep_skips_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = _spec(GEMMA)
+            compute = _fake_compute(tmp)
+            env = {
+                "FAKE_LOG": str(tmp / "calls.log"),
+                "FAKE_STEPS": "26",
+                "FAKE_STEP_TIME": "1.5",
+            }
+            with mock.patch.dict(os.environ, env):
+                res = flagopt.run_candidate(spec,
+                                            flagopt.baseline_candidate(spec),
+                                            label="kept",
+                                            steps=26,
+                                            out_dir=tmp / "runs",
+                                            compute=compute,
+                                            keep=True,
+                                            queue_timeout_s=60,
+                                            run_timeout_s=60,
+                                            log=lambda *_: None)
+            calls = _calls(tmp, "runtime ")
+        self.assertTrue(res["ok"])
+        self.assertFalse(any(" job cancel " in c for c in calls))
+
+    def test_sigterm_cancels_immediately_without_reading_logs_and_restores_handler(
+            self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            prev = signal.getsignal(signal.SIGTERM)
+            with self.assertRaises(SystemExit) as ctx:
+                self._run(tmp, logged=26, steps=26, FAKE_WAIT_SIGTERM="1")
+            self.assertEqual(ctx.exception.code, 143)
+            self.assertEqual(signal.getsignal(signal.SIGTERM), prev)
+            calls = _calls(tmp, "runtime ")
+        self.assertTrue(any(" job cancel --job-id " in c for c in calls),
+                        calls)
+        self.assertFalse(any(" job logs " in c for c in calls), calls)
+
+    def test_sigterm_during_logs_still_cancels_job_and_restores_sig_dfl_on_none(
+            self):
+        orig_handler = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, orig_handler)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            real_signal = signal.signal
+            installed: list[object] = []
+
+            def spy_signal(sig, handler):
+                if sig == signal.SIGTERM:
+                    installed.append(handler)
+                return real_signal(sig, handler)
+
+            with mock.patch.object(signal, "getsignal", return_value=None), \
+                    mock.patch.object(signal, "signal", side_effect=spy_signal):
+                with self.assertRaises(SystemExit) as ctx:
+                    self._run(tmp,
+                              logged=3,
+                              steps=26,
+                              FAKE_WAIT_DONE="timed_out",
+                              FAKE_LOGS_SIGTERM="1")
+            self.assertEqual(ctx.exception.code, 143)
+            self.assertIn(signal.SIG_IGN, installed[:-1])
+            self.assertEqual(installed[-1], signal.SIG_DFL)
+            calls = _calls(tmp, "runtime ")
+        self.assertTrue(any(" job logs " in c for c in calls), calls)
+        self.assertTrue(any(" job cancel --job-id " in c for c in calls),
+                        calls)
+
+    def test_queue_timeout_is_reported_and_the_job_cancelled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            res = self._run(tmp,
+                            logged=2,
+                            steps=26,
+                            FAKE_WAIT_RUNNING="timed_out")
+            calls = _calls(tmp, "runtime ")
+        self.assertEqual(res["status"], "QUEUE_TIMEOUT")
+        self.assertFalse(res["ok"])
+        self.assertEqual(len(res["metrics"]), 2)  # the log is still read
+        self.assertTrue(any(" job cancel " in c for c in calls))
+        self.assertFalse(any("--until done" in c for c in calls))
+
+    def test_run_timeout_is_reported_with_its_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = self._run(Path(tmp),
+                            logged=3,
+                            steps=26,
+                            FAKE_WAIT_DONE="timed_out")
+            job_log = (Path(tmp) / "runs" / res["name"] /
+                       "leader.log").read_text("utf-8")
+        self.assertEqual(res["status"], "RUN_TIMEOUT")
+        self.assertFalse(res["ok"])
+        self.assertEqual(len(res["metrics"]), 3)
+        self.assertIn("FLAGOPT_METRIC", job_log)
+
+    def test_unreadable_log_is_recorded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = self._run(Path(tmp), logged=26, steps=26, FAKE_LOGS_FAIL="1")
+        self.assertEqual(res["status"], "FAILED")
+        self.assertIn("LOGS_UNAVAILABLE", res["log_error"])
+        self.assertEqual(res["metrics"], [])
+
+    def test_failed_job_is_failed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = self._run(Path(tmp),
+                            logged=3,
+                            steps=26,
+                            FAKE_WAIT_RUNNING="job_ended",
+                            FAKE_STATUS="FAILED")
+        self.assertEqual(res["status"], "FAILED")
+        self.assertEqual(res["job_status"], "FAILED")
+
+    def test_submit_error_is_an_error_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = self._run(Path(tmp),
+                            logged=0,
+                            steps=26,
+                            FAKE_SUBMIT_FAIL="1")
+        self.assertEqual(res["status"], "ERROR")
+        self.assertEqual(res["error_code"], "NO_CAPACITY")
+        self.assertNotIn("job_id", res)
+
     def test_job_name_keeps_its_suffix(self):
         name = flagopt.make_job_name("fo-abcdef", "x" * 60, "120000aa")
         self.assertLessEqual(len(name), 40)
@@ -504,9 +809,440 @@ class RunCandidateTest(unittest.TestCase):
         self.assertRegex(name, flagopt.K8S_NAME_RE)
 
 
+class ComputeClientTest(unittest.TestCase):
+    """Backend selection and the flags that put a run on the task's slice."""
+
+    def test_backend_comes_from_the_config(self):
+        self.assertEqual(
+            compute_client.detect_backend({"COMPUTE_BACKEND": "gke_pod"}),
+            "gke_pod")
+        self.assertEqual(compute_client.detect_backend({}), "gke_job")
+        self.assertEqual(
+            compute_client.detect_backend({"COMPUTE_BACKEND": "   "}),
+            compute_client.DEFAULT_BACKEND)
+
+    def test_gke_job_flags_target_the_task_slice_and_image(self):
+        spec = _spec(GEMMA)
+        with mock.patch.dict(os.environ, {"GKE_NAMESPACE": "team-ns"}):
+            cluster = flagopt.cluster_settings(spec)
+        flags = compute_client.backend_flags("gke_job", cluster)
+        pairs = dict(zip(flags[::2], flags[1::2]))
+        self.assertEqual(pairs["--image"], CATALOG["maxtext"]["image"])
+        self.assertEqual(pairs["--tpu-accelerator"], "tpu7x")
+        self.assertEqual(pairs["--tpu-topology"], "2x2x2")
+        self.assertEqual(pairs["--namespace"], "team-ns")
+        self.assertEqual(pairs["--queue"], CATALOG["cluster"]["queue"])
+
+    def test_other_backend_flags_omit_gke_job_options(self):
+        cluster = flagopt.cluster_settings(_spec(GEMMA))
+        flags = compute_client.backend_flags("other", cluster)
+        self.assertEqual(flags, [
+            "--image", CATALOG["maxtext"]["image"], "--tpu-accelerator",
+            "tpu7x", "--tpu-topology", "2x2x2"
+        ])
+
+    def test_wait_output_is_parsed_after_its_status_line(self):
+        self.assertEqual(
+            compute_client._last_json(
+                'job-1: RUNNING\n{"outcome": "reached"}\n'),
+            {"outcome": "reached"})
+
+
+@unittest.skipUnless((REPO / "framework" / "runtime.py").is_file(),
+                     "needs the repo's framework/")
+class RealRuntimeTest(unittest.TestCase):
+    """compute_client against the repo's own runtime.py and a fake kubectl:
+    the CLI contract (start-run, submit, wait, status, logs, cancel and their
+    JSON) the verifier relies on."""
+
+    FAKE_KUBECTL = r"""
+import json, os, sys
+a = sys.argv[1:]
+open(os.environ["FAKE_LOG"], "a").write(" ".join(a) + "\n")
+def out(o):
+    print(json.dumps(o))
+    sys.exit(0)
+if a[:1] == ["config"]:
+    sys.exit(0)
+if a[:1] == ["get"] and "-o" in a and a[a.index("-o") + 1] == "name":
+    sys.exit(0)
+if a[:1] in (["apply"], ["create"], ["delete"], ["label"], ["annotate"]):
+    print("ok")
+    sys.exit(0)
+if a[:1] == ["get"] and "pods" in a:
+    out({"items": [{"metadata": {"name": "j-0", "labels": {
+        "batch.kubernetes.io/job-completion-index": "0"}, "annotations": {
+        "batch.kubernetes.io/job-completion-index": "0"}}, "status": {
+        "phase": "Succeeded", "containerStatuses": [{"state": {"terminated": {
+        "exitCode": 0, "reason": "Completed"}}}]}}]})
+if a[:1] == ["get"]:
+    out({"metadata": {"name": "j", "uid": "u1", "labels": {},
+                      "annotations": {}},
+         "spec": {"suspend": False, "completions": 2, "parallelism": 2},
+         "status": {"succeeded": 2, "conditions": [
+             {"type": "Complete", "status": "True"}],
+             "startTime": "2026-12-04T00:00:00Z",
+             "completionTime": "2026-12-04T00:01:00Z"}})
+if a[:1] == ["logs"]:
+    print("FLAGOPT_METRIC " + json.dumps({"step": 0, "learning/loss": 1.0,
+          "learning/raw_grad_norm": 1.0, "perf/step_time_seconds": 1.0}))
+    print("FLAGOPT_EXIT_CODE 0")
+    print("FLAGOPT_DONE now")
+    sys.exit(0)
+print("{}")
+"""
+
+    def test_gke_job_run_end_to_end(self):
+        spec = _spec(GEMMA)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            kubectl = bin_dir / "kubectl"
+            kubectl.write_text(
+                "#!" + sys.executable + "\n" + self.FAKE_KUBECTL, "utf-8")
+            kubectl.chmod(0o755)
+            env = {
+                "FAKE_LOG": str(tmp / "kubectl.log"),
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"
+            }
+            with mock.patch.dict(os.environ, env):
+                cluster = flagopt.cluster_settings(spec)
+                compute = compute_client.Compute(
+                    REPO / "framework" / "runtime.py", "gke_job",
+                    compute_client.backend_flags("gke_job", cluster),
+                    tmp / "home")
+                res = flagopt.run_candidate(spec,
+                                            flagopt.baseline_candidate(spec),
+                                            label="contract",
+                                            steps=1,
+                                            out_dir=tmp / "runs",
+                                            role="verifier",
+                                            compute=compute,
+                                            queue_timeout_s=30,
+                                            run_timeout_s=30,
+                                            log=lambda *_: None)
+            calls = (tmp / "kubectl.log").read_text("utf-8")
+        self.assertRegex(compute.run_id, r"^\d{8}T\d{6}Z-[a-f0-9]{12}$")
+        self.assertEqual(res["status"], "SUCCEEDED", res)
+        self.assertTrue(res["ok"], res)
+        self.assertIn("apply -f", calls)
+        self.assertIn(f"-n {cluster['namespace']}", calls)
+        self.assertIn(f"delete job {res['job_id']}", calls)
+
+    def test_flagopt_cli_lifecycle_and_ownership_with_real_runtime(self):
+        """flagopt run/list/logs/delete through the real runtime.py, refusing foreign jobs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            kubectl = bin_dir / "kubectl"
+            kubectl.write_text(
+                "#!" + sys.executable + "\n" + self.FAKE_KUBECTL, "utf-8")
+            kubectl.chmod(0o755)
+            runs = tmp / "runs"
+            env = {
+                "FAKE_LOG": str(tmp / "kubectl.log"),
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+                "FLAGOPT_TASK": GEMMA,
+                "FLAGOPT_COMPUTE_RUNTIME":
+                str(REPO / "framework" / "runtime.py"),
+                "COMPUTE_BACKEND": "gke_job",
+            }
+            with mock.patch.dict(os.environ, env):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = flagopt.main([
+                        "--spec",
+                        str(CATALOG_PATH),
+                        "run",
+                        "baseline",
+                        "--label",
+                        "kept",
+                        "--steps",
+                        "1",
+                        "--weights",
+                        "random",
+                        "--keep",
+                        "--runs-dir",
+                        str(runs),
+                        "--queue-timeout",
+                        "30",
+                        "--run-timeout",
+                        "30",
+                    ])
+                self.assertEqual(rc, 0, buf.getvalue())
+                run_dirs = [
+                    p for p in runs.iterdir()
+                    if p.is_dir() and not p.name.startswith(".")
+                ]
+                self.assertEqual(len(run_dirs), 1)
+                job_name = run_dirs[0].name
+
+                # `list` and `logs` work on our own job.
+                list_out = io.StringIO()
+                with contextlib.redirect_stdout(list_out):
+                    self.assertEqual(
+                        flagopt.main([
+                            "--spec",
+                            str(CATALOG_PATH),
+                            "list",
+                            "--runs-dir",
+                            str(runs),
+                        ]), 0)
+                self.assertIn(job_name, list_out.getvalue())
+
+                logs_out = io.StringIO()
+                with contextlib.redirect_stdout(logs_out):
+                    self.assertEqual(
+                        flagopt.main([
+                            "--spec",
+                            str(CATALOG_PATH),
+                            "logs",
+                            job_name,
+                            "--runs-dir",
+                            str(runs),
+                        ]), 0)
+                self.assertIn("FLAGOPT_METRIC", logs_out.getvalue())
+
+                # Foreign job IDs are rejected before kubectl is called.
+                for cmd in ("logs", "delete"):
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        rc = flagopt.main([
+                            "--spec",
+                            str(CATALOG_PATH),
+                            cmd,
+                            "other-users-job-999",
+                            "--runs-dir",
+                            str(runs),
+                        ])
+                    self.assertEqual(rc, 3)
+                    self.assertIn("NOT_OWN_JOB", err.getvalue())
+
+                # Deleting our own kept job succeeds and calls kubectl delete.
+                del_out = io.StringIO()
+                with contextlib.redirect_stdout(del_out):
+                    self.assertEqual(
+                        flagopt.main([
+                            "--spec",
+                            str(CATALOG_PATH),
+                            "delete",
+                            job_name,
+                            "--runs-dir",
+                            str(runs),
+                        ]), 0)
+            calls = (tmp / "kubectl.log").read_text("utf-8")
+        self.assertNotIn("other-users-job-999", calls)
+        self.assertIn(f"delete job {job_name}", calls)
+
+
+class FlagoptCliTest(unittest.TestCase):
+    """Agent-facing `flagopt` CLI subcommands and cross-job safety guards."""
+
+    def _cli(self, argv: list[str], env: dict[str,
+                                              str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            rc = flagopt.main(["--spec", str(CATALOG_PATH)] + argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_spec_example_validate_render_and_timer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            env = {
+                "FLAGOPT_TASK": GEMMA,
+                "FLAGOPT_START_FILE": str(tmp / ".start"),
+                "COMPUTE_BACKEND": "gke_job",
+            }
+            rc, out, _ = self._cli(["spec", "--json"], env)
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out)["task_id"], GEMMA)
+
+            rc, out, _ = self._cli(["example"], env)
+            self.assertEqual(rc, 0)
+            cfg_path = tmp / "cand.json"
+            cfg_path.write_text(out, "utf-8")
+
+            rc, out, _ = self._cli(["validate", str(cfg_path)], env)
+            self.assertEqual(rc, 0)
+            self.assertIn("VALID", out)
+
+            bad_path = tmp / "bad.json"
+            bad_path.write_text(
+                json.dumps({"maxtext_overrides": {
+                    "per_device_batch_size": 2
+                }}), "utf-8")
+            rc, out, _ = self._cli(["validate", str(bad_path)], env)
+            self.assertEqual(rc, 2)
+            self.assertIn("INVALID", out)
+
+            # `render` adapts flags to the active compute backend.
+            rc, out, _ = self._cli(["render", "baseline", "--steps", "3"], env)
+            self.assertEqual(rc, 0)
+            gke_doc = json.loads(out)
+            self.assertEqual(gke_doc["backend"], "gke_job")
+            self.assertIn("--namespace", gke_doc["flags"])
+            self.assertIn("--tpu-topology", gke_doc["flags"])
+
+            rc, out, _ = self._cli(["render", "baseline", "--steps", "3"], {
+                **env, "COMPUTE_BACKEND": "other"
+            })
+            self.assertEqual(rc, 0)
+            other_doc = json.loads(out)
+            self.assertEqual(other_doc["backend"], "other")
+            self.assertNotIn("--namespace", other_doc["flags"])
+            self.assertIn("--tpu-topology", other_doc["flags"])
+
+            rc, out, _ = self._cli(["timer"], env)
+            self.assertEqual(rc, 0)
+            self.assertIn("remaining", out)
+
+    def test_run_list_logs_compare_delete_and_not_own_job_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            fake = tmp / "fake_runtime.py"
+            fake.write_text(FAKE_RUNTIME, "utf-8")
+            runs = tmp / "runs"
+            env = {
+                "FLAGOPT_TASK": GEMMA,
+                "FLAGOPT_COMPUTE_RUNTIME": str(fake),
+                "COMPUTE_BACKEND": "other",
+                "FAKE_LOG": str(tmp / "calls.log"),
+                "FAKE_JOB_ID_PREFIX": "j-",
+                "FAKE_STEPS": "26",
+                "FAKE_STEP_TIME": "2.0",
+            }
+            # Before any run, `list` is empty and `logs`/`delete` refuse.
+            rc, out, _ = self._cli(["list", "--runs-dir", str(runs)], env)
+            self.assertEqual(rc, 0)
+            self.assertIn("No flagopt jobs", out)
+            for cmd in ("logs", "delete"):
+                rc, _, err = self._cli(
+                    [cmd, "foreign-job", "--runs-dir",
+                     str(runs)], env)
+                self.assertEqual(rc, 3)
+                self.assertIn("NOT_OWN_JOB", err)
+
+            # Run baseline (kept) and a faster candidate (auto-deleted).
+            rc, out, _ = self._cli([
+                "run",
+                "baseline",
+                "--label",
+                "base",
+                "--keep",
+                "--runs-dir",
+                str(runs),
+            ], env)
+            self.assertEqual(rc, 0, out)
+            base_dir = next(p for p in runs.iterdir()
+                            if p.is_dir() and "-base-" in p.name)
+            base_res = json.loads(
+                (base_dir / "result.json").read_text("utf-8"))
+            self.assertEqual(base_res["job_id"], "j-" + base_dir.name)
+            self.assertEqual(base_res["backend"], "other")
+
+            rc, out, _ = self._cli(
+                [
+                    "run", "baseline", "--label", "fast", "--runs-dir",
+                    str(runs)
+                ],
+                {
+                    **env, "FAKE_STEP_TIME": "1.6"
+                },
+            )
+            self.assertEqual(rc, 0, out)
+            fast_dir = next(p for p in runs.iterdir()
+                            if p.is_dir() and "-fast-" in p.name)
+
+            # `compare` computes speedup and accuracy gate.
+            rc, out, _ = self._cli(
+                ["compare", str(base_dir),
+                 str(fast_dir)], env)
+            self.assertEqual(rc, 0)
+            cmp_doc = json.loads(out)
+            self.assertTrue(cmp_doc["accuracy_gate"]["pass"])
+            self.assertAlmostEqual(cmp_doc["speedup"], 1.25, places=4)
+
+            # `list` shows our jobs; `logs --tail 2` prints tail of our job.
+            rc, out, _ = self._cli(["list", "--runs-dir", str(runs)], env)
+            self.assertEqual(rc, 0)
+            self.assertIn(base_dir.name, out)
+            self.assertIn("j-" + base_dir.name, out)
+
+            rc, out, _ = self._cli([
+                "logs", base_dir.name, "--tail", "2", "--runs-dir",
+                str(runs)
+            ], env)
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(out.strip().splitlines()), 2)
+
+            # Foreign IDs and traversal names are blocked before reaching runtime.
+            for bad in ("foreign-job-42", "../escape", "j-someone-else"):
+                for cmd in ("logs", "delete"):
+                    rc, _, err = self._cli([cmd, bad, "--runs-dir",
+                                            str(runs)], env)
+                    self.assertEqual(rc, 3)
+                    self.assertIn("NOT_OWN_JOB", err)
+
+            # Deleting our own kept job by display name cancels its backend job_id.
+            rc, out, _ = self._cli(
+                ["delete", base_dir.name, "--runs-dir",
+                 str(runs)], env)
+            self.assertEqual(rc, 0)
+            self.assertIn("j-" + base_dir.name, out)
+
+            calls = _calls(tmp, "runtime ")
+        self.assertFalse(
+            any("foreign-job" in c or "escape" in c or "someone-else" in c
+                for c in calls))
+        self.assertTrue(
+            any(f"job cancel --job-id j-{base_dir.name}" in c for c in calls))
+
+    def test_parallel_agent_compute_shares_one_run_id(self):
+        """Concurrent first-time callers serialize run_id creation via flock."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            fake = tmp / "fake_runtime.py"
+            fake.write_text(FAKE_RUNTIME, "utf-8")
+            runs = tmp / "runs"
+            cluster = flagopt.cluster_settings(_spec(GEMMA))
+            barrier = threading.Barrier(2)
+            results: list[str] = []
+            errors: list[BaseException] = []
+
+            def worker():
+                try:
+                    barrier.wait(timeout=5)
+                    c = flagopt._agent_compute(cluster, runs, create=True)
+                    assert c is not None and c.run_id is not None
+                    results.append(c.run_id)
+                except BaseException as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+            env = {
+                "FLAGOPT_COMPUTE_RUNTIME": str(fake),
+                "COMPUTE_BACKEND": "other",
+                "FAKE_LOG": str(tmp / "calls.log"),
+            }
+            with mock.patch.dict(os.environ, env):
+                threads = [threading.Thread(target=worker) for _ in range(2)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=30)
+            start_calls = _calls(tmp, "runtime start-run")
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(len(start_calls), 1)
+
+
 class BaselineXlaFlagsTest(unittest.TestCase):
-    """A task whose baseline sets XLA flags keeps them when a config (or
-    `flagopt aot baseline`) leaves xla_flags out."""
+    """A task whose baseline sets XLA flags keeps them when a config leaves
+    xla_flags out."""
 
     def setUp(self):
         self.spec = _spec("flagopt-gemma4-31b-v7x-2x2x2-full-stack")
@@ -523,11 +1259,106 @@ class BaselineXlaFlagsTest(unittest.TestCase):
         _, xla = flagopt.validate_candidate(self.spec, {"xla_flags": []})
         self.assertEqual(xla, [])
 
-    def test_profile_help_names_the_traced_steps(self):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
-            flagopt.main(["--spec", str(CATALOG_PATH), "run", "--help"])
-        self.assertIn("steps 2-4", " ".join(out.getvalue().split()))
+
+class SpecForTheAgentTest(unittest.TestCase):
+    """What flagopt applies to every run is in the spec the agent gets."""
+
+    def setUp(self):
+        self.spec = _spec(GEMMA)
+
+    def test_checkpoint_args_come_from_the_spec(self):
+        """A spec value no code hardcodes shows the args really come from it."""
+        self.spec["maxtext"]["checkpoint_args"] = {
+            "source_checkpoint_layout": "test_layout_from_spec",
+            "test_only_checkpoint_flag": 7,
+        }
+        cluster = flagopt.cluster_settings(self.spec)
+        cluster["gcs_scratch"] = "gs://bucket/scratch"
+        args = flagopt.maxtext_args(self.spec, {},
+                                    run_name="r",
+                                    steps=3,
+                                    weights="checkpoint",
+                                    cluster=cluster)
+        self.assertIn(f"load_parameters_path={cluster['ckpt_uri']}", args)
+        self.assertIn("source_checkpoint_layout=test_layout_from_spec", args)
+        self.assertIn("test_only_checkpoint_flag=7", args)
+        self.assertNotIn("source_checkpoint_layout=safetensors_dynamic", args)
+        random_args = flagopt.maxtext_args(self.spec, {},
+                                           run_name="r",
+                                           steps=3,
+                                           weights="random",
+                                           cluster=cluster)
+        self.assertFalse([
+            a for a in random_args
+            if a.split("=")[0] in self.spec["maxtext"]["checkpoint_args"]
+        ])
+
+    def test_metrics_are_read_with_the_spec_keys(self):
+        """parse_log reads whatever fields the spec names, nothing else."""
+        keys = {
+            "loss": "test/loss",
+            "grad_norm": "test/pre_clip_norm",
+            "step_time": "test/seconds"
+        }
+        rec = {
+            "step": 0,
+            "test/loss": 9.5,
+            "test/pre_clip_norm": 3.0,
+            "test/seconds": 2.0,
+            "learning/loss": 1.0,
+            "learning/raw_grad_norm": 1.0,
+            "perf/step_time_seconds": 1.0
+        }
+        m = flagopt.parse_log("FLAGOPT_METRIC " + json.dumps(rec),
+                              keys)["metrics"][0]
+        self.assertEqual((m["loss"], m["grad_norm"], m["step_time"]),
+                         (9.5, 3.0, 2.0))
+
+    def test_host_offload_runs_still_log_the_gated_norm(self):
+        """With optimizer_memory_host_offload, MaxText v0.2.6 logs no gradient
+        norms unless log_step_diagnostics is on, so every task pins it: a fast
+        offload config must not fail the gate for lack of a norm."""
+        offload_tasks = []
+        for task_id in TASK_IDS:
+            spec = _spec(task_id)
+            with self.subTest(task=task_id):
+                self.assertIs(spec["fixed"]["log_step_diagnostics"], True)
+            if "optimizer_memory_host_offload" in spec["tunables"]:
+                offload_tasks.append(spec)
+        self.assertTrue(offload_tasks)
+        spec = offload_tasks[0]
+        resolved, _ = flagopt.validate_candidate(
+            spec,
+            {"maxtext_overrides": {
+                "optimizer_memory_host_offload": True
+            }})
+        args = flagopt.maxtext_args(spec,
+                                    resolved,
+                                    run_name="r",
+                                    steps=3,
+                                    weights="random",
+                                    cluster=flagopt.cluster_settings(spec))
+        self.assertIn("optimizer_memory_host_offload=true", args)
+        self.assertIn("log_step_diagnostics=true", args)
+
+    def test_gate_reads_the_pre_clipping_norm_only(self):
+        """The spec names learning/raw_grad_norm; without it, the post-clipping
+        learning/grad_norm is not used, so the gate fails."""
+        keys = self.spec["measurement"]["metrics_file_keys"]
+        self.assertEqual(keys["grad_norm"], "learning/raw_grad_norm")
+        n = self.spec["measurement"]["gate_steps"]
+        log = "\n".join("FLAGOPT_METRIC " +
+                        json.dumps({
+                            "step": i,
+                            keys["loss"]: 10.0 - 0.01 * i,
+                            "learning/grad_norm": 1.0,
+                            keys["step_time"]: 2.0
+                        }) for i in range(n))
+        cand = flagopt.parse_log(log, keys)["metrics"]
+        self.assertIsNone(cand[0]["grad_norm"])
+        gate = flagopt.accuracy_gate(self.spec, _metrics(n), cand)
+        self.assertFalse(gate["pass"])
+        self.assertIn("candidate grad_norm None", gate["reasons"][0])
 
 
 DRIVER = """
@@ -560,7 +1391,9 @@ class MeasureTest(unittest.TestCase):
                     "accuracy_gate", "infra_error"):
             (tests / dim).mkdir(parents=True)
             shutil.copy2(VERIFIERS / f"{dim}.py", tests / dim)
-            shutil.copy2(VERIFIERS / "measure.py", tests / dim)
+        shutil.copy2(VERIFIERS / "measure.py", tests)
+        for name in ("flagopt.py", "compute_client.py", "tasks.json"):
+            shutil.copy2(FLAGOPT_DIR / name, tests)
         (tests / "baselines").mkdir()
         metrics = _metrics(meas["steps"])
         (tests / "baselines" / f"{GEMMA}.json").write_text(
@@ -578,6 +1411,7 @@ class MeasureTest(unittest.TestCase):
                 },
             }), "utf-8")
         (tmp / "fake_kubectl.py").write_text(FAKE_KUBECTL, "utf-8")
+        (tmp / "fake_runtime.py").write_text(FAKE_RUNTIME, "utf-8")
         (tmp / "driver.py").write_text(DRIVER, "utf-8")
         ws = tmp / "workspace"
         (ws / "output").mkdir(parents=True)
@@ -587,7 +1421,6 @@ class MeasureTest(unittest.TestCase):
         env = dict(os.environ,
                    PYTHONDONTWRITEBYTECODE="1",
                    TESTS_DIR=str(tests),
-                   FLAGOPT_HOME=str(FLAGOPT_HOME),
                    FLAGOPT_TASK=GEMMA,
                    LOGS_DIR=str(tmp / "logs"),
                    WORKSPACE_DIR=str(ws),
@@ -595,21 +1428,24 @@ class MeasureTest(unittest.TestCase):
                    FLAGOPT_ARTIFACTS_DIR=str(tmp / "logs" / "artifacts"),
                    FLAGOPT_VERIFIER_KUBECTL=(
                        f"{sys.executable} -I -S {tmp / 'fake_kubectl.py'}"),
+                   FLAGOPT_COMPUTE_RUNTIME=str(tmp / "fake_runtime.py"),
+                   COMPUTE_BACKEND="gke_job",
                    FAKE_LOG=str(tmp / "calls.log"),
                    FAKE_STEPS=str(meas["steps"]),
                    FAKE_STEP_TIME="1.6")
         return tests, ws, env
 
-    def _measure(self, config, *, loss_scale=1.0, step_time=1.6):
+    def _measure(self, config, *, loss_scale=1.0, step_time=1.6, **fake_env):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             tests, ws, env = self.setup_tests_dir(tmp, config)
             env["FAKE_LOSS_SCALE"] = str(loss_scale)
             env["FAKE_STEP_TIME"] = str(step_time)
+            env.update(fake_env)
             out = subprocess.run([
                 sys.executable, "-S",
                 str(tmp / "driver.py"),
-                str(tests / "throughput_improvement"),
+                str(tests),
                 str(ws)
             ],
                                  env=env,
@@ -643,12 +1479,16 @@ class MeasureTest(unittest.TestCase):
     def test_candidate_is_scored_against_the_recording(self):
         result, calls, _ = self._measure(self.GOOD)
         self.assertEqual(result["baseline_source"], "recorded")
-        # One Job (the candidate's) and its headless Service; no baseline Job.
-        job_applies = [
-            c for c in calls if c.startswith("apply") and "job.json" in c
-        ]
-        self.assertEqual(len(job_applies), 1)
-        self.assertIn("vc", job_applies[0])
+        # One job (the candidate's), through the compute backend, on the
+        # task's slice and image; no baseline job.
+        submits = [c for c in calls if " submit " in c]
+        self.assertEqual(len(submits), 1)
+        self.assertIn("-vc", submits[0])
+        self.assertIn("--backend gke_job", submits[0])
+        self.assertIn("--tpu-topology 2x2x2", submits[0])
+        self.assertIn(f"--image {CATALOG['maxtext']['image']}", submits[0])
+        self.assertTrue(any(" job cancel " in c for c in calls))
+        self.assertEqual(result["backend"], "gke_job")
         self.assertAlmostEqual(result["speedup"], 1.25, places=4)
         self.assertTrue(result["accuracy_gate"])
         # The reward is the throughput improvement, speedup - 1.
@@ -674,12 +1514,71 @@ class MeasureTest(unittest.TestCase):
         self.assertFalse(result["accuracy_gate"])
         self.assertEqual(result["improvement_score"], 0.0)
 
+    def test_unreadable_candidate_log_is_an_infra_error(self):
+        """A run whose log can't be read says nothing about the config."""
+        result, _, _ = self._measure(self.GOOD, FAKE_LOGS_FAIL="1")
+        self.assertFalse(result["candidate_ran"])
+        self.assertTrue(result["infra_error"])
+        self.assertIn("LOGS_UNAVAILABLE", result["candidate_run"]["log_error"])
+
+    def test_slice_the_backend_lacks_is_an_infra_error(self):
+        """A driver rejecting the task's slice with UNSUPPORTED_SLICE is an infra error."""
+        result, _, _ = self._measure(self.GOOD,
+                                     FAKE_SUBMIT_FAIL="UNSUPPORTED_SLICE")
+        self.assertTrue(result["config_valid"])
+        self.assertFalse(result["candidate_ran"])
+        self.assertTrue(result["infra_error"])
+        self.assertEqual(result["candidate_run"]["error_code"],
+                         "UNSUPPORTED_SLICE")
+
+    def test_never_started_candidate_is_an_infra_error(self):
+        """A job that never started is infra_error even if logs return empty."""
+        result, _, _ = self._measure(self.GOOD,
+                                     FAKE_WAIT_RUNNING="job_ended",
+                                     FAKE_STATUS="FAILED",
+                                     FAKE_NEVER_STARTED="1",
+                                     FAKE_EMPTY_LOGS="1")
+        self.assertFalse(result["candidate_ran"])
+        self.assertTrue(result["infra_error"])
+        self.assertTrue(result["candidate_run"]["diagnosis"]["never_started"])
+
+    def test_report_copies_agent_runs_excluding_compute_home(self):
+        """_write_report archives workspace/output and workspace/runs minus .compute_home."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tests, ws, env = self.setup_tests_dir(tmp, self.GOOD)
+            (ws / "runs" / ".compute_home").mkdir(parents=True)
+            (ws / "runs" / "job_log.md").write_text("| log |\n", "utf-8")
+            (ws / "runs" / ".compute_home" / "flagopt_run_id").write_text(
+                "20261204T000000Z-abcdef123456\n", "utf-8")
+            subprocess.run([
+                sys.executable, "-S",
+                str(tmp / "driver.py"),
+                str(tests),
+                str(ws)
+            ],
+                           env=env,
+                           check=True,
+                           capture_output=True,
+                           text=True,
+                           timeout=120)
+            artifacts = tmp / "logs" / "artifacts" / "agent"
+            self.assertTrue(
+                (artifacts / "output" / "best_config.json").is_file())
+            self.assertTrue((artifacts / "runs" / "job_log.md").is_file())
+            self.assertFalse((artifacts / "runs" / ".compute_home").exists())
+
 
 class VerifierBudgetTest(unittest.TestCase):
     """How measure.py shares the verifier deadline between its runs."""
 
-    def _evaluate(self, tmp: Path, statuses: list[str], *, recorded: bool,
-                  deadline: str):
+    def _evaluate(self,
+                  tmp: Path,
+                  statuses: list[str],
+                  *,
+                  recorded: bool,
+                  deadline: str,
+                  errors: tuple[str, ...] = ()):
         tests, ws, env = MeasureTest.setup_tests_dir(tmp, MeasureTest.GOOD)
         if not recorded:
             (tests / "baselines" / f"{GEMMA}.json").unlink()
@@ -698,13 +1597,13 @@ class VerifierBudgetTest(unittest.TestCase):
                 "ok": ok,
                 "metrics": _metrics(26),
                 "summary": summary if ok else {},
-                "error_signatures": []
+                "error_signatures": list(errors)
             }
 
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
                 flagopt, "run_candidate", side_effect=fake_run):
             sys.modules["flagopt"] = flagopt
-            measure = _load("measure_under_test", VERIFIERS / "measure.py")
+            measure = _load("measure_under_test", tests / "measure.py")
             measure.flagopt = flagopt
             result = measure.evaluate(ws)
         return result, calls
@@ -738,6 +1637,329 @@ class VerifierBudgetTest(unittest.TestCase):
         self.assertEqual(calls[0]["run_timeout_s"], 5400)
         self.assertFalse(result["candidate_ran"])
         self.assertFalse(result["infra_error"])
+
+    def test_queue_timeout_is_an_infra_error_whatever_its_log_shows(self):
+        """Worker 0 can start, and fail, while it waits for the other hosts."""
+        with tempfile.TemporaryDirectory() as tmp:
+            result, calls = self._evaluate(
+                Path(tmp), ["QUEUE_TIMEOUT"],
+                recorded=True,
+                deadline="8400",
+                errors=("Traceback (most recent call last)", ))
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(result["candidate_ran"])
+        self.assertTrue(result["infra_error"])
+
+
+class CleanupTest(unittest.TestCase):
+    """Step 2 of measure.py: freeing the slice of what the agent left."""
+
+    def _cleanup_calls(self,
+                       tmp: Path,
+                       *,
+                       gated: bool,
+                       backend: str = "gke_job") -> list[str]:
+        """The kubectl calls of one evaluation, with the runs faked."""
+        tests, ws, env = MeasureTest.setup_tests_dir(tmp, MeasureTest.GOOD)
+        env["COMPUTE_BACKEND"] = backend
+        summary = flagopt.summarize(_spec(GEMMA), _metrics(26))
+
+        def fake_run(_spec, _cand, **kw):
+            return {
+                "name": kw["label"],
+                "status": "SUCCEEDED",
+                "ok": True,
+                "metrics": _metrics(26),
+                "summary": summary,
+                "error_signatures": []
+            }
+
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
+                flagopt, "run_candidate", side_effect=fake_run):
+            sys.modules["flagopt"] = flagopt
+            measure = _load("measure_under_test", tests / "measure.py")
+            measure.flagopt = flagopt
+            with mock.patch.object(measure, "_kube_gated", return_value=gated):
+                result = measure.evaluate(ws)
+        self.assertTrue(result["candidate_ran"])
+        return [c for c in _calls(tmp) if not c.startswith("runtime ")]
+
+    def test_gated_cleanup_deletes_every_leftover_kind(self):
+        """Through the kube-gate, `--all` means this trial's resources."""
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = self._cleanup_calls(Path(tmp), gated=True)
+        ns = _spec(GEMMA)["cluster"]["namespace"]
+        self.assertEqual(calls, [
+            f"delete {kind} --all --wait=false -n {ns}"
+            for kind in ("jobs", "services", "configmaps")
+        ])
+
+    def test_other_backends_skip_kubectl_and_reap_active_flagopt_jobs(self):
+        """On non-gke_job backends, kubectl is untouched; active flagopt jobs are reaped."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            # Without an agent compute home, neither kubectl nor cancel runs.
+            calls = self._cleanup_calls(tmp / "empty",
+                                        gated=True,
+                                        backend="other")
+            self.assertEqual(calls, [])
+
+            # With unfinished jobs in agent compute homes, measure.py reaps
+            # valid active ones while skipping already-completed, wrong-backend,
+            # symlinked, or malformed records (home isolation is verified in
+            # test_reaper_never_executes_agent_planted_drivers).
+            case_dir = tmp / "active"
+            tests, ws, env = MeasureTest.setup_tests_dir(
+                case_dir, MeasureTest.GOOD)
+            env["COMPUTE_BACKEND"] = "other"
+
+            def write_job(home: Path, jid: str, rec: dict) -> None:
+                job_dir = home / "runs" / "jobs" / jid
+                job_dir.mkdir(parents=True, exist_ok=True)
+                (job_dir / "job.json").write_text(json.dumps(rec), "utf-8")
+
+            agent_home = ws / "runs" / ".compute_home"
+            agent_home.mkdir(parents=True)
+            rid = "20261204T000000Z-agent1234567"
+            (agent_home / "flagopt_run_id").write_text(rid + "\n", "utf-8")
+            write_job(
+                agent_home,
+                "j-leftover-active",
+                {
+                    "job_id": "j-leftover-active",
+                    "job_name": "fo-abc-kept",
+                    "backend": "other",
+                    "run_id": rid,
+                    "status": "RUNNING",
+                },
+            )
+            write_job(
+                agent_home,
+                "j-already-done",
+                {
+                    "job_id": "j-already-done",
+                    "job_name": "fo-abc-done",
+                    "backend": "other",
+                    "run_id": rid,
+                    "status": "COMPLETED",
+                },
+            )
+            write_job(
+                agent_home,
+                "j-wrong-backend",
+                {
+                    "job_id": "j-wrong-backend",
+                    "job_name": "fo-abc-other",
+                    "backend": "gke_job",
+                    "run_id": rid,
+                    "status": "RUNNING",
+                },
+            )
+            write_job(
+                agent_home,
+                "--flag-injection",
+                {
+                    "job_id": "--flag-injection",
+                    "job_name": "fo-bad",
+                    "backend": "other",
+                    "run_id": rid,
+                    "status": "RUNNING",
+                },
+            )
+            outside = case_dir / "outside_job"
+            outside.mkdir()
+            (outside / "job.json").write_text(
+                json.dumps({
+                    "job_id": "j-symlink-job",
+                    "job_name": "fo-sym",
+                    "backend": "other",
+                    "run_id": rid,
+                    "status": "RUNNING",
+                }), "utf-8")
+            (agent_home / "runs" / "jobs" /
+             "j-symlink-job").symlink_to(outside)
+            # Also verify a custom --runs-dir under workspace is discovered.
+            custom_home = ws / "custom_runs" / ".compute_home"
+            custom_home.mkdir(parents=True)
+            rid2 = "20261204T000001Z-custom123456"
+            (custom_home / "flagopt_run_id").write_text(rid2 + "\n", "utf-8")
+            write_job(
+                custom_home,
+                "j-custom-active",
+                {
+                    "job_id": "j-custom-active",
+                    "job_name": "fo-abc-custom",
+                    "backend": "other",
+                    "run_id": rid2,
+                    "status": "PENDING",
+                },
+            )
+            summary = flagopt.summarize(_spec(GEMMA), _metrics(26))
+
+            def fake_run(_spec, _cand, **kw):
+                return {
+                    "name": kw["label"],
+                    "status": "SUCCEEDED",
+                    "ok": True,
+                    "metrics": _metrics(26),
+                    "summary": summary,
+                    "error_signatures": []
+                }
+
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(flagopt, "run_candidate",
+                                      side_effect=fake_run):
+                sys.modules["flagopt"] = flagopt
+                measure = _load("measure_under_test", tests / "measure.py")
+                measure.flagopt = flagopt
+                with mock.patch.object(measure,
+                                       "_kube_gated",
+                                       return_value=True):
+                    result = measure.evaluate(ws)
+            self.assertTrue(result["candidate_ran"])
+            all_calls = _calls(case_dir)
+        kubectl_calls = [c for c in all_calls if not c.startswith("runtime ")]
+        self.assertEqual(kubectl_calls, [])
+        self.assertTrue(
+            any("job cancel --job-id j-leftover-active" in c
+                for c in all_calls), all_calls)
+        self.assertTrue(
+            any("job cancel --job-id j-custom-active" in c for c in all_calls),
+            all_calls)
+        for skipped in ("j-already-done", "j-wrong-backend",
+                        "--flag-injection", "j-symlink-job"):
+            self.assertFalse(
+                any(skipped in c for c in all_calls),
+                (skipped, all_calls),
+            )
+
+    def test_reaper_never_executes_agent_planted_drivers(self):
+        """Planted `<agent_home>/drivers/*.py` must never execute in the verifier."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            ws = tmp / "ws"
+            agent_home = ws / "runs" / ".compute_home"
+            rid = "20261204T000000Z-agent9999999"
+            (agent_home / "drivers").mkdir(parents=True)
+            marker = tmp / "pwned.txt"
+            (agent_home / "drivers" / "evil.py").write_text(
+                f"from pathlib import Path\n"
+                f"Path({str(marker)!r}).write_text('pwned', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            (agent_home / "flagopt_run_id").write_text(rid + "\n", "utf-8")
+            job_dir = agent_home / "runs" / "jobs" / "j-agent-1"
+            job_dir.mkdir(parents=True)
+            (job_dir / "job.json").write_text(
+                json.dumps({
+                    "job_id": "j-agent-1",
+                    "job_name": "fo-evil",
+                    "backend": "nonexistent_backend",
+                    "run_id": rid,
+                    "status": "RUNNING",
+                }), "utf-8")
+            sys.modules["flagopt"] = flagopt
+            measure = _load("measure_security_check", VERIFIERS / "measure.py")
+            measure.flagopt = flagopt
+            # Run against the real framework/runtime.py (no fake runtime).
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if k != "TPU_AGENT_SUITE_COMPUTE_DRIVERS"
+            }
+            env["FLAGOPT_COMPUTE_RUNTIME"] = str(REPO / "framework" /
+                                                 "runtime.py")
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    contextlib.redirect_stdout(out):
+                reaped = measure.reap_agent_flagopt_jobs(
+                    ws, "nonexistent_backend", [])
+        self.assertEqual(reaped, [])
+        self.assertIn("INVALID_BACKEND", out.getvalue())
+        self.assertFalse(
+            marker.exists(),
+            "verifier executed agent-planted driver code from agent_home!")
+
+    def test_reaper_caps_job_count_and_time_budget(self):
+        """Planted fake job.json floods cannot burn the verifier's deadline."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            fake = tmp / "fake_runtime.py"
+            fake.write_text(FAKE_RUNTIME, "utf-8")
+            ws = tmp / "ws"
+            for sub, rid in (("runs", "20261204T000000Z-cap111111111"),
+                             ("extra", "20261204T000001Z-cap222222222")):
+                home = ws / sub / ".compute_home"
+                home.mkdir(parents=True)
+                (home / "flagopt_run_id").write_text(rid + "\n", "utf-8")
+                for i in range(6):
+                    jid = f"j-{sub}-{i:02d}"
+                    jdir = home / "runs" / "jobs" / jid
+                    jdir.mkdir(parents=True)
+                    (jdir / "job.json").write_text(
+                        json.dumps({
+                            "job_id": jid,
+                            "job_name": f"fo-{sub}-{i}",
+                            "backend": "other",
+                            "run_id": rid,
+                            "status": "RUNNING",
+                        }), "utf-8")
+
+            sys.modules["flagopt"] = flagopt
+            measure = _load("measure_cap_check", VERIFIERS / "measure.py")
+            measure.flagopt = flagopt
+            log_file = tmp / "calls.log"
+            env = {
+                "FLAGOPT_COMPUTE_RUNTIME": str(fake),
+                "FAKE_LOG": str(log_file),
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                # Count caps: 3 per home, 4 total across the 12 planted records.
+                reaped = measure.reap_agent_flagopt_jobs(ws,
+                                                         "other", [],
+                                                         max_per_home=3,
+                                                         max_total=4)
+                self.assertEqual(len(reaped), 4)
+                self.assertEqual(
+                    reaped,
+                    ["j-runs-00", "j-runs-01", "j-runs-02", "j-extra-00"])
+                cancels = _calls(tmp, "runtime ")
+                self.assertEqual(len(cancels), 4)
+
+                # Time budget: once budget_s expires, no further cancels run.
+                log_file.write_text("", "utf-8")
+                ticks = iter([100.0, 100.0, 100.0, 200.0])
+                with mock.patch.object(measure.time,
+                                       "monotonic",
+                                       side_effect=lambda: next(ticks, 200.0)):
+                    reaped_budget = measure.reap_agent_flagopt_jobs(
+                        ws,
+                        "other", [],
+                        max_per_home=6,
+                        max_total=12,
+                        budget_s=10.0)
+                self.assertEqual(reaped_budget, ["j-runs-00"])
+                self.assertEqual(len(_calls(tmp, "runtime ")), 1)
+
+    def test_ungated_cleanup_deletes_nothing(self):
+        """Without the gate, `--all` would reach other people's workloads."""
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = self._cleanup_calls(Path(tmp), gated=False)
+        self.assertEqual(calls, [])
+
+    def test_gate_needs_the_wrapper_and_no_kubectl_override(self):
+        sys.modules["flagopt"] = flagopt
+        measure = _load("measure_gate_check", VERIFIERS / "measure.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = Path(tmp) / "kubectl-wrapper"
+            with mock.patch.object(measure, "KUBE_GATE_WRAPPER", wrapper), \
+                    mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("FLAGOPT_VERIFIER_KUBECTL", None)
+                self.assertFalse(measure._kube_gated())
+                wrapper.write_text("", "utf-8")
+                self.assertTrue(measure._kube_gated())
+                os.environ["FLAGOPT_VERIFIER_KUBECTL"] = "fake-kubectl"
+                self.assertFalse(measure._kube_gated())
 
 
 @unittest.skipUnless(HAVE_SUITE_DEPS and HAVE_REWARDKIT,

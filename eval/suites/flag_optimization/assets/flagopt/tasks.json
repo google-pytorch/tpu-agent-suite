@@ -7,7 +7,8 @@
     "entrypoint": "maxtext.trainers.pre_train.train",
     "base_config": "src/maxtext/configs/base.yml",
     "workdir": "/deps",
-    "source_in_container": "/opt/maxtext"
+    "source_in_container": "/deps/src/maxtext",
+    "checkpoint_args": {"source_checkpoint_layout": "safetensors_dynamic"}
   },
   "measurement": {
     "steps": 26,
@@ -16,19 +17,17 @@
     "loss_rtol": 0.001,
     "grad_norm_rtol": 0.05,
     "max_step_time_cv": 0.1,
+    "metrics_file_keys": {"loss": "learning/loss", "grad_norm": "learning/raw_grad_norm", "step_time": "perf/step_time_seconds"},
     "weights": "checkpoint",
     "queue_timeout_sec": 3600,
-    "run_timeout_sec": 5400,
-    "job_deadline_sec": 7200
+    "run_timeout_sec": 5400
   },
   "cluster": {
-    "location": "us-central1",
     "namespace": "priority-dev",
     "queue": "default",
     "priority": "medium",
     "declared_duration_minutes": "120",
     "accelerator": "tpu7x",
-    "image": "us-docker.pkg.dev/cloud-tpu-images/maxtext-images/tpu_pre_training@sha256:be3415cea3bf93ab5c20bcc069d888bc3a5263a7615cc560f583960f2d90be33",
     "gcs_scratch": ""
   },
   "xla_flags": {
@@ -60,6 +59,7 @@
     "gcs_metrics": false,
     "save_config_to_gcs": false,
     "log_period": 1000,
+    "log_step_diagnostics": true,
     "ici_sequence_parallelism": 1,
     "ici_pipeline_parallelism": 1,
     "ici_autoregressive_parallelism": 1

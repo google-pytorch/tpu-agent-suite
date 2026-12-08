@@ -767,6 +767,16 @@ class EnvironmentConfig(StrictModel):
         description=(
             "Suite-level files or directories to stage into the workspace."),
     )
+    compute_runtime_dir: str | None = pydantic.Field(
+        default=None,
+        description=(
+            "Optional relative directory under environment/data/ where a copy "
+            "of the compute runtime (framework/, build version metadata, and "
+            "repo or TPU_AGENT_SUITE_COMPUTE_DRIVERS external compute "
+            "drivers, excluding the personal user drivers directory) is "
+            "staged during suite compilation, for task-installed tools that "
+            "launch compute jobs across any arm."),
+    )
     cpus: int = pydantic.Field(
         default=2,
         gt=0,
@@ -810,6 +820,19 @@ class EnvironmentConfig(StrictModel):
     def _validate_nonempty_str(cls, v: Any) -> Any:
         return _strip_nonempty(v)
 
+    @pydantic.field_validator("compute_runtime_dir", mode="before")
+    @classmethod
+    def _validate_compute_runtime_dir(cls, v: Any) -> Any:
+        v = _strip_nonempty(v)
+        if v is None:
+            return None
+        p = Path(v)
+        if p.is_absolute() or ".." in p.parts:
+            raise ValueError(
+                "environment.compute_runtime_dir must be a safe relative path "
+                f"(no leading '/' or '..'), got {v!r}")
+        return v
+
     @pydantic.model_validator(mode="after")
     def _validate_dockerfile_exclusivity(self) -> EnvironmentConfig:
         if self.dockerfile is not None:
@@ -836,6 +859,7 @@ class EnvironmentConfig(StrictModel):
             return self
         common: dict[str, Any] = {
             "workspace_files": list(self.workspace_files),
+            "compute_runtime_dir": self.compute_runtime_dir,
             "cpus": override.cpus or self.cpus,
             "memory_mb": override.memory_mb or self.memory_mb,
             "storage_mb": override.storage_mb or self.storage_mb,
@@ -927,6 +951,15 @@ class EvaluationConfig(StrictModel):
         description=(
             "Suite-level static files or directories staged into tests/ "
             "after agent execution across all cases."),
+    )
+    verifier_compute_runtime: bool = pydantic.Field(
+        default=False,
+        description=(
+            "Stage a copy of the compute runtime (framework/, build version "
+            "metadata, and repo or TPU_AGENT_SUITE_COMPUTE_DRIVERS external "
+            "compute drivers, excluding the personal user drivers directory) "
+            "into tests/__compute_runtime__/, for verifiers that launch their "
+            "own runs with `framework/runtime.py compute`."),
     )
     metadata: dict[str, Any] | None = pydantic.Field(
         default=None,

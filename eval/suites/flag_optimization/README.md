@@ -32,8 +32,9 @@ compile, since some MLA weight dimensions are not divisible by 1024.
 | `flag_optimization.yaml` | The suite: the image, the verifier and one case per task (`FLAGOPT_TASK`, timeouts, instruction values) |
 | `assets/flagopt/tasks.json` | The task catalog, the source of truth: shared settings (MaxText, measurement, cluster, fixed training settings), topologies, models (facts, fixed settings, applicable knobs, defaults), the 63 knobs, and one short entry per task (model, topology, batch, unlocked knob groups, baseline mesh, time budget) |
 | `assets/flagopt/flagopt.py` | The agent's toolkit and the verifier's library (stdlib only) |
+| `assets/flagopt/compute_client.py` | Stdlib client for `framework/runtime.py compute` (shared by `flagopt`, `measure.py`, and `record_baseline.py`) |
 | `assets/flagopt/README.md` | The `flagopt` guide the instruction points the agent to |
-| `assets/install_flagopt.sh` | Image setup: installs `flagopt` into a root-owned, read-only `/opt/flagopt` |
+| `assets/install_flagopt.sh` | Image setup: installs `flagopt` and its staged compute runtime into root-owned `/opt/flagopt` |
 | `assets/instruction.md`, `instruction_vars.py` | The instruction template, and the derivation of each case's `prompt_vars` from its spec |
 | `assets/baselines/`, `record_baseline.py` | Recorded baselines (see [Baselines](#baselines)) and the script that records them |
 | `../../verifiers/flag_optimization/` | The rewardkit verifier: `measure.py` and one file per criterion |
@@ -58,9 +59,15 @@ YAML's `prompt_vars` from its output;
   multi-host Job under a unique name, waits within bounded queue and run
   timeouts, parses the per-step metrics, deletes the Job, and compares two
   runs.
-- **Cluster access** is the trial's standard kube-gate
-  ([Trial Isolation](../../README.md#trial-isolation)); `flagopt` and the
-  verifier call plain `kubectl`.
+- **Cluster access & backend dispatch.** Both `flagopt` and `measure.py`
+  launch jobs through `framework/runtime.py compute` on `$COMPUTE_BACKEND`
+  (default `gke_job`), using a staged copy of the compute runtime plus any
+  repo or `TPU_AGENT_SUITE_COMPUTE_DRIVERS` external compute drivers
+  (excluding personal drivers in `~/.tpu-agent-suite/drivers/`). On `gke_job`,
+  trials run under the standard kube-gate
+  ([Trial Isolation](../../README.md#trial-isolation)).
+  `flagopt` tracks its jobs under one trial-scoped run ID so `flagopt list`,
+  `logs`, and `delete` never inspect or cancel workloads outside the trial.
 - **Slice shape** comes from the task spec, not from the config's
   `GKE_TPU_ACCELERATOR` / `GKE_TPU_TOPOLOGY` (the config's default slice,
   which reaches the agent's environment ahead of the task's).
@@ -92,11 +99,14 @@ the accuracy gate and `speedup` = baseline p50 / candidate p50.
 
 ## Guardrails
 
-- The agent runs as an unprivileged user; `flagopt.py` and `tasks.json` are
-  root-owned in `/opt/flagopt`, and the verifier reads those, re-validates
-  the config and re-runs it itself, ignoring the agent's own numbers.
-  rewardkit runs with `PYTHONNOUSERSITE=1`, so nothing the agent installs in
-  its home changes what the verifier imports.
+- `flagopt` runs under `python3 -I -S` from root-owned `/opt/flagopt`.
+  The verifier never trusts `/opt/flagopt` or anything under `/workspace`:
+  Harbor copies `tests/` (holding fresh copies of `measure.py`, `flagopt.py`,
+  `compute_client.py`, `tasks.json`, `baselines/`, and `__compute_runtime__/`)
+  into the container only after the agent session ends. `measure.py` launches
+  its runs in an isolated temporary `TPU_AGENT_SUITE_HOME` with `python3 -I`
+  and `PYTHONNOUSERSITE=1`, re-validates `/workspace/output/best_config.json`,
+  and re-measures it itself, ignoring the agent's own numbers.
 - Fixed settings (model, precision, batch, optimizer, data, seeds) are applied
   after the agent's overrides and rejected by validation; the accuracy gate
   catches a config that changes the math.
@@ -118,7 +128,7 @@ the accuracy gate and `speedup` = baseline p50 / candidate p50.
 With a recording in `assets/baselines/<task_id>.json` (staged into each
 task's `tests/baselines/`), the verifier runs only the agent's config and
 every trial is scored against the same baseline. Record one per task from a
-machine whose kubectl reaches the cluster, and commit it:
+machine configured for the target compute backend, and commit it:
 
 ```bash
 python3 eval/suites/flag_optimization/record_baseline.py <task_id>

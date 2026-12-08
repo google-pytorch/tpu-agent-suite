@@ -12,15 +12,17 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""flagopt: launch, measure and compare MaxText training runs on a GKE TPU slice.
+"""flagopt: launch, measure and compare MaxText training runs on a TPU slice.
 
 The same file is the agent's toolkit (`flagopt ...` in the task container) and
-the verifier's library (it imports the root-owned /opt/flagopt copy), so what
-the agent measures during the session is measured the same way at grading
-time. The task comes from the catalog /opt/flagopt/tasks.json, selected by
-$FLAGOPT_TASK (see `expand_task`).
+the verifier's library (staged separately under `tests/` after the agent exits,
+so the verifier never trusts agent-accessible files). The task comes from the
+catalog `tasks.json`, selected by `$FLAGOPT_TASK` (see `expand_task`).
 
-Stdlib only, so it runs with `python3 -I -S`.
+Runs are launched through the configured compute backend (`$COMPUTE_BACKEND`,
+default `gke_job`) via `compute_client.py` (`framework/runtime.py compute`),
+so the same CLI interface works across backends without duplicating backend
+drivers. Stdlib only, so it runs with `python3 -I -S`.
 
 A *candidate config* is a JSON object:
 
@@ -40,31 +42,31 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import fcntl
 import json
 import math
 import os
 import re
 import shlex
+import signal
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
-DEFAULT_SPEC_PATH = os.environ.get("FLAGOPT_SPEC", "/opt/flagopt/tasks.json")
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+import compute_client  # noqa: E402  (staged next to this module)
+
+DEFAULT_SPEC_PATH = os.environ.get("FLAGOPT_SPEC", str(_HERE / "tasks.json"))
 DEFAULT_RUNS_DIR = os.environ.get("FLAGOPT_RUNS_DIR", "/workspace/runs")
 METRIC_MARKER = "FLAGOPT_METRIC "
 EXIT_MARKER = "FLAGOPT_EXIT_CODE "
 DONE_MARKER = "FLAGOPT_DONE"
-COMPLETION_INDEX_KEY = "batch.kubernetes.io/job-completion-index"
-ACCELERATOR_LABEL = "cloud.google.com/gke-tpu-accelerator"
-TOPOLOGY_LABEL = "cloud.google.com/gke-tpu-topology"
-TPU_RESOURCE = "google.com/tpu"
-QUEUE_LABEL = "kueue.x-k8s.io/queue-name"
-PRIORITY_LABEL = "kueue.x-k8s.io/priority-class"
-MEGASCALE_ENV = ("MEGASCALE_NUM_SLICES", "MEGASCALE_SLICE_ID",
-                 "MEGASCALE_PORT", "MEGASCALE_COORDINATOR_ADDRESS")
 ICI_AXES = (
     "ici_data_parallelism",
     "ici_fsdp_parallelism",
@@ -80,14 +82,13 @@ ICI_AXES = (
 XLA_FLAG_RE = re.compile(
     r"^--(xla|megascale|libtpu)_[a-z0-9_]+(=[A-Za-z0-9_.,:+\-]*)?$")
 K8S_NAME_RE = re.compile(r"^[a-z]([-a-z0-9]*[a-z0-9])?$")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+ComputeError = compute_client.ComputeError
 
 
 class ConfigError(ValueError):
     """The candidate config is not valid for this task."""
-
-
-class KubeError(RuntimeError):
-    """A kubectl call failed."""
 
 
 # --------------------------------------------------------------------------
@@ -162,8 +163,13 @@ def expand_task(catalog: dict[str, Any], task_id: str) -> dict[str, Any]:
 
     cluster = {
         **catalog["cluster"],
-        "topology": t["topology"],
-        "ckpt_uri": model["info"]["ckpt_uri_default"],
+        # The Jobs run the MaxText image the catalog pins, once.
+        "image":
+        catalog["maxtext"]["image"],
+        "topology":
+        t["topology"],
+        "ckpt_uri":
+        model["info"]["ckpt_uri_default"],
     }
     budget = int(t["time_budget_sec"])
     return {
@@ -230,11 +236,12 @@ def cluster_settings(spec: dict[str, Any]) -> dict[str, str]:
     """Cluster target: the spec's defaults, overridable by env vars.
 
     Namespace, queue, priority and declared duration follow the harness
-    config's GKE_* variables, which describe the cluster the trial's kubeconfig
-    points at. The slice shape does not: a config's GKE_TPU_ACCELERATOR /
-    GKE_TPU_TOPOLOGY are its default slice (e.g. 2x2x1), not this task's, and
-    reach the agent's environment ahead of the task's own. The slice is part of
-    the task, so only the FLAGOPT_TPU_* names override it.
+    config's GKE_* variables (passed to both agent and verifier on gke_job),
+    which describe the cluster the trial targets. The slice shape does not:
+    a config's GKE_TPU_ACCELERATOR / GKE_TPU_TOPOLOGY are its default slice
+    (e.g. 2x2x1), not this task's, and reach the agent's environment ahead of
+    the task's own. The slice is part of the task, so only the FLAGOPT_TPU_*
+    names override it.
     """
     c = dict(spec["cluster"])
     env_map = {
@@ -423,7 +430,7 @@ def _check_rule(rule: dict[str, Any], resolved: dict[str, Any],
 
 
 # --------------------------------------------------------------------------
-# MaxText command and Kubernetes manifests
+# MaxText command and pod recipe
 # --------------------------------------------------------------------------
 
 
@@ -459,7 +466,7 @@ def maxtext_args(spec: dict[str, Any], resolved: dict[str, Any], *,
                 "an hf:// checkpoint needs FLAGOPT_GCS_SCRATCH=gs://... for MaxText's HF cache"
             )
         args["load_parameters_path"] = uri
-        args["source_checkpoint_layout"] = "safetensors_dynamic"
+        args.update(spec["maxtext"]["checkpoint_args"])
     elif weights != "random":
         raise ConfigError(
             f"weights must be 'checkpoint' or 'random', got {weights!r}")
@@ -502,234 +509,11 @@ def pod_script(spec: dict[str, Any],
     ]
     if hold_sec > 0:
         lines += [
-            f'  echo "FLAGOPT_HOLD {hold_sec}s: kubectl cp the pod\'s /tmp/flagopt now"',
+            f'  echo "FLAGOPT_HOLD {hold_sec}s: holding worker 0 for profile collection"',
             f"  sleep {int(hold_sec)}",
         ]
     lines += ["fi", "exit $rc"]
     return "\n".join(lines) + "\n"
-
-
-def job_manifests(spec: dict[str, Any], cluster: dict[str, str], name: str,
-                  script: str, role: str) -> dict[str, Any]:
-    hw = spec["hardware"]
-    hosts = int(hw["hosts"])
-    chips_per_host = int(hw["chips_per_host"])
-    ns = cluster["namespace"]
-    labels = {
-        "app": "tpu-flagopt",
-        "flagopt-role": role,
-        "flagopt-task": spec["task_id"][:63]
-    }
-    meta_labels = dict(labels)
-    pod_labels = dict(labels)
-    if cluster.get("queue"):
-        meta_labels[QUEUE_LABEL] = cluster["queue"]
-        pod_labels["namespace"] = ns
-        if cluster.get("priority"):
-            meta_labels[PRIORITY_LABEL] = cluster["priority"]
-            pod_labels["priority"] = cluster["priority"]
-        if cluster.get("declared_duration_minutes"):
-            pod_labels["declared-duration-minutes"] = str(
-                cluster["declared_duration_minutes"])
-    env: list[dict[str, Any]] = [{"name": "PYTHONUNBUFFERED", "value": "1"}]
-    if hosts > 1:
-        index = {
-            "fieldRef": {
-                "fieldPath": f"metadata.annotations['{COMPLETION_INDEX_KEY}']"
-            }
-        }
-        env += [{
-            "name": n,
-            "valueFrom": index
-        } for n in ("TPU_WORKER_ID", "TPU_NODE_ID")]
-        hostnames = [f"{name}-{i}.{name}.{ns}.svc" for i in range(hosts)]
-        env += [
-            {
-                "name": "TPU_NUM_HOSTS",
-                "value": str(hosts)
-            },
-            {
-                "name": "TPU_CHIPS_PER_HOST",
-                "value": str(chips_per_host)
-            },
-            {
-                "name": "TPU_HEAD_HOST",
-                "value": hostnames[0]
-            },
-            {
-                "name": "TPU_WORKER_HOSTNAMES",
-                "value": ",".join(hostnames)
-            },
-        ]
-        env += [{"name": m, "value": ""} for m in MEGASCALE_ENV]
-    else:
-        env.append({"name": "TPU_WORKER_ID", "value": "0"})
-    pod_spec: dict[str, Any] = {
-        "restartPolicy":
-        "Never",
-        "enableServiceLinks":
-        False,
-        "terminationGracePeriodSeconds":
-        30,
-        "nodeSelector": {
-            ACCELERATOR_LABEL: cluster["accelerator"],
-            TOPOLOGY_LABEL: cluster["topology"]
-        },
-        "tolerations": [{
-            "key": TPU_RESOURCE,
-            "operator": "Exists",
-            "effect": "NoSchedule"
-        }],
-        "containers": [{
-            "name":
-            "maxtext",
-            "image":
-            cluster["image"],
-            "command": ["bash", "-c", script],
-            "env":
-            env,
-            "resources": {
-                "limits": {
-                    TPU_RESOURCE: chips_per_host
-                }
-            },
-            "volumeMounts": [{
-                "name": "dshm",
-                "mountPath": "/dev/shm"
-            }],
-        }],
-        "volumes": [{
-            "name": "dshm",
-            "emptyDir": {
-                "medium": "Memory",
-                "sizeLimit": "128Gi"
-            }
-        }],
-    }
-    job_spec: dict[str, Any] = {
-        "backoffLimit":
-        0,
-        "activeDeadlineSeconds":
-        int(spec["measurement"].get("job_deadline_sec", 7200)),
-        "ttlSecondsAfterFinished":
-        600,
-        "template": {
-            "metadata": {
-                "labels": pod_labels
-            },
-            "spec": pod_spec
-        },
-    }
-    if hosts > 1:
-        job_spec.update({
-            "completionMode": "Indexed",
-            "completions": hosts,
-            "parallelism": hosts
-        })
-        pod_spec["subdomain"] = name
-        pod_spec["affinity"] = {
-            "podAntiAffinity": {
-                "requiredDuringSchedulingIgnoredDuringExecution": [{
-                    "labelSelector": {
-                        "matchExpressions": [
-                            {
-                                "key": "job-name",
-                                "operator": "Exists"
-                            },
-                            {
-                                "key": "job-name",
-                                "operator": "NotIn",
-                                "values": [name]
-                            },
-                        ]
-                    },
-                    "topologyKey":
-                    "cloud.google.com/gke-nodepool",
-                }]
-            }
-        }
-    job = {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": {
-            "name": name,
-            "namespace": ns,
-            "labels": meta_labels
-        },
-        "spec": job_spec
-    }
-    service = {
-        "apiVersion": "v1",
-        "kind": "Service",
-        "metadata": {
-            "name": name,
-            "namespace": ns,
-            "labels": dict(labels)
-        },
-        "spec": {
-            "clusterIP": "None",
-            "publishNotReadyAddresses": True,
-            "selector": {
-                "job-name": name
-            }
-        }
-    }
-    return {"job": job, "service": service if hosts > 1 else None}
-
-
-# --------------------------------------------------------------------------
-# kubectl
-# --------------------------------------------------------------------------
-
-
-class Kube:
-    """Thin kubectl runner. `cmd` is the kubectl argv prefix."""
-
-    def __init__(self,
-                 cmd: list[str] | None = None,
-                 namespace: str | None = None):
-        if cmd is None:
-            env_cmd = os.environ.get("FLAGOPT_KUBECTL")
-            cmd = shlex.split(env_cmd) if env_cmd else ["kubectl"]
-        self.cmd = cmd
-        self.namespace = namespace
-
-    def run(self,
-            args: list[str],
-            *,
-            stdin: str | None = None,
-            timeout: float = 120,
-            check: bool = True) -> subprocess.CompletedProcess[str]:
-        argv = list(self.cmd) + list(args)
-        if self.namespace and "-n" not in args and "--namespace" not in args:
-            argv += ["-n", self.namespace]
-        try:
-            proc = subprocess.run(argv,
-                                  input=stdin,
-                                  capture_output=True,
-                                  text=True,
-                                  timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
-            raise KubeError(
-                f"kubectl {' '.join(args[:3])} timed out after {timeout}s"
-            ) from exc
-        if check and proc.returncode != 0:
-            raise KubeError(
-                f"kubectl {' '.join(args[:4])} failed ({proc.returncode}): {proc.stderr.strip()[:2000]}"
-            )
-        return proc
-
-    def get_json(self,
-                 args: list[str],
-                 timeout: float = 120) -> dict[str, Any] | None:
-        proc = self.run(args + ["-o", "json"], timeout=timeout, check=False)
-        if proc.returncode != 0:
-            if "NotFound" in proc.stderr or "not found" in proc.stderr:
-                return None
-            raise KubeError(
-                f"kubectl {' '.join(args)} failed: {proc.stderr.strip()[:2000]}"
-            )
-        return json.loads(proc.stdout or "{}")
 
 
 # --------------------------------------------------------------------------
@@ -741,8 +525,23 @@ _STEP_LINE = re.compile(
     r"(?:.*?TFLOP/s/device: (?P<tflops>[0-9.]+))?(?:.*?Tokens/s/device: (?P<tps>[0-9.]+))?"
     r".*?loss: (?P<loss>[0-9.naif+-]+)")
 
+DEFAULT_METRICS_KEYS = {
+    "loss": "learning/loss",
+    "grad_norm": "learning/raw_grad_norm",
+    "step_time": "perf/step_time_seconds",
+}
 
-def parse_log(text: str) -> dict[str, Any]:
+
+def parse_log(text: str, keys: dict[str, str] | None = None) -> dict[str, Any]:
+    """Per-step metrics, exit code and error signatures of a leader's log.
+
+    `keys` is the spec's `measurement.metrics_file_keys`: the fields of
+    MaxText's `metrics_file` read as loss, gradient norm and step time. The
+    gradient norm is the pre-clipping `learning/raw_grad_norm`; there is no
+    fallback to the post-clipping `learning/grad_norm`, so a run without it
+    fails the gate.
+    """
+    mkeys = keys or DEFAULT_METRICS_KEYS
     metrics: dict[int, dict[str, float]] = {}
     exit_code = None
     done = False
@@ -754,19 +553,15 @@ def parse_log(text: str) -> dict[str, Any]:
             except ValueError:
                 continue
             step = int(rec.get("step", -1))
-            # MaxText's `learning/grad_norm` is the norm *after* clipping (pinned at the
-            # clip threshold once gradients exceed it); `learning/raw_grad_norm` is before.
-            gn = rec.get("learning/raw_grad_norm",
-                         rec.get("learning/grad_norm"))
             metrics[step] = {
                 "step":
                 step,
                 "loss":
-                rec.get("learning/loss"),
+                rec.get(mkeys["loss"]),
                 "grad_norm":
-                gn,
+                rec.get(mkeys["grad_norm"]),
                 "step_time":
-                rec.get("perf/step_time_seconds"),
+                rec.get(mkeys["step_time"]),
                 "tflops_per_device":
                 rec.get("perf/per_device_tflops_per_sec"),
                 "tokens_per_sec_per_device":
@@ -998,46 +793,270 @@ def _job_log(runs_dir: Path, line: str) -> None:
         f.write(line + "\n")
 
 
-def _leader_pod(kube: Kube, name: str) -> dict[str, Any] | None:
-    data = kube.get_json(["get", "pods", "-l", f"job-name={name}"])
-    pods = (data or {}).get("items", [])
-    best = None
-    for p in pods:
-        meta = p.get("metadata", {})
-        raw = (meta.get("labels") or {}).get(COMPLETION_INDEX_KEY) or (
-            meta.get("annotations") or {}).get(COMPLETION_INDEX_KEY)
-        if raw in (None, "0"):
-            if best is None or meta.get("creationTimestamp",
-                                        "") > best["metadata"].get(
-                                            "creationTimestamp", ""):
-                best = p
-    return best
+def _read_run_id(rid_file: Path) -> str | None:
+    if rid_file.is_file():
+        raw = rid_file.read_text(encoding="utf-8").strip()
+        if _SAFE_ID_RE.fullmatch(raw):
+            return raw
+    return None
 
 
-def _pod_diagnosis(pods_json: dict[str, Any] | None) -> list[str]:
-    out = []
-    for p in (pods_json or {}).get("items", []):
-        name = p["metadata"]["name"]
-        st = p.get("status", {})
-        for cs in st.get("containerStatuses", []) or []:
-            term = (cs.get("state", {}).get("terminated")
-                    or cs.get("lastState", {}).get("terminated"))
-            if term and (term.get("exitCode")
-                         or term.get("reason") not in (None, "Completed")):
-                out.append(
-                    f"{name}: terminated reason={term.get('reason')} exit={term.get('exitCode')}"
+def _agent_compute(cluster: dict[str, str],
+                   runs_dir: Path,
+                   *,
+                   create: bool = True) -> compute_client.Compute | None:
+    """Open (or re-attach to) `flagopt`'s persistent agent-side compute run.
+
+    Stores `TPU_AGENT_SUITE_HOME` under `<runs_dir>/.compute_home` (world-
+    readable so a kube-gate user can read staged scripts) and persists a single
+    `run_id` per trial under an exclusive lock so parallel `flagopt run`
+    invocations share one run and `flagopt list`, `logs` and `delete` only
+    ever act on jobs submitted by `flagopt` in this trial.
+    """
+    home = runs_dir / ".compute_home"
+    rid_file = home / "flagopt_run_id"
+    run_id = _read_run_id(rid_file)
+    if run_id is None and not create:
+        return None
+    home.mkdir(parents=True, exist_ok=True)
+    home.chmod(0o755)
+    backend = compute_client.detect_backend()
+    flags = compute_client.backend_flags(backend, cluster)
+    runtime, drivers = compute_client.resolve_runtime(_HERE)
+    if run_id is None:
+        lock_path = home / ".flagopt_run_id.lock"
+        with lock_path.open("a+", encoding="utf-8") as lock_f:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+            try:
+                run_id = _read_run_id(rid_file)
+                if run_id is None:
+                    compute = compute_client.Compute(runtime,
+                                                     backend,
+                                                     flags,
+                                                     home,
+                                                     drivers=drivers)
+                    run_id = compute.start()
+                    tmp_file = home / f".flagopt_run_id.{os.getpid()}.tmp"
+                    tmp_file.write_text(f"{run_id}\n", encoding="utf-8")
+                    os.replace(tmp_file, rid_file)
+                    return compute
+            finally:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+    return compute_client.Compute(runtime,
+                                  backend,
+                                  flags,
+                                  home,
+                                  drivers=drivers,
+                                  run_id=run_id)
+
+
+def _resolve_owned_job(compute: compute_client.Compute, runs_dir: Path,
+                       name_or_id: str) -> tuple[str, str]:
+    """Resolve `name_or_id` strictly within jobs owned by this `flagopt` run.
+
+    Refuses any job ID not recorded under `flagopt`'s own `run_id`, so
+    `flagopt logs` and `flagopt delete` cannot read or cancel other users' or
+    other trials' workloads.
+    """
+    records = compute.list_jobs(refresh=False)
+    by_id = {
+        str(r["job_id"]): r
+        for r in records if isinstance(r.get("job_id"), str) and r["job_id"]
+    }
+    by_name = {
+        str(r["job_name"]): str(r["job_id"])
+        for r in records if r.get("job_name") and r.get("job_id")
+    }
+    if _SAFE_ID_RE.fullmatch(name_or_id):
+        res_file = runs_dir / name_or_id / "result.json"
+        if res_file.is_file():
+            try:
+                data = json.loads(res_file.read_text(encoding="utf-8"))
+            except ValueError:
+                data = {}
+            jid = data.get("job_id")
+            if isinstance(jid, str) and jid in by_id:
+                return name_or_id, jid
+    if name_or_id in by_id:
+        rec = by_id[name_or_id]
+        return str(rec.get("job_name") or name_or_id), name_or_id
+    if name_or_id in by_name:
+        return name_or_id, by_name[name_or_id]
+    raise ComputeError(
+        f"job {name_or_id!r} was not submitted by flagopt in this run "
+        "(use `flagopt list` to see your jobs)",
+        "NOT_OWN_JOB",
+    )
+
+
+def _write_recipe(rdir: Path, spec: dict[str, Any], cand: dict[str, Any],
+                  resolved: dict[str, Any], xla: list[str], *, name: str,
+                  steps: int, weights: str, cluster: dict[str, str],
+                  hold_sec: int, profile: bool) -> Path:
+    """Write `candidate.json` and `pod_script.sh` under `rdir`."""
+    args = maxtext_args(spec,
+                        resolved,
+                        run_name=name,
+                        steps=steps,
+                        weights=weights,
+                        cluster=cluster)
+    script = pod_script(spec, args, xla, hold_sec=hold_sec, profile=profile)
+    (rdir / "candidate.json").write_text(json.dumps(cand, indent=2),
+                                         encoding="utf-8")
+    recipe = rdir / "pod_script.sh"
+    recipe.write_text(script, encoding="utf-8")
+    recipe.chmod(0o644)
+    return recipe
+
+
+def _status_fields(st: dict[str, Any]) -> dict[str, Any]:
+    """Map `compute job status` JSON onto `flagopt`'s status fields."""
+    job_status = str(st.get("status") or "")
+    out: dict[str, Any] = {"job_status": job_status}
+    if job_status == "COMPLETED":
+        out["status"] = "SUCCEEDED"
+    elif job_status in ("FAILED", "CANCELLED"):
+        out["status"] = "FAILED"
+    else:
+        out["status"] = job_status or "DONE"
+    if st.get("error"):
+        out["detail"] = str(st["error"])
+    if st.get("details"):
+        out["diagnosis"] = st["details"]
+    return out
+
+
+def _drive_job(compute: compute_client.Compute, recipe: Path, name: str, *,
+               queue_timeout_s: int, run_timeout_s: int, keep: bool,
+               runs_dir: Path, role: str, steps: int, weights: str, hosts: int,
+               cluster: dict[str, str], log) -> tuple[dict[str, Any], str]:
+    """Submit, wait (queue + run budgets), read logs, and cancel unless `keep`."""
+    fields: dict[str, Any] = {"backend": compute.backend}
+    text = ""
+    job_id: str | None = None
+    t0 = time.time()
+    interrupted = False
+    prev_sigterm = None
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    if in_main_thread:
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+
+        def _on_sigterm(_signum, _frame):
+            nonlocal interrupted
+            interrupted = True
+            # Ignore repeat SIGTERMs so cleanup finishes cancelling the job.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            raise SystemExit(143)
+
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    try:
+        log(f"[flagopt] submitting {name} on {compute.backend} "
+            f"({cluster['accelerator']} {cluster['topology']}, {hosts} host(s))"
+            )
+        job_id = compute.submit(recipe, name)
+        fields["job_id"] = job_id
+        _job_log(
+            runs_dir,
+            f"| {_now()} | submitted | {name} | job_id={job_id} "
+            f"backend={compute.backend} role={role} steps={steps} "
+            f"weights={weights} |",
+        )
+        q = compute.wait(job_id, "running", queue_timeout_s)
+        q_out = str(q.get("outcome") or "")
+        if q_out == "timed_out":
+            fields["status"] = "QUEUE_TIMEOUT"
+            fields["detail"] = str(
+                q.get("detail") or f"not running after {queue_timeout_s}s")
+            fields["queued_s"] = round(time.time() - t0, 1)
+        elif q_out == "reached":
+            started = time.time()
+            fields["queued_s"] = round(started - t0, 1)
+            r = compute.wait(job_id, "done", run_timeout_s)
+            r_out = str(r.get("outcome") or "")
+            fields["ran_s"] = round(time.time() - started, 1)
+            if r_out == "timed_out":
+                fields["status"] = "RUN_TIMEOUT"
+                fields["detail"] = str(
+                    r.get("detail") or f"still running after {run_timeout_s}s")
+            else:
+                fields.update(_status_fields(compute.status(job_id)))
+                log(f"[flagopt] {job_id}: {fields['status']}")
+        else:
+            # Job ended during queue wait.
+            fields["queued_s"] = round(time.time() - t0, 1)
+            fields.update(_status_fields(compute.status(job_id)))
+            log(f"[flagopt] {job_id}: {fields['status']}")
+    except ComputeError as exc:
+        fields["status"] = "ERROR"
+        fields["error"] = str(exc)
+        fields["error_code"] = exc.code
+        log(f"[flagopt] {name}: {exc}")
+    finally:
+        try:
+            if job_id is not None:
+                pending_exit: BaseException | None = None
+                try:
+                    if not interrupted:
+                        try:
+                            text = compute.logs(job_id)
+                        except ComputeError as exc:
+                            fields["log_error"] = str(exc)
+                except (SystemExit, KeyboardInterrupt) as exc:
+                    # SIGTERM/SIGINT arrived during log retrieval: abort
+                    # immediately, still cancel the job below, then re-raise.
+                    interrupted = True
+                    pending_exit = exc
+                finally:
+                    if in_main_thread:
+                        # Ignore repeat/late SIGTERM while cancelling so the
+                        # slice is freed before teardown exits.
+                        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                if not keep:
+                    try:
+                        compute.cancel(job_id)
+                        status_tag = ("INTERRUPTED"
+                                      if interrupted else fields.get("status"))
+                        _job_log(
+                            runs_dir,
+                            f"| {_now()} | deleted | {name} | job_id={job_id} "
+                            f"status={status_tag} |",
+                        )
+                    except ComputeError as exc:
+                        fields["cancel_error"] = str(exc)
+                elif not interrupted:
+                    log(f"[flagopt] keeping {name} ({job_id}); delete it later "
+                        f"with: flagopt delete {name}")
+                if pending_exit is not None:
+                    raise pending_exit
+        finally:
+            if in_main_thread:
+                signal.signal(
+                    signal.SIGTERM,
+                    prev_sigterm
+                    if prev_sigterm is not None else signal.SIG_DFL,
                 )
-            wait = cs.get("state", {}).get("waiting")
-            if wait and wait.get("reason") not in ("ContainerCreating",
-                                                   "PodInitializing"):
-                out.append(
-                    f"{name}: waiting reason={wait.get('reason')} {wait.get('message', '')[:200]}"
-                )
-        for cond in st.get("conditions", []) or []:
-            if cond.get("type") == "PodScheduled" and cond.get(
-                    "status") == "False":
-                out.append(
-                    f"{name}: unschedulable: {cond.get('message', '')[:300]}")
+    return fields, text
+
+
+def _score_log(spec: dict[str, Any], text: str, steps: int) -> dict[str, Any]:
+    """Parse metrics and evaluate whether the run succeeded cleanly."""
+    meas = spec["measurement"]
+    parsed = parse_log(text, meas["metrics_file_keys"])
+    summary = summarize(spec, parsed["metrics"])
+    logged = {m["step"] for m in parsed["metrics"]}
+    missing = [s for s in range(steps) if s not in logged]
+    ok = (parsed["done"] and parsed["exit_code"] == 0 and not missing and
+          (steps <= int(meas["warmup_steps"]) or "step_time_p50_s" in summary))
+    out: dict[str, Any] = {
+        "exit_code": parsed["exit_code"],
+        "done_marker": parsed["done"],
+        "error_signatures": parsed["error_signatures"],
+        "metrics": parsed["metrics"],
+        "summary": summary,
+        "ok": bool(ok),
+    }
+    if missing:
+        out["missing_steps"] = missing
     return out
 
 
@@ -1049,7 +1068,7 @@ def run_candidate(spec: dict[str, Any],
                   weights: str | None = None,
                   out_dir: str | os.PathLike[str] | None = None,
                   role: str = "agent",
-                  kube: Kube | None = None,
+                  compute: compute_client.Compute | None = None,
                   queue_timeout_s: int | None = None,
                   run_timeout_s: int | None = None,
                   keep: bool = False,
@@ -1057,7 +1076,7 @@ def run_candidate(spec: dict[str, Any],
                   profile: bool = False,
                   name: str | None = None,
                   log=print) -> dict[str, Any]:
-    """Submit one TPU Job for `cand`, wait for it, collect metrics, clean up."""
+    """Submit one TPU job for `cand` via `compute`, wait, score, clean up."""
     resolved, xla = validate_candidate(spec, cand)
     cluster = cluster_settings(spec)
     meas = spec["measurement"]
@@ -1066,27 +1085,21 @@ def run_candidate(spec: dict[str, Any],
     queue_timeout_s = int(queue_timeout_s
                           or meas.get("queue_timeout_sec", 3600))
     run_timeout_s = int(run_timeout_s or meas.get("run_timeout_sec", 5400))
-    # Every run gets its own Job name and run directory: re-running a label
-    # never overwrites an earlier result or collides with a Job that is still
-    # terminating.
     name = name or make_job_name(run_prefix(), label, unique_suffix())
     runs_dir = Path(out_dir or DEFAULT_RUNS_DIR)
     rdir = runs_dir / name
     rdir.mkdir(parents=True, exist_ok=True)
-    args = maxtext_args(spec,
-                        resolved,
-                        run_name=name,
-                        steps=steps,
-                        weights=weights,
-                        cluster=cluster)
-    script = pod_script(spec, args, xla, hold_sec=hold_sec, profile=profile)
-    mans = job_manifests(spec, cluster, name, script, role)
-    (rdir / "candidate.json").write_text(json.dumps(cand, indent=2),
-                                         encoding="utf-8")
-    (rdir / "job.json").write_text(json.dumps(mans["job"], indent=2),
-                                   encoding="utf-8")
-    (rdir / "pod_script.sh").write_text(script, encoding="utf-8")
-    kube = kube or Kube(namespace=cluster["namespace"])
+    recipe = _write_recipe(rdir,
+                           spec,
+                           cand,
+                           resolved,
+                           xla,
+                           name=name,
+                           steps=steps,
+                           weights=weights,
+                           cluster=cluster,
+                           hold_sec=hold_sec,
+                           profile=profile)
     result: dict[str, Any] = {
         "name": name,
         "label": label,
@@ -1100,164 +1113,46 @@ def run_candidate(spec: dict[str, Any],
         "cluster": {
             k: cluster[k]
             for k in ("namespace", "accelerator", "topology", "image")
-        }
+        },
     }
     t_submit = time.time()
-    try:
-        kube.run(["apply", "-f", str(rdir / "job.json")], timeout=180)
-        _job_log(
-            runs_dir,
-            f"| {_now()} | submitted | {name} | role={role} steps={steps} weights={weights} |"
-        )
-        log(f"[flagopt] submitted Job {name} ({cluster['accelerator']} {cluster['topology']}, {spec['hardware']['hosts']} host(s))"
-            )
-        if mans["service"] is not None:
-            job = kube.get_json(["get", "job", name]) or {}
-            uid = job.get("metadata", {}).get("uid", "")
-            svc = mans["service"]
-            if uid:
-                svc["metadata"]["ownerReferences"] = [{
-                    "apiVersion": "batch/v1",
-                    "kind": "Job",
-                    "name": name,
-                    "uid": uid
-                }]
-            (rdir / "service.json").write_text(json.dumps(svc, indent=2),
-                                               encoding="utf-8")
-            kube.run(["apply", "-f", str(rdir / "service.json")], timeout=180)
-        status = _wait(kube, name, queue_timeout_s, run_timeout_s, log)
-        result["status"] = status["phase"]
-        result.update({k: v for k, v in status.items() if k != "phase"})
-    except (KubeError, ConfigError) as exc:
-        result["status"] = "ERROR"
-        result["error"] = str(exc)
-        log(f"[flagopt] {name}: {exc}")
-    # Logs from the leader, whatever happened.
-    text = ""
-    try:
-        pod = _leader_pod(kube, name)
-        if pod is not None:
-            proc = kube.run(["logs", pod["metadata"]["name"], "--tail=-1"],
-                            timeout=300,
-                            check=False)
-            text = proc.stdout or ""
-            if proc.returncode != 0 and not text:
-                result.setdefault("log_error", proc.stderr.strip()[:500])
-        result["pod_diagnosis"] = _pod_diagnosis(
-            kube.get_json(["get", "pods", "-l", f"job-name={name}"]))
-    except KubeError as exc:
-        result["log_error"] = str(exc)
+    if compute is None:
+        compute = _agent_compute(cluster, runs_dir, create=True)
+    assert compute is not None
+    fields, text = _drive_job(compute,
+                              recipe,
+                              name,
+                              queue_timeout_s=queue_timeout_s,
+                              run_timeout_s=run_timeout_s,
+                              keep=keep,
+                              runs_dir=runs_dir,
+                              role=role,
+                              steps=steps,
+                              weights=weights,
+                              hosts=int(spec["hardware"]["hosts"]),
+                              cluster=cluster,
+                              log=log)
+    result.update(fields)
     (rdir / "leader.log").write_text(text, encoding="utf-8")
-    parsed = parse_log(text)
-    result["exit_code"] = parsed["exit_code"]
-    result["done_marker"] = parsed["done"]
-    result["error_signatures"] = parsed["error_signatures"]
-    result["metrics"] = parsed["metrics"]
-    result["summary"] = summarize(spec, parsed["metrics"])
+    scored = _score_log(spec, text, steps)
+    result.update(scored)
     result["wall_time_s"] = round(time.time() - t_submit, 1)
-    # A run counts only if it finished cleanly and logged every step it was
-    # asked for, with a steady-state step time whenever it ran past warmup.
-    logged = {m["step"] for m in parsed["metrics"]}
-    missing = [s for s in range(steps) if s not in logged]
-    ok = (parsed["done"] and parsed["exit_code"] == 0 and not missing
-          and (steps <= int(meas["warmup_steps"])
-               or "step_time_p50_s" in result["summary"]))
-    if missing:
-        result["missing_steps"] = missing
-    result["ok"] = bool(ok)
-    if not ok and result["status"] not in ("ERROR", ):
-        result["status"] = "FAILED" if result["status"] in (
-            "SUCCEEDED", "FAILED", "DONE") else result["status"]
-    if not keep:
-        for kind in ("job", "service"):
-            try:
-                kube.run([
-                    "delete", kind, name, "--ignore-not-found", "--wait=false"
-                ],
-                         timeout=120,
-                         check=False)
-            except KubeError:
-                pass
-        _job_log(
-            runs_dir,
-            f"| {_now()} | deleted | {name} | status={result['status']} ok={result['ok']} |"
-        )
+    if not result["ok"] and result["status"] in ("SUCCEEDED", "FAILED",
+                                                 "DONE"):
+        result["status"] = "FAILED"
     result["finished_at"] = _now()
     (rdir / "result.json").write_text(json.dumps(result, indent=2),
                                       encoding="utf-8")
     s = result["summary"]
     if "step_time_p50_s" in s:
-        log(f"[flagopt] {name}: ok={result['ok']} p50 step {s['step_time_p50_s']:.4f}s "
-            f"p90 {s['step_time_p90_s']:.4f}s cv {s['step_time_cv']:.3f} "
-            f"tokens/s {s['tokens_per_sec']:.0f} ({len(parsed['metrics'])} steps)"
-            )
+        log(f"[flagopt] {name}: ok={result['ok']} p50 step "
+            f"{s['step_time_p50_s']:.4f}s p90 {s['step_time_p90_s']:.4f}s "
+            f"cv {s['step_time_cv']:.3f} tokens/s {s['tokens_per_sec']:.0f} "
+            f"({len(result['metrics'])} steps)")
     else:
-        log(f"[flagopt] {name}: ok={result['ok']} status={result['status']} no step metrics; "
-            f"errors={parsed['error_signatures']} diag={result.get('pod_diagnosis')}"
-            )
+        log(f"[flagopt] {name}: ok={result['ok']} status={result['status']} "
+            f"no step metrics; errors={result['error_signatures']}")
     return result
-
-
-def _wait(kube: Kube, name: str, queue_timeout_s: int, run_timeout_s: int,
-          log) -> dict[str, Any]:
-    """Wait for the Job: bounded while queued (suspended / pending) and while running."""
-    t0 = time.time()
-    started = None
-    last_report = 0.0
-    while True:
-        job = kube.get_json(["get", "job", name])
-        if job is None:
-            return {
-                "phase": "VANISHED",
-                "detail": "Job disappeared (deleted or TTL-expired)"
-            }
-        st = job.get("status", {})
-        spec = job.get("spec", {})
-        for cond in st.get("conditions", []) or []:
-            if cond.get("status") == "True" and cond.get("type") in (
-                    "Complete", "SuccessCriteriaMet"):
-                return {
-                    "phase": "SUCCEEDED",
-                    "queued_s": round((started or time.time()) - t0, 1),
-                    "ran_s": round(time.time() - (started or t0), 1)
-                }
-            if cond.get("status") == "True" and cond.get("type") in (
-                    "Failed", "FailureTarget"):
-                return {
-                    "phase": "FAILED",
-                    "detail":
-                    f"{cond.get('reason')}: {cond.get('message', '')[:300]}",
-                    "queued_s": round((started or time.time()) - t0, 1),
-                    "ran_s": round(time.time() - (started or t0), 1)
-                }
-        suspended = bool(spec.get("suspend"))
-        active = int(st.get("active") or 0)
-        ready = int(st.get("ready") or 0)
-        if started is None and not suspended and ready > 0:
-            started = time.time()
-            log(f"[flagopt] {name}: running after {started - t0:.0f}s in queue"
-                )
-        now = time.time()
-        if started is None and now - t0 > queue_timeout_s:
-            return {
-                "phase":
-                "QUEUE_TIMEOUT",
-                "detail":
-                f"not running after {queue_timeout_s}s (suspended={suspended}, active={active})"
-            }
-        if started is not None and now - started > run_timeout_s:
-            return {
-                "phase": "RUN_TIMEOUT",
-                "detail": f"still running after {run_timeout_s}s",
-                "queued_s": round(started - t0, 1)
-            }
-        if now - last_report > 120:
-            state = "queued (Kueue suspended)" if suspended else (
-                "running"
-                if started else f"pending (active={active}, ready={ready})")
-            log(f"[flagopt] {name}: {state}, {now - t0:.0f}s since submit")
-            last_report = now
-        time.sleep(15)
 
 
 # --------------------------------------------------------------------------
@@ -1326,9 +1221,12 @@ def _cmd_validate(a, spec):
 
 
 def _cmd_render(a, spec):
-    cand = _load_cand(a.config)
+    cand = baseline_candidate(spec) if a.config == "baseline" else _load_cand(
+        a.config)
     resolved, xla = validate_candidate(spec, cand)
     cluster = cluster_settings(spec)
+    backend = compute_client.detect_backend()
+    flags = compute_client.backend_flags(backend, cluster)
     name = make_job_name(run_prefix(), a.label)
     args = maxtext_args(spec,
                         resolved,
@@ -1337,11 +1235,22 @@ def _cmd_render(a, spec):
                         weights=a.weights
                         or spec["measurement"].get("weights", "checkpoint"),
                         cluster=cluster)
-    mans = job_manifests(
-        spec, cluster, name,
-        pod_script(spec, args, xla, hold_sec=a.hold_sec, profile=a.profile),
-        "agent")
-    print(json.dumps(mans, indent=2))
+    script = pod_script(spec,
+                        args,
+                        xla,
+                        hold_sec=a.hold_sec,
+                        profile=a.profile)
+    print(
+        json.dumps(
+            {
+                "backend": backend,
+                "name": name,
+                "flags": flags,
+                "maxtext_args": args,
+                "xla_flags": xla,
+                "script": script,
+            },
+            indent=2))
     return 0
 
 
@@ -1363,8 +1272,9 @@ def _cmd_run(a, spec):
         json.dumps(
             {
                 k: res[k]
-                for k in ("name", "status", "ok", "summary", "exit_code",
-                          "error_signatures", "pod_diagnosis") if k in res
+                for k in ("name", "job_id", "backend", "status", "ok",
+                          "summary", "exit_code", "error_signatures",
+                          "diagnosis", "error", "error_code") if k in res
             },
             indent=2))
     print(
@@ -1404,35 +1314,57 @@ def _cmd_compare(a, spec):
 
 
 def _cmd_logs(a, spec):
-    kube = Kube(namespace=cluster_settings(spec)["namespace"])
-    pod = _leader_pod(kube, a.name)
-    if pod is None:
-        print("no pod found for", a.name)
-        return 1
-    proc = kube.run(["logs", pod["metadata"]["name"], f"--tail={a.tail}"],
-                    timeout=300,
-                    check=False)
-    sys.stdout.write(proc.stdout)
-    sys.stderr.write(proc.stderr)
-    return proc.returncode
+    runs_dir = Path(a.runs_dir or DEFAULT_RUNS_DIR)
+    compute = _agent_compute(cluster_settings(spec), runs_dir, create=False)
+    if compute is None:
+        raise ComputeError(
+            f"job {a.name!r} was not submitted by flagopt in this run",
+            "NOT_OWN_JOB",
+        )
+    _, job_id = _resolve_owned_job(compute, runs_dir, a.name)
+    text = compute.logs(job_id)
+    if a.tail and a.tail > 0:
+        lines = text.splitlines()
+        text = "\n".join(lines[-a.tail:]) + ("\n" if lines else "")
+    sys.stdout.write(text)
+    return 0
 
 
 def _cmd_delete(a, spec):
-    kube = Kube(namespace=cluster_settings(spec)["namespace"])
-    for kind in ("job", "service"):
-        kube.run(
-            ["delete", kind, a.name, "--ignore-not-found", "--wait=false"],
-            check=False)
-    _job_log(Path(a.runs_dir or DEFAULT_RUNS_DIR),
-             f"| {_now()} | deleted | {a.name} | manual |")
-    print("deleted", a.name)
+    runs_dir = Path(a.runs_dir or DEFAULT_RUNS_DIR)
+    compute = _agent_compute(cluster_settings(spec), runs_dir, create=False)
+    if compute is None:
+        raise ComputeError(
+            f"job {a.name!r} was not submitted by flagopt in this run",
+            "NOT_OWN_JOB",
+        )
+    display_name, job_id = _resolve_owned_job(compute, runs_dir, a.name)
+    compute.cancel(job_id)
+    _job_log(
+        runs_dir,
+        f"| {_now()} | deleted | {display_name} | job_id={job_id} manual |",
+    )
+    print(f"deleted {display_name} ({job_id})")
     return 0
 
 
 def _cmd_list(a, spec):
-    kube = Kube(namespace=cluster_settings(spec)["namespace"])
-    proc = kube.run(["get", "jobs", "-l", "app=tpu-flagopt"], check=False)
-    sys.stdout.write(proc.stdout or proc.stderr)
+    runs_dir = Path(a.runs_dir or DEFAULT_RUNS_DIR)
+    compute = _agent_compute(cluster_settings(spec), runs_dir, create=False)
+    if compute is None:
+        print("No flagopt jobs found.")
+        return 0
+    records = compute.list_jobs(refresh=True)
+    if not records:
+        print("No flagopt jobs found.")
+        return 0
+    print(f"{'NAME':<40} {'JOB_ID':<28} {'BACKEND':<10} {'STATUS'}")
+    print("-" * 92)
+    for r in records:
+        print(f"{str(r.get('job_name') or '-'):<40} "
+              f"{str(r.get('job_id') or '-'):<28} "
+              f"{str(r.get('backend') or '-'):<10} "
+              f"{str(r.get('status') or '-')}")
     return 0
 
 
@@ -1575,7 +1507,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("config")
     p = sub.add_parser(
         "render",
-        help="print the Kubernetes manifests for a candidate (no submit)")
+        help="print the compute backend target and recipe script (no submit)")
     p.add_argument("config")
     p.add_argument("--label", default="render")
     p.add_argument("--steps", type=int)
@@ -1610,8 +1542,8 @@ def main(argv: list[str] | None = None) -> int:
         "--hold-sec",
         type=int,
         default=0,
-        help=
-        "keep the leader pod alive this long after training (to kubectl cp profiles)"
+        help=("keep worker 0 alive this long after training (e.g. to copy "
+              "profiles on GKE)"),
     )
     p.add_argument(
         "--profile",
@@ -1626,13 +1558,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="run dir or result.json of the reference run")
     p.add_argument("candidate",
                    help="run dir or result.json of the candidate run")
-    p = sub.add_parser("logs", help="print the leader pod's logs of a Job")
+    p = sub.add_parser("logs", help="print logs of a flagopt job")
     p.add_argument("name")
     p.add_argument("--tail", type=int, default=200)
-    p = sub.add_parser("delete", help="delete a Job (and its Service)")
+    p.add_argument("--runs-dir", default=None)
+    p = sub.add_parser("delete", help="cancel/delete a flagopt job")
     p.add_argument("name")
     p.add_argument("--runs-dir", default=None)
-    sub.add_parser("list", help="list this trial's flagopt Jobs")
+    p = sub.add_parser("list", help="list this trial's flagopt jobs")
+    p.add_argument("--runs-dir", default=None)
     sub.add_parser("timer", help="time used / remaining in the session budget")
     sub.add_parser("example",
                    help="print the baseline config in the deliverable format")
@@ -1669,8 +1603,8 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"INVALID: {exc}", file=sys.stderr)
         return 2
-    except KubeError as exc:
-        print(f"KUBECTL ERROR: {exc}", file=sys.stderr)
+    except ComputeError as exc:
+        print(f"COMPUTE ERROR ({exc.code}): {exc}", file=sys.stderr)
         return 3
 
 

@@ -198,6 +198,7 @@ def validate_profile(name: str,
     params = dict(stored.get("params") or {})
     if stored.get("backend") != backend:
         params = {k: v for k, v in params.items() if k in allowed}
+    parsed_answers: dict[str, Any] = {}
     for key, raw in answers.items():
         if key == "backend":
             continue
@@ -211,10 +212,15 @@ def validate_profile(name: str,
             params.pop(key, None)
         else:
             try:
-                params[key] = utils.parse_answer(
+                parsed_answers[key] = utils.parse_answer(
                     questions.get(key) or _schema_question(key), raw)
             except utils.TpuAgentSuiteError as exc:
                 bad(key, str(exc), value=raw)
+    if parsed_answers:
+        try:
+            params = driver_cls.merge_params(params, parsed_answers)
+        except ComputeConfigError as exc:
+            bad("params", exc.message)
 
     flagged = {e["name"] for e in invalid}
     for field in sf.required:

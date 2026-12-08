@@ -323,6 +323,83 @@ class TestMultiProfileResolution(unittest.TestCase):
         self.assertEqual((driver.config.tpu_topology, driver.config.image),
                          ("2x4", "img:1"))
 
+    def test_merge_params_hook_receives_separate_env_and_cli_overrides(self):
+        """A driver can reconcile paired profile and CLI override fields."""
+        seen: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        orig = MockTestDriver.merge_params
+
+        def custom_merge(env_params, overrides):
+            seen.append((dict(env_params), dict(overrides)))
+            merged = orig(env_params, overrides)
+            if "cli_alias" in overrides and "profile_key" not in overrides:
+                merged.pop("profile_key", None)
+            return merged
+
+        self.env_file.write_text(json.dumps(
+            profile_env("mock_test", endpoint="from-env",
+                        profile_key="stale")),
+                                 encoding="utf-8")
+        with patch.object(MockTestDriver,
+                          "merge_params",
+                          side_effect=custom_merge), patch.object(
+                              MockTestDriver,
+                              "from_params",
+                              wraps=MockTestDriver.from_params) as m_from:
+            resolve_driver(workspace=self.workspace,
+                           package=self.PKG,
+                           backend_override="mock_test",
+                           param_overrides={
+                               "cli_alias": "fresh",
+                               "unset_flag": None
+                           })
+        self.assertEqual(seen, [({
+            "endpoint": "from-env",
+            "profile_key": "stale"
+        }, {
+            "cli_alias": "fresh"
+        })])
+        self.assertNotIn("profile_key", m_from.call_args.args[0])
+        self.assertEqual(m_from.call_args.args[0]["cli_alias"], "fresh")
+
+    def test_validate_profile_uses_merge_params_without_backend_override(self):
+        """Paired CLI overrides also reconcile inside setup.validate_profile."""
+        self.env_file.write_text(
+            json.dumps(
+                profile_env("gke_job",
+                            image="img:1",
+                            tpu_accelerator="tpu7x",
+                            tpu_topology="2x2x2")),
+            encoding="utf-8",
+        )
+        gke_cls = get_driver("gke_job")
+        orig_merge = gke_cls.merge_params
+        orig_from = gke_cls.from_params
+
+        def reconcile(env_params, overrides):
+            merged = orig_merge(env_params, overrides)
+            # Simulate reconciling a paired profile key when the other changes.
+            if "tpu_accelerator" in overrides and "tpu_topology" not in overrides:
+                merged["tpu_topology"] = "2x4"
+            return merged
+
+        def strict_from(params):
+            if (params.get("tpu_accelerator") == "tpu-v6e-slice"
+                    and params.get("tpu_topology") == "2x2x2"):
+                raise ComputeConfigError(
+                    "incompatible tpu_accelerator/tpu_topology pair",
+                    error_code="UNSUPPORTED_SLICE")
+            return orig_from(params)
+
+        with patch.object(gke_cls, "merge_params", side_effect=reconcile), \
+                patch.object(gke_cls, "from_params", side_effect=strict_from):
+            driver = resolve_driver(
+                workspace=self.workspace,
+                package=self.PKG,
+                param_overrides={"tpu_accelerator": "tpu-v6e-slice"})
+        self.assertEqual(
+            (driver.config.tpu_accelerator, driver.config.tpu_topology),
+            ("tpu-v6e-slice", "2x4"))
+
 
 class TestTargetSoftwareCheck(unittest.TestCase):
     """The software check `compute setup verify` runs on the target."""

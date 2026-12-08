@@ -38,10 +38,16 @@ from typing import Any
 import yaml
 
 from eval.utils import find_repo_root
+from framework import utils as framework_utils
+from framework.compute.drivers import external as external_drivers
 
 from . import gcs_utils, schema, suite_index, template_generators
 
 resolve_path = schema.resolve_path
+
+# Where `verifier_compute_runtime` stages the compute runtime under tests/.
+# The `__` prefix keeps rewardkit from scanning it for criteria.
+COMPUTE_RUNTIME_DIRNAME = "__compute_runtime__"
 
 
 def sanitize_name(name: str) -> str:
@@ -96,6 +102,48 @@ def copy_tree_with_patterns(src: Path, dest: Path, *ignore_patterns:
 def copy_filtered_tree(src: Path, dest: Path) -> None:
     """Recursively copies files, ignoring hidden and test files."""
     copy_tree_with_patterns(src, dest, ".*", "*_test.py", "test_*")
+
+
+def stage_compute_runtime(dest: Path) -> Path:
+    """Stages a self-contained compute runtime copy into `dest`.
+
+    Copies framework/ (without tests), writes a minimal
+    `tpu-agent-suite-build.json` carrying the suite version, and copies
+    external compute drivers discovered via
+    `external_drivers.find_sources(include_user_dir=False)` under
+    `dest/drivers/` (skipping `~/.tpu-agent-suite/drivers/` and keeping
+    first-wins on colliding driver stems).
+    """
+    root = find_repo_root().resolve()
+    skip = (".*", "__pycache__", "tests", "*_test.py", "test_*")
+    copy_tree_with_patterns(root / "framework", dest / "framework", *skip)
+    (dest / "tpu-agent-suite-build.json").write_text(
+        json.dumps({"version": framework_utils.TPU_AGENT_SUITE_VERSION}) +
+        "\n",
+        encoding="utf-8",
+    )
+    sources, missing = external_drivers.find_sources(include_user_dir=False)
+    if missing:
+        raise FileNotFoundError(
+            f"Compute driver path(s) not found: {', '.join(missing)}")
+    seen_stems: set[str] = set()
+    for src in sources:
+        if src.name.startswith(
+            ("_", ".")) or (src.is_file() and src.suffix != ".py"):
+            raise ValueError(
+                f"Compute driver {src.name!r} would be skipped when loaded "
+                "from staged drivers/ (must be a non-hidden .py file or "
+                "package directory).")
+        stem = src.stem if src.is_file() else src.name
+        if stem in seen_stems:
+            continue
+        seen_stems.add(stem)
+        target = dest / "drivers" / src.name
+        if src.is_dir():
+            copy_tree_with_patterns(src, target, *skip)
+        else:
+            link_or_copy(src, target)
+    return dest
 
 
 def stage_file(
@@ -202,6 +250,9 @@ def bundle_workspace_data(
     # 1. Suite level files
     for wf in env.normalized_workspace_files():
         stage_file(wf, dest_dir=data_dir, source_root=source_root)
+
+    if env.compute_runtime_dir:
+        stage_compute_runtime(data_dir / env.compute_runtime_dir)
 
     # 2. Case level files
     if case is not None:
@@ -438,6 +489,8 @@ def _stage_verifier_assets(
         stage_file(staging=vf, dest_dir=tests_dir, source_root=source_root)
     for vf in case.normalized_verifier_files():
         stage_file(staging=vf, dest_dir=tests_dir, source_root=source_root)
+    if eval_cfg.verifier_compute_runtime:
+        stage_compute_runtime(tests_dir / COMPUTE_RUNTIME_DIRNAME)
 
     judge_model = judge_model_override or eval_cfg.judge_model
     judge_toml = template_generators.generate_judge_toml(

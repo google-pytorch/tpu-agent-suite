@@ -95,15 +95,23 @@ def repo_google_drivers_dir() -> Path | None:
     return git_root / "google" / DRIVERS_DIRNAME
 
 
-def find_sources() -> tuple[list[Path], list[str]]:
+def find_sources(*,
+                 include_user_dir: bool = True
+                 ) -> tuple[list[Path], list[str]]:
     """Find the external driver sources to load.
+
+    Args:
+        include_user_dir: Whether to include `~/.tpu-agent-suite/drivers/`.
+            Pass False when staging reproducible eval bundles so a developer's
+            personal drivers are not baked into task images or tests/.
 
     Returns:
         A tuple `(sources, missing)`. `sources` lists each driver file or
         driver package directory once, in load order. `missing` lists the
         entries of the environment variable that name no existing path.
     """
-    entries: list[tuple[Path, bool]] = [(default_drivers_dir(), False)]
+    entries: list[tuple[Path, bool]] = ([(default_drivers_dir(),
+                                          False)] if include_user_dir else [])
     repo_drivers = repo_google_drivers_dir()
     if repo_drivers is not None:
         entries.append((repo_drivers, False))

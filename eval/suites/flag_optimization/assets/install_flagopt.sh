@@ -16,16 +16,16 @@
 # Docker-build setup step (suite `setup_scripts`, run as root): install
 # `flagopt` from the workspace staging dir into /opt/flagopt.
 #
-# suite_to_harbor copies `workspace_files` into the workdir before it runs the
-# setup scripts, so the toolkit arrives as /workspace/.flagopt. It is moved
-# out of the agent-writable workspace into a root-owned, read-only
-# /opt/flagopt: the verifier imports flagopt.py and reads tasks.json from
-# there, and the agent (uid 1000) cannot change either.
+# suite_to_harbor copies `workspace_files` and `compute_runtime_dir` into the
+# workdir before running setup scripts, so the toolkit arrives as
+# /workspace/.flagopt (with .flagopt/__compute_runtime__). Move it out of the
+# agent-writable workspace into root-owned /opt/flagopt; the verifier loads
+# its own fresh copy staged into tests/ after the agent session ends.
 set -euo pipefail
 
 src=/workspace/.flagopt
 dst=/opt/flagopt
-test -f "${src}/flagopt.py" && test -f "${src}/tasks.json"
+test -f "${src}/flagopt.py" && test -f "${src}/compute_client.py" && test -f "${src}/tasks.json"
 
 rm -rf "${dst}"
 mv "${src}" "${dst}"
