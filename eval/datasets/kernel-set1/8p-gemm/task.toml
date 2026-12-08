@@ -28,8 +28,8 @@ keywords = ["jax", "pallas", "tpu", "v6e", "optimization"]
 
 [environment]
 os = "linux"
-cpus = 2
-memory_mb = 65536
+cpus = 4
+memory_mb = 24576
 storage_mb = 10240
 
 # Pinned so nothing is built; the Dockerfile beside it only satisfies

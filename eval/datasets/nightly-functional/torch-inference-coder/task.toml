@@ -30,8 +30,8 @@ timeout_sec = 300.0
 [environment]
 build_timeout_sec = 600.0
 workdir = "/workspace"
-cpus = 2
-memory_mb = 8192
+cpus = 1
+memory_mb = 4096
 storage_mb = 10240
 
 [environment.env]

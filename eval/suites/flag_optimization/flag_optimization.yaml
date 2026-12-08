@@ -45,7 +45,7 @@ environment:
   setup_scripts:
     - assets/install_flagopt.sh
   cpus: 8
-  memory_mb: 65536
+  memory_mb: 32768
   storage_mb: 102400
   build_timeout_sec: 1800
   env_vars:
@@ -232,6 +232,8 @@ evaluation:
       timeout_sec: 10800.0
       verifier_timeout_sec: 14400.0
       environment:
+        # Untested on 4x4x4 AOT compile in 30d telemetry; keep original 64 GiB.
+        memory_mb: 65536
         env_vars:
           FLAGOPT_TASK: flagopt-qwen3-5-397b-a17b-v7x-4x4x4-all
       verifier_env:
@@ -272,6 +274,8 @@ evaluation:
       timeout_sec: 21600.0
       verifier_timeout_sec: 14400.0
       environment:
+        # Untested on 4x4x4 AOT compile in 30d telemetry; keep original 64 GiB.
+        memory_mb: 65536
         env_vars:
           FLAGOPT_TASK: flagopt-deepseek-v3-671b-v7x-4x4x4-all
       verifier_env:
@@ -312,6 +316,8 @@ evaluation:
       timeout_sec: 10800.0
       verifier_timeout_sec: 14400.0
       environment:
+        # Untested on 8x8x8 AOT compile in 30d telemetry; keep original 64 GiB.
+        memory_mb: 65536
         env_vars:
           FLAGOPT_TASK: flagopt-deepseek-v3-671b-v7x-8x8x8-all
       verifier_env:

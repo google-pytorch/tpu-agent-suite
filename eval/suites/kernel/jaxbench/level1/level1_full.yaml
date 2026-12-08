@@ -31,8 +31,8 @@ environment:
     - numpy
     - pyyaml
     - "jax[cpu]"
-  cpus: 8
-  memory_mb: 65536
+  cpus: 4
+  memory_mb: 24576
   storage_mb: 20480
 
 # ==============================================================================
@@ -55,6 +55,10 @@ evaluation:
       workspace_files:
         - "assets/bases/1p-flash-attention.py:base.py"
       timeout_sec: 14400.0
+      # Keep >=2x headroom over 30d peak (20.09 GiB RAM, 3.11c CPU).
+      environment:
+        cpus: 8
+        memory_mb: 49152
 
     - name: "2p-gqa-attention"
       prompt_file: "assets/prompts/accelerate_kernel.md"
@@ -115,6 +119,9 @@ evaluation:
       workspace_files:
         - "assets/bases/11p-megablox-gmm.py:base.py"
       timeout_sec: 14400.0
+      # Keep >=2x CPU headroom over 30d peak (3.38c CPU).
+      environment:
+        cpus: 8
 
     - name: "12p-rmsnorm"
       prompt_file: "assets/prompts/accelerate_kernel.md"

@@ -20,6 +20,7 @@ environment:
   base_image: python:3.12-slim
   pip_packages:
   - google-auth
+  # Keep 2c/8Gi: shares SimpleGPUHashTable prompt with high-RAM outlier csat041.
   cpus: 2
   memory_mb: 8192
   storage_mb: 10240

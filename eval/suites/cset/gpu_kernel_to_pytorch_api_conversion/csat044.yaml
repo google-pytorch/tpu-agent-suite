@@ -20,9 +20,10 @@ environment:
   base_image: python:3.12-slim
   pip_packages:
   - google-auth
-  cpus: 2
-  memory_mb: 8192
-  storage_mb: 10240
+  cpus: 1
+  memory_mb: 4096
+  # Keep >=2x ephemeral-storage headroom over 30d peak (8.71 GiB).
+  storage_mb: 20480
   workdir: /workspace
 evaluation:
   judge_model: vertex_ai/gemini-4-neon

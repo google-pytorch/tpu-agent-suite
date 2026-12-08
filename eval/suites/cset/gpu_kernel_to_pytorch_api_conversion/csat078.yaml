@@ -20,8 +20,9 @@ environment:
   base_image: python:3.12-slim
   pip_packages:
   - google-auth
+  # Keep 2c: CPU burst peaked at 2.14c in 30d telemetry.
   cpus: 2
-  memory_mb: 8192
+  memory_mb: 4096
   storage_mb: 10240
   workdir: /workspace
 evaluation:

@@ -34,6 +34,6 @@ timeout_sec = 300.0
 
 [environment]
 workdir = "/workspace"
-cpus = 2
-memory_mb = 8192
+cpus = 1
+memory_mb = 2048
 storage_mb = 10240
