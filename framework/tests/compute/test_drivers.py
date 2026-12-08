@@ -522,13 +522,12 @@ class TestLocalDriver(ScriptMixin, unittest.TestCase):
         self.assertTrue(marker.is_file(), "the grandchild never started")
 
         # Poll rather than check once: the signal lands immediately but the pid
-        # survives as a zombie until init reaps it, which is not instant.
+        # survives as a zombie until init reaps it, which is not instant (and
+        # never happens if this test process itself is PID 1 in a container).
         child_pid = int(res.stdout.split()[0])
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            try:
-                os.kill(child_pid, 0)
-            except OSError:
+            if jobs.process_info(child_pid) is None:
                 break
             time.sleep(0.05)
         else:

@@ -41,7 +41,13 @@ def shipped_by(unit: dict[str, Any]) -> list[str]:
     ]
 
 
-def shipped_by_reference(package_dir: Path, rel: str) -> list[str]:
+def shipped_by_reference(
+    package_dir: Path,
+    rel: str,
+    *,
+    _frontmatter_cache: dict[str, dict[str, Any]] | None = None,
+    _files_cache: dict[str, list[str]] | None = None,
+) -> list[str]:
     """Everything a markdown reference ships with it.
 
     That is itself and what its frontmatter declares, transitively.
@@ -56,12 +62,22 @@ def shipped_by_reference(package_dir: Path, rel: str) -> list[str]:
         path = package_dir / current
         if path.suffix != ".md" or not path.is_file():
             continue
-        frontmatter = load_reference_frontmatter(path)
-        shipped.extend(frontmatter.get("scripts", []))
-        for entry in frontmatter.get("references", []):
+        if _frontmatter_cache is not None and current in _frontmatter_cache:
+            fm = _frontmatter_cache[current]
+        else:
+            fm = load_reference_frontmatter(path)
+            if _frontmatter_cache is not None:
+                _frontmatter_cache[current] = fm
+        shipped.extend(fm.get("scripts", []))
+        for entry in fm.get("references", []):
             shipped.append(entry)
-            files = reference_files(package_dir, entry,
-                                    f"reference {current} reference")
+            if _files_cache is not None and entry in _files_cache:
+                files = _files_cache[entry]
+            else:
+                files = reference_files(package_dir, entry,
+                                        f"reference {current} reference")
+                if _files_cache is not None:
+                    _files_cache[entry] = files
             shipped.extend(files)
             pending.extend(files)
     return _dedupe(shipped)
@@ -185,10 +201,26 @@ def reference_files(package_dir: Path, rel: str, label: str) -> list[str]:
     """
     source = utils.rooted(package_dir, rel, label)
     if source.is_dir():
-        return sorted(
-            relative_to_package(path, package_dir)
-            for path in source.rglob("*") if path.is_file()
-            and not dist_excluded(path.relative_to(package_dir)))
+        resolved_pkg = package_dir.resolve()
+        source_is_symlinked = (source.resolve() != resolved_pkg /
+                               source.relative_to(package_dir))
+        results: list[str] = []
+        for path in source.rglob("*"):
+            if not path.is_file():
+                continue
+            rel_path = path.relative_to(package_dir)
+            if dist_excluded(rel_path):
+                continue
+            if source_is_symlinked or path.is_symlink():
+                try:
+                    results.append(
+                        path.resolve().relative_to(resolved_pkg).as_posix())
+                except ValueError:
+                    results.append(str(path))
+            else:
+                results.append(rel_path.as_posix())
+        results.sort()
+        return results
     if source.is_file():
         return [rel]
     raise utils.TpuAgentSuiteError(f"{label} does not exist: {source}")
@@ -198,7 +230,13 @@ def _dedupe(items: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(items))
 
 
-def discover_units(package_dir: Path, manifest: dict[str, Any]) -> None:
+def discover_units(
+    package_dir: Path,
+    manifest: dict[str, Any],
+    *,
+    _reference_cache: dict[str, dict[str, Any]] | None = None,
+    _files_cache: dict[str, list[str]] | None = None,
+) -> None:
     """Resolve the package's skills, then everything reachable from them.
 
     `skills` in the manifest names the roots. From each root the compiler
@@ -240,7 +278,12 @@ def discover_units(package_dir: Path, manifest: dict[str, Any]) -> None:
     agents: dict[str, dict[str, Any]] = {}
     host_deps: list[str] = []
     tpu_deps: list[str] = []
-    reference_cache: dict[str, dict[str, Any]] = {}
+    reference_cache: dict[str,
+                          dict[str,
+                               Any]] = (_reference_cache if _reference_cache
+                                        is not None else {})
+    files_cache: dict[str, list[str]] = (_files_cache
+                                         if _files_cache is not None else {})
 
     def closure(unit: dict[str, Any], label: str) -> None:
         """Expand one unit's references transitively, in place."""
@@ -255,8 +298,13 @@ def discover_units(package_dir: Path, manifest: dict[str, Any]) -> None:
         seen: set[str] = set()
         while pending:
             rel = pending.pop(0)
-            for path in reference_files(package_dir, rel,
-                                        f"{label} reference"):
+            if rel in files_cache:
+                ref_list = files_cache[rel]
+            else:
+                ref_list = reference_files(package_dir, rel,
+                                           f"{label} reference")
+                files_cache[rel] = ref_list
+            for path in ref_list:
                 if path in seen:
                     continue
                 seen.add(path)

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import functools
 import os
 import re
 from pathlib import Path
@@ -667,9 +668,14 @@ def check_legacy_paths(package_dir: Path,
     seen: set[tuple[str, int, str]] = set()
 
     def scan(agent: str, rel: str, labels: Iterable[str]) -> None:
+        text = (package_dir / rel).read_text(encoding="utf-8")
         subset = [(label, *_LEGACY_PATTERNS[label]) for label in labels]
-        for lineno, line in _iter_lines(package_dir / rel):
-            for label, pattern, hint in subset:
+        active = [(label, pat, hint) for label, pat, hint in subset
+                  if pat.search(text)]
+        if not active:
+            return
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for label, pattern, hint in active:
                 match = pattern.search(line)
                 if match and (rel, lineno, label) not in seen:
                     seen.add((rel, lineno, label))
@@ -689,6 +695,17 @@ def check_legacy_paths(package_dir: Path,
                       if rel.endswith(".md") else _ORIGIN_LEAK_LABELS)
             scan(agent_name, rel, labels)
     return findings
+
+
+@functools.lru_cache(maxsize=512)
+def _parse_python_file(path_str: str, mtime_ns: int,
+                       size: int) -> ast.Module | SyntaxError:
+    """Parses a Python file, caching the AST by path, mtime, and size."""
+    del mtime_ns, size
+    try:
+        return ast.parse(Path(path_str).read_text(encoding="utf-8"))
+    except SyntaxError as exc:
+        return exc
 
 
 def _python_script_trees(
@@ -713,11 +730,8 @@ def _python_script_trees(
                 owners.setdefault(sibling, agent["name"])
 
     for path, agent_name in sorted(owners.items()):
-        tree: ast.Module | SyntaxError
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except SyntaxError as exc:
-            tree = exc
+        st = path.stat()
+        tree = _parse_python_file(str(path), st.st_mtime_ns, st.st_size)
         yield agent_name, path.relative_to(package_dir).as_posix(), tree
 
 
@@ -821,10 +835,18 @@ def check_workspace_config_paths(package_dir: Path,
 
     findings: list[Finding] = []
     seen: set[tuple[str, int, int]] = set()
+    scanned_rels: set[str] = set()
     for agent_name, rel in scan_targets:
-        if not (package_dir / rel).is_file():
+        if rel in scanned_rels:
             continue
-        for lineno, line in _iter_lines(package_dir / rel):
+        scanned_rels.add(rel)
+        path = package_dir / rel
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        if ".tpu-agent-suite" not in text:
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
             for idx, (pattern,
                       suggestion) in enumerate(_INSTALLED_ASSET_PATTERNS):
                 for match in pattern.finditer(line):

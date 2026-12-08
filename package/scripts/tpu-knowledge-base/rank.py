@@ -27,6 +27,7 @@ matched on, `respellings` the words it swapped, and the caller says it was
 a guess.
 """
 
+import collections
 import functools
 import math
 import pathlib
@@ -148,8 +149,52 @@ def page_row(row: dict) -> bool:
     return bool(row.get("page"))
 
 
-def _fields(table: list[dict], page_of,
-            scored) -> tuple[list[tuple], dict[str, int]]:
+class _Bm25Index:
+    """Precomputed inverted index for Okapi BM25 over one field."""
+
+    __slots__ = ("n_docs", "n_present", "avglen", "doc_lens", "postings")
+
+    def __init__(self, docs: list[list[str]]) -> None:
+        self.n_docs = len(docs)
+        self.doc_lens = [len(d) for d in docs]
+        self.n_present = sum(1 for n in self.doc_lens if n)
+        self.avglen = (sum(self.doc_lens) /
+                       self.n_present) if self.n_present else 0.0
+        postings: dict[str, list[tuple[int, int]]] = {}
+        for idx, doc in enumerate(docs):
+            if not doc:
+                continue
+            for term, count in collections.Counter(doc).items():
+                postings.setdefault(term, []).append((idx, count))
+        self.postings = postings
+
+    def score(self, terms: list[str]) -> list[float]:
+        if not self.n_present:
+            return [0.0] * self.n_docs
+        scores = [0.0] * self.n_docs
+        idf_cache: dict[str, float] = {}
+        n_present = self.n_present
+        avglen = self.avglen
+        doc_lens = self.doc_lens
+        postings = self.postings
+        for term in terms:
+            hits = postings.get(term)
+            if not hits:
+                continue
+            idf = idf_cache.get(term)
+            if idf is None:
+                n = len(hits)
+                idf = math.log((n_present - n + 0.5) / (n + 0.5) + 1.0)
+                idf_cache[term] = idf
+            for idx, found in hits:
+                scores[idx] += idf * (found * (K1 + 1)) / (
+                    found + K1 * (1 - B + B * doc_lens[idx] / avglen))
+        return scores
+
+
+def _fields(
+        table: list[dict], page_of,
+        scored) -> tuple[list[tuple], dict[str, int], _Bm25Index, _Bm25Index]:
     """Each row as the scorer sees it, and how often each word is written.
 
     A row is itself, its keywords, each keyword's stems, the stems of its
@@ -157,24 +202,33 @@ def _fields(table: list[dict], page_of,
     rows `scored` admits. Which those are is the caller's to say: it is a
     fact about the tables, not about ranking.
     """
-    if _LAST and _LAST[0] is table and _LAST[1] is scored:
-        return _LAST[2], _LAST[3]
+    if (_LAST and _LAST[0] is table and _LAST[1] is scored
+            and _LAST[2] is page_of):
+        return _LAST[3], _LAST[4], _LAST[5], _LAST[6]
     docs = []
+    field_docs: list[list[str]] = []
+    page_docs: list[list[str]] = []
     used: dict[str, int] = {}
     for row in table:
         keywords = row.get("keywords") or []
         text = " ".join(
             [*keywords, row.get("summary", ""),
              row.get("note", "")])
+        text_words = words(text)
+        text_tokens = [stem(w) for w in text_words]
         found = page_of(row) if scored(row) else None
-        page = tokens(page_text(found)) if found and found.is_file() else []
-        docs.append((row, keywords, [set(tokens(k))
-                                     for k in keywords], tokens(text), page))
-        for word in set(words(text)).union(
-                words(page_text(found)) if found and found.is_file() else ()):
+        page_words = words(
+            page_text(found)) if found and found.is_file() else []
+        page_tokens = [stem(w) for w in page_words]
+        docs.append((row, keywords, [set(tokens(k)) for k in keywords]))
+        field_docs.append(text_tokens)
+        page_docs.append(page_tokens)
+        for word in set(text_words).union(page_words):
             used[word] = used.get(word, 0) + 1
-    _LAST[:] = [table, scored, docs, used]
-    return docs, used
+    field_index = _Bm25Index(field_docs)
+    page_index = _Bm25Index(page_docs)
+    _LAST[:] = [table, scored, page_of, docs, used, field_index, page_index]
+    return docs, used, field_index, page_index
 
 
 def respelt(used: dict[str, int], query: str) -> tuple[str, list[tuple]]:
@@ -246,24 +300,7 @@ K1, B = 1.5, 0.75
 
 def _bm25(docs: list[list[str]], terms: list[str]) -> list[float]:
     """Okapi BM25 over one field."""
-    present = [d for d in docs if d]
-    if not present:
-        return [0.0] * len(docs)
-    avglen = sum(len(d) for d in present) / len(present)
-    idf = {}
-    for term in terms:
-        n = sum(1 for d in present if term in d)
-        idf[term] = math.log((len(present) - n + 0.5) / (n + 0.5) + 1.0)
-    scores = []
-    for doc in docs:
-        score = 0.0
-        for term in terms:
-            found = doc.count(term)
-            if found:
-                score += idf[term] * (found * (K1 + 1)) / (
-                    found + K1 * (1 - B + B * len(doc) / avglen))
-        scores.append(score)
-    return scores
+    return _Bm25Index(docs).score(terms)
 
 
 def search(table: list[dict],
@@ -286,15 +323,15 @@ def search(table: list[dict],
     """
     if not table:
         return []
-    docs, used = _fields(table, page_of, scored)
+    docs, used, field_index, page_index = _fields(table, page_of, scored)
     terms = query_terms(respelt(used, query)[0])
     if not terms:
         return []
-    fields = _bm25([tokens for *_, tokens, _ in docs], terms)
-    pages = _bm25([page for *_, page in docs], terms)
+    fields = field_index.score(terms)
+    pages = page_index.score(terms)
 
     scored = []
-    for position, (row, keywords, split, _, _) in enumerate(docs):
+    for position, (row, keywords, split) in enumerate(docs):
         score = fields[position] + min(PAGE_WEIGHT * pages[position], PAGE_CAP)
         # A keyword is what the tables promise to answer to, so a hit there
         # outranks the same word buried in a note.

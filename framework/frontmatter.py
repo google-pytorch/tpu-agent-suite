@@ -23,6 +23,7 @@ import yaml
 from framework.utils import TpuAgentSuiteError
 
 Path = pathlib.Path
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
 def parse_frontmatter_document(content: str,
@@ -50,7 +51,7 @@ def parse_frontmatter_document(content: str,
     frontmatter_raw = "".join(lines[1:end_idx])
     body = "".join(lines[end_idx + 1:]).lstrip("\r\n")
     try:
-        fm = yaml.safe_load(frontmatter_raw) or {}
+        fm = yaml.load(frontmatter_raw, Loader=_YAML_LOADER) or {}
     except yaml.YAMLError as exc:
         raise TpuAgentSuiteError(
             f"invalid YAML frontmatter in '{filename}': {exc}") from exc

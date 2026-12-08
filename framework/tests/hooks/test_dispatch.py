@@ -41,6 +41,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from framework import jsonio, paths, runtime, utils  # noqa: E402
 from framework.builder import hook_config  # noqa: E402
+from framework.compute.drivers import jobs  # noqa: E402
 from framework.hooks import actions, dispatch, events  # noqa: E402
 from framework.tests.hooks import helpers  # noqa: E402
 
@@ -504,11 +505,7 @@ class TestHookFailurePolicy(_FailureLogTestCase):
         self.assertTrue(record["timestamp"])
 
     def _pid_running(self, pid: int) -> bool:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        return True
+        return jobs.process_info(pid) is not None
 
     def _kill_if_running(self, pid_file: Path) -> None:
         if pid_file.exists():

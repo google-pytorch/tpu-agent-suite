@@ -251,11 +251,12 @@ def rooted(root: Path, value: str | Path, label: str) -> Path:
     """Resolve a relative path against a root directory, preventing directory traversal and symlink escapes."""
     rel_path = safe_relative(value, label)
     candidate = root / rel_path
-    try:
-        candidate.resolve().relative_to(root.resolve())
-    except ValueError as exc:
+    root_real = os.path.realpath(root)
+    cand_real = os.path.realpath(candidate)
+    prefix = root_real if root_real.endswith(os.sep) else root_real + os.sep
+    if cand_real != root_real and not cand_real.startswith(prefix):
         raise TpuAgentSuiteError(
-            f"{label} escapes its root through a symlink: {value}") from exc
+            f"{label} escapes its root through a symlink: {value}")
     return candidate
 
 

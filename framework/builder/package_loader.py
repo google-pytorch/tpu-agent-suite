@@ -168,6 +168,9 @@ def resolve_manifest_composition(
     package_dir: Path,
     manifest: dict[str, Any],
     skills: Sequence[str] | None = None,
+    *,
+    _reference_cache: dict[str, dict[str, Any]] | None = None,
+    _files_cache: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """The manifest plus everything its skills reach.
 
@@ -191,7 +194,12 @@ def resolve_manifest_composition(
         except utils.TpuAgentSuiteError:
             pass
 
-    package_discovery.discover_units(package_dir, composed)
+    package_discovery.discover_units(
+        package_dir,
+        composed,
+        _reference_cache=_reference_cache,
+        _files_cache=_files_cache,
+    )
     return composed
 
 
@@ -236,9 +244,15 @@ def load_package(package_dir: Path,
                                        "\n".join(raw_schema_errors))
 
     # 1. Discover what the released skills reach
-    manifest = resolve_manifest_composition(package_dir,
-                                            raw_manifest,
-                                            skills=skills)
+    ref_fm_cache: dict[str, dict[str, Any]] = {}
+    ref_files_cache: dict[str, list[str]] = {}
+    manifest = resolve_manifest_composition(
+        package_dir,
+        raw_manifest,
+        skills=skills,
+        _reference_cache=ref_fm_cache,
+        _files_cache=ref_files_cache,
+    )
 
     manifest_name = manifest["name"]
 
@@ -390,7 +404,11 @@ def load_package(package_dir: Path,
                 package_checks.validate_resource_tokens(
                     body, package_dir, f"reference {ref_file}",
                     package_discovery.shipped_by_reference(
-                        package_dir, ref_file), assets)
+                        package_dir,
+                        ref_file,
+                        _frontmatter_cache=ref_fm_cache,
+                        _files_cache=ref_files_cache,
+                    ), assets)
 
     questions = utils.rooted(package_dir, manifest["environment"]["questions"],
                              "environment questions")

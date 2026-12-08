@@ -314,6 +314,26 @@ def normalize(key: str) -> str:
     return re.sub(r"[\s_-]+", "-", key.strip().lower()).strip("-")
 
 
+# Single-entry identity cache of normalized-keyword -> first row, matching
+# rank.py's `_LAST` pattern so repeated lookups against one table are O(1).
+_LAST_INDEX: list = []
+
+
+def _keyword_index(table: list[dict]) -> tuple[dict[str, dict], dict | None]:
+    if _LAST_INDEX and _LAST_INDEX[0] is table and _LAST_INDEX[1] == len(
+            table):
+        return _LAST_INDEX[2], _LAST_INDEX[3]
+    by_key: dict[str, dict] = {}
+    templated: dict | None = None
+    for row in table:
+        for k in row.get("keywords") or []:
+            by_key.setdefault(normalize(k), row)
+        if templated is None and "{keyword}" in row.get("url", ""):
+            templated = row
+    _LAST_INDEX[:] = [table, len(table), by_key, templated]
+    return by_key, templated
+
+
 def spellings(written: str, generation: str) -> list[str]:
     """The ways one generation gets written, in the order to try them.
 
@@ -337,23 +357,20 @@ def find(table: list[dict], key: str) -> tuple[dict, str] | None:
     lists falls to the row whose url is templated on it -- so a chip
     released tomorrow still resolves, and every key still names a row.
     """
+    by_key, templated = _keyword_index(table)
     wanted = normalize(key)
-    for row in table:
-        if any(normalize(k) == wanted for k in row.get("keywords") or []):
-            return row, wanted
+    hit = by_key.get(wanted)
+    if hit is not None:
+        return hit, wanted
     accelerator = ACCELERATOR_TYPE.match(wanted)
     written = accelerator.group(1) if accelerator else wanted
     generation = re.sub(r"^tpu-?(?=v\d)", "", written)
     if not GENERATION.fullmatch(generation):
         return None
     for spelling in spellings(written, generation):
-        for row in table:
-            if any(
-                    normalize(k) == spelling
-                    for k in row.get("keywords") or []):
-                return row, spelling
-    templated = next((r for r in table if "{keyword}" in r.get("url", "")),
-                     None)
+        hit = by_key.get(spelling)
+        if hit is not None:
+            return hit, spelling
     return (templated, generation) if templated else None
 
 

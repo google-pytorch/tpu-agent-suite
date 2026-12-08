@@ -171,6 +171,41 @@ class TestDenylistScanner(unittest.TestCase):
                 with self.assertRaises(OSError):
                     check_denylist.scan_paths(root, [target], excludes, rules)
 
+    def test_scan_paths_large_chunked_parallel_and_dedup(self) -> None:
+        bad = "forbidden_token_xyz"
+        raw_yaml = yaml.safe_dump({
+            "exclude_paths": ["ignored/**"],
+            "rules": [{
+                "id": "synthetic-leak",
+                "pattern": bad,
+                "description": "No synthetic leaks.",
+            }],
+        })
+        b64 = base64.b64encode(raw_yaml.encode("utf-8")).decode("ascii")
+        excludes, rules = check_denylist.load_config(
+            Path("/nonexistent/denylist.yaml"), env_b64=b64)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ignored").mkdir()
+            (root / "ignored" / "skip.txt").write_text(f"{bad}\n",
+                                                       encoding="utf-8")
+            # Exceed _PARALLEL_THRESHOLD_BYTES and _CHUNK_TARGET_BYTES so
+            # chunk splitting, content dedup, and forked worker pool all run.
+            padding = ("clean line 0123456789abcdef\n") * 22000
+            content = padding + f"late leak {bad}\n"
+            expected_line = 22001
+            (root / "a.txt").write_text(content, encoding="utf-8")
+            (root / "b.txt").write_text(content, encoding="utf-8")
+            (root / "broken_link").symlink_to(root / "does_not_exist")
+            with mock.patch.dict(os.environ, {"DENYLIST_WORKERS": "2"},
+                                 clear=False):
+                findings = check_denylist.scan_paths(root, [root], excludes,
+                                                     rules)
+            self.assertEqual([(f.file, f.line, f.rule_id) for f in findings], [
+                ("a.txt", expected_line, "synthetic-leak"),
+                ("b.txt", expected_line, "synthetic-leak"),
+            ])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,10 +20,13 @@ import argparse
 import base64
 import dataclasses
 import fnmatch
+import hashlib
+import multiprocessing
 import os
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Sequence
 
@@ -157,36 +160,188 @@ def parse_unified_diff(diff_text: str, exclude_globs: Sequence[str],
     return findings
 
 
+_CHUNK_TARGET_BYTES = 512 * 1024
+_PARALLEL_THRESHOLD_BYTES = 512 * 1024
+_WORKER_RULES: Sequence[Rule] = ()
+
+
+def _rule_needs_line_scan(rule: Rule, text: str) -> bool:
+    """Returns True if `rule` could match any line in `text`."""
+    pat = rule.regex.pattern
+    if any(tok in pat for tok in ("^", "$", r"\A", r"\Z")):
+        return True
+    return rule.regex.search(text) is not None
+
+
+def _scan_text_chunk(
+    text: str,
+    start_line: int,
+    rules: Sequence[Rule],
+) -> list[tuple[str, int, str, str]]:
+    """Scans `text` (starting at 1-based `start_line`) and returns raw matches."""
+    active = [r for r in rules if _rule_needs_line_scan(r, text)]
+    if not active:
+        return []
+    hits: list[tuple[str, int, str, str]] = []
+    for offset, line in enumerate(text.splitlines()):
+        line_no = start_line + offset
+        for r in active:
+            if m := r.regex.search(line):
+                hits.append((r.id, line_no, m.group(0), r.description))
+    return hits
+
+
+def _scan_worker_batch(
+    batch: list[tuple[bytes, int, str]],
+) -> list[tuple[bytes, list[tuple[str, int, str, str]]]]:
+    """Worker entrypoint for forked multiprocessing pool."""
+    rules = _WORKER_RULES
+    out: list[tuple[bytes, list[tuple[str, int, str, str]]]] = []
+    for digest, start_line, text in batch:
+        hits = _scan_text_chunk(text, start_line, rules)
+        if hits:
+            out.append((digest, hits))
+    return out
+
+
+def _split_chunks(text: str) -> list[tuple[int, str]]:
+    """Splits large text into line-aligned chunks for parallel scanning."""
+    if len(text) <= _CHUNK_TARGET_BYTES:
+        return [(1, text)]
+    chunks: list[tuple[int, str]] = []
+    lines = text.splitlines(keepends=True)
+    buf: list[str] = []
+    buf_len = 0
+    chunk_start = 1
+    for idx, line in enumerate(lines, start=1):
+        buf.append(line)
+        buf_len += len(line)
+        if buf_len >= _CHUNK_TARGET_BYTES:
+            chunks.append((chunk_start, "".join(buf)))
+            buf = []
+            buf_len = 0
+            chunk_start = idx + 1
+    if buf:
+        chunks.append((chunk_start, "".join(buf)))
+    return chunks
+
+
+def _rel_posix(path: Path, root_resolved: Path) -> str:
+    try:
+        return path.relative_to(root_resolved).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _is_dir_excluded(rel_dir: str, exclude_globs: Sequence[str]) -> bool:
+    return is_excluded(f"{rel_dir}/", exclude_globs)
+
+
 def scan_paths(root: Path, targets: Sequence[Path],
                exclude_globs: Sequence[str],
                rules: Sequence[Rule]) -> list[Finding]:
     """Scans all UTF-8 text files under `targets` (relative to `root`)."""
-    findings: list[Finding] = []
     root_resolved = root.resolve()
-    files: list[Path] = []
+    files: list[tuple[str, Path]] = []
     for t in targets:
         p = (t if t.is_absolute() else root / t).resolve()
         if p.is_file():
-            files.append(p)
+            rel = _rel_posix(p, root_resolved)
+            if not is_excluded(rel, exclude_globs):
+                files.append((rel, p))
         elif p.is_dir():
-            files.extend(sorted(f for f in p.rglob("*") if f.is_file()))
+            for dirpath, dirnames, filenames in os.walk(p):
+                cur_dir = Path(dirpath)
+                kept_dirs: list[str] = []
+                for dname in sorted(dirnames):
+                    rel_d = _rel_posix(cur_dir / dname, root_resolved)
+                    if not _is_dir_excluded(rel_d, exclude_globs):
+                        kept_dirs.append(dname)
+                dirnames[:] = kept_dirs
+                for fname in sorted(filenames):
+                    fpath = cur_dir / fname
+                    if not fpath.is_file():
+                        continue
+                    rel = _rel_posix(fpath, root_resolved)
+                    if not is_excluded(rel, exclude_globs):
+                        files.append((rel, fpath))
         else:
             raise FileNotFoundError(f"Scan target does not exist: {t}")
 
-    for fpath in files:
-        try:
-            rel = fpath.relative_to(root_resolved).as_posix()
-        except ValueError:
-            rel = fpath.as_posix()
-        if is_excluded(rel, exclude_globs):
-            continue
-        findings.extend(scan_line(rel, 1, rel, rules))
+    path_findings: dict[str, list[Finding]] = {}
+    unique_texts: dict[bytes, str] = {}
+    file_digests: list[tuple[str, bytes | None]] = []
+    total_bytes = 0
+
+    for rel, fpath in files:
+        pf = scan_line(rel, 1, rel, rules)
+        if pf:
+            path_findings[rel] = pf
         data = fpath.read_bytes()
         if b"\x00" in data[:8192]:
+            file_digests.append((rel, None))
             continue
-        text = data.decode("utf-8", errors="replace")
-        for idx, line in enumerate(text.splitlines(), start=1):
-            findings.extend(scan_line(rel, idx, line, rules))
+        digest = hashlib.blake2b(data, digest_size=16).digest()
+        file_digests.append((rel, digest))
+        if digest not in unique_texts:
+            text = data.decode("utf-8", errors="replace")
+            unique_texts[digest] = text
+            total_bytes += len(text)
+
+    work_items: list[tuple[bytes, int, str]] = []
+    for digest, text in unique_texts.items():
+        for start_line, chunk in _split_chunks(text):
+            work_items.append((digest, start_line, chunk))
+
+    content_hits: dict[bytes, list[tuple[str, int, str, str]]] = {}
+    try:
+        max_workers = int(os.environ.get("DENYLIST_WORKERS", "0") or 0)
+    except ValueError:
+        max_workers = 0
+    if max_workers <= 0:
+        max_workers = min(6, os.cpu_count() or 1)
+    use_pool = (total_bytes >= _PARALLEL_THRESHOLD_BYTES
+                and len(work_items) > 1 and max_workers > 1
+                and threading.active_count() == 1
+                and "fork" in multiprocessing.get_all_start_methods())
+
+    if use_pool:
+        n_workers = min(max_workers, len(work_items))
+        batches: list[list[tuple[bytes, int,
+                                 str]]] = [[] for _ in range(n_workers)]
+        batch_sizes = [0] * n_workers
+        # Greedy LPT bin-packing so large chunks spread evenly across workers.
+        for item in sorted(work_items, key=lambda x: len(x[2]), reverse=True):
+            target_idx = min(range(n_workers), key=batch_sizes.__getitem__)
+            batches[target_idx].append(item)
+            batch_sizes[target_idx] += len(item[2])
+        batches = [b for b in batches if b]
+        global _WORKER_RULES
+        prev_rules = _WORKER_RULES
+        _WORKER_RULES = rules
+        try:
+            ctx = multiprocessing.get_context("fork")
+            with ctx.Pool(processes=len(batches)) as pool:
+                for batch_res in pool.map(_scan_worker_batch, batches):
+                    for digest, hits in batch_res:
+                        content_hits.setdefault(digest, []).extend(hits)
+        finally:
+            _WORKER_RULES = prev_rules
+        for hits in content_hits.values():
+            hits.sort(key=lambda h: h[1])
+    else:
+        for digest, start_line, chunk in work_items:
+            hits = _scan_text_chunk(chunk, start_line, rules)
+            if hits:
+                content_hits.setdefault(digest, []).extend(hits)
+
+    findings: list[Finding] = []
+    for rel, digest in file_digests:
+        if rel in path_findings:
+            findings.extend(path_findings[rel])
+        if digest is not None and digest in content_hits:
+            for rule_id, line_no, matched, desc in content_hits[digest]:
+                findings.append(Finding(rule_id, rel, line_no, matched, desc))
     return findings
 
 
