@@ -152,6 +152,7 @@ test-eval:
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_job_naming.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_kb_blackout.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_kb_blackout_leak_probe.py" -v
+	$(PYTHON) -m unittest discover -s eval/tests -p "test_underspecified_prompts.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests/suite_to_harbor -t . -v
 
 

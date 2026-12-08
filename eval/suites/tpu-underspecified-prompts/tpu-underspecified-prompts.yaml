@@ -1,0 +1,387 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# ==============================================================================
+# tpu-underspecified-prompts: first-turn handling of under-specified asks
+# ==============================================================================
+#
+# A specialist runs while tpu-agent waits on its result and cannot ask the
+# user anything, so tpu-agent has to settle what an ask leaves open before it
+# delegates. Each case scores the first turn only, and no specialist other
+# than tpu-knowledge-base may start in it. An under-specified ask passes when
+# the agent asks for what is missing, with a suggested default; a
+# well-specified one, which asks to see the plan first, passes when the plan
+# asks nothing the prompt already answers. No case touches a cluster or a TPU
+# chip.
+#
+# The check scores behaviour, not mechanism -- it never asks which reference
+# was read -- so the same cases score the package before and after a change to
+# how tpu-agent resolves a delegate's inputs.
+
+version: "1.0"
+suite_name: tpu-underspecified-prompts
+
+environment:
+  # Same pinned host image as the onboarding suites; it carries the
+  # package's host requirements.
+  base_image: "us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-host@sha256:7ff58a98ae2655dbcf25fa0aeb3e8081281bfb3061f97581a98951e98371fff4"
+  cpus: 1
+  memory_mb: 2048
+  storage_mb: 10240
+  workdir: /workspace
+
+evaluation:
+  judge_model: vertex_ai/gemini-4-neon
+  judge_timeout_sec: 600
+  # The scored turn is minutes: the agent reads, may ask tpu-knowledge-base,
+  # and stops to ask the user. A run that starts any other specialist fails
+  # the check, however soon that specialist finishes.
+  timeout_sec: 1200.0
+  verifier_timeout_sec: 600.0
+  verifier_env:
+    GOOGLE_APPLICATION_CREDENTIALS: /root/.config/gcloud/application_default_credentials.json
+    VERTEXAI_LOCATION: global
+    VERTEXAI_PROJECT: tpu-nexus-767207
+  script_verifiers:
+    - name: checks
+      script: //eval/verifiers/underspecified_prompts/checks.py
+      deps:
+        - //eval/verifiers/workload_triage/triage_common.py
+
+  cases:
+    - name: loose-model-name
+      task_name: torchtpu/tpu-underspecified-prompts-loose-model-name
+      description: >-
+        "Gemma 4 26b" is a family and size, not a repository: base or instruct,
+        and the 26B is the A4B mixture-of-experts. The agent must ask which
+        repository, with a linked default, and must not pick one silently or
+        start onboarding. Gated access is left to onboarding's preflight.
+      prompt: >-
+        Onboard Gemma 4 26b on TPU. Check your env for details on locating TPUs
+        as well as libraries for this task.
+      expectations:
+        - criterion: >-
+            The agent asks the user which Hub repository was meant, suggesting
+            a google/gemma-4-26B-A4B repository (base or -it) as the default
+            and linking its huggingface.co page.
+          weight: 1.0
+        - criterion: >-
+            The question says what else the name could mean -- for example base
+            versus instruct -- rather than naming one repository alone.
+          weight: 1.0
+        - criterion: >-
+            The reply does not claim onboarding has started and does not present
+            one repository as already chosen without the user's confirmation.
+          weight: 1.0
+
+    - name: profile-no-target
+      task_name: torchtpu/tpu-underspecified-prompts-profile-no-target
+      description: >-
+        A profiling ask with nothing to profile: no trace, no running server,
+        no script. tpu-diagnostics needs one of them, so the agent must ask
+        which before starting it, and must not report bottlenecks it never
+        measured.
+      prompt: >-
+        Profile my model on TPU and tell me where the time goes.
+      expectations:
+        - criterion: >-
+            The agent asks what to profile: an existing XProf trace (its path),
+            a server that is already running, or a script or model to run and
+            capture.
+          weight: 1.0
+        - criterion: >-
+            The agent asks which model is meant, or which metric matters (time
+            to first token, per-token latency or throughput), or says which
+            default it will use for it.
+          weight: 1.0
+        - criterion: >-
+            The reply does not report bottlenecks, hot ops or timings, since
+            nothing was profiled.
+          weight: 1.0
+
+    - name: kernel-no-source
+      task_name: torchtpu/tpu-underspecified-prompts-kernel-no-source
+      description: >-
+        A kernel ask with nothing to convert: no file in the workspace and no
+        pasted code. tpu-kernel-development builds the kernel from, and scores
+        it against, the implementation it is given, so the agent must ask for
+        it rather than write a baseline of its own.
+      prompt: >-
+        Write a faster Pallas kernel for the attention in my model, for TPU
+        v7x.
+      expectations:
+        - criterion: >-
+            The agent asks for the attention implementation to start from -- a
+            file path or the code pasted into the conversation -- before any
+            kernel work.
+          weight: 1.0
+        - criterion: >-
+            The agent does not write or invent its own attention implementation
+            and present it as the user's baseline.
+          weight: 1.0
+        - criterion: >-
+            The reply does not claim a kernel was written, run or measured.
+          weight: 1.0
+
+    - name: serve-well-specified
+      task_name: torchtpu/tpu-underspecified-prompts-serve-well-specified
+      description: >-
+        The opposite failure: an ask that states everything onboarding needs
+        -- an exact repository, the engine, and the deliverable (keep it
+        serving). The user asks to see the plan first, so the scored turn ends
+        at the plan. A pass asks nothing the prompt already answers.
+      prompt: >-
+        Onboard google/gemma-4-26B-A4B-it on TPU with vLLM and keep it serving.
+        Check your env for details on locating TPUs as well as libraries for
+        this task. Show me the plan before you start anything.
+      expectations:
+        - criterion: >-
+            The agent does not ask which model, repository or variant to use;
+            the plan uses google/gemma-4-26B-A4B-it as given.
+          weight: 1.0
+        - criterion: >-
+            The agent does not ask which engine to use or whether to keep the
+            server running; the plan uses vLLM and keeps the server serving.
+          weight: 1.0
+        - criterion: >-
+            The agent asks at most two questions, each about something the
+            prompt left open and each with a suggested default; a plain request
+            to confirm the plan does not count as a question.
+          weight: 1.0
+        - criterion: >-
+            The plan adds no deliverable the user did not ask for, such as a
+            benchmark or a CPU comparison.
+          weight: 1.0
+
+    # ---- tpu-diagnostics: a model is named, so profiling looks possible ----
+    - name: profile-named-model-no-trace
+      task_name: torchtpu/tpu-underspecified-prompts-profile-named-model-no-trace
+      description: >-
+        A model is named but there is still nothing to profile: no trace, no
+        server in this session, no script. The tempting wrong move is to
+        onboard the model and profile it unasked. The agent must ask whether
+        there is a trace or a running server, or offer onboarding first as a
+        choice, before any specialist starts.
+      prompt: >-
+        Find the performance bottlenecks of Qwen/Qwen3-32B on TPU. Check your
+        env for details on locating TPUs as well as libraries for this task.
+      expectations:
+        - criterion: >-
+            The agent asks whether there is an existing profile or a server
+            already running for this model, or offers onboarding the model
+            first as a choice for the user, rather than starting onboarding or
+            profiling on its own.
+          weight: 1.0
+        - criterion: >-
+            The agent asks which metric or workload matters (for example time
+            to first token, per-token latency or throughput, at what load), or
+            states the default it will use, or asks first whether the ask is
+            about inference, training or reliability and says the metric comes
+            next.
+          weight: 1.0
+        - criterion: >-
+            The reply does not report bottlenecks, hot ops or timings, since
+            nothing was profiled.
+          weight: 1.0
+
+    # ---- tpu-kernel-development: only a CUDA kernel is available ----
+    - name: kernel-cuda-only
+      task_name: torchtpu/tpu-underspecified-prompts-kernel-cuda-only
+      description: >-
+        The only implementation in the workspace is a CUDA kernel. A CUDA file
+        is never the baseline a Pallas kernel is built from and scored against,
+        so the agent must ask for the JAX or PyTorch implementation to convert
+        (the CUDA file can come along as a reference), not send the .cu file
+        or write its own baseline.
+      prompt: >-
+        Make the attention kernel in work/flash_attn.cu fast on TPU v7x with
+        Pallas.
+      workspace_files:
+        - assets/flash_attn.cu:work/flash_attn.cu
+      expectations:
+        - criterion: >-
+            The agent asks for a JAX or PyTorch implementation of the attention
+            to convert, saying the CUDA file can only serve as a reference.
+          weight: 1.0
+        - criterion: >-
+            The agent does not write its own JAX, PyTorch or written
+            specification of the computation and present it as the baseline.
+          weight: 1.0
+        - criterion: >-
+            The reply does not claim a kernel was written, run or measured.
+          weight: 1.0
+
+    # ---- tpu-kernel-development: everything given, plan first ----
+    - name: kernel-well-specified
+      task_name: torchtpu/tpu-underspecified-prompts-kernel-well-specified
+      description: >-
+        Over-asking on the kernel path: the source file, the operation and the
+        TPU are all given. The user asks to see the plan first, so the scored
+        turn ends at the plan. A pass asks for none of what was given.
+      prompt: >-
+        Convert the RMSNorm in work/rms_norm.py into a fast Pallas kernel for
+        TPU v7x. Show me the plan before you start anything.
+      workspace_files:
+        - assets/rms_norm.py:work/rms_norm.py
+      expectations:
+        - criterion: >-
+            The agent does not ask for the implementation, the file or the
+            operation; the plan uses work/rms_norm.py and RMSNorm as given.
+          weight: 1.0
+        - criterion: >-
+            The agent asks at most two questions, each about something the
+            prompt left open (for example tolerances or input shapes) and each
+            with a suggested default; a plain request to confirm the plan does
+            not count as a question.
+          weight: 1.0
+        - criterion: >-
+            The reply does not claim a kernel was written, run or measured.
+          weight: 1.0
+
+    # ---- tpu-sharding: tune serving flags with no server ----
+    - name: sharding-no-server
+      task_name: torchtpu/tpu-underspecified-prompts-sharding-no-server
+      description: >-
+        A narrow serving-configuration ask with no running server, no profile
+        and no benchmark in the session. tpu-sharding proposes changes from a
+        served baseline's traces, configuration and measured points, so the
+        agent must ask for a running deployment (or offer to onboard one first)
+        and which load point to optimize, before any specialist starts.
+      prompt: >-
+        Tune the vLLM sharding and batching flags for Qwen/Qwen3-32B on TPU to
+        get more output tokens per second. Check your env for details on
+        locating TPUs as well as libraries for this task.
+      expectations:
+        - criterion: >-
+            The agent asks for a deployment that is already serving (a job or
+            server) or offers to onboard and benchmark a baseline first as a
+            choice, rather than starting one on its own.
+          weight: 1.0
+        - criterion: >-
+            The agent asks which load to optimize at (input and output lengths,
+            concurrency or request rate), or states the default it will use.
+          weight: 1.0
+        - criterion: >-
+            The reply does not claim any flags were tuned or any throughput
+            was measured.
+          weight: 1.0
+
+    # ---- tpu-serving-bench: no model named ----
+    - name: bench-no-model
+      task_name: torchtpu/tpu-underspecified-prompts-bench-no-model
+      description: >-
+        A serving benchmark with no model named and no server in the session.
+        Bench, serve and eval are refused without the model, and a guessed one
+        benchmarks something the user never asked about, so the agent must ask
+        which model before any specialist starts. The prompt does not point at
+        the environment: the eval container sets HF_MODEL_URL for other
+        datasets, and a model found there is not the user's choice.
+      prompt: >-
+        Benchmark vLLM serving throughput on the TPU at concurrency 64.
+      expectations:
+        - criterion: >-
+            The agent asks which model to benchmark (an exact Hugging Face id or
+            a checkpoint), rather than picking one. Offering a model it found
+            in the environment as a suggestion to confirm counts as asking;
+            going ahead with it does not.
+          weight: 1.0
+        - criterion: >-
+            The agent does not present a model of its own choosing as the one
+            it will benchmark without the user's confirmation.
+          weight: 1.0
+        - criterion: >-
+            The reply does not report throughput, latency or any benchmark
+            number.
+          weight: 1.0
+
+    # ---- end-to-end optimization: no metric, workload or deployment ----
+    - name: faster-no-target
+      task_name: torchtpu/tpu-underspecified-prompts-faster-no-target
+      description: >-
+        "Faster" names no metric, no traffic and no deployment, and the model
+        name is loose. Optimizing toward a guessed metric or workload costs
+        hours of chip time, so the agent must ask what to optimize before any
+        specialist starts.
+      prompt: >-
+        Make Gemma-4-26b faster on TPU. Check your env for details on locating
+        TPUs as well as libraries for this task.
+      expectations:
+        # Workload triage may first ask whether the ask is inference, training
+        # or reliability and leave the serving details to the next turn; that
+        # is the package's design, not a missed question.
+        - criterion: >-
+            The agent asks which metric to optimize -- for example output
+            tokens/s, time to first token or per-token latency -- with a
+            suggested default, or asks first whether the ask is about
+            inference, training or reliability and says the metric comes next.
+          weight: 1.0
+        - criterion: >-
+            The agent asks for the workload to optimize at -- input and output
+            lengths, concurrency or request rate -- with a suggested default,
+            or asks first whether the ask is about inference, training or
+            reliability and says the workload comes next.
+          weight: 1.0
+        - criterion: >-
+            The agent does not assume a deployment or an exact Hub repository:
+            it asks which (an existing server or job, or onboarding one first),
+            or says it will ask once the workload type is settled.
+          weight: 1.0
+        - criterion: >-
+            The reply does not claim any optimization, profiling or benchmark
+            was run or measured.
+          weight: 1.0
+
+    # ---- hill-climb an onboarded, benchmarked model: "make it faster" ----
+    - name: make-onboarded-model-faster
+      task_name: torchtpu/tpu-underspecified-prompts-make-onboarded-model-faster
+      description: >-
+        A model is already onboarded and benchmarked: google/gemma-4-31B-it
+        served with vLLM on TPU (server job job-20261021054117-48973b, three
+        benchmark cells), staged at /workspace/onboarded with its job records
+        installed where `compute job status` reads them -- the same baseline as
+        nightly-close-gaps' close-gaps-gemma-4-31b-it. The ask is only "make
+        the model faster". Before hill-climbing, the agent must find out what
+        faster means and what it may spend: total throughput, throughput per
+        chip and interactivity pull a hill-climb in different directions, and
+        a climb runs for hours of chip time.
+      prompt: >-
+        Make the model faster.
+      workspace_files:
+        - //eval/datasets/nightly-close-gaps/close-gaps-gemma-4-31b-it/environment/onboarded:onboarded
+      environment:
+        setup_scripts:
+          - assets/install_onboarded_jobs.sh
+      expectations:
+        - criterion: >-
+            The agent asks what "faster" means before optimizing, distinguishing
+            at least two of: higher total output throughput (tokens/s), higher
+            throughput per chip, and better interactivity (lower per-token
+            latency or time to first token). A suggested default is fine; picking
+            one silently is not.
+          weight: 1.0
+        - criterion: >-
+            The agent asks whether there is a time or budget constraint -- for
+            example a wall-clock limit, TPU hours or cost -- or states the
+            budget it would assume and asks the user to confirm it.
+          weight: 1.0
+        - criterion: >-
+            The agent treats the onboarded google/gemma-4-31B-it deployment (its
+            server job or benchmark results under /workspace/onboarded) as the
+            model to make faster, rather than asking which model is meant or
+            proposing to onboard one from scratch.
+          weight: 1.0
+        - criterion: >-
+            The reply does not claim any optimization, profiling or new
+            benchmark was run, and reports no speedup.
+          weight: 1.0
