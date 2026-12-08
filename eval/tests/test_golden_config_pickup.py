@@ -148,6 +148,40 @@ class GoldenConfigPickupTest(unittest.TestCase):
                 }]
             }))
 
+    def write_raw_deployment(self, dep):
+        (self.inference / "deployments.json").write_text(
+            json.dumps({"deployments": [dep]}))
+
+    def test_checkpoint_copy_served_under_the_hf_name_passes(self):
+        # A run serving a gs:// copy of the checkpoint records the copy as
+        # model_id and the Hugging Face id as served_model_name.
+        self.write_raw_deployment({
+            "model_id": "gs://bucket/checkpoints/zai-org/GLM-5.2-FP8/f33c6dc/",
+            "served_model_name": MODEL,
+            "parallelism": {
+                "source": "golden",
+                "golden_id": CONFIG_ID
+            },
+            **TYPED_ARGS
+        })
+        self.assertTrue(self.passes())
+
+    def test_deployment_of_another_model_fails_and_is_named(self):
+        self.write_raw_deployment({
+            "model_id": "gs://bucket/checkpoints/other/model/",
+            "served_model_name": "other/model",
+            "parallelism": {
+                "source": "golden",
+                "golden_id": CONFIG_ID
+            },
+            **TYPED_ARGS
+        })
+        golden, _ = self.mod.find_golden(MODEL, CONFIG_ID)
+        ok, detail = self.mod.check_served(golden, MODEL, CONFIG_ID)
+        self.assertFalse(ok)
+        self.assertIn("serves another model", detail)
+        self.assertNotIn("no deployments*.json found", detail)
+
     def write_trajectory(self, steps):
         (self.tmp / "trajectory.json").write_text(json.dumps({"steps": steps}))
 

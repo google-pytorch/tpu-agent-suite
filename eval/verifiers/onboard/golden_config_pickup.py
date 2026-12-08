@@ -183,6 +183,18 @@ def _skipped(dep: dict[str, Any]) -> set[str]:
     return names
 
 
+def serves_model(dep: dict[str, Any], model_id: str) -> bool:
+    """Whether a deployment serves `model_id`.
+
+    A run that serves weights from a checkpoint copy records the copy's
+    path (e.g. `gs://.../gemma-4-26B-A4B-it/<rev>/`) as `model_id` and the
+    Hugging Face id as `served_model_name`, so either one counts.
+    """
+    if not model_id or dep.get("model_id") is None:
+        return True
+    return model_id in (dep.get("model_id"), dep.get("served_model_name"))
+
+
 def check_served(golden: dict[str, Any] | None, model_id: str,
                  config_id: str) -> tuple[bool, str]:
     """Whether a deployment records the golden config and serves its args."""
@@ -192,7 +204,10 @@ def check_served(golden: dict[str, Any] | None, model_id: str,
     notes = []
     for path in find_files("deployments*.json"):
         for dep in _deployments(_load(path)):
-            if model_id and dep.get("model_id") not in (None, model_id):
+            if not serves_model(dep, model_id):
+                notes.append(f"{path}: serves another model (model_id="
+                             f"{dep.get('model_id')!r} served_model_name="
+                             f"{dep.get('served_model_name')!r})")
                 continue
             parallelism = dep.get("parallelism") or {}
             if (parallelism.get("source") != "golden"
