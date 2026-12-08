@@ -199,13 +199,18 @@ def available_configs() -> str:
     return ", ".join(sorted(names)) or "(none)"
 
 
+def _has_harbor_tasks(path: Path) -> bool:
+    """Return True if `path` is a Harbor task or contains any task.toml."""
+    return path.is_dir() and any(path.glob("**/task.toml"))
+
+
 def available_datasets() -> str:
     """Dataset names under eval/datasets/, for error messages."""
     if not DATASETS_DIR.is_dir():
         return "(none)"
     return ", ".join(
-        sorted(p.name
-               for p in DATASETS_DIR.iterdir() if p.is_dir())) or "(none)"
+        sorted(p.name for p in DATASETS_DIR.iterdir()
+               if _has_harbor_tasks(p))) or "(none)"
 
 
 def available_suites() -> str:
@@ -252,21 +257,28 @@ def resolve_dataset_arg(spec: str) -> tuple[str, dict[str, str]]:
     suite directory holding many of them becomes a `datasets` entry, which is
     the same distinction Harbor draws between TaskConfig and DatasetConfig.
     """
-    for cand in (Path(spec), DATASETS_DIR / spec):
-        if cand.is_dir():
-            resolved = cand.resolve()
-            break
-    else:
+    existing_dirs = [
+        cand for cand in (Path(spec), DATASETS_DIR / spec) if cand.is_dir()
+    ]
+    if not existing_dirs:
         raise RuntimeError(f"Dataset '{spec}' not found.\n"
                            f"Available datasets: {available_datasets()}")
 
-    try:
-        rel = resolved.relative_to(REPO_ROOT)
-    except ValueError:
-        rel = resolved
+    # Prefer a populated candidate so an empty local dir won't shadow DATASETS_DIR.
+    for cand in existing_dirs:
+        if _has_harbor_tasks(cand):
+            resolved = cand.resolve()
+            key = "tasks" if (resolved / "task.toml").is_file() else "datasets"
+            return key, {"path": str(_display_path(resolved))}
 
-    key = "tasks" if (resolved / "task.toml").is_file() else "datasets"
-    return key, {"path": str(rel)}
+    resolved_empty = existing_dirs[0].resolve()
+    raise RuntimeError(
+        f"Dataset '{spec}' contains no Harbor tasks (no task.toml "
+        f"found under {_display_path(resolved_empty)}). "
+        f"If it was migrated to a declarative suite, pass --suite "
+        f"{resolved_empty.name}.\n"
+        f"Available datasets: {available_datasets()}\n"
+        f"Available suites: {available_suites()}")
 
 
 def available_tasks() -> str:

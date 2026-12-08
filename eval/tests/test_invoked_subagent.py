@@ -55,24 +55,13 @@ FIXTURES = pathlib.Path(
     __file__).resolve().parent / "fixtures" / "invoked_subagent"
 CSAT006_TESTS = (REPO / "eval" / "datasets" / "smoke-check" /
                  "knowledge-qa-csat006" / "tests")
-ONBOARD_CARRIERS = (
-    "onboarding-gemma-4-31b-it",
-    "onboarding-gpt-oss-20b",
-    "onboarding-mistral-small-24b",
-    "onboarding-qwen3-8-27b",
-    "onboard-hillclimb-gemma-4-26b-a4b-it",
-    "onboard-hillclimb-glm-5-2-fp8",
-    "onboard-hillclimb-glm-5-3-flash",
-    "onboard-hillclimb-qwen3-5-27b",
-    "onboard-hillclimb-qwen3-6-27b",
-)
 TPU_INFERENCE_CARRIERS = (
     "tpu-inference-gemma-4-31b-it-vllm",
     "tpu-inference-gpt-oss-20b-vllm",
     "tpu-inference-qwen3-8-27b-vllm",
 )
 FRONTIER_CARRIERS = ("deepseek-v4-1-flash", "glm-5-3-flash")
-CARRIERS = ONBOARD_CARRIERS + TPU_INFERENCE_CARRIERS + FRONTIER_CARRIERS
+CARRIERS = TPU_INFERENCE_CARRIERS + FRONTIER_CARRIERS
 
 
 def _load():
@@ -155,7 +144,6 @@ class CopiesTest(unittest.TestCase):
     def test_tpu_inference_tasks_carry_the_check(self):
         source = SOURCE.read_bytes()
         task_roots = [
-            *((NIGHTLY_ONBOARD_OPTIMIZE, t) for t in ONBOARD_CARRIERS),
             *((TPU_INFERENCE_VLLM, t) for t in TPU_INFERENCE_CARRIERS),
             *((ONBOARDING_FRONTIER, t) for t in FRONTIER_CARRIERS),
         ]

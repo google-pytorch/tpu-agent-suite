@@ -34,24 +34,11 @@ from framework import agent_contracts
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 SOURCE = REPO / "eval" / "verifiers" / "common" / "schema_compliance.py"
-NIGHTLY_ONBOARD_OPTIMIZE = (REPO / "eval" / "datasets" /
-                            "nightly-onboard-optimize")
 TPU_INFERENCE_VLLM = REPO / "eval" / "datasets" / "tpu-inference-vllm"
 NIGHTLY_FUNCTIONAL = REPO / "eval" / "datasets" / "nightly-functional"
 SMOKE_CHECK = REPO / "eval" / "datasets" / "smoke-check"
 ONBOARD_DIR = REPO / "eval" / "verifiers" / "onboard"
 HILLCLIMB_DIR = REPO / "eval" / "verifiers" / "onboard_hillclimb"
-ONBOARD_CARRIERS = (
-    "onboarding-gemma-4-31b-it",
-    "onboarding-gpt-oss-20b",
-    "onboarding-mistral-small-24b",
-    "onboarding-qwen3-8-27b",
-    "onboard-hillclimb-gemma-4-26b-a4b-it",
-    "onboard-hillclimb-glm-5-2-fp8",
-    "onboard-hillclimb-glm-5-3-flash",
-    "onboard-hillclimb-qwen3-5-27b",
-    "onboard-hillclimb-qwen3-6-27b",
-)
 INFERENCE_CARRIERS = (
     "tpu-inference-gemma-4-31b-it-vllm",
     "tpu-inference-gpt-oss-20b-vllm",
@@ -293,8 +280,6 @@ class CopiesTest(unittest.TestCase):
         source = SOURCE.read_bytes()
         all_tests = [
             ONBOARD_DIR / "tests",
-            *(NIGHTLY_ONBOARD_OPTIMIZE / task / "tests"
-              for task in ONBOARD_CARRIERS),
             *(TPU_INFERENCE_VLLM / task / "tests"
               for task in INFERENCE_CARRIERS),
             SMOKE_CHECK / "knowledge-qa-csat006" / "tests",

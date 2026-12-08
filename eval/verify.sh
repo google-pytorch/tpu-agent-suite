@@ -200,6 +200,13 @@ try:
                 file=sys.stderr,
             )
             sys.exit(1)
+        if not any(dataset_dir.glob("**/task.toml")):
+            print(
+                f"Error: No Harbor tasks found under {dataset_dir} "
+                "(pass --suite for declarative suites)",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         validate_tasks(dataset_dir)
         sys.exit(0)
 

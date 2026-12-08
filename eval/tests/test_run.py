@@ -65,6 +65,8 @@ CONFIGS_DIR = _RUN_MOD.CONFIGS_DIR
 DATASETS_DIR = _RUN_MOD.DATASETS_DIR
 require_dataset = _RUN_MOD.require_dataset
 apply_dataset = _RUN_MOD.apply_dataset
+available_datasets = _RUN_MOD.available_datasets
+resolve_dataset_arg = _RUN_MOD.resolve_dataset_arg
 resolve_task_arg = _RUN_MOD.resolve_task_arg
 apply_tasks = _RUN_MOD.apply_tasks
 task_specs = _RUN_MOD.task_specs
@@ -1577,6 +1579,89 @@ class TestRenderConfigCarriesDataset(unittest.TestCase):
         self.assertEqual(agent_env["SET_VAR"], "chosen")
         self.assertEqual(agent_env["NO_DEFAULT"], "${NO_DEFAULT_VAR}")
         self.assertEqual(agent_env["PORT"], 8080)
+
+
+class TestResolveDatasetArg(unittest.TestCase):
+    """Dataset discovery and --dataset resolution ignore taskless directories."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.datasets_root = root / "datasets"
+        self.suites_root = root / "suites"
+        self.datasets_root.mkdir()
+        self.suites_root.mkdir()
+        for attr, target in (("DATASETS_DIR", self.datasets_root),
+                             ("SUITES_DIR", self.suites_root)):
+            patcher = patch.object(_RUN_MOD, attr, target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _make_active_task(self,
+                          dataset: str = "active-ds",
+                          case: str = "case_a") -> Path:
+        task_dir = self.datasets_root / dataset / case
+        task_dir.mkdir(parents=True)
+        (task_dir / "task.toml").write_text("", encoding="utf-8")
+        return task_dir
+
+    def _make_retired_dataset(self, name: str = "retired-ds") -> Path:
+        retired = self.datasets_root / name
+        retired.mkdir(parents=True)
+        (retired / "README.md").write_text("# migrated\n", encoding="utf-8")
+        return retired
+
+    def test_available_datasets_excludes_directories_without_tasks(
+            self) -> None:
+        self._make_active_task()
+        self._make_retired_dataset()
+        self.assertEqual(available_datasets(), "active-ds")
+
+    def test_available_datasets_returns_none_when_only_taskless_dirs_exist(
+            self) -> None:
+        self._make_retired_dataset()
+        self.assertEqual(available_datasets(), "(none)")
+
+    def test_resolve_dataset_arg_accepts_multi_task_dataset(self) -> None:
+        self._make_active_task()
+        key, entry = resolve_dataset_arg("active-ds")
+        self.assertEqual(key, "datasets")
+        self.assertEqual(entry["path"],
+                         str((self.datasets_root / "active-ds").resolve()))
+
+    def test_resolve_dataset_arg_accepts_leaf_task_directory(self) -> None:
+        task_dir = self._make_active_task()
+        key, entry = resolve_dataset_arg(str(task_dir))
+        self.assertEqual(key, "tasks")
+        self.assertEqual(entry["path"], str(task_dir.resolve()))
+
+    def test_resolve_dataset_arg_rejects_missing_dataset(self) -> None:
+        self._make_active_task()
+        with self.assertRaises(RuntimeError) as ctx:
+            resolve_dataset_arg("missing-ds")
+        msg = str(ctx.exception)
+        self.assertIn("Dataset 'missing-ds' not found", msg)
+        self.assertNotIn("contains no Harbor tasks", msg)
+
+    def test_resolve_dataset_arg_rejects_taskless_directory_with_suite_hint(
+            self) -> None:
+        self._make_retired_dataset()
+        with self.assertRaises(RuntimeError) as ctx:
+            resolve_dataset_arg("retired-ds")
+        msg = str(ctx.exception)
+        self.assertIn("contains no Harbor tasks", msg)
+        self.assertIn("--suite retired-ds", msg)
+
+    def test_resolve_dataset_arg_path_spec_uses_dir_name_in_suite_hint(
+            self) -> None:
+        retired = self._make_retired_dataset()
+        with self.assertRaises(RuntimeError) as ctx:
+            resolve_dataset_arg(str(retired))
+        msg = str(ctx.exception)
+        self.assertIn("contains no Harbor tasks", msg)
+        self.assertIn("--suite retired-ds", msg)
+        self.assertNotIn(f"--suite {retired}", msg)
 
 
 class TestResolveTaskArg(unittest.TestCase):
