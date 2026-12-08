@@ -22,11 +22,10 @@ Each summary.json is serving_benchmark.py's. At every (isl, osl,
 concurrency) cell both measured, for output tokens/s (higher is better) and
 median TTFT and ITL (lower is better), it gives the baseline's and the
 candidate's median over replicates, the change, the run-to-run noise and a
-verdict from `evaluate_arm.evaluate_arm`: `win` or `loss` beyond the noise,
-else `tie`. The noise is the larger replicate spread ((max - min) / median)
-of the two runs at that cell, never below 1%; with one replicate on either
-side it is not measured, 3% is used, and the cell says so. Failed requests
-are listed per cell.
+verdict: `win` or `loss` beyond the noise, else `tie`. The noise is the larger
+replicate spread ((max - min) / median) of the two runs at that cell, never
+below 1%; with one replicate on either side it is not measured, 3% is used,
+and the cell says so. Failed requests are listed per cell.
 
 Each candidate also gets a summary per traffic regime (one ISL/OSL pair at
 all its concurrencies): where throughput won and lost, its mean change, and
@@ -41,17 +40,9 @@ candidate from these numbers.
 
 import argparse
 import json
-import os
 import statistics
 import sys
 from typing import Any
-
-_HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(
-    0, os.path.join(os.path.dirname(_HERE), "tpu-performance-optimization"))
-
-# pylint: disable=g-import-not-at-top,wrong-import-position
-import evaluate_arm  # noqa: E402
 
 # Reported metric -> direction.
 METRICS = {
@@ -62,6 +53,24 @@ METRICS = {
 MIN_NOISE_PCT, ASSUMED_NOISE_PCT = 1.0, 3.0
 
 Cell = tuple[int, int, int]
+
+
+def verdict(candidate: float, baseline: float, direction: str,
+            noise_pct: float) -> tuple[str, float | None]:
+    """Return (verdict, delta_pct) for `candidate` against `baseline`.
+
+    `delta_pct` is positive when the candidate improves in `direction`. A
+    change within the noise is a `tie`; a baseline of zero gives `invalid`.
+    """
+    if baseline <= 0:
+        return "invalid", None
+    change = (candidate - baseline) / baseline * 100.0
+    delta_pct = round(change if direction == "maximize" else -change, 4)
+    if delta_pct > noise_pct:
+        return "win", delta_pct
+    if delta_pct < -noise_pct:
+        return "loss", delta_pct
+    return "tie", delta_pct
 
 
 def label(p: Cell) -> str:
@@ -115,25 +124,17 @@ def compare(cand_id: str, base: dict, cand: dict) -> list[dict[str, Any]]:
             measured = len(spreads) == 2
             noise = (max(max(spreads), MIN_NOISE_PCT)
                      if measured else ASSUMED_NOISE_PCT)
-            verdict = evaluate_arm.evaluate_arm(
-                f"{cand_id}@{label(point)}:{metric}", "tpu-sharding",
-                cand_values, {
-                    "primary_metric": {
-                        "name": metric,
-                        "direction": direction
-                    },
-                    "noise_floor_pct": noise,
-                    "replicate_count": 1,
-                }, {"metric": {
-                    "value": statistics.median(base_values)
-                }})
+            base_median = statistics.median(base_values)
+            cand_median = statistics.median(cand_values)
+            result, delta_pct = verdict(cand_median, base_median, direction,
+                                        noise)
             row[metric] = {
-                "baseline": statistics.median(base_values),
-                "candidate": statistics.median(cand_values),
-                "delta_pct": (verdict.get("metric") or {}).get("delta_pct"),
+                "baseline": base_median,
+                "candidate": cand_median,
+                "delta_pct": delta_pct,
                 "noise_pct": round(noise, 2),
                 "noise_measured": measured,
-                "verdict": verdict.get("verdict"),
+                "verdict": result,
             }
         rows.append(row)
     return rows

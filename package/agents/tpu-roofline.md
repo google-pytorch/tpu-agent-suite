@@ -10,6 +10,8 @@ tools:
   - read
   - write
   - shell
+# Computes rooflines on the host; never runs a TPU job, so no compute guidance.
+services: []
 accepts: schemas/roofline-request.json
 produces: schemas/roofline-result.json
 delegates:

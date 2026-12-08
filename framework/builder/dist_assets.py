@@ -192,22 +192,6 @@ def bundle_framework(destination: Path) -> None:
     installer.chmod(installer.stat().st_mode | 0o111)
 
 
-def bundle_runtime_schemas(schemas_dir: Path) -> None:
-    """Copy the study schemas into the distribution's schemas/.
-
-    The runtime reads every framework schema from framework/schemas/; these
-    are here too because the package's own schemas and prompts name them
-    beside its request and result schemas.
-    """
-    schemas_dir.mkdir(parents=True, exist_ok=True)
-    framework_schemas_dir = utils.get_schemas_dir()
-    for schema_name in ("study-protocol.json", "study-round.json",
-                        "study-baseline.json"):
-        src = framework_schemas_dir / schema_name
-        if src.is_file():
-            shutil.copy2(src, schemas_dir / schema_name)
-
-
 def copy_runtime_assets(package_dir: Path, output: Path,
                         manifest: dict[str, Any], harness: str) -> None:
     """Copy configured package assets, agent references/scripts, and bundle framework runtime worker scripts."""
@@ -296,7 +280,9 @@ def copy_runtime_assets(package_dir: Path, output: Path,
         copy_asset(source, output / rel)
 
     bundle_framework(output / "framework")
-    bundle_runtime_schemas(output / "schemas")
+    # The install plan always copies schemas/, so it exists even in a build
+    # whose agents declare no schemas.
+    (output / "schemas").mkdir(parents=True, exist_ok=True)
     # Session start and the compute contract point at the setup guide, so it
     # ships in every build, whichever skills the build holds.
     guide = output / utils.REFERENCES_DIRNAME / compute.SETUP_GUIDE.name

@@ -39,12 +39,10 @@ SCOPE_BLOCKED_AGENTS: dict[str, frozenset[str]] = {
     "config_only":
     frozenset({
         "tpu-kernel-development", "tpu-pallas", "kernel-worker",
-        "tpu-code-arm", "tpu-unwiring", "tpu-sharding", "tpu-sharding-executor"
+        "tpu-code-arm", "tpu-unwiring", "tpu-sharding"
     }),
     "kernels_only":
-    frozenset({
-        "tpu-code-arm", "tpu-unwiring", "tpu-sharding", "tpu-sharding-executor"
-    }),
+    frozenset({"tpu-code-arm", "tpu-unwiring", "tpu-sharding"}),
     "model_and_config":
     frozenset({"tpu-kernel-development", "tpu-pallas", "kernel-worker"}),
     "full":

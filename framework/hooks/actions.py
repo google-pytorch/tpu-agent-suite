@@ -34,8 +34,7 @@ import threading
 from typing import Any, Callable
 
 from framework import (agent_contracts, bg_ledger, compute, guardrails,
-                       harnesses, jsonio, paths, plugin_env, run_state, study,
-                       utils)
+                       harnesses, jsonio, paths, plugin_env, run_state, utils)
 from framework.hooks import events
 
 Path = pathlib.Path
@@ -630,35 +629,6 @@ def _builtin_reap_jobs(
     return result
 
 
-def _builtin_record_event(
-    package: str,
-    event_payload: dict[str, Any] | None = None,
-    **_kwargs: Any,
-) -> dict[str, Any]:
-    """Builtin hook handler: append a lifecycle event to every open study (best-effort)."""
-    payload = event_payload or {}
-    context = payload.get("context") or {}
-    record = {
-        "event": payload.get("event", ""),
-        "tool": payload.get("tool", ""),
-        "subagent": payload.get("subagent", ""),
-        "session_id": context.get("session_id", ""),
-        "run_id": context.get("run_id", ""),
-        "package": package,
-    }
-    termination = payload.get("termination") or {}
-    if termination:
-        record["stop_reason"] = termination.get("reason", "")
-        record["fully_idle"] = termination.get("fully_idle")
-
-    try:
-        for study_id in study.studies_for_event(record.get("run_id", "")):
-            study.append_study_event(study_id, "hook", **record)
-    except (TpuAgentSuiteError, OSError):
-        pass
-    return {"decision": "allow"}
-
-
 def _installed_build_table(package: str, key: str,
                            what: str) -> dict[str, Any]:
     """Return table `key` of the installed build file, or {} if unavailable.
@@ -839,7 +809,6 @@ BUILTIN_HOOK_ACTIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "start-run": _builtin_start_run,
     "validate-schema": agent_contracts.builtin_validate_schema,
     "reap-jobs": _builtin_reap_jobs,
-    "record-event": _builtin_record_event,
     "skill-tools": _builtin_skill_tools,
     "track-background": _builtin_track_background,
     "enforce-guardrails": guardrails.builtin_enforce_guardrails,

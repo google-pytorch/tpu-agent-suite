@@ -79,18 +79,6 @@ VALID_BUILTIN_HOOK_ACTIONS: dict[str, frozenset[str]] = {
     # subagent transcript paths for token metering (SubagentStop / Stop).
     "enforce-guardrails":
     frozenset({"PreToolUse", "PostToolUse", "SubagentStop", "Stop"}),
-    # The other builtins act: `start-run` initializes a run, `reap-jobs`
-    # cancels compute. Each is pinned to the events where that action is
-    # correct. `record-event` only appends to the study's event log, so it
-    # changes nothing the session goes on to do and is legal on every event.
-    # A recorder pinned the same way would simply be absent from any event
-    # nobody anticipated, and a missing recorder looks identical to nothing
-    # happening.
-    "record-event":
-    frozenset({
-        "SessionStart", "PreToolUse", "PostToolUse", "SubagentStop", "Stop",
-        "SessionEnd"
-    }),
 }
 
 # Levels of delegation permitted below a released skill. Must match the harness

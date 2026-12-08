@@ -1190,6 +1190,47 @@ def check_compute_contract(package_dir: Path,
     return findings
 
 
+def check_compute_opt_in(package_dir: Path,
+                         manifest: dict[str, Any]) -> list[Finding]:
+    """Flags prompts that run compute commands without using compute.
+
+    Returns:
+        a list of `Finding` (check `"compute-opt-in"`), one per line.
+    """
+    # builder imports this module (verify), so import it here, not at the top.
+    from framework.builder import services  # noqa: PLC0415
+
+    skill_names = {skill["name"] for skill in manifest.get("skills", [])}
+    findings: list[Finding] = []
+    for unit in _skills_and_agents(manifest):
+        kind = "skill" if unit["name"] in skill_names else "agent"
+        if "compute" in services.resolve(unit, kind):
+            continue
+        rel = unit["instructions"]
+        path = package_dir / rel
+        if not path.is_file():
+            continue
+        # A unit that declares `services` opted out on purpose; one that
+        # doesn't is missing the shell compute needs.
+        fix = ("add `compute` to its `services`"
+               if "services" in unit else "give it the `shell` tool")
+        in_block = False
+        for lineno, line in _iter_lines(path):
+            if line.lstrip().startswith(("```", "~~~")):
+                in_block = not in_block
+                continue
+            match = _COMPUTE_CALL.search(line) if in_block else None
+            if match:
+                findings.append(
+                    Finding(
+                        "compute-opt-in", unit["name"], rel, lineno,
+                        f"{kind} {unit['name']} runs"
+                        f" `{match.group(0).strip()}` but does not use"
+                        f" compute. Either {fix}, or have a delegate that"
+                        " uses compute run the command."))
+    return findings
+
+
 # Generic compute prose patterns. The compiled compute contract
 # (compute_contract_section in builder/prompt_contracts.py) injects compute
 # instructions (commands, flags, backends, run/submit semantics, artifact
@@ -1547,6 +1588,7 @@ CHECKS = {
     "unused-declarations": check_unused_declarations,
     "frontmatter-contracts": check_frontmatter_contracts,
     "compute-contract": check_compute_contract,
+    "compute-opt-in": check_compute_opt_in,
     "generic-compute-prose": check_generic_compute_prose,
 }
 

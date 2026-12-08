@@ -15,8 +15,8 @@ does.
 - Three callers use it: the harness, through **hooks**; agents, through
   commands in their instructions; and the user, through skills such as the
   trajectory export.
-- It offers six things: hook dispatch, runs, contract checks, compute,
-  studies and trajectory export.
+- It offers five things: hook dispatch, runs, contract checks, compute and
+  trajectory export.
 - A package configures it: the package's hooks, schemas and environment settings
   tell it what to check and where to run.
 
@@ -36,16 +36,15 @@ the same path in the repository and in a build, and its imports have one form,
 | `framework/run_state.py` | Run namespaces and the session records that point at them. |
 | `framework/compute/` | The compute commands and their backend drivers. |
 | `framework/guardrails.py` | Sealed per-run budget, compute, wall-clock, and scope guardrails (with transcript metering in `token_usage.py` and path/shell fencing in `scope_fencing.py`). |
-| `framework/study.py` | The store and commands for long-running studies. |
 | `framework/journal.py` | The session journal: one experiment timeline per run. |
 | `framework/bg_ledger.py` | The per-agent ledger of background work and the idle gate: a subagent does not finish while a child or command it launched is still running. |
 | `framework/items.py` | The run's store of delegated work: what each agent was asked, who holds it, what came back and who waits on it. |
 | `framework/hc/` | The Hillclimber's protected campaign CLI, store, detached bare Git repository, target job runner, and coordination schemas. |
 | `framework/trajectory/` | The trajectory export. |
 | `framework/utils.py` | Shared helpers: schema validation and safe path handling. |
-| `framework/paths.py` | Locating the central store, runs, sessions, studies, protected campaigns, and installed packages. |
+| `framework/paths.py` | Locating the central store, runs, sessions, protected campaigns, and installed packages. |
 | `framework/plugin_env.py` | Seeding the central store for native plugins and provisioning the managed host Python `>=3.12` virtual environment. |
-| `framework/schemas/` | The schemas the runtime checks hooks, studies and contracts against. |
+| `framework/schemas/` | The schemas the runtime checks hooks and contracts against. |
 | `framework/harnesses/` | One adaptor package per harness: `__init__.py`, `hooks.py`, `install.py`, and `transcripts.py` ship; `build.py` is build-only and left out. |
 | `framework/installer.py` | Installs and uninstalls the build. See [Framework: Installer](framework.md#installer). |
 
@@ -78,7 +77,6 @@ frontmatter. The compiler adds them to every build.
 | Compute | `compute inspect`, `preflight`, `run`, `submit`, `job`, `port-forward` | agents |
 | Compute setup | `compute setup plan`, `apply`, `verify`, `harness-config`; `config show`, `set`, `use` | agents, the session-start hook, headless installs |
 | Guardrails | `guardrails status` | hooks, agents, the user |
-| Studies | `study start`, `status`, `notes`, `list` and others | agents |
 | Session journal | `journal add`, `show`, `render` | agents |
 | Work items | `items queue`, `claim`, `progress`, `answer`, `wait`, `dispatch` and others | agents |
 | Hillclimber | `hc campaign`, `status`, `round`, `hypothesis`, `candidate`, `review`, `measurement`, `decision`, `accuracy`, `microbenchmark`, `e2e-benchmark`, `job` | agents |
@@ -104,7 +102,7 @@ expect back, so the runtime sits in between:
 - It converts the hook's decision (`allow` or `deny`, with a reason) back into
   the format the harness expects.
 
-The runtime also provides seven built-in hooks that a package can enable in its
+The runtime also provides six built-in hooks that a package can enable in its
 `package.release.json`:
 
 | Built-in | What it does |
@@ -112,7 +110,6 @@ The runtime also provides seven built-in hooks that a package can enable in its
 | `start-run` | Creates the session's run and its `run_id`. |
 | `validate-schema` | Checks each delegation request against the callee's `accepts` schema, and each agent result against its `produces` schema. |
 | `reap-jobs` | When a session ends, cancels compute jobs that it left running. |
-| `record-event` | Appends lifecycle events to the study a run belongs to. |
 | `skill-tools` | Keeps the main conversation to the active skill's `tools` list. |
 | `track-background` | Records each background agent or command an agent launches, refuses a background delegation from an agent with no shell to wait with, and clears the record when the session ends. The stop gate reads the record to tell a pause from a finished subagent. |
 | `enforce-guardrails` | Enforces sealed token, USD, iteration, wall-clock, and optimization-scope/path guardrails on tool calls, records accepted optimization-arm iterations, and tracks subagent transcripts for spend metering. |
@@ -192,67 +189,6 @@ produced, the command fails even when the script itself exited successfully.
 
 Each backend is one driver module that registers itself, so adding a backend
 does not change the commands above.
-
-### Studies
-
-A run covers one session. Some optimization work lasts much longer, so the
-runtime has a second, longer-lived scope called a study.
-
-No agent uses studies today; the hill-climb keeps its state in a ledger file. The store and its
-commands stay in the runtime, unused.
-
-| Level | Term | What it is |
-| --- | --- | --- |
-| L1 | study | the optimization effort as a whole; the only thing that outlives a session |
-| L2 | round | one step of the study: plan, measure, record, stop |
-| L3 | arm | one candidate change being tested |
-| L4 | execution | one compute job that measures an arm |
-
-A run is not one of these levels. It is the session that carries out a round,
-and runs exist whether or not a study does.
-
-- **Where a study lives.** In `~/.tpu-agent-suite/studies/<id>/`, beside `runs/`.
-  Its state is in `study.json`. Hooks append what happened to `events.jsonl`.
-  Some sections of `study.json` have a size limit; when a round adds more than
-  fits, the oldest entries move to `journal.jsonl`, so nothing is lost.
-- **A round is meant to be one run.** Because the next round is a new
-  session, it starts with an empty context and reads only `study.json`, whose
-  size is capped, rather than the full history. Round 60 therefore costs about as much as round 2. A retry is
-  simply a new round.
-- **The framework counts rounds by counting runs.** It does not stop a second
-  round from being recorded in the same session, but that round would not be
-  counted.
-- **The round number is computed, not stored.** It is derived from the runs
-  attached to the study, so it cannot drift. It counts rounds attempted, not
-  rounds that succeeded, so a study whose rounds all fail still reaches its
-  stopping rule.
-- **A run belongs to at most one study,** so every event lands in exactly one
-  study's timeline. The `record-event` hook writes these events, so no agent
-  has to remember to.
-- **A study needs a protocol before it starts.** The metric, the pass/fail
-  gates, the noise floor and the stopping rule are fixed before the first
-  measurement.
-- **Some wins are refused.** The runtime will not record a win that failed a
-  gate, that falls inside the noise floor, or whose metric and gates came from
-  different executions.
-
-Agents reach studies only through the runtime. The commands below are written
-as you would run them from the repository root; an installed agent runs
-the same commands through `{{runtime}}`.
-
-```bash
-# Open a study. All four flags are required; --protocol names the protocol file.
-python3 framework/runtime.py study start --study-id <slug> \
-    --package <pkg> --target <what-is-optimized> --protocol protocol.json
-
-python3 framework/runtime.py study status --study-id <slug>   # the state, as JSON
-python3 framework/runtime.py study notes  --study-id <slug>   # a human-readable view
-python3 framework/runtime.py study list                       # every study, newest first
-```
-
-The remaining commands record progress during a round: `attach-run`,
-`record-round`, `claim-arm`, `release-arm`, `set-protocol`, `set-baseline`,
-`append-journal`, `events`, `journal` and `close`.
 
 ### Trajectory export
 

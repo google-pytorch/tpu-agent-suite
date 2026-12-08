@@ -250,7 +250,7 @@ class TestBackgroundIdleGate(unittest.TestCase):
         # The refusal is the dispatcher's, so every hook on the event gives it.
         res, _ = self._dispatch("SubagentStop",
                                 self._stop([(self.CHILD, "subagent")]),
-                                "record-event")
+                                "enforce-guardrails")
         self.assertEqual(res.get("decision"), "block")
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"}), \
                 contextlib.redirect_stderr(io.StringIO()):

@@ -16,7 +16,6 @@
 Entries are JSON lines in `<runs>/<run_id>/journal.jsonl`, beside the run's
 `artifacts/`; `experiment.md` next to it is re-rendered after every write.
 Writes hold one lock, so concurrent agents never interleave or lose an entry.
-Not the study's `studies/<study_id>/journal.jsonl`, which outlives a run.
 """
 
 from __future__ import annotations

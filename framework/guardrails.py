@@ -92,10 +92,8 @@ _SCOPE_SPEC = {
 
 # Default optimization-arm specialist names counted toward `max_iterations`
 # (can be moved to package build metadata once a second package needs custom names).
-OPTIMIZATION_ARM_AGENTS = frozenset({
-    "tpu-pallas", "tpu-kernel-development", "tpu-code-arm",
-    "tpu-sharding-executor"
-})
+OPTIMIZATION_ARM_AGENTS = frozenset(
+    {"tpu-pallas", "tpu-kernel-development", "tpu-code-arm"})
 _READONLY_VERBS = {
     "guardrails": ("status", ),
     "trajectory": ("export", ),

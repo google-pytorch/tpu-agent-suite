@@ -1274,8 +1274,8 @@ def uninstall(
         release_central_ref(ownership["package"], ownership.get("version", ""),
                             dest_path)
 
-    # Only the ledger's directory goes, and only once it is empty: the runs,
-    # sessions and studies under it outlive the install, so nothing there is
+    # Only the ledger's directory goes, and only once it is empty: the runs
+    # and sessions under it outlive the install, so nothing there is
     # swept, down to a run's empty artifacts/.
     try:
         ownership_path.parent.rmdir()

@@ -31,7 +31,7 @@ import time
 import unittest
 from unittest import mock
 
-from framework import items, jsonio, paths, runtime, study, utils
+from framework import items, jsonio, paths, runtime, utils
 
 Path = pathlib.Path
 
@@ -657,47 +657,6 @@ class AdmissionTest(ItemStoreTestCase):
         review = self.admit("tpu-critical-review")
         self.assertEqual(
             self.admit("tpu-pallas", parent=review["id"])["depth"], 2)
-
-
-class StudyTimelineTest(ItemStoreTestCase):
-
-    def test_changes_reach_the_attached_study_and_never_fail_on_it(
-            self) -> None:
-        study.start_study(study_id="probe-study",
-                          protocol={
-                              "primary_metric": {
-                                  "name": "tokens_per_s",
-                                  "unit": "tok/s",
-                                  "direction": "maximize",
-                              },
-                              "measurement_cell": {
-                                  "topology": "v6e-2x2x1"
-                              },
-                              "replicate_count": 3,
-                              "noise_floor_pct": 0.4,
-                              "stopping_rule": {
-                                  "max_rounds": 10
-                              },
-                              "admissibility_gates": [],
-                              "mode": "approve",
-                          },
-                          package="probe-pkg",
-                          target="probe-model",
-                          owner="tester")
-        study.attach_run_to_study("probe-study", self.run_id)
-        self.queue()
-        items.claim(self.run_id, "I1", owner="w1")
-        mirrored = [
-            event for event in study.read_study_events("probe-study")
-            if event.get("kind") == "items"
-        ]
-        self.assertEqual([(e["change"], e["item"]) for e in mirrored],
-                         [("queued", "I1"), ("claimed", "I1")])
-        # Best-effort: an unwritable study never fails a delegation.
-        with mock.patch.object(study,
-                               "append_study_event",
-                               side_effect=OSError("disk full")):
-            self.assertEqual(self.queue()["status"], items.STATUS_QUEUED)
 
 
 if __name__ == "__main__":

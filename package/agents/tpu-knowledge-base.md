@@ -7,6 +7,8 @@ tools:
 - read
 - shell
 - web_fetch
+# Looks pages up with shell scripts; never runs a TPU job, so no compute guidance.
+services: []
 accepts: schemas/kb-request.json
 produces: schemas/kb-result.json
 delegates: []

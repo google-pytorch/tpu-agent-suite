@@ -22,6 +22,11 @@
       "items": { "type": "string" },
       "description": "Declared canonical tools ('read', 'write', 'edit', 'search', 'shell', 'web_search', 'web_fetch') or package scripts/mcp servers."
     },
+    "services": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Shared runtime services the agent uses, such as 'compute'. Only these add their guidance to the agent's contract. Omit to get every service the agent's tools can use; [] opts out of all of them. The known services are in framework/builder/services.py."
+    },
     "delegates": {
       "type": "array",
       "items": { "type": "string" },

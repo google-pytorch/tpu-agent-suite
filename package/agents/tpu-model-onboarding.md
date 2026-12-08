@@ -50,9 +50,7 @@ scripts:
 - scripts/common/oss_meshes.py
 - scripts/common/oss_meshes_extensions/__init__.py
 # Measuring a serving candidate: the per-point report against the baseline.
-# report.py imports evaluate_arm.py for each metric's verdict, so it ships too.
 - scripts/tpu-sharding/report.py
-- scripts/tpu-performance-optimization/evaluate_arm.py
 - scripts/common/vllm_patches/rpa_decode_block_override.patch
 - scripts/tpu-model-onboarding/smart_hf_search.py
 - scripts/tpu-model-onboarding/capture_parity.py

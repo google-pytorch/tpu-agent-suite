@@ -35,7 +35,6 @@ TPU_AGENT_SUITE_DIRNAME = ".tpu-agent-suite"
 PACKAGES_DIRNAME = "packages"
 RUNS_DIRNAME = "runs"
 SESSIONS_DIRNAME = "sessions"
-STUDIES_DIRNAME = "studies"
 # Protected campaign store: the Hillclimber's sealed jobs (`sealed_jobs/`),
 # per-run sealed guardrails (`runs/<run_id>/guardrails.json`), and
 # `framework.hc.paths` data.
@@ -239,17 +238,6 @@ def get_items_lock(run_id: str) -> Path:
     """
     utils.validate_run_id(run_id)
     return get_runs_root() / f".{run_id}.items.lock"
-
-
-def get_studies_root() -> Path:
-    """Return the central studies directory (~/.tpu-agent-suite/studies/)."""
-    return get_tpu_agent_suite_home() / STUDIES_DIRNAME
-
-
-def get_study_root(study_id: str) -> Path:
-    """Return the directory for `study_id` (~/.tpu-agent-suite/studies/<study_id>/)."""
-    utils.validate_study_id(study_id)
-    return get_studies_root() / study_id
 
 
 def get_campaigns_root() -> Path:

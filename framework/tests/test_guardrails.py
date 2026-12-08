@@ -295,7 +295,7 @@ class TestGuardrails(_GuardrailsTestBase):
             ("tpu-code-arm", {
                 "tool_use_id": "tu-p1"
             }, None, "allow"),
-            ("tpu-sharding-executor", {
+            ("tpu-pallas", {
                 "tool_use_id": "tu-p2"
             }, None, "allow"),
             ("tpu-code-arm", {
@@ -621,8 +621,7 @@ class TestGuardrails(_GuardrailsTestBase):
             optimization_scope="config_only")
         self.assertIsNone(
             guardrails.check_delegate_scope("tpu-code-stack", cfg_only))
-        for agent in ("pkg:tpu-code-arm", "tpu-sharding",
-                      "tpu-sharding-executor"):
+        for agent in ("pkg:tpu-code-arm", "tpu-sharding"):
             self.assertIsNotNone(
                 guardrails.check_delegate_scope(agent, cfg_only))
 

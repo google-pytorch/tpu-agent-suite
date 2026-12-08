@@ -130,6 +130,7 @@ entirely.
 | --- | --- | --- | --- | --- |
 | `name`, `description` | required | required | optional | The harness matches a user's request against the description. |
 | `tools` | yes | yes | no | Portable tool names, such as `read` or `shell`. For an agent, the build grants only these tools (or sets the agent's sandbox on Codex; Cursor has no per-agent limit). For a skill, the `skill-tools` hook limits the main session to these tools while the skill is active. |
+| `services` | yes | yes | no | Shared runtime services the prose unit uses, such as `compute`. Only units that use a service get its guidance in their contract. Leave it out to get every service the unit's tools can use (compute needs `shell`); write `[]` to opt out. Declaring a service the tools cannot use fails the build, as does declaring `services` on a skill that delegates to nothing (it gets no contract; it runs with its caller's guidance). |
 | `delegates` | yes | yes | yes | The agents, or rarely skills, that this prose unit may start. |
 | `references` | yes | yes | yes | Files or directories under `references/`. |
 | `scripts` | yes | yes | yes | Files under `scripts/`. |
@@ -296,7 +297,7 @@ flowchart LR
 - Everything a prose unit reads or runs is installed once per version, in the
   central store, and shared by every workspace.
 - Things that do not depend on the package version live beside the central
-  store in `~/.tpu-agent-suite/`: `runs/`, `studies/`, and `campaigns/`.
+  store in `~/.tpu-agent-suite/`: `runs/` and `campaigns/`.
 - Each workspace keeps its own compute settings and install record directly
   in `.tpu-agent-suite/`, as `environment.json` and `ownership.json`; it holds one
   package at a time.

@@ -19,8 +19,9 @@ enforces the package's contracts while its agents run.
 - The **runtime** ships inside every build and runs during agent sessions. It
   can see each request and result as it happens, and holds each `items queue`
   request to the delegation graph the compiler published.
-- **Compute** gives every agent one family of commands, `compute …`, that works
-  the same way across four built-in backends (plus external drivers).
+- **Compute** gives every agent that uses it one family of commands,
+  `compute …`, that works the same way across four built-in backends (plus
+  external drivers).
 
 ## Why a framework
 
@@ -92,13 +93,20 @@ versions of it:
   result may return and which fields each status requires, and which agents it
   may call.
 - A **skill's contract** assumes the skill is where the session starts. It
-  tells the skill to read the workspace's `environment.json` before
-  delegating, to keep the `run_id` assigned at session start and include it in
-  every request, and which agents it may call.
+  tells the skill to keep the `run_id` assigned at session start and include it
+  in every request, and which agents it may call. When the skill or anything
+  it delegates to uses compute, it also tells the skill to read the
+  workspace's `environment.json` before delegating.
 
 Either version also gets a **session journal** section when the agent or skill
 has a shell: how to record hypotheses, experiments and results with
 `runtime.py journal`, in one log per run. No agent's own text has to mention it.
+
+Compute is a **shared service**: only the agents and skills that use it get
+the compute section. A prose unit uses compute when it declares
+`services: [compute]`, or when it leaves `services` out and has a shell
+(`framework/builder/services.py`). `lint`'s `compute-opt-in` check flags a
+prompt that runs `{{runtime}} compute` in a code block without using compute.
 
 ## Installer
 
@@ -149,8 +157,7 @@ installs (`installer.py install`):
 `runtime.py` ships inside every build, so an installed workspace never needs a
 copy of the framework's source. It dispatches hooks, creates the run for each
 session, checks every request and result against its schema, runs workloads on
-the configured compute backend, keeps long-running studies, and exports a
-session's trajectory. [Runtime](runtime.md) describes each of these.
+the configured compute backend, and exports a session's trajectory. [Runtime](runtime.md) describes each of these.
 
 ## Harness targets
 

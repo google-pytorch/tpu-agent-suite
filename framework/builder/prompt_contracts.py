@@ -25,10 +25,9 @@ import json
 import pathlib
 from typing import Any
 
-from framework import (compute, frontmatter, harnesses, journal, jsonio, paths,
-                       utils)
+from framework import compute, frontmatter, journal, jsonio, paths, utils
 from framework.builder import (harness_rules, hook_config, package_loader,
-                               tokens)
+                               services, tokens)
 
 Path = pathlib.Path
 
@@ -219,22 +218,27 @@ def skill_package_contract(
     """Build the runtime execution contract section for an installed skill package."""
     delegates = [agent_prefix + name for name in skill.get("delegates", [])]
     # The journal asks the skill to run commands, so it follows what the skill
-    # declares, on every harness. Compute guidance is a guard on commands the
-    # skill can run at all, so it also goes where the harness can't remove
-    # the shell.
+    # declares, on every harness. Compute guidance goes to a skill that uses
+    # compute (`services.resolve`), which includes one on a harness that
+    # can't remove the shell.
     declares_shell = not skill.get("tools") or "shell" in skill["tools"]
-    shell_available = (
-        declares_shell
-        or not harnesses.require(harness).capabilities.skill_tool_limits)
+    uses_compute = "compute" in services.resolve(skill, "skill", harness)
     targets = ", ".join(delegates) or "none"
     pkg_tag, pkg_path, runtime = tokens.package_runtime_paths(manifest)
 
     sections = [
         "## Installed package contract",
         "",
-        f"- Read `.tpu-agent-suite/{paths.ENVIRONMENT_FILE}` (workspace installs) or `{paths.TPU_AGENT_SUITE_HOME_SPELLING}/{paths.ENVIRONMENT_FILE}` (user-scope installs) before delegating — whichever exists; never any other location. It records which machine the work runs on and which interpreter to use for what; guessing either wastes the run. Never create, copy, move, or edit an environment.json by hand: change it only through `{runtime} compute setup` and `{runtime} config`, following `{pkg_path}/{utils.REFERENCES_DIRNAME}/{compute.SETUP_GUIDE.name}`. If the configured location is missing, report that as the blocker.",
-        "- Retain the active `run_id` assigned at session start, include it in every delegation request, and use only that run's artifact references.",
     ]
+    # Where the work runs is the delegates' question as much as the skill's,
+    # so the pointer to the compute settings follows the whole delegation tree.
+    if services.reaches(manifest, skill, "skill", "compute", harness):
+        sections.append(
+            f"- Read `.tpu-agent-suite/{paths.ENVIRONMENT_FILE}` (workspace installs) or `{paths.TPU_AGENT_SUITE_HOME_SPELLING}/{paths.ENVIRONMENT_FILE}` (user-scope installs) before delegating — whichever exists; never any other location. It records which machine the work runs on and which interpreter to use for what; guessing either wastes the run. Never create, copy, move, or edit an environment.json by hand: change it only through `{runtime} compute setup` and `{runtime} config`, following `{pkg_path}/{utils.REFERENCES_DIRNAME}/{compute.SETUP_GUIDE.name}`. If the configured location is missing, report that as the blocker."
+        )
+    sections.append(
+        "- Retain the active `run_id` assigned at session start, include it in every delegation request, and use only that run's artifact references."
+    )
 
     delegation_mech = harness_rules.delegation_mechanism_lines(
         harness, delegates, root=True).strip()
@@ -256,7 +260,7 @@ def skill_package_contract(
         sections.extend(["", journal_contract_section(runtime, skill["name"])])
 
     compute_sec = (compute_contract_section(runtime, pkg_tag)
-                   if shell_available else "")
+                   if uses_compute else "")
     if compute_sec:
         sections.extend(["", compute_sec])
 
@@ -440,9 +444,12 @@ def agent_execution_contract(
         "- Never overwrite an existing artifact.",
         "- Reject artifact paths that escape the run's artifacts directory.",
         "- Materialize durable outputs.",
-        "- Wait for slow work inside the command that started it, not by asking again in a later turn. Every turn resends the whole conversation, so polling for a result costs a full context each time to learn one bit.",
-        "- When a command will outlast your shell call's timeout or wait window, raise it for the call past the command's own `--timeout`, or sleep inside the command. Polling is what is left when neither is done, not a technique in its own right.",
     ])
+    if has_shell:
+        sections.extend([
+            "- Wait for slow work inside the command that started it, not by asking again in a later turn. Every turn resends the whole conversation, so polling for a result costs a full context each time to learn one bit.",
+            "- When a command will outlast your shell call's timeout or wait window, raise it for the call past the command's own `--timeout`, or sleep inside the command. Polling is what is left when neither is done, not a technique in its own right.",
+        ])
 
     if agent.get("produces"):
         sections.extend(result_lines[1:])
@@ -451,7 +458,7 @@ def agent_execution_contract(
         harness,
         delegates,
         root=harness_rules.is_root_agent(manifest, agent),
-        shell="shell" in agent.get("tools", [])).strip()
+        shell=has_shell).strip()
     if delegation_mech:
         sections.append(delegation_mech)
 
@@ -472,7 +479,8 @@ def agent_execution_contract(
     if has_shell:
         sections.extend(["", journal_contract_section(runtime, agent["name"])])
 
-    compute_sec = compute_contract_section(runtime, pkg_tag)
+    compute_sec = (compute_contract_section(runtime, pkg_tag)
+                   if "compute" in services.resolve(agent, "agent") else "")
     if compute_sec:
         sections.extend(["", compute_sec])
 

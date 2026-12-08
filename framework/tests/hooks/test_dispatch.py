@@ -351,7 +351,7 @@ class TestHookTimeoutVerdictBeatsHarness(unittest.TestCase):
         "def chatter(**_kwargs):\n"
         "    while True:\n"
         "        sys.stderr.write('x' * 4096)\n"
-        "actions.BUILTIN_HOOK_ACTIONS['record-event'] = chatter\n"
+        "actions.BUILTIN_HOOK_ACTIONS['skill-tools'] = chatter\n"
         "raise SystemExit(runtime.main(sys.argv[1:]))\n")
 
     def test_an_abandoned_builtin_does_not_crash_dispatch_at_exit(self):
@@ -367,7 +367,7 @@ class TestHookTimeoutVerdictBeatsHarness(unittest.TestCase):
                 "--hook", "stuck-builtin", "--event", "PreToolUse",
                 "--timeout",
                 str(self.TIMEOUT_S), "--workspace",
-                str(self.workspace_dir), "--builtin", "record-event"
+                str(self.workspace_dir), "--builtin", "skill-tools"
             ],
             input=json.dumps({
                 "session_id": "s1",

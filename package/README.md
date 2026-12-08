@@ -98,7 +98,7 @@ To make your existing AGY Agent compatible with the framework, restructure it to
    Compute target configuration (such as TPU VM details or GKE cluster/pod/job) is automatically resolved from the run's compute profile in `.tpu-agent-suite/environment.json` (or chosen with `--profile <name>`, or `--backend <backend>` plus driver CLI flags).
 
    > **Do not author generic compute instructions in package prompts**:
-   > The compiled accelerator contract (appended by `compiler.py` to every skill and agent prompt in the package) owns generic compute instructions: run vs. submit semantics, dynamic backend listings, interpreter resolution, default artifact directory routing, and job lifecycle commands. Manually authoring generic compute prose in package prompts causes documentation drift and is flagged by `compiler.py lint` (`generic-compute-prose`). Author only the specific execution command required for the agent's task.
+   > The compiled accelerator contract (appended by `compiler.py` to every skill and agent prompt that uses compute: by default, those whose `tools` include `shell`; `services` in the frontmatter overrides this) owns generic compute instructions: run vs. submit semantics, dynamic backend listings, interpreter resolution, default artifact directory routing, and job lifecycle commands. Manually authoring generic compute prose in package prompts causes documentation drift and is flagged by `compiler.py lint` (`generic-compute-prose`). Author only the specific execution command required for the agent's task.
 
    > **_NOTE:_**
    > **How `environment.json` is populated**:
@@ -475,7 +475,7 @@ what XProf owns, so a new XProf release does not need a schema change.
 
 Each lever is `{kind, summary, share_pct, source_tool, phase?,
 pct_of_roofline?, trace_name?, source_file?, next_step?}`. `kind` is one of the
-study's bottleneck kinds (`study.BOTTLENECK_KINDS`) or `other`, and a
+bottleneck kinds `profiling-result.json` enumerates, named by cause, or `other`, and a
 `kernel-block` names the file the server runs for it in `source_file`.
 
 Branch on `status`. `reported` means every trace you asked about was read, and

@@ -22,7 +22,7 @@ better starting point.
 2. **[Framework](framework.md)** follows a package from source to running
    agents, and explains what each stage checks.
 3. **[Runtime](runtime.md)** describes the part of the framework that ships to
-   the user's machine: hooks, runs, compute, studies and trajectory export.
+   the user's machine: hooks, runs, compute and trajectory export.
 4. **[TPU agent suite](tpu-agent-suite.md)** describes what the package does
    and why it is organized the way it is.
 
@@ -57,31 +57,6 @@ better starting point.
 | session | The user's top-level conversation in the harness, identified by the session id the harness assigns. The agents it starts are part of the same session, even though a harness also gives each one an id of its own: an agent id in Claude Code, a separate conversation id in Antigravity. |
 | run | The namespace for a session's work. A hook creates it when the session starts, gives it a `run_id`, and gives it a directory for its outputs. A session has exactly one run, and the agents the session starts all work under it. |
 | artifact | A file an agent writes under its run's `artifacts/` directory. An agent's result must point to its artifact files; a prose summary on its own is not a valid deliverable. |
-| study | An optimization effort meant to continue across sessions. It has a protocol fixed before its first measurement, and it keeps its own state outside any run. It records the runs that worked on it; a run can belong to only one study. |
-| protocol | The terms of a study, written down before its first measurement: the one metric a win is judged on, the conditions every number is measured under, how many times each candidate is measured, the noise floor below which a difference counts as a tie, the gates a candidate must pass, and the rule that ends the study. |
-| round | One step of a study: plan, measure one candidate, record the result, stop. A round is meant to take one run, and a study counts its rounds as the number of runs that worked on it. |
-| arm | One candidate change that a study is testing. |
-| execution | One compute job that measures an arm. |
-
-Study, round, protocol, arm and execution are the terms of the framework's
-study store (`framework/study.py`). No agent uses the store today: the
-hill-climb keeps its state in a ledger file under the workspace. Most sessions
-run one or two specialists, such as onboarding or kernel authoring, and only
-the session and its run exist.
-
-How these terms relate:
-
-- **A session has one run.** The run is created when the session starts, and
-  the agents the session starts all work under it.
-- **A study is worked on by many runs, and a run belongs to at most one study.**
-  The framework enforces the second half: attaching a run to a second study is
-  refused.
-- **A round is meant to be one run,** so that each round starts with a fresh
-  context and costs about the same as the first. The framework counts rounds by counting runs. It does not stop a
-  second round from being recorded in the same session, but that round would
-  not be counted.
-- **A round tests arms, and each measurement of an arm is an execution.**
-- **A run exists without a study.** Most sessions are not part of one.
 
 ### Where things are stored
 
@@ -120,10 +95,6 @@ The central directory, shared by every workspace:
 │   ├── items/                     delegated work: items.json, and events.jsonl with one record per write
 │   └── artifacts/                 everything the session's agents produced
 ├── runs/jobs/<job_id>/            the record and log of each compute job
-├── studies/<study_id>/            one directory per study
-│   ├── study.json                 the study's state
-│   ├── events.jsonl               what the hooks recorded
-│   └── journal.jsonl              entries moved out of study.json when it filled up
 ├── campaigns/                     protected hillclimber state (denied to agents where the harness supports path rules)
 │   ├── campaign.db                the SQLite coordination store across campaigns
 │   ├── logs/events_unscoped.jsonl rejections before a campaign is resolved
@@ -168,5 +139,5 @@ and `ownership.json` in `~/.tpu-agent-suite/`.
 
 [Package](package.md#where-everything-lives) shows how each kind of prose unit
 and resource gets from the repository to these places, and
-[Runtime](runtime.md) describes runs, studies and the hooks that write the
+[Runtime](runtime.md) describes runs and the hooks that write the
 session records.

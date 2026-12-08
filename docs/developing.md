@@ -269,11 +269,15 @@ Adding one agent to a domain that already exists:
    still trips `lint`'s `bare-paths` check). The full list is in
    [Tokens](design/package.md#tokens).
 
-   Don't write generic compute lifecycle prose (`run` vs. `submit`, job
-   wait/logs/artifacts) or session-journal instructions: the compiler appends
-   the compute contract automatically (`lint`'s `generic-compute-prose` flags
-   duplicated compute prose) and appends the journal contract when `tools`
-   includes `shell`.
+   Don't write generic compute instructions (`run` vs. `submit`, job
+   wait/logs/artifacts) or session-journal instructions. The compiler adds
+   both for you:
+
+   - **Compute:** added to every agent or skill that uses compute. By default
+     that's any whose `tools` include `shell`; set `services: []` in the
+     frontmatter to opt out. `lint`'s `generic-compute-prose` check flags
+     compute instructions you wrote yourself.
+   - **Journal:** added to every agent or skill whose `tools` include `shell`.
 
 2. **Nothing to register; place scripts and references under their `<family>/` directory.**
    The compiler finds an agent by following `delegates` from the released

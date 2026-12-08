@@ -129,7 +129,7 @@ sets up your backend and checks its tools, credentials and target; see
 - **Install or upgrade:** Run `make install-plugin` from a git checkout (or
   `python3 <dist>/framework/installer.py install-plugin` from an extracted
   release archive). Re-running upgrades the plugin in place while preserving
-  `~/.tpu-agent-suite/environment.json`, `runs/`, and `studies/`.
+  `~/.tpu-agent-suite/environment.json` and `runs/`.
 - **Uninstall:** Remove the registered plugin (`claude plugin uninstall
   tpu-agent-suite@tpu-agent-suite-marketplace`, `codex plugin remove
   tpu-agent-suite`, or delete `~/.gemini/config/plugins/tpu-agent-suite` and

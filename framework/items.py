@@ -47,7 +47,7 @@ import re
 import time
 from typing import Any, Callable, Iterator
 
-from framework import agent_contracts, jsonio, paths, study, utils
+from framework import agent_contracts, jsonio, paths, utils
 
 Path = paths.Path
 
@@ -85,8 +85,7 @@ DEFAULT_POLICY = POLICY_BREADTH_FIRST
 # spawn, so the store queues it instead.
 DEFAULT_CAPACITY = 10
 
-# Matches a study arm's claim (`study.DEFAULT_CLAIM_TTL_SECONDS`): long TPU
-# work writes rarely.
+# An hour, because long TPU work writes rarely.
 DEFAULT_LEASE_SECONDS = 3600.0
 
 # Under the harness's shell cap (`harness_rules.SHELL_TIMEOUT_MS`): a watcher
@@ -203,27 +202,7 @@ def _state_change(
             "depth": item.get("depth", 1),
             "detail": detail,
         })
-    _record_in_studies(run_id, record)
     return record
-
-
-def _record_in_studies(run_id: str, record: dict[str, Any]) -> None:
-    """Mirror a state change into the timeline of every study on this run.
-
-    Queueing is a CLI write, not a harness event, so without this a study
-    stalled on a worker that never answered shows a gap with no cause.
-    Best-effort, like `record-event`: a logging failure must never fail a
-    delegation.
-    """
-    # `kind` and `at` are the study stream's own columns; the change's kind
-    # travels as `change`.
-    fields = {k: v for k, v in record.items() if k not in ("kind", "at")}
-    fields["change"] = record.get("kind", "")
-    try:
-        for study_id in study.studies_for_event(run_id):
-            study.append_study_event(study_id, "items", **fields)
-    except (utils.TpuAgentSuiteError, OSError):
-        pass
 
 
 def _require(document: dict[str, Any], item_id: str) -> dict[str, Any]:

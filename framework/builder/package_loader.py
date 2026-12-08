@@ -24,7 +24,8 @@ import pathlib
 from typing import Any, Sequence
 
 from framework import frontmatter, jsonio, utils
-from framework.builder import package_checks, package_discovery, tokens
+from framework.builder import (package_checks, package_discovery, services,
+                               tokens)
 
 Path = pathlib.Path
 
@@ -281,6 +282,7 @@ def load_package(package_dir: Path,
                                                declared_tools,
                                                skill["name"],
                                                kind="skill")
+        services.check_declared(skill, "skill")
         unknown = set(skill["delegates"]) - name_set - skill_names
         if unknown:
             raise utils.TpuAgentSuiteError(
@@ -293,6 +295,7 @@ def load_package(package_dir: Path,
         for tool_name in agent.get("tools", []):
             package_checks.validate_agent_tool(tool_name, declared_tools,
                                                agent["name"])
+        services.check_declared(agent, "agent")
 
         unknown_delegates = (set(agent.get("delegates", [])) - name_set -
                              skill_names)

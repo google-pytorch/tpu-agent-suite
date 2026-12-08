@@ -255,8 +255,8 @@ class TestBuiltinValidateSchema(unittest.TestCase):
         """A stop the gate filters must not vanish silently.
 
         Claude Code sends an empty `agent_type` for its own internal agents.
-        The hooks skip that stop, and stderr says so and why, so a missing
-        study record can be told apart from a hook that never ran.
+        The hooks skip that stop, and stderr says so and why, so a skipped
+        stop can be told apart from a hook that never ran.
         """
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):

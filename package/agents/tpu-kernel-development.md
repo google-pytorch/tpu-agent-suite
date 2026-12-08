@@ -731,22 +731,13 @@ state.json.
 Reached when one iteration has failed to commit 3 times running. The run ends
 here; do not dispatch again.
 
-1.  **Release anything the run is still holding.** A synchronous
-    `{{runtime}} compute run` reaps its own remote process when it times out,
-    so there is usually nothing left — but a kernel-worker that died between
-    submitting and returning can leave a batch job behind:
+A kernel-worker that died between submitting and returning can leave a batch
+job behind. You have no shell, so do not try to cancel it: when the session
+ends, the runtime cancels every compute job the run left active.
 
-    ```bash
-    {{runtime}} compute job list --run-id <run_id>
-    {{runtime}} compute job reap
-    ```
-
-    Skip the reap if `job list` is empty. Do not pass `--include-serving`:
-    this loop starts no serving jobs, and one that exists belongs to something
-    else.
-2.  Append the final attempt's error to `<work>/tpu_kernel_debug_history.md`.
-3.  Re-read `<work>/state.json` one last time.
-4.  Return a `failed` `kernel-result` naming what died and how many iterations
+1.  Append the final attempt's error to `<work>/tpu_kernel_debug_history.md`.
+2.  Re-read `<work>/state.json` one last time.
+3.  Return a `failed` `kernel-result` naming what died and how many iterations
     did complete. Report `iterations` and `iterations_run` from
     `state.history` anyway: which iterations were attempted and how they died
     is the useful part of a failure, and a kernel that passed its tests in

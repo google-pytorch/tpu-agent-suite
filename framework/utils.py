@@ -77,10 +77,6 @@ HOOK_FAILURE_LOG = "logs/hook_failures.jsonl"
 
 RUN_ID_PATTERN = r"^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$"
 PACKAGE_NAME_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
-# A study is named by a human and lives for weeks, so unlike a run id it is a
-# slug rather than a timestamp: it has to be typeable at a prompt and readable
-# in a path. Same shape as a package name so one validator style covers both.
-STUDY_ID_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 SEMVER_REGEX = r"(?<!\d)(\d+)\.(\d+)\.(\d+)(?!\d)"
 VERSION_CONSTRAINT_REGEX = r"^\s*(>=|<=|>|<|==)\s*(\d+\.\d+\.\d+)\s*$"
 
@@ -523,14 +519,6 @@ def validate_run_id(run_id: str) -> None:
             "starts, never chosen: a UTC timestamp, a dash and 12 hex digits, "
             "e.g. 20261007T151000Z-0123456789ab. Omit --run-id to use the "
             "active run, or copy one from `compute job list`.")
-
-
-def validate_study_id(study_id: str) -> None:
-    """Validate that a study ID is a lower-case hyphen-case slug."""
-    if not re.fullmatch(STUDY_ID_PATTERN, study_id):
-        raise TpuAgentSuiteError(
-            f"invalid study ID: {study_id!r} --"
-            " expected lower-case hyphen-case, e.g. qwen35-397b-ttft")
 
 
 def format_package_tag(package: str, version: str = "") -> str:

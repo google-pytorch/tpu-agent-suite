@@ -191,7 +191,7 @@
                   "type": "number",
                   "minimum": 0,
                   "maximum": 100,
-                  "description": "Percentage of step time spent on it, in `phase` when there is one. Divided by 100, it is a study arm's `share`."
+                  "description": "Percentage of step time spent on it, in `phase` when there is one."
                 },
                 "source_tool": {
                   "type": "string",

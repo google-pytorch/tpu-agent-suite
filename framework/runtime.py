@@ -63,7 +63,7 @@ if _PACKAGE_ROOT not in sys.path:
 try:
     from framework import (agent_contracts, compute, guardrails, harnesses,
                            items, journal, jsonio, paths, plugin_env,
-                           run_state, study, trajectory, utils)
+                           run_state, trajectory, utils)
     from framework.hc import cli as hc_cli
     from framework.hooks import actions, dispatch, events
 except Exception as _import_error:  # noqa: BLE001 - becomes the hook's failure
@@ -252,9 +252,6 @@ def build_runtime_parser() -> argparse.ArgumentParser:
         metavar="PROFILE",
         help="Pin this run to a named compute profile from environment.json",
     )
-
-    # study
-    study.register_study_parser(sub)
 
     # journal
     journal.register_journal_parser(sub)
@@ -531,9 +528,6 @@ def main(argv: list[str] | None = None) -> int:
                 # the verdict into a crash; the verdict is out, so skip it.
                 os._exit(code)
             return code
-
-        elif cmd == "study":
-            study.dispatch_study_command(args)
 
         elif cmd == "journal":
             journal.dispatch_journal_command(args)
