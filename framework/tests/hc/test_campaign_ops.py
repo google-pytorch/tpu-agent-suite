@@ -21,10 +21,11 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
-from framework import jsonio
+from framework import items, jsonio
 from framework import paths as base_paths
-from framework.hc import campaign_ops, constants, db, paths
+from framework.hc import campaign_ops, cli, constants, db, paths
 from framework.tests.hc import _helpers
 
 Path = pathlib.Path
@@ -32,6 +33,44 @@ Path = pathlib.Path
 
 class TestCampaignLifecycleCli(_helpers.HcCliTestCase):
     """Tests for `runtime.py hc` CLI dispatch and campaign lifecycle commands."""
+
+    @staticmethod
+    def _write_hc_bundle(
+        root: Path,
+        name: str,
+        version: str,
+        *,
+        include_runner: bool = False,
+    ) -> None:
+        files = [
+            "scripts/s/sweep.py", "scripts/s/serve.sh", "scripts/s/patch.sh",
+            "scripts/s/eval.sh", "scripts/s/fwd.py"
+        ]
+        if include_runner:
+            files.append(f"framework/hc/{campaign_ops.TARGET_RUNNER_FILENAME}")
+        for rel in files:
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"# {rel}\n", encoding="utf-8")
+        jsonio.write_json(
+            root / "tpu-agent-suite-build.json",
+            {
+                "source": name,
+                "version": version,
+                "generated": True,
+                "hillclimber": {
+                    "e2e_sweep_script": "scripts/s/sweep.py",
+                    "serving_scripts": {
+                        "vllm": "scripts/s/serve.sh"
+                    },
+                    "vllm_patch_applier": "scripts/s/patch.sh",
+                    "accuracy_scripts": {
+                        "vllm": "scripts/s/eval.sh"
+                    },
+                    "microbenchmark_runner": "scripts/s/fwd.py",
+                },
+            },
+        )
 
     def test_open_guards_lifecycle_and_telemetry(self) -> None:
         fake_run = "20260101T000000Z-000000000000"
@@ -148,7 +187,7 @@ class TestCampaignLifecycleCli(_helpers.HcCliTestCase):
             self._run_hc("campaign", "open", str(sglang_camp), p_arg,
                          "--code-dir", d_arg)[0], 0)
 
-        # Installed package without 'hillclimber' in build.json (e.g. train stub) fails fast.
+        # Installed package without 'hillclimber' in build.json fails fast.
         no_hc_pkg = base_paths.get_package_storage_root("train-pkg", "1.0.0")
         no_hc_pkg.mkdir(parents=True)
         jsonio.write_json(no_hc_pkg / "tpu-agent-suite-build.json", {
@@ -161,30 +200,7 @@ class TestCampaignLifecycleCli(_helpers.HcCliTestCase):
 
         # Installed unversioned package lookup via tpu-agent-suite-build.json['hillclimber'].
         pkg_root = base_paths.get_package_storage_root("demo-pkg", "1.2.0")
-        for rel in ("scripts/s/sweep.py", "scripts/s/serve.sh",
-                    "scripts/s/patch.sh", "scripts/s/eval.sh",
-                    "scripts/s/fwd.py"):
-            f = pkg_root / rel
-            f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(f"# {rel}\n", encoding="utf-8")
-        jsonio.write_json(
-            pkg_root / "tpu-agent-suite-build.json",
-            {
-                "version": "1.2.0",
-                "generated": True,
-                "hillclimber": {
-                    "e2e_sweep_script": "scripts/s/sweep.py",
-                    "serving_scripts": {
-                        "vllm": "scripts/s/serve.sh"
-                    },
-                    "vllm_patch_applier": "scripts/s/patch.sh",
-                    "accuracy_scripts": {
-                        "vllm": "scripts/s/eval.sh"
-                    },
-                    "microbenchmark_runner": "scripts/s/fwd.py",
-                },
-            },
-        )
+        self._write_hc_bundle(pkg_root, "demo-pkg", "1.2.0")
         resolved_root, _, _ = campaign_ops.resolve_package_hillclimber(
             self.run_id, "demo-pkg")
         self.assertEqual(resolved_root, pkg_root)
@@ -263,6 +279,79 @@ class TestCampaignLifecycleCli(_helpers.HcCliTestCase):
         records = jsonio.read_jsonl(paths.get_unscoped_events_log())
         self.assertEqual((len(records), records[0]["error_code"]),
                          (1, "INVALID_ARGS"))
+
+    def test_resolve_package_tag_precedence(self) -> None:
+        fake_root = self.base / "fake_root"
+        (fake_root / "package").mkdir(parents=True)
+        jsonio.write_json(fake_root / "package" / "package.release.json", {
+            "name": "repo-pkg",
+            "version": "0.1.0",
+        })
+        jsonio.write_json(fake_root / "tpu-agent-suite-build.json", {
+            "source": "built-pkg",
+            "version": "2.3.4",
+        })
+        with mock.patch.object(items, "resolve_package", return_value=""), \
+             mock.patch.object(campaign_ops, "_REPO_OR_PKG_ROOT", fake_root):
+            with mock.patch.dict(os.environ,
+                                 {"TPU_AGENT_SUITE_PACKAGE": "env-pkg@9.0.0"}):
+                self.assertEqual(
+                    campaign_ops.resolve_package_tag(self.run_id),
+                    "env-pkg@9.0.0",
+                )
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("TPU_AGENT_SUITE_PACKAGE", None)
+                self.assertEqual(
+                    campaign_ops.resolve_package_tag(self.run_id),
+                    "built-pkg@2.3.4",
+                )
+
+    def test_root_symlink_containment_and_package_flag(self) -> None:
+        bundle = self.base / "native_bundle"
+        self._write_hc_bundle(bundle, "sym-pkg", "2.0.0", include_runner=True)
+        sym_root = base_paths.get_package_storage_root("sym-pkg", "2.0.0")
+        sym_root.parent.mkdir(parents=True, exist_ok=True)
+        sym_root.symlink_to(bundle)
+
+        with self.assertRaises(constants.ValidationError):
+            campaign_ops.verify_contained_file(sym_root, "scripts/s/serve.sh",
+                                               "serve")
+        self.assertEqual(
+            campaign_ops.verify_contained_file(sym_root,
+                                               "scripts/s/serve.sh",
+                                               "serve",
+                                               allow_root_symlink=True),
+            (bundle / "scripts/s/serve.sh").resolve(),
+        )
+        broken = self.base / "broken_root"
+        broken.symlink_to(self.base / "does_not_exist")
+        with self.assertRaises(constants.ValidationError):
+            campaign_ops.verify_contained_file(broken,
+                                               "scripts/s/serve.sh",
+                                               "serve",
+                                               allow_root_symlink=True)
+        outside = self.base / "outside.sh"
+        outside.write_text("#!/bin/sh\n", encoding="utf-8")
+        (bundle / "scripts/s/link.sh").symlink_to(outside)
+        with self.assertRaises(constants.ValidationError):
+            campaign_ops.verify_contained_file(sym_root,
+                                               "scripts/s/link.sh",
+                                               "link",
+                                               allow_root_symlink=True)
+
+        # Root-level `--package` works on commands taking `package` (sealing the
+        # bundle's own target_runner.py) and ones that do not.
+        rc, _ = self._run_hc("--package", "sym-pkg@2.0.0", "campaign", "open",
+                             str(self.camp_json), str(self.proto_json),
+                             "--code-dir", str(self.code_dir))
+        self.assertEqual(rc, 0, msg=self._last_stderr)
+        sealed_runner = (paths.get_campaign_scripts_dir(1) /
+                         campaign_ops.TARGET_RUNNER_FILENAME)
+        self.assertIn("framework/hc/target_runner.py",
+                      sealed_runner.read_text(encoding="utf-8"))
+        parsed = cli.build_parser().parse_args(
+            ["--package", "sym-pkg@2.0.0", "round", "open"])
+        self.assertEqual(parsed.package, "sym-pkg@2.0.0")
 
 
 if __name__ == "__main__":

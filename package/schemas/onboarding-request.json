@@ -181,7 +181,7 @@
       "compute_target": "tpu-vm"
     },
     {
-      "prompt": "Measure serving candidate m-tp2xdp4 against the baseline: serve /workspace/tpu-sharding/changes/m-tp2xdp4/deployments.json, benchmark it with the baseline's bench_request at the baseline's points, and compare with the baseline summaries /workspace/bench/baseline_summary.json. Candidates: /workspace/optimization-heuristics/candidates.json.",
+      "prompt": "Measure serving candidate m-tp2xdp4 against the baseline: serve /workspace/tpu-sharding/changes/m-tp2xdp4/deployments.json, benchmark it with the baseline's bench_request at the baseline's points, and compare with the baseline summaries /workspace/bench/baseline_summary.json. Candidates: /workspace/tpu-sharding/candidates.json.",
       "run_id": "20260923T120000Z-000000000000",
       "model": {
         "model_id": "google/gemma-4-31B-it"

@@ -41,11 +41,10 @@ def _is_hook_dispatch(argv: list[str]) -> bool:
     return argv[:1] == ["hook-dispatch"]
 
 
-def _hook_dispatch_argv_hints(argv: list[str]) -> dict[str, str | None]:
-    """Best-effort parse of `hook-dispatch` flags needed to format a startup failure."""
+def _argv_flag_hints(argv: list[str], *flags: str) -> dict[str, str | None]:
+    """Best-effort parse of selected flags from `argv[1:]` without failing on unknown args."""
     lenient = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    for flag in ("--harness", "--hook", "--event", "--on-failure",
-                 "--handback-event", "--workspace"):
+    for flag in flags:
         lenient.add_argument(flag, default=None)
     try:
         with contextlib.redirect_stderr(io.StringIO()):
@@ -53,6 +52,12 @@ def _hook_dispatch_argv_hints(argv: list[str]) -> dict[str, str | None]:
     except SystemExit:
         return {}
     return vars(known)
+
+
+def _hook_dispatch_argv_hints(argv: list[str]) -> dict[str, str | None]:
+    """Best-effort parse of `hook-dispatch` flags needed to format a startup failure."""
+    return _argv_flag_hints(argv, "--harness", "--hook", "--event",
+                            "--on-failure", "--handback-event", "--workspace")
 
 
 # Ensure the parent of `framework/` is on sys.path when invoked as a script.
@@ -454,8 +459,14 @@ def main(argv: list[str] | None = None) -> int:
     """Main entrypoint for standalone runtime operations."""
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["hc"]:
-        return hc_cli.main(argv[1:], prog="runtime hc")
-    if not _is_hook_dispatch(argv):
+        hints = _argv_flag_hints(argv, "--package", "--workspace")
+        args = argparse.Namespace(
+            subcommand="hc",
+            package=hints.get("package"),
+            workspace=Path(hints["workspace"])
+            if hints.get("workspace") else None,
+        )
+    elif not _is_hook_dispatch(argv):
         args = build_runtime_parser().parse_args(argv)
     else:
         # Route parse or startup errors through `--on-failure` instead of
@@ -485,6 +496,9 @@ def main(argv: list[str] | None = None) -> int:
                 workspace=getattr(args, "workspace", None),
             )
     try:
+        if cmd == "hc":
+            return hc_cli.main(argv[1:], prog="runtime hc")
+
         if cmd == "start-run":
             run_doc = run_state.start_run(
                 package=args.package,

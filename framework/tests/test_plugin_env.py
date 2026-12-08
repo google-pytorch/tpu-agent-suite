@@ -20,6 +20,7 @@ import io
 import json
 import os
 import pathlib
+import sqlite3
 import subprocess
 import sys
 import types
@@ -31,8 +32,8 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from framework import (compute, guardrails, installer, paths, plugin_env,
-                       runtime, utils)
+from framework import (compute, guardrails, installer, jsonio, paths,
+                       plugin_env, runtime, utils)
 from framework.builder import dist_assets, translators
 from framework.compute import env_check
 from framework.hooks import actions, dispatch, events
@@ -252,6 +253,83 @@ class TestPluginEnv(helpers.CompilerTestCase):
              contextlib.redirect_stderr(buf := io.StringIO()):
             self.assertEqual(runtime.main(["compute", "preflight"]), 1)
             self.assertIn("terminal sandbox", buf.getvalue())
+        hc_err = PermissionError(1, "denied",
+                                 str(tpu_home / "campaigns" / "campaign.db"))
+        with mock.patch.object(plugin_env, "ensure_plugin_seeded") as m_seed, \
+             mock.patch.object(runtime.hc_cli,
+                               "resolve_context",
+                               side_effect=hc_err), \
+             mock.patch.object(runtime.sys, "platform", "linux"), \
+             contextlib.redirect_stderr(buf := io.StringIO()):
+            rc = runtime.main([
+                "hc", "--package", "demo-pkg@1.0.0", "--workspace",
+                str(self.temp_dir), "status"
+            ])
+            self.assertEqual(rc, 1)
+            self.assertIn("terminal sandbox", buf.getvalue())
+            m_seed.assert_called_once_with(
+                "demo-pkg@1.0.0",
+                runtime_file=Path(runtime.__file__),
+                workspace=self.temp_dir,
+            )
+        events_log = runtime.hc_cli.paths.get_unscoped_events_log()
+        before = len(jsonio.read_jsonl(events_log))
+        ro_db_err = sqlite3.OperationalError(
+            "attempt to write a readonly database")
+        ro_db_err.sqlite_errorcode = 1544  # SQLITE_READONLY_DIRECTORY
+        with mock.patch.object(
+                runtime.hc_cli,
+                "resolve_context",
+                return_value=(self.temp_dir, "20260101T000000Z-000000000000")), \
+             mock.patch.object(runtime.hc_cli.db,
+                               "connect",
+                               side_effect=ro_db_err), \
+             mock.patch.object(runtime.sys, "platform", "linux"), \
+             contextlib.redirect_stderr(buf := io.StringIO()):
+            self.assertEqual(runtime.main(["hc", "status"]), 1)
+            self.assertIn("terminal sandbox", buf.getvalue())
+            self.assertIn("campaign.db", buf.getvalue())
+        records = jsonio.read_jsonl(events_log)
+        self.assertEqual(len(records), before + 1)
+        self.assertEqual(records[-1]["error_code"], "PERMISSION_DENIED")
+
+        busy_err = sqlite3.OperationalError("database is locked")
+        busy_err.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        with mock.patch.object(
+                runtime.hc_cli,
+                "resolve_context",
+                return_value=(self.temp_dir, "20260101T000000Z-000000000000")), \
+             mock.patch.object(runtime.hc_cli.db,
+                               "connect",
+                               side_effect=busy_err), \
+             mock.patch.object(runtime.sys, "platform", "linux"), \
+             contextlib.redirect_stderr(buf := io.StringIO()):
+            self.assertEqual(runtime.main(["hc", "status"]), 1)
+            self.assertIn("database is locked", buf.getvalue())
+            self.assertNotIn("terminal sandbox", buf.getvalue())
+        records = jsonio.read_jsonl(events_log)
+        self.assertEqual(len(records), before + 2)
+        self.assertEqual(records[-1]["error_code"], "INTERNAL_ERROR")
+        self.assertTrue(
+            runtime.hc_cli.db.is_permission_error(
+                sqlite3.OperationalError(
+                    "attempt to write a readonly database")))
+        self.assertFalse(
+            runtime.hc_cli.db.is_permission_error(
+                sqlite3.OperationalError("database is locked")))
+
+        ws_err = PermissionError(1, "denied", str(self.temp_dir / "cfg.json"))
+        with mock.patch.object(runtime.hc_cli,
+                               "resolve_context",
+                               side_effect=ws_err), \
+             mock.patch.object(runtime.sys, "platform", "linux"), \
+             contextlib.redirect_stderr(buf := io.StringIO()):
+            self.assertEqual(runtime.main(["hc", "status"]), 1)
+            self.assertIn("permission denied", buf.getvalue())
+            self.assertNotIn("terminal sandbox", buf.getvalue())
+        records = jsonio.read_jsonl(events_log)
+        self.assertEqual(len(records), before + 3)
+        self.assertEqual(records[-1]["error_code"], "PERMISSION_DENIED")
 
     def test_hello_world_matmul_and_gke_timeout_degradation(self):
 

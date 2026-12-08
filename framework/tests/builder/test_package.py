@@ -26,7 +26,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from framework import compiler, harnesses, utils
 from framework.builder import (dist_assets, harness_rules, package_checks,
-                               package_loader, translators, verify)
+                               package_loader, tokens, translators, verify)
 from framework.tests.builder import helpers
 
 Path = pathlib.Path
@@ -612,12 +612,19 @@ class TestFrontmatterSchema(helpers.CompilerTestCase):
         for rel in package_loader.hillclimber_scripts(manifest):
             target = pkg_dir / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            if rel.endswith(".py"):
+                target.write_text('if __name__ == "__main__":\n    pass\n',
+                                  encoding="utf-8")
+            else:
+                target.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
         verify.verify_package(pkg_dir)
 
         (pkg_dir / "skills" / "solo").mkdir(parents=True, exist_ok=True)
         (pkg_dir / "skills" / "solo" / "SKILL.md").write_text(
-            "---\nname: solo\ndescription: Solo skill with no scripts\n---\nSolo.",
+            "---\nname: solo\ndescription: Solo skill with no scripts\n---\n"
+            "Run `{{runtime}} compute preflight`, `{{runtime}} hc status`, "
+            "`{{runtime}} hc --package custom@1 status`, and `{{runtime}} hc-tool`. "
+            "Schema: {{schema:hc-protocol.json}}.\n",
             encoding="utf-8",
         )
         out = self.temp_dir / "dist_hc_subset"
@@ -639,6 +646,23 @@ class TestFrontmatterSchema(helpers.CompilerTestCase):
         self.assertEqual(build_doc["hillclimber"], hc_cfg)
         for rel in package_loader.hillclimber_scripts(manifest):
             self.assertTrue((out / rel).is_file(), rel)
+        self.assertIn(
+            "maybe_reexec_in_host_venv",
+            (out /
+             "scripts/common/serving_sweep.py").read_text(encoding="utf-8"),
+        )
+        for schema_name in tokens.BUNDLED_RUNTIME_SCHEMAS:
+            self.assertTrue((out / "schemas" / schema_name).is_file(),
+                            schema_name)
+        pkg_tag = f"{manifest['name']}@{manifest['version']}"
+        solo_rendered = (out / "skills" / "solo" /
+                         "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(f"compute --package {pkg_tag} preflight", solo_rendered)
+        self.assertIn(f"hc --package {pkg_tag} status", solo_rendered)
+        self.assertIn("hc --package custom@1 status", solo_rendered)
+        self.assertNotIn(f"hc --package {pkg_tag} --package", solo_rendered)
+        self.assertIn("hc-tool", solo_rendered)
+        self.assertNotIn(f"hc --package {pkg_tag}-tool", solo_rendered)
         for sql_file in ("schema.sql", "queries.sql"):
             self.assertTrue((out / "framework" / "hc" / sql_file).is_file(),
                             sql_file)

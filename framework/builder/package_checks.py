@@ -141,10 +141,18 @@ def validate_resource_tokens(
     to prevent, so it fails the build rather than the run.
 
     Data and schemas belong to the package rather than to a unit, so a data
-    or schema token is held to `assets`, what package.release.json copies.
+    or schema token is held to `assets`, what package.release.json copies
+    (except `tokens.BUNDLED_RUNTIME_SCHEMAS`, which `bundle_runtime_schemas`
+    ships into every distribution's `schemas/` unconditionally).
     """
     declared, assets = list(declared), list(assets)
+    schema_prefix = f"{tokens.RESOURCE_ROOTS['schema']}/"
     for kind, rel in tokens.resource_token_targets(text):
+        if kind == "schema":
+            schema_name = rel.removeprefix(schema_prefix)
+            if (schema_name in tokens.BUNDLED_RUNTIME_SCHEMAS
+                    and (utils.get_schemas_dir() / schema_name).is_file()):
+                continue
         target = utils.rooted(package_dir, rel, f"{label} {kind} token")
         if not target.exists():
             raise utils.TpuAgentSuiteError(

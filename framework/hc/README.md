@@ -96,33 +96,35 @@ Shipped benchmark and serving scripts are declared once in `package/package.rele
 
 ## CLI Subcommands
 
-Invoked as `{{runtime}} hc [--workspace PATH] [--run-id ID] <domain> <action> ...`:
+Invoked as `{{runtime}} hc [--workspace PATH] [--run-id ID] [--package TAG] <domain> <action> ...`:
+
+Every `{{runtime}} hc` call in compiled prompts automatically receives `--package {{package_tag}}` unless `--package` is already present, so prompt authors do not need to pass it by hand.
 
 | Command | Description |
 | :--- | :--- |
-| `campaign open <campaign.json> <protocol.json> --code-dir <dir> [--microbenchmark-protocol <micro.json>] [--package <pkg>]` | Open a new `Unanchored` campaign, seal scripts, and initialize `git/` from `--code-dir` without modifying it in place. |
-| `campaign set-microbenchmark-protocol <micro.json> [--package <pkg>]` | Set or replace the microbenchmark protocol before any `Microbenchmark` job runs. |
-| `campaign set-baseline <candidate_id> [--package <pkg>]` | Verify settled `initial_version` E2E + Accuracy runs, anchor `entry_baseline` / `current_baseline` (and relative `accuracy_gate.relative_to`), and activate the campaign. |
+| `campaign open <campaign.json> <protocol.json> --code-dir <dir> [--microbenchmark-protocol <micro.json>]` | Open a new `Unanchored` campaign, seal scripts, and initialize `git/` from `--code-dir` without modifying it in place. |
+| `campaign set-microbenchmark-protocol <micro.json>` | Set or replace the microbenchmark protocol before any `Microbenchmark` job runs. |
+| `campaign set-baseline <candidate_id>` | Verify settled `initial_version` E2E + Accuracy runs, anchor `entry_baseline` / `current_baseline` (and relative `accuracy_gate.relative_to`), and activate the campaign. |
 | `campaign block <reason>` / `campaign unblock` | Pause a campaign pending human intervention, or resume a `Blocked` campaign. |
 | `campaign close [--abort]` | Cancel `Dispatched` jobs and close the active campaign (`Manual` or `Aborted`). |
-| `status [--package <pkg>]` | Return active campaign summary (open round, champion, stopping-rule progress, open hypotheses, and active protocol). |
+| `status` | Return active campaign summary (open round, champion, stopping-rule progress, open hypotheses, and active protocol). |
 | `round open` | Open the next sequential round in an `Active` campaign. |
-| `round close [<candidate_id>] [--package <pkg>]` | Close the open round (`Progressed` on verified E2E `Win` + passed accuracy gate, promoting hypotheses on the Git path; `Barren` otherwise) and evaluate stopping rules (`TargetMet`, `Plateau`, `MaxRounds`). |
+| `round close [<candidate_id>]` | Close the open round (`Progressed` on verified E2E `Win` + passed accuracy gate, promoting hypotheses on the Git path; `Barren` otherwise) and evaluate stopping rules (`TargetMet`, `Plateau`, `MaxRounds`). |
 | `hypothesis add <hypothesis.json>` / `hypothesis refute <id> <reason>` | Register an `Open` hypothesis in the current round, or mark it `Refuted`. |
-| `hypothesis search [--id <id>] [--round-created <id>] [--lever-kind <k>] [--target-scope <s>] [--target-canonical-op <lk:op>] [--target-relayout-edge <p->c>] [--state <s>] [--roofline <roofline_data.json>] [--profile <profile.json>] [--package <pkg>]` | Dual-mode JSONL search over hypotheses with attached reviews and optional on-the-fly roofline headroom. |
+| `hypothesis search [--id <id>] [--round-created <id>] [--lever-kind <k>] [--target-scope <s>] [--target-canonical-op <lk:op>] [--target-relayout-edge <p->c>] [--state <s>] [--roofline <roofline_data.json>] [--profile <profile.json>]` | Dual-mode JSONL search over hypotheses with attached reviews and optional on-the-fly roofline headroom. |
 | `candidate prepare <p1> [<p2>] [--worktree <id>] [--discard]` | Acquire (or reuse) and populate `<workspace>/worktrees/wt-<N>/` from 1–2 parent candidates (`available=false`). |
 | `candidate propose --worktree <id> [--keep] [--hypotheses <id> ...] [--supersedes <id>] --innovation <text> --short-innovation <text>` | Commit `<workspace>/worktrees/<id>/` as an immutable candidate, pin `refs/candidates/<id>`, and release (`available=true` unless `--keep`). |
 | `candidate abandon <id> <reason>` | Mark a non-`Promoted`, non-`Superseded` candidate as `Abandoned`. |
-| `candidate search [--id <id>] [--round-created <id>] [--state <s>] [--baseline-measurement <id>] [--diff-base <initial\|champion>] [--package <pkg>]` | Dual-mode JSONL search over candidates with derived `state`, `prior_decisions_count`, and specific-query code/flags diffs. |
+| `candidate search [--id <id>] [--round-created <id>] [--state <s>] [--baseline-measurement <id>] [--diff-base <initial\|champion>]` | Dual-mode JSONL search over candidates with derived `state`, `prior_decisions_count`, and specific-query code/flags diffs. |
 | `review add (--candidate <id> \| --hypothesis <id>) --approval <Pass\|ConditionalPass\|Fail> --comments <text> [--short-comments <text>] [--conditions <text>]` | Record a qualitative review (`--conditions` required iff `ConditionalPass`). |
-| `review search [--id <id>] [--candidate <id> \| --hypothesis <id>] [--package <pkg>]` | Dual-mode JSONL search over candidate and hypothesis reviews. |
-| `measurement search [--id <id>] [--candidate <id>] [--trial <str>] [--package <pkg>]` | JSONL search over recorded benchmark measurements, environment metadata, artifacts, jobs, and per-cell metrics. |
-| `decision search [--id <id>] [--candidate <id>] [--round <id>] [--package <pkg>]` | JSONL search over benchmark comparison decisions and verdicts. |
-| `microbenchmark submit --candidate <id> [--trial <str>] [--baseline-candidate <id> \| --baseline-measurement <id>] [--package <pkg>]` | Dispatch a single-job microbenchmark under `microbenchmark_protocol` into `campaigns/sealed_jobs/`. |
-| `e2e-benchmark submit --candidate <id> [--trial <str>] [--out-dir <dir>] [--package <pkg>]` | Spawn a detached `serving_sweep.py` E2E sweep under `protocol` with live mirror status in `<workspace>/`. |
-| `accuracy submit --candidate <id> [--package <pkg>]` | Dispatch a protected accuracy evaluation (`Unanchored` `initial_version`, or an `Active` round candidate with a settled E2E `Win`). |
-| `job logs <job_id> [--package <pkg>]` | Fetch logs for a tracked `Jobs` row, `sweep_*` wrapper, or sweep-spawned child serving job. |
-| `job search [--id <id>] [--candidate <id>] [--trial <str>] [--kind <k>] [--status <s>] [--package <pkg>]` | JSONL search over tracked benchmark and accuracy jobs. |
+| `review search [--id <id>] [--candidate <id> \| --hypothesis <id>]` | Dual-mode JSONL search over candidate and hypothesis reviews. |
+| `measurement search [--id <id>] [--candidate <id>] [--trial <str>]` | JSONL search over recorded benchmark measurements, environment metadata, artifacts, jobs, and per-cell metrics. |
+| `decision search [--id <id>] [--candidate <id>] [--round <id>]` | JSONL search over benchmark comparison decisions and verdicts. |
+| `microbenchmark submit --candidate <id> [--trial <str>] [--baseline-candidate <id> \| --baseline-measurement <id>]` | Dispatch a single-job microbenchmark under `microbenchmark_protocol` into `campaigns/sealed_jobs/`. |
+| `e2e-benchmark submit --candidate <id> [--trial <str>] [--out-dir <dir>]` | Spawn a detached `serving_sweep.py` E2E sweep under `protocol` with live mirror status in `<workspace>/`. |
+| `accuracy submit --candidate <id>` | Dispatch a protected accuracy evaluation (`Unanchored` `initial_version`, or an `Active` round candidate with a settled E2E `Win`). |
+| `job logs <job_id>` | Fetch logs for a tracked `Jobs` row, `sweep_*` wrapper, or sweep-spawned child serving job. |
+| `job search [--id <id>] [--candidate <id>] [--trial <str>] [--kind <k>] [--status <s>]` | JSONL search over tracked benchmark and accuracy jobs. |
 
 ---
 

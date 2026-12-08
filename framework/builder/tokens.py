@@ -45,6 +45,16 @@ RESOURCE_ROOTS = {
     "schema": utils.SCHEMAS_DIRNAME,
 }
 
+# Framework schemas copied into every distribution's `schemas/` directory by
+# `dist_assets.bundle_runtime_schemas`, so prompts may reference them via
+# `{{schema:<name>}}`.
+BUNDLED_RUNTIME_SCHEMAS: tuple[str, ...] = (
+    "hc-campaign.json",
+    "hc-hypothesis.json",
+    "hc-profile.json",
+    "hc-protocol.json",
+)
+
 # Tokens whose value depends on the harness a distribution is compiled for,
 # not on the manifest. `render_agent_references` accepts them and leaves them
 # in place; `render_harness_tokens` expands them once the harness is known.
@@ -169,9 +179,9 @@ def render_agent_references(text: str,
             " schema token")
 
     # Automatically inject `--package {{package_tag}}` into
-    # `{{runtime}} compute` calls.
-    rendered = _RUNTIME_COMPUTE_PATTERN.sub(
-        "{{runtime}} compute --package {{package_tag}}", rendered)
+    # `{{runtime}} compute` and `{{runtime}} hc` calls.
+    rendered = _RUNTIME_PACKAGE_SUBCOMMAND_PATTERN.sub(
+        r"{{runtime}} \1 --package {{package_tag}}", rendered)
 
     for token, value in resource_registry(manifest).items():
         rendered = rendered.replace(token, value)
@@ -191,9 +201,9 @@ def render_agent_references(text: str,
     return rendered
 
 
-# `{{runtime}} compute` not already followed by `--package`.
-_RUNTIME_COMPUTE_PATTERN = re.compile(
-    r"\{\{runtime}}\s+compute(?!\s+--package\b)")
+# `{{runtime}} compute` or `{{runtime}} hc` not already followed by `--package`.
+_RUNTIME_PACKAGE_SUBCOMMAND_PATTERN = re.compile(
+    r"\{\{runtime}}\s+(compute|hc)(?![\w-])(?!\s+--package\b)")
 
 
 def resource_token_targets(text: str) -> list[tuple[str, str]]:

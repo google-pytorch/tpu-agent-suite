@@ -22,7 +22,7 @@ families:
     current: v5
     description: Default Harbor task verifier baseline
     source_paths:
-    - eval/datasets/ici-mesh-sharding/*/tests
+    - eval/datasets/tpu-sharding-trainer/*/tests
     - eval/datasets/nightly-close-gaps/*/tests
     - eval/datasets/nightly-functional/*/tests
     - eval/datasets/smart-hf-search/*/tests

@@ -261,10 +261,18 @@ class TestGuardrails(_GuardrailsTestBase):
              "deny"),
             (f"python3 {rt} guardrails reset", "deny"),
             (f"python3 {rt} hc campaign start", "deny"),
+            (f"python3 {rt} hc round search", "deny"),
+            (f"python3 {rt} hc candidate propose", "deny"),
+            (f"python3 {rt} hc e2e-benchmark submit", "deny"),
             (f"python3 {rt} --run-id {rid} guardrails status", "allow"),
             (f"python3 {rt} config --package {self.PKG} show", "allow"),
             (f"python3 {rt} trajectory export", "allow"),
+            (f"python3 {rt} hc --package {self.PKG} status", "allow"),
             (f"python3 {rt} hc campaign close", "allow"),
+            (f"python3 {rt} hc campaign block", "allow"),
+            (f"python3 {rt} hc hypothesis search", "allow"),
+            (f"python3 {rt} hc candidate search --id 1", "allow"),
+            (f"python3 {rt} hc --package {self.PKG} job logs 1", "allow"),
         ):
             self.assertEqual(self._pre(rid, "shell", {"command": cmd}),
                              want,
@@ -621,9 +629,14 @@ class TestGuardrails(_GuardrailsTestBase):
             optimization_scope="config_only")
         self.assertIsNone(
             guardrails.check_delegate_scope("tpu-code-stack", cfg_only))
-        for agent in ("pkg:tpu-code-arm", "tpu-sharding"):
-            self.assertIsNotNone(
-                guardrails.check_delegate_scope(agent, cfg_only))
+        self.assertIsNone(
+            guardrails.check_delegate_scope("tpu-sharding", cfg_only))
+        self.assertIsNotNone(
+            guardrails.check_delegate_scope("pkg:tpu-code-arm", cfg_only))
+        kernels_only = guardrails.GuardrailsConfig(
+            optimization_scope="kernels_only")
+        self.assertIsNotNone(
+            guardrails.check_delegate_scope("tpu-sharding", kernels_only))
 
     def test_protected_benchmark_and_verifier_scripts_blocked(self):
         """`enforce-guardrails` blocks edits/shell writes to store scripts and enforces run-config recipe policy."""

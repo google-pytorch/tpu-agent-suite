@@ -64,6 +64,9 @@ def make_common_parent() -> argparse.ArgumentParser:
     parent.add_argument("--run-id",
                         default=argparse.SUPPRESS,
                         help="Optional run ID override")
+    parent.add_argument("--package",
+                        default=argparse.SUPPRESS,
+                        help="Optional package tag override")
     return parent
 
 
@@ -91,9 +94,6 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
         leaf = group.add_parser(name, parents=[common], help=help_text)
         if fn is not None:
             sig_params = tuple(inspect.signature(fn).parameters.values())[1:]
-            if any(p.name == "package" for p in sig_params):
-                leaf.add_argument("--package",
-                                  help="Optional package tag override")
             leaf.set_defaults(_handler=lambda conn, a, ws, run_id, telem: fn(
                 conn,
                 **{
@@ -607,7 +607,7 @@ def _best_effort_rejection_context(
     """Best-effort `(run_id, campaign_id, round_id)` lookup when startup/parse fails."""
     try:
         _, run_id = resolve_context(None, raw_argv)
-    except (constants.HcError, utils.TpuAgentSuiteError):
+    except (constants.HcError, utils.TpuAgentSuiteError, OSError):
         return "unknown", None, None
 
     cid = paths.get_active_campaign_id(run_id)
@@ -706,6 +706,13 @@ def main(argv: Sequence[str] | None = None,
                         message=str(exc))
         print(f"{prog} error [FRAMEWORK_ERROR]: {exc}", file=sys.stderr)
         return 1
+    except PermissionError as exc:
+        with contextlib.suppress(OSError):
+            _emit_rejection(telem,
+                            raw_argv,
+                            error_code="PERMISSION_DENIED",
+                            message=f"{type(exc).__name__}: {exc}")
+        raise
     except Exception as exc:  # noqa: BLE001
         msg = f"{type(exc).__name__}: {exc}"
         _emit_rejection(telem,

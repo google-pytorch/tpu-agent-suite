@@ -261,35 +261,50 @@ def resolve_package_tag(
     run_id: str,
     explicit_package: str | None = None,
 ) -> str | None:
-    """Resolve package tag from CLI override, `run.json`, or installed release metadata."""
+    """Resolve package tag from CLI override, `run.json`, env, or release metadata."""
     if explicit_package and explicit_package.strip():
         return explicit_package.strip()
     pkg = items.resolve_package(run_id).strip()
     if pkg:
         return pkg
-    for meta_rel in ("package.release.json", "package/package.release.json",
-                     "tpu-agent-suite-build.json"):
+    env_pkg = (os.environ.get("TPU_AGENT_SUITE_PACKAGE") or "").strip()
+    if env_pkg:
+        return env_pkg
+    for meta_rel in ("tpu-agent-suite-build.json", "package.release.json",
+                     "package/package.release.json"):
         rel_doc = jsonio.load_json_or_empty(_REPO_OR_PKG_ROOT / meta_rel)
-        rel_name = str(rel_doc.get("package") or rel_doc.get("name")
-                       or "").strip()
+        rel_name = str(
+            rel_doc.get("source") or rel_doc.get("package")
+            or rel_doc.get("name") or "").strip()
         rel_ver = str(rel_doc.get("version") or "").strip()
         if rel_name:
             return f"{rel_name}@{rel_ver}" if rel_ver else rel_name
-    env_pkg = (os.environ.get("TPU_AGENT_SUITE_PACKAGE") or "").strip()
-    return env_pkg or None
+    return None
 
 
-def verify_contained_file(root: Path, rel_str: str, label: str) -> Path:
-    """Verify `root / rel_str` has no symlinks and resolves to a regular file inside `root`."""
-    if root.is_symlink() or not root.is_dir():
-        raise constants.ValidationError(
-            f"{label} root must be an existing non-symlink directory: {root}")
+def verify_contained_file(
+    root: Path,
+    rel_str: str,
+    label: str,
+    *,
+    allow_root_symlink: bool = False,
+) -> Path:
+    """Verify `root / rel_str` resolves to a regular file inside `root` without internal symlinks.
+
+    When `allow_root_symlink=True`, `root` itself may be a symlink to an
+    existing directory; symlinks along `rel_str` beneath it remain forbidden.
+    """
+    if (not allow_root_symlink and root.is_symlink()) or not root.is_dir():
+        kind = ("an existing directory"
+                if allow_root_symlink else "an existing non-symlink directory")
+        raise constants.ValidationError(f"{label} root must be {kind}: {root}")
+    base_root = root.resolve() if allow_root_symlink else root
     try:
         rel = utils.safe_relative(rel_str, label)
-        cand = utils.rooted(root, rel, label)
+        cand = utils.rooted(base_root, rel, label)
     except utils.TpuAgentSuiteError as exc:
         raise constants.ValidationError(str(exc)) from exc
-    cur = root
+    cur = base_root
     for part in rel.parts:
         cur = cur / part
         if cur.is_symlink():
@@ -380,10 +395,15 @@ def _resolve_campaign_scripts(
 ) -> tuple[dict[str, Path], Path, dict[str, Path]]:
     """Resolve canonical target scripts and host `e2e_sweep` scripts before DB writes."""
     pkg_root, hc_dir, hc_cfg = resolve_package_hillclimber(run_id, package)
+    runner_src = (verify_contained_file(
+        pkg_root,
+        f"framework/hc/{TARGET_RUNNER_FILENAME}",
+        TARGET_RUNNER_FILENAME,
+        allow_root_symlink=True,
+    ) if hc_dir == pkg_root / "framework" / "hc" else verify_contained_file(
+        hc_dir, TARGET_RUNNER_FILENAME, TARGET_RUNNER_FILENAME))
     to_copy: dict[str, Path] = {
-        TARGET_RUNNER_FILENAME:
-        verify_contained_file(hc_dir, TARGET_RUNNER_FILENAME,
-                              TARGET_RUNNER_FILENAME),
+        TARGET_RUNNER_FILENAME: runner_src,
     }
 
     serving_map = hc_cfg.get("serving_scripts") or {}
@@ -392,14 +412,18 @@ def _resolve_campaign_scripts(
             f"engine {engine!r} is not supported by package hillclimber.serving_scripts"
         )
     to_copy[f"serve_{engine}.sh"] = verify_contained_file(
-        pkg_root, serving_map[engine],
-        f"hillclimber.serving_scripts[{engine!r}]")
+        pkg_root,
+        serving_map[engine],
+        f"hillclimber.serving_scripts[{engine!r}]",
+        allow_root_symlink=True,
+    )
 
     if engine == "vllm":
         to_copy["apply_vllm_patch.sh"] = verify_contained_file(
             pkg_root,
             str(hc_cfg.get("vllm_patch_applier") or ""),
             "hillclimber.vllm_patch_applier",
+            allow_root_symlink=True,
         )
 
     if has_accuracy_gate:
@@ -409,19 +433,27 @@ def _resolve_campaign_scripts(
                 f"accuracy_gate is not supported for engine {engine!r}: "
                 "no entry in package hillclimber.accuracy_scripts")
         to_copy["eval_recipe.sh"] = verify_contained_file(
-            pkg_root, acc_map[engine],
-            f"hillclimber.accuracy_scripts[{engine!r}]")
+            pkg_root,
+            acc_map[engine],
+            f"hillclimber.accuracy_scripts[{engine!r}]",
+            allow_root_symlink=True,
+        )
 
     sweep_src = verify_contained_file(
         pkg_root,
         str(hc_cfg.get("e2e_sweep_script") or ""),
         "hillclimber.e2e_sweep_script",
+        allow_root_symlink=True,
     )
     to_copy["serving_sweep.py"] = sweep_src
     companions: dict[str, Path] = {
         rel:
-        verify_contained_file(pkg_root, rel,
-                              f"hillclimber.e2e_sweep_companions[{rel!r}]")
+        verify_contained_file(
+            pkg_root,
+            rel,
+            f"hillclimber.e2e_sweep_companions[{rel!r}]",
+            allow_root_symlink=True,
+        )
         for rel in hc_cfg.get("e2e_sweep_companions", ())
     }
     return to_copy, sweep_src, companions
@@ -447,6 +479,7 @@ def _resolve_microbenchmark_scripts(
             pkg_root,
             str(hc_cfg.get("microbenchmark_runner") or ""),
             "hillclimber.microbenchmark_runner",
+            allow_root_symlink=True,
         )
     return target_rel, target_src, runner_src
 

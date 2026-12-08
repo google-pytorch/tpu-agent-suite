@@ -175,7 +175,9 @@ exists.
 
 - A `{{script:..}}` or `{{reference:..}}` token must name a file that the same
   document declares in its frontmatter. A `{{data:..}}` or `{{schema:..}}`
-  token must name a file that `package.release.json` copies.
+  token must name a file that `package.release.json` copies (except the
+  framework-bundled runtime schemas in `tokens.BUNDLED_RUNTIME_SCHEMAS`, which
+  every distribution ships in `schemas/` automatically).
 - A package path typed out in prose, such as `scripts/tpu-kernel-development/run.py`, is an
   error. The message names the token to use instead.
 - Paths in the user's workspace are fine, but need a prefix such as

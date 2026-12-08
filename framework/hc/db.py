@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import itertools
 import pathlib
@@ -36,6 +37,20 @@ _SINGLE_QUOTED_RE = re.compile(r"'(?:''|[^'])*'")
 _PARAM_RE = re.compile(r"(?<![:\w]):([A-Za-z_][A-Za-z0-9_]*)")
 
 SCHEMA_SQL: str = (_SQL_DIR / "schema.sql").read_text(encoding="utf-8")
+_PERMISSION_SQLITE_CODES = frozenset({
+    getattr(sqlite3, "SQLITE_PERM", 3),
+    getattr(sqlite3, "SQLITE_READONLY", 8),
+    getattr(sqlite3, "SQLITE_CANTOPEN", 14),
+})
+
+
+def is_permission_error(exc: sqlite3.OperationalError) -> bool:
+    """Return True when `exc` reflects filesystem permission or read-only DB access."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is not None:
+        return (code & 0xFF) in _PERMISSION_SQLITE_CODES
+    msg = str(exc).lower()
+    return "readonly database" in msg or "unable to open database file" in msg
 
 
 @functools.cache
@@ -146,9 +161,22 @@ def connect(db_path: Path | None = None,
 def open_db(db_path: Path | None = None,
             *,
             init_schema: bool = True) -> Iterator[sqlite3.Connection]:
-    """Open and automatically close the SQLite coordination database."""
-    with contextlib.closing(connect(db_path, init_schema=init_schema)) as conn:
-        yield conn
+    """Open and automatically close the SQLite coordination database.
+
+    Translates permission and read-only `sqlite3.OperationalError`s into
+    `PermissionError` targeting the database path so callers can surface
+    terminal-sandbox guidance consistently.
+    """
+    target = Path(
+        db_path) if db_path is not None else paths.get_campaign_db_path()
+    try:
+        with contextlib.closing(connect(target,
+                                        init_schema=init_schema)) as conn:
+            yield conn
+    except sqlite3.OperationalError as exc:
+        if is_permission_error(exc):
+            raise PermissionError(errno.EACCES, str(exc), str(target)) from exc
+        raise
 
 
 @contextlib.contextmanager

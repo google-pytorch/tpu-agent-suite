@@ -209,6 +209,7 @@ class TrainManifestParityTest(unittest.TestCase):
         "author",
         "copy",
         "environment",
+        "hillclimber",
         "hooks",
         "compatibility_targets",
     )

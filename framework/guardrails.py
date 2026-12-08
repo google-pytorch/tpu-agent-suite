@@ -94,6 +94,9 @@ _SCOPE_SPEC = {
 # (can be moved to package build metadata once a second package needs custom names).
 OPTIMIZATION_ARM_AGENTS = frozenset(
     {"tpu-pallas", "tpu-kernel-development", "tpu-code-arm"})
+# `hc <domain> search` domains allowed post-halt by `is_readonly_runtime_command`.
+_HC_READONLY_SEARCH_DOMAINS = frozenset(
+    {"hypothesis", "candidate", "review", "measurement", "decision", "job"})
 _READONLY_VERBS = {
     "guardrails": ("status", ),
     "trajectory": ("export", ),
@@ -786,9 +789,12 @@ def is_readonly_runtime_command(command: str,
     if sub == "config":
         return not pos or pos[0] == "show"
     if sub == "hc":
-        return bool(pos) and (pos[0] == "status" or
-                              (len(pos) >= 2 and pos[0] == "campaign"
-                               and pos[1] in ("show", "close", "block")))
+        return bool(pos) and (
+            pos[0] == "status" or (len(pos) >= 2 and pos[0] == "campaign"
+                                   and pos[1] in ("close", "block")) or
+            (len(pos) >= 2 and pos[0] in _HC_READONLY_SEARCH_DOMAINS
+             and pos[1] == "search") or
+            (len(pos) >= 2 and pos[0] == "job" and pos[1] == "logs"))
     return (sub == "compute" and len(pos) >= 2 and pos[0] == "job" and pos[1]
             in ("status", "logs", "artifacts", "list", "cancel", "reap"))
 
