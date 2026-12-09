@@ -4,15 +4,31 @@ delegates:
   - tpu-model-onboarding
 references:
   - references/tpu-agent/workload-triage.md
+  - references/tpu-agent/hill-climb.md
 ---
 
 # Query understanding
 
-Follow this before the first delegation of an ask to {{agent:tpu-model-onboarding}},
-a preflight or compatibility check included, and only then. Later delegations for the same ask
-(measuring serving candidates, relaunching a kept configuration, a follow-up benchmark) reuse the
-confirmed plan and its `accelerator_type`, `job_chips` and `job_hosts` without planning again. It produces one thing: a **plan**
-the user confirms, which the onboarding request is built from.
+Follow this before the first delegation of an ask to any specialist but
+{{agent:tpu-knowledge-base}}, and only then. Later delegations for the same
+ask (measuring serving candidates, relaunching a kept configuration, a
+follow-up benchmark) reuse what it settled -- the confirmed plan and its
+`accelerator_type`, `job_chips` and `job_hosts` -- without planning again.
+Delegations {{reference:tpu-agent/hill-climb.md}} makes follow that
+reference, not this one: a hill-climb is planned once, before it starts, and
+never asks the user after.
+
+Section 0 applies to every specialist. The rest is the planning two kinds of
+ask get on top of it, each producing a **plan** the user confirms:
+
+- an ask to {{agent:tpu-model-onboarding}}, a preflight or compatibility
+  check included: sections 1 to 6, and the onboarding request is built from
+  the plan;
+- an end-to-end optimization ask that goes to
+  {{reference:tpu-agent/hill-climb.md}}: section 0's "End-to-end
+  optimization" block, then sections 1, 2 (when no existing job is named and
+  the model name is loose), 2b and 5, before its first delegation, whichever
+  specialist that is.
 
 {{reference:tpu-agent/workload-triage.md}} runs before this one and is
 reached first for every ask. This reference is the inference branch of its
@@ -29,6 +45,114 @@ whether the repository exists and is gated, which weight formats it ships,
 what the task image carries, whether an operator lowers -- is
 tpu-model-onboarding's preflight, and is left to it. What stays here is what only
 the user can decide, and what public documentation already answers.
+
+## 0. What the delegate needs
+
+A specialist runs with you blocked on its result, and a question it raises
+reaches nobody. So settle its inputs before delegating. Below, per
+specialist, are the inputs an ask most often leaves open, where to get each,
+and what happens without it. A specialist not listed needs nothing beyond its
+request schema.
+
+For each input the ask does not already settle, check the places its bullet
+lists, in that order, and use the first that has it. A place is what the user
+stated, something you check yourself (a command you run or a file you read),
+or an earlier result in this run, copied verbatim. Only when none has it is it
+a question for the user, with the default its bullet gives, if any. Never
+fill an input with a guess. A value you
+come across that the user did not point you to for that input -- a model id
+in an environment variable, a config file in the workspace -- is a
+suggestion to confirm, not something they stated.
+
+Ask only what changes what runs. A question whose every answer leads to the
+same steps is noise, and so is one about a detail the specialist settles
+itself, such as shapes, dtypes or tolerances it has defaults for: pass those
+on as things to check, not questions.
+
+### tpu-model-onboarding
+
+- `accelerator_type` -- the ask's one `compute inspect` (section 2b). Only
+  when it finds no accelerator, ask the user, with no default: a TPU read from
+  a profile, VM or cluster name is often wrong.
+- `job_chips`, `job_hosts` -- the same `compute inspect`; leave both out when
+  it reports no chips.
+- `model` -- an exact org/name or checkpoint path, as the user gave it. For a
+  loose name, suggest the repository you read it as, linked, and have the user
+  confirm it (section 2).
+- `mode` -- only from a deliverable the user named: "onboard" is not
+  "benchmark", and an unrequested benchmark costs hours of chip time.
+
+### tpu-kernel-development
+
+- `base_kernel_path` or `base_kernel_source` -- a file the user named, or the
+  code they pasted (as `base_kernel_source`, with `input_language`); else the
+  profiled lever's `source_file`, spelled exactly as the result gave it. With
+  none of these, ask for the implementation: the request is refused without
+  one.
+- `target_op` -- the operation the ask names, in plain words; else read it
+  from the file.
+
+### tpu-diagnostics
+
+- `traces`, `workload` or `server` -- one of them: a trace the user gave, a
+  workload script they named, or a server this session left running. With
+  none, ask which: there is nothing to profile otherwise.
+- `prompt` -- what to find out; when the ask is about speed, the metric that
+  matters (time to first token, or per-token latency and throughput).
+
+### tpu-sharding
+
+- `traces` or `server` -- this session's profiling result for the server,
+  else the running server itself, else a job the user named. With none of
+  these, ask whether to use a deployment they already have or to onboard and
+  benchmark a baseline first. There is no default: a baseline costs hours of
+  chip time.
+- `serving_config`, `points` -- the baseline's onboarding result and benchmark
+  summary, copied verbatim: optimizing a vLLM server is refused without them.
+- `target_points` -- ask which point to optimize, recommending the peak of the
+  regime with the lower peak throughput; each regime's peak is the default only
+  when nobody can answer.
+
+### tpu-serving-bench
+
+- `model` -- onboarding's `serving_requests`, else the exact Hub id the user
+  confirmed. With neither, ask which: there is no default, and bench, serve and
+  eval are refused without it.
+- `tpu` -- onboarding's `serving_requests`, else the ask's one
+  `compute inspect`. Only when it finds no accelerator, ask the user, with no
+  default.
+
+### End-to-end optimization
+
+For an ask to make a served model faster, which goes to
+{{reference:tpu-agent/hill-climb.md}}. Look before asking: the workspace
+(onboarding records, benchmark results) and this session's jobs
+(`{{runtime}} compute --package {{package_tag}} job list`) may already say
+which deployment it is.
+
+- Which deployment -- a server or finished job this session or the workspace
+  already has, else one the user names. With none, ask whether to onboard and
+  benchmark a baseline first: there is no default.
+- What "faster" means -- total output tokens/s, tokens/s per chip, or
+  interactivity (time to first token, per-token latency). They pull a climb in
+  different directions: ask, suggesting total output tokens/s.
+- Which workload -- the input and output lengths and concurrency to optimize
+  at. Default: the baseline's own benchmark cells.
+- Budget -- how much wall-clock time or chip time the climb may spend. A climb
+  runs for hours: ask, suggesting a default for the user to confirm.
+
+### When an input stays open
+
+If the user chooses to go without an input the request can run without, go on
+and tell them once what that costs.
+
+For any other ask -- not onboarding, not an end-to-end optimization -- this
+is all the planning there is: when nothing is open, delegate in the same
+turn. When something is, put the questions to the user with
+{{built-in:ask_user_question}}, each with its default if it has one, and
+delegate once they answer. With nobody to answer, an open input with **no
+default** means stop and say what is missing; one with a default takes it as
+`assumed`, listed in your final report.
 
 ## 1. Record the ask
 

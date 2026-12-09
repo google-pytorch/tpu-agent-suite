@@ -20,6 +20,18 @@ Weigh both sources together before deciding:
   named in the prompt. Prefer the `read` tool when it is available, and read
   only enough to spot the signals below (config keys, imports, training loop,
   command line). Never execute workload scripts or other inputs here.
+- **What the session already holds**, when the prompt names no workload or
+  input ("make the model faster", "optimize it"): a prompt that names nothing
+  refers to what is already here. Look at the working directory's listing and
+  at this session's jobs for a deployment or its results -- an onboarding
+  folder, a `deployments.json`, a serving launch recipe, benchmark summaries, a
+  server job:
+
+  ```bash
+  {{runtime}} compute --package {{package_tag}} job list
+  ```
+
+  Read only enough to recognize them; a match counts as an input.
 
 A source is **explicit** when it matches a signal in one of the three tables
 below. A source matching more than one table is explicit for each, and section 2
@@ -47,7 +59,7 @@ run:
 | Prompt | serving or inference evaluation metrics: TTFT, ITL, output tokens/s, concurrency, ISL/OSL, or perplexity measured during onboarding or inference benchmarking |
 | Prompt | vLLM (including multi-LoRA serving via `--enable-lora` / `LoRARequest` and LoRA adapter fusion), SGLang, an OpenAI-compatible server, a serving benchmark, or offline batch generation for RLHF/DPO rollouts or distillation |
 | Prompt | profile, optimize, or write a forward-only Pallas kernel (for a served model or standalone, including forward cross-entropy or z-loss kernels) |
-| Inputs | a `deployments.json`, a serving launch recipe, or a server `job_id` this session left running |
+| Inputs | a `deployments.json`, a serving launch recipe, or a server `job_id` this session left running, including ones the working directory or the session's job records already hold when the prompt names nothing |
 
 ### Debugging and reliability signals
 
@@ -95,7 +107,10 @@ The following are **not** reliability asks and continue on the inference branch:
   "tokens per second", "make it faster", "optimize my model", "the best
   performant version of DeepSeekv4", "make Qwen3 faster on v6e"). Both training
   and inference have throughput and latency; without a workload verb or
-  explicit input, treat the ask as unclear and go to section 4. A workload verb
+  explicit input -- named in the prompt or already held by the session, as
+  section 1 describes -- treat the ask as unclear and go to section 4. An
+  onboarded, benchmarked serving deployment in the working directory makes
+  "make the model faster" explicit inference. A workload verb
   beside the model ("onboard gpt oss 20b", "serve it", "benchmark llama 3 8b")
   makes it explicit inference instead.
 - **Optimizer or trainer state beside model weights with no workload verb** (a
