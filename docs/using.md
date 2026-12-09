@@ -32,11 +32,14 @@ The following list can be used to help you build your prompt:
 
 #### Detailed Prompts
 
-We recommend prompts that are as detailed as possible to ensure that the agent performs the task in the way that you want. A good strategy for detailed prompts is to write the prompt in a text or markdown file and reference it in the model's chat box when starting the task. Some detailed prompts that have been shown to work well can be found in [`eval/datasets`](https://github.com/google-pytorch/tpu-agent-suite/tree/main/eval/datasets), for example:
+We recommend prompts that are as detailed as possible to ensure that the agent performs the task in the way that you want. A good strategy for detailed prompts is to write the prompt in a text or markdown file and reference it in the model's chat box when starting the task. Some detailed prompts that have been shown to work well can be found in [`eval/suites`](https://github.com/google-pytorch/tpu-agent-suite/tree/main/eval/suites), for example:
 
-- Onboarding: [`eval/datasets/onboarding/gemma-3-27b-it/instruction.md`](https://github.com/google-pytorch/tpu-agent-suite/blob/main/eval/datasets/onboarding/gemma-3-27b-it/instruction.md)
-- Kernel Optimization: [`eval/datasets/nightly-functional/jaxbench-8p-gemm/instruction.md`](https://github.com/google-pytorch/tpu-agent-suite/blob/main/eval/datasets/nightly-functional/jaxbench-8p-gemm/instruction.md)
-- Onboarding + Benchmarking: [`eval/datasets/nightly-functional/torch-tpu-benchmark/instruction.md`](https://github.com/google-pytorch/tpu-agent-suite/blob/main/eval/datasets/nightly-functional/torch-tpu-benchmark/instruction.md)
+- Onboarding: [`eval/suites/nightly-onboard-optimize/assets/prompts/onboarding_template.md`](https://github.com/google-pytorch/tpu-agent-suite/blob/main/eval/suites/nightly-onboard-optimize/assets/prompts/onboarding_template.md)
+- Kernel Optimization: [`eval/suites/nightly-functional/assets/prompts/jaxbench_accelerate_kernel.md`](https://github.com/google-pytorch/tpu-agent-suite/blob/main/eval/suites/nightly-functional/assets/prompts/jaxbench_accelerate_kernel.md)
+- Onboarding + Benchmarking: [`eval/suites/nightly-functional/assets/prompts/torch-tpu-benchmark.md`](https://github.com/google-pytorch/tpu-agent-suite/blob/main/eval/suites/nightly-functional/assets/prompts/torch-tpu-benchmark.md)
+- Onboarding + Hill-Climbing: [`eval/suites/nightly-onboard-optimize/assets/prompts/onboard_hillclimb_template.md`](https://github.com/google-pytorch/tpu-agent-suite/blob/main/eval/suites/nightly-onboard-optimize/assets/prompts/onboard_hillclimb_template.md)
+
+Note that prompts under `eval/suites` are written for automated evaluation runs — when adapting them for your own use, replace any `{{...}}` placeholders and trim or adjust eval-specific requirements (such as environment/harness settings, output formats, time budgets, and cleanup/teardown rules) to fit your setup.
 
 #### Simple Prompts
 
@@ -54,7 +57,7 @@ While we recommend more descriptive prompts, using a simpler style of prompt can
 **Request a specific type of optimization**
 > The attention layer in my model at `<path/to/model>` is the hot spot during inference and it is slower than I think it should be. Make serving it faster on the TPU, and show me the measurements that justify what you changed.
 
-You can find more example prompts in the [`eval/datasets/`](https://github.com/google-pytorch/tpu-agent-suite/tree/main/eval/datasets) directory.
+You can find more example prompts in the [`eval/suites/`](https://github.com/google-pytorch/tpu-agent-suite/tree/main/eval/suites) directory.
 
 ### Prompting Tips
 - If the agent requires authorization on HuggingFace, make sure your environment exports `HF_TOKEN` before launching the prompt.
