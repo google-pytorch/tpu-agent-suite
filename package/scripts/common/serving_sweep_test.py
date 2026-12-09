@@ -248,7 +248,60 @@ class FakeCompute:
     def artifacts(self, job, out_dir):
         if job.get("stranded"):
             return  # Never scheduled: it wrote nothing.
-        argv, base = job["argv"], out_dir / serving_sweep.CLIENT_DIR
+        argv = job["argv"]
+        if "--colocate-with" not in argv:
+            plan_spec = next(
+                (argv[i + 1]
+                 for i in range(len(argv) - 1) if argv[i] == "--input"
+                 and argv[i + 1].endswith(":sweep_injob_plan.json")), None)
+            if not plan_spec:
+                return
+            plan_data = json.loads(
+                pathlib.Path(plan_spec.split(":", 1)[0]).read_text())
+            for shape in plan_data["shapes"]:
+                sid = shape["id"]
+                base = out_dir / "shards" / sid / serving_sweep.CLIENT_DIR
+                base.mkdir(parents=True, exist_ok=True)
+                if sid in self.no_summary:
+                    (base / "client.json").write_text('{"error": "missing"}\n')
+                    (base / "exit_code").write_text("1\n")
+                    continue
+                isl, osl = (
+                    int(x)
+                    for x in _flag(shape["argv"], "--isl-osl").split(":"))
+                summary = {
+                    "status":
+                    "ok",
+                    "base_url":
+                    _flag(shape["argv"], "--base-url"),
+                    "model":
+                    "m",
+                    "settings": {
+                        "seed": int(_flag(shape["argv"], "--seed")),
+                        "stop_on_failure": False
+                    },
+                    "cells": [{
+                        "cell": f"isl{isl}_osl{osl}_c1",
+                        "isl": isl,
+                        "osl": osl,
+                        "concurrency": 1,
+                        "status": "ok",
+                        "metrics": {
+                            "output_tokens_per_s": {
+                                "values": [100.0],
+                                "mean": 100.0
+                            }
+                        }
+                    }],
+                }
+                if sid in self.lost_once:
+                    summary["error"] = "server died mid-shape"
+                (base / "summary.json").write_text(json.dumps(summary))
+                (base / "summary.md").write_text(f"# {sid}\n")
+                (base / "client.json").write_text("{}\n")
+                (base / "exit_code").write_text("0\n")
+            return
+        base = out_dir / serving_sweep.CLIENT_DIR
         sid = self.sid(argv)
         server = self.records[_flag(argv, "--colocate-with")]
         base.mkdir(parents=True, exist_ok=True)
@@ -1303,6 +1356,91 @@ class TestCompute(unittest.TestCase):
             rc, body = compute("job", "status", "--job-id", "x")
             self.assertNotEqual(rc, 0)
             self.assertIn("error", body)
+
+
+class TestInjobClient(SweepCase):
+    """In-job client backends run server + shapes in one job without --colocate-with."""
+
+    PROFILES = {
+        "injob": {
+            "backend": "injob_batch",
+            "params": {
+                "image": IMAGE,
+                "slots": 2
+            }
+        }
+    }
+
+    def _run_injob(self, fake, *extra_args, recipe=None):
+        with unittest.mock.patch.object(
+                tpu_slots, "SLOT_BACKENDS", (*tpu_slots.SLOT_BACKENDS, "injob_batch")), \
+                unittest.mock.patch.dict(
+                    tpu_slots.HARDWARE_RESOLVERS,
+                    {"injob_batch": lambda p, _: ("tpu7x", "2x2", "4", p.get("image"))}), \
+                unittest.mock.patch.object(
+                    serving_sweep, "PARALLEL_BACKENDS", (*serving_sweep.PARALLEL_BACKENDS, "injob_batch")), \
+                unittest.mock.patch.object(
+                    serving_sweep, "INJOB_CLIENT_BACKENDS", ("injob_batch",)):
+            self.make_slots(2, self.PROFILES)
+            sweep = self.sweep(self.plan(),
+                               fake,
+                               *extra_args,
+                               leader=(),
+                               profiles=self.PROFILES,
+                               active="injob")
+            if recipe is not None:
+                sweep.args.recipe = str(recipe)
+            merged = self.run_quietly(sweep)
+            return sweep, merged
+
+    def test_injob_sweep_and_keep_servers(self):
+        fake = FakeCompute(delay=0.01)
+        _, merged = self._run_injob(fake, "--keep-servers")
+        self.assertEqual(merged["status"], "ok")
+        self.assertEqual((len(merged["shards"]), len(fake.servers_started())),
+                         (3, 2))
+        self.assertEqual(fake.cancelled, [])
+        self.assertTrue(all("--colocate-with" not in c for c in fake.calls))
+        self.assertTrue(
+            all(sh["base_url"] == "http://127.0.0.1:8000"
+                for sh in merged["shards"]))
+        self.assertTrue(
+            any(f"log:{serving_sweep.INJOB_SHAPES_DONE}" in c
+                for c in fake.calls))
+
+    def test_injob_default_done_and_python_recipe(self):
+        py_recipe = self.root / "target_runner.py"
+        py_recipe.write_text("print('serve')\n", encoding="utf-8")
+        fake = FakeCompute(delay=0.01)
+        _, merged = self._run_injob(fake,
+                                    "--interpreter",
+                                    "/opt/venv/bin/python",
+                                    recipe=py_recipe)
+        self.assertEqual(merged["status"], "ok")
+        self.assertEqual(len(fake.cancelled), 2)
+        submits = [c for c in fake.calls if c[:1] == ["submit"]]
+        self.assertTrue(all("--interpreter" not in c for c in submits))
+        self.assertTrue(
+            all(
+                any(a.endswith(":_server_recipe.py") for a in c)
+                for c in submits))
+        self.assertTrue(any("--until" in c and "done" in c
+                            for c in fake.calls))
+
+    def test_injob_failure_paths_record_failed_not_not_run(self):
+        fake = FakeCompute(delay=0.01,
+                           lost_once={"isl1024_osl1024"},
+                           no_summary={"isl1024_osl8192"})
+        sweep, _ = self._run_injob(fake)
+        status = json.loads((sweep.out / "sweep_status.json").read_text())
+        self.assertEqual(status["shapes"]["isl1024_osl1024"]["state"],
+                         "failed")
+        self.assertIn("server died mid-shape",
+                      status["shapes"]["isl1024_osl1024"]["error"])
+        self.assertEqual(status["shapes"]["isl1024_osl8192"]["state"],
+                         "failed")
+        self.assertIn("no summary.json",
+                      status["shapes"]["isl1024_osl8192"]["error"])
 
 
 if __name__ == "__main__":

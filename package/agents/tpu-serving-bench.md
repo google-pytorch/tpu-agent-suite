@@ -26,6 +26,7 @@ scripts:
   - scripts/common/serve_vllm.sh
   - scripts/common/serving_sweep.py
   - scripts/common/serving_sweep_client.sh
+  - scripts/common/serving_sweep_injob.sh
   - scripts/common/serving_benchmark.py
   - scripts/common/tpu_slots.py
   - scripts/common/vllm_patches/apply_vllm_patch.sh

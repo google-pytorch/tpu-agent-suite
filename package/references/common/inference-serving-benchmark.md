@@ -4,6 +4,7 @@ scripts:
   - scripts/common/benchmark_fastapi_server.py
   - scripts/common/serving_sweep.py
   - scripts/common/serving_sweep_client.sh
+  - scripts/common/serving_sweep_injob.sh
   - scripts/common/tpu_slots.py
   - scripts/tpu-model-onboarding/fetch_weights.py
 references:

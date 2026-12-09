@@ -172,6 +172,37 @@ class TestOpenSlots(SlotCase):
         self.assertEqual(tpu_slots.Hardware.parse(key).chips, "4")
         self.assertIsNone(tpu_slots.Hardware.parse("a|b"))
 
+    def test_extension_backend_hardware_key_and_slots(self):
+        ext_file = self.path.parent / "backend_extensions.py"
+        ext_file.write_text(
+            'SLOT_BACKENDS = ("ext_batch",)\n'
+            'HARDWARE_RESOLVERS = {"ext_batch": lambda p, _: ("tpu7x", "2x2", "4", p.get("image"))}\n',
+            encoding="utf-8")
+        profile = {
+            "backend": "ext_batch",
+            "params": {
+                "slots": 2,
+                "image": IMAGE
+            }
+        }
+        orig_backends = tpu_slots.SLOT_BACKENDS
+        orig_resolvers = dict(tpu_slots.HARDWARE_RESOLVERS)
+        try:
+            with unittest.mock.patch.object(
+                    tpu_slots,
+                    "load_sibling_extension",
+                    return_value=tpu_slots.load_sibling_extension(ext_file)):
+                tpu_slots._load_extensions()
+                out = self.open({"ext": profile})
+        finally:
+            tpu_slots.SLOT_BACKENDS = orig_backends
+            tpu_slots.HARDWARE_RESOLVERS.clear()
+            tpu_slots.HARDWARE_RESOLVERS.update(orig_resolvers)
+        self.assertEqual(sorted(self.state()["resources"]), ["ext-1", "ext-2"])
+        self.assertEqual(out["parallel"], 2)
+        self.assertEqual(self.state()["resources"]["ext-1"]["hardware"],
+                         f"tpu7x|2x2|4|{IMAGE}")
+
 
 class TestClaim(SlotCase):
 

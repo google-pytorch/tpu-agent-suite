@@ -89,12 +89,47 @@ EXIT_ERROR = 1
 EXIT_NEEDS_INPUT = 2
 EXIT_REFUSED = 3
 
-# Backends with room to book: a TPU VM is one server, a gke_job profile as
-# many as its `slots` param declares. `local` is this host, which compute's
-# own lock already serializes; a `gke_pod` is one pod, already running, that no other
-# agent starts servers on. A slot on either of them would book nothing.
-SLOT_BACKENDS = ("gce_tpu_vm", "gke_job")
+# Backends with room to book: a TPU VM is one server, a gke_job (or extension)
+# profile as many as its `slots` param declares. `local` is this host, which
+# compute's own lock already serializes; a `gke_pod` is one pod, already
+# running, that no other agent starts servers on.
+SLOT_BACKENDS: tuple[str, ...] = ("gce_tpu_vm", "gke_job")
+HARDWARE_RESOLVERS: dict[str, Callable[[dict[str, Any], dict[str, Any] | None],
+                                       tuple[Any, Any, Any, Any]]] = {}
 CLAIM_FIELDS = ("job", "job_id", "run_id", "since")
+
+_EXTENSION_CACHE: dict[Path, Any] = {}
+
+
+def load_sibling_extension(path: Path) -> Any | None:
+    """Import an optional sibling extension module if `path` exists (cached)."""
+    resolved = path.resolve()
+    if resolved in _EXTENSION_CACHE:
+        return _EXTENSION_CACHE[resolved]
+    if not resolved.is_file():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(resolved.stem, resolved)
+    if not (spec and spec.loader):
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _EXTENSION_CACHE[resolved] = mod
+    return mod
+
+
+def _load_extensions() -> None:
+    global SLOT_BACKENDS
+    mod = load_sibling_extension(
+        Path(__file__).resolve().with_name("backend_extensions.py"))
+    if mod is None:
+        return
+    SLOT_BACKENDS = tuple(
+        dict.fromkeys((*SLOT_BACKENDS, *getattr(mod, "SLOT_BACKENDS", ()))))
+    HARDWARE_RESOLVERS.update(getattr(mod, "HARDWARE_RESOLVERS", {}))
+
+
+_load_extensions()
 
 
 class NeedsInput(Exception):
@@ -222,9 +257,12 @@ def hardware_key(profile: dict[str, Any],
     `compute inspect` (`seen`).
     """
     params = (profile or {}).get("params") or {}
-    if (profile or {}).get("backend") == "gke_job":
+    backend = (profile or {}).get("backend")
+    if backend == "gke_job":
         parts = (params.get("tpu_accelerator"), params.get("tpu_topology"),
                  chips_per_job(params), params.get("image"))
+    elif backend in HARDWARE_RESOLVERS:
+        parts = HARDWARE_RESOLVERS[backend](params, seen)
     else:
         seen = seen or {}
         parts = (seen.get("accelerator"), seen.get("topology"),
@@ -309,8 +347,9 @@ def open_slots(
     """
     found, sized = plan_slots(profiles, inspect)
     if not sized:
+        backends = ", ".join(SLOT_BACKENDS)
         raise NeedsInput(
-            "The session has no gce_tpu_vm or gke_job compute profile to run "
+            f"The session has no {backends} compute profile to run "
             "servers on: which TPU should the benchmark use?")
     added: list[str] = []
     with locked_state(path) as held:

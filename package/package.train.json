@@ -29,6 +29,7 @@
       "scripts/common/serving_benchmark.py",
       "scripts/common/tpu_slots.py",
       "scripts/common/serving_sweep_client.sh",
+      "scripts/common/serving_sweep_injob.sh",
       "scripts/common/benchmark_fastapi_server.py",
       "scripts/tpu-model-onboarding/fetch_weights.py"
     ],

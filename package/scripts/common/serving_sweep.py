@@ -102,10 +102,10 @@ Kueue readmits a job it preempted, as the cluster's limit restarts. When
 `job status` reports no start, it counts from the submit (for a leader, as
 `job list` records it; `--leader-age-s` when it has none).
 
-Only gke_job runs servers side by side here; a server on any other backend
-is refused. Its sweep is serving_benchmark.py's, run once with every shape
-(beside the server or through a port forward): the same measurement, one
-shape after another.
+Only gke_job (and backends registered via an optional sibling extension module)
+runs servers side by side here; a server on any other backend is refused.
+Backends in `INJOB_CLIENT_BACKENDS` run the benchmark client inside the server's
+own job against 127.0.0.1 rather than colocating a separate client job.
 
 Everything goes through `<runtime> compute`. The threads share one lock, for
 the queue and the status file; each writes only its own shape's directory.
@@ -176,7 +176,11 @@ WAIT_CHUNK_S = 120
 # Tries of one shape -- a client submit that failed, or a server lost during
 # it -- before the shape counts as failed.
 SHAPE_TRIES = 2
-PARALLEL_BACKENDS = ("gke_job", )
+PARALLEL_BACKENDS: tuple[str, ...] = ("gke_job", )
+# Backends that cannot colocate a separate client job beside a server job:
+# each server job runs its assigned shapes in-job against 127.0.0.1:<port>.
+INJOB_CLIENT_BACKENDS: tuple[str, ...] = ()
+INJOB_OUTPUT_DIRS: tuple[str, ...] = ()
 
 # How a server is known to serve, or to have failed to.
 SERVER_READY = "Application startup complete"
@@ -184,12 +188,34 @@ SERVER_FAILED = (r"WEIGHTS FAILED|Traceback \(most recent call last\)|"
                  r"serve_vllm: patch (does not apply|failed)")
 PATCH_FAILED = re.compile(r"patch (does not apply|failed)")
 PATCHES_APPLIED = "serve_vllm: applied"
+INJOB_SHAPES_DONE = "serving_sweep: all_shapes_done"
 APPLIER = HERE / "vllm_patches" / "apply_vllm_patch.sh"
 
 # Each shape's client: a job beside its server running CLIENT_RECIPE, which
 # keeps serving_benchmark.py's exit code in a file so the job's files come
 # back however the shape went.
 CLIENT_RECIPE = HERE / "serving_sweep_client.sh"
+INJOB_RECIPE = HERE / "serving_sweep_injob.sh"
+
+
+def _load_extensions() -> None:
+    global PARALLEL_BACKENDS, INJOB_CLIENT_BACKENDS, INJOB_OUTPUT_DIRS
+    mod = tpu_slots.load_sibling_extension(HERE / "backend_extensions.py")
+    if mod is None:
+        return
+    PARALLEL_BACKENDS = tuple(
+        dict.fromkeys((*PARALLEL_BACKENDS, *getattr(mod, "PARALLEL_BACKENDS",
+                                                    ()))))
+    INJOB_CLIENT_BACKENDS = tuple(
+        dict.fromkeys(
+            (*INJOB_CLIENT_BACKENDS, *getattr(mod, "INJOB_CLIENT_BACKENDS",
+                                              ()))))
+    INJOB_OUTPUT_DIRS = tuple(
+        dict.fromkeys((*INJOB_OUTPUT_DIRS, *getattr(mod, "INJOB_OUTPUT_DIRS",
+                                                    ()))))
+
+
+_load_extensions()
 CLIENT_DIR = "serving_bench"
 CLIENT_INPUTS = (
     HERE / "serving_benchmark.py",
@@ -741,6 +767,9 @@ class Sweep:
             why = None
             if record is None:
                 why = "not a job of this run"
+            elif self.backends.get(profile or "") in INJOB_CLIENT_BACKENDS:
+                why = (f"backend {self.backends.get(profile or '')!r} runs "
+                       "clients in-job and cannot colocate beside a leader")
             elif not record.get("serve"):
                 why = ("submitted without --serve, so it has no Service a "
                        "client can reach")
@@ -845,6 +874,22 @@ class Sweep:
                     "it runs them one after another.")
         if self.servers and not self.servers[0]["owned"]:
             self.first_ready.set()
+        injob = [
+            s for s in self.servers
+            if self.backends.get(s["profile"] or "") in INJOB_CLIENT_BACKENDS
+        ]
+        if injob:
+            for s in injob:
+                s["_assigned_shapes"] = []
+            remaining: list[str] = []
+            n_servers = len(self.servers)
+            for idx, sid in enumerate(self.queue):
+                slot = idx % n_servers
+                if slot < len(injob):
+                    injob[slot]["_assigned_shapes"].append(sid)
+                else:
+                    remaining.append(sid)
+            self.queue[:] = remaining
 
     def claim(self, holder: str, kind: str | None,
               same_profile: str | None) -> dict[str, Any]:
@@ -907,36 +952,60 @@ class Sweep:
             if alive is not None and not alive():
                 return Wait.SERVER_GONE, {"outcome": "server_gone"}
 
-    def start_server(self, server: dict[str, Any]) -> bool:
-        """Submit a follower from the recipe and wait until it serves."""
-        args = self.args
+    def _wait_first_ready(self, server: dict[str, Any]) -> bool:
+        """Block followers until the first server is ready (or stop is set)."""
         if not self.first_ready.is_set() and server is not self.servers[0]:
             self.note(server, state="waiting for the first server")
             while not self.first_ready.wait(10):
                 if self.stop.is_set():
                     return False
-        if self.stop.is_set():
-            return False
-        name = f"{args.name}-{server['label']}"
-        # --serve for the Service its clients reach it by; it is cancelled
-        # here, or by `cleanup` from the status file.
-        submit = ["--recipe", args.recipe, "--name", name, "--serve"]
-        if args.interpreter:
-            submit += ["--interpreter", args.interpreter]
-        for spec in args.server_input + self._patch_inputs:
-            submit += ["--input", spec]
+        return not self.stop.is_set()
+
+    def _wait_server_ready(self, server: dict[str, Any],
+                           job_id: str) -> tuple[bool, str]:
+        """Wait for a server job to pass running, patch-apply, and ready."""
+        stages = [("running", SERVER_FAILED if self.args.patch else None)]
+        if self.args.patch:
+            # A recipe that skips serve_vllm.sh would serve the bare image.
+            stages.append((f"log:{PATCHES_APPLIED}", SERVER_FAILED))
+        stages.append((f"log:{SERVER_READY}", SERVER_FAILED))
+        for until, fail_on in stages:
+            rc, body = self.wait(job_id, until, server["profile"],
+                                 self.args.start_timeout, fail_on)
+            if rc != Wait.REACHED:
+                why = body.get("line") or body.get("outcome") or body.get(
+                    "error") or f"job wait exit {rc}"
+                if PATCH_FAILED.search(str(why)):
+                    # Every server gets the same patches: none would serve.
+                    self.stop.set()
+                err = f"did not reach {until}: {why}"
+                self.note(server, state="failed", error=err)
+                return False, err
+        self.note(server, state="serving", served=True)
+        return True, ""
+
+    def _launch_server_job(
+            self,
+            server: dict[str, Any],
+            name: str,
+            submit: list[str],
+            *,
+            include_interpreter: bool = True) -> tuple[str | None, str]:
+        """Append common server flags, submit the job, and record its slot."""
+        args = self.args
+        if include_interpreter and args.interpreter:
+            submit = [*submit, "--interpreter", args.interpreter]
         if self.image:
-            submit += ["--image", self.image]
-        submit += list(args.server_submit_arg)
+            submit = [*submit, "--image", self.image]
+        submit = [*submit, *args.server_submit_arg]
         self.note(server, state="submitting", name=name)
         job_id, body = self.submit(*submit,
                                    name=name,
                                    profile=server["profile"])
         if not job_id:
-            self.note(server,
-                      state="failed",
-                      error=f"submit failed: {body.get('error') or body}")
-            return False
+            why = f"submit failed: {body.get('error') or body}"
+            self.note(server, state="failed", error=why)
+            return None, why
         with self.lock:
             server["_since"] = time.monotonic()
         self.note(server, job_id=job_id, state="starting")
@@ -944,28 +1013,24 @@ class Sweep:
             with contextlib.suppress(tpu_slots.Refused):
                 tpu_slots.set_job(self.slots_path, server["resource"],
                                   server["holder"], job_id)
-        # Serving means its weights loaded, whatever the recipe printed on
-        # the way; a failed fetch or a traceback ends the wait early.
-        stages = [("running", SERVER_FAILED if args.patch else None)]
-        if args.patch:
-            # A recipe that skips serve_vllm.sh would serve the bare image.
-            stages.append((f"log:{PATCHES_APPLIED}", SERVER_FAILED))
-        stages.append((f"log:{SERVER_READY}", SERVER_FAILED))
-        for until, fail_on in stages:
-            rc, body = self.wait(job_id, until, server["profile"],
-                                 args.start_timeout, fail_on)
-            if rc != Wait.REACHED:
-                why = body.get("line") or body.get("outcome") or body.get(
-                    "error") or f"job wait exit {rc}"
-                if PATCH_FAILED.search(str(why)):
-                    # Every server gets the same patches: none would serve.
-                    self.stop.set()
-                self.note(server,
-                          state="failed",
-                          error=f"did not reach {until}: {why}")
-                return False
-        self.note(server, state="serving", served=True)
-        return True
+        return job_id, ""
+
+    def start_server(self, server: dict[str, Any]) -> bool:
+        """Submit a follower from the recipe and wait until it serves."""
+        args = self.args
+        if not self._wait_first_ready(server):
+            return False
+        name = f"{args.name}-{server['label']}"
+        # --serve for the Service its clients reach it by; it is cancelled
+        # here, or by `cleanup` from the status file.
+        submit = ["--recipe", args.recipe, "--name", name, "--serve"]
+        for spec in args.server_input + self._patch_inputs:
+            submit += ["--input", spec]
+        job_id, _ = self._launch_server_job(server, name, submit)
+        if not job_id:
+            return False
+        ok, _ = self._wait_server_ready(server, job_id)
+        return ok
 
     def server_running(self, server: dict[str, Any]) -> bool:
         rc, body = self.compute("job",
@@ -1148,10 +1213,144 @@ class Sweep:
                        error=f"no summary.json came back: {why}")
         return True
 
+    def serve_injob(self, server: dict[str, Any]) -> None:
+        """Run a server and its assigned shapes inside a single job."""
+        args = self.args
+        assigned: list[str] = list(server.get("_assigned_shapes") or [])
+        if not assigned:
+            return
+        if not self._wait_first_ready(server):
+            for sid in assigned:
+                self.set_shape(sid,
+                               state="not_run",
+                               error="stopped before server started")
+            return
+
+        name = f"{args.name}-{server['label']}"
+        recipe_suffix = ".py" if Path(args.recipe).suffix == ".py" else ".sh"
+        recipe_remote = f"_server_recipe{recipe_suffix}"
+        plan_file = self.out / "servers" / f"{server['label']}_injob_plan.json"
+        write_json(
+            plan_file, {
+                "port":
+                args.port,
+                "keep_server":
+                bool(args.keep_servers),
+                "output_dirs":
+                list(INJOB_OUTPUT_DIRS),
+                "recipe":
+                recipe_remote,
+                "interpreter":
+                args.interpreter or "",
+                "shapes": [{
+                    "id":
+                    sid,
+                    "argv":
+                    without_flags(self.plan["client_args"], PER_SHAPE) + [
+                        "--base-url",
+                        f"http://127.0.0.1:{args.port}",
+                        "--isl-osl",
+                        f"{self.by_id[sid]['isl']}:{self.by_id[sid]['osl']}",
+                        "--seed",
+                        str(self.by_id[sid]["seed"]),
+                        "--output-dir",
+                        f"shards/{sid}/{CLIENT_DIR}",
+                    ],
+                } for sid in assigned],
+            })
+        seen_inputs: set[str] = set()
+        submit = ["--recipe", str(INJOB_RECIPE), "--name", name]
+        if args.keep_servers:
+            submit.append("--serve")
+        for spec in [
+                f"{args.recipe}:{recipe_remote}",
+                f"{plan_file}:sweep_injob_plan.json",
+                *args.server_input,
+                *self._patch_inputs,
+                *(f"{p}:{p.name}" for p in CLIENT_INPUTS),
+        ]:
+            remote = spec.split(":", 1)[1] if ":" in spec else Path(spec).name
+            if remote not in seen_inputs:
+                seen_inputs.add(remote)
+                submit += ["--input", spec]
+        for sid in assigned:
+            for f in CLIENT_OUTPUTS:
+                submit += ["--output", f"shards/{sid}/{CLIENT_DIR}/{f}"]
+
+        job_id, why = self._launch_server_job(server,
+                                              name,
+                                              submit,
+                                              include_interpreter=False)
+        if not job_id:
+            for sid in assigned:
+                self.set_shape(sid,
+                               state="failed",
+                               server=server["label"],
+                               error=why)
+            return
+        for sid in assigned:
+            with self.lock:
+                # In-job shapes are not requeued onto self.queue on failure.
+                self.shapes[sid]["attempts"] = SHAPE_TRIES
+            self.set_shape(sid,
+                           state="running",
+                           server=server["label"],
+                           job_id=job_id)
+
+        ok, err = self._wait_server_ready(server, job_id)
+        if not ok:
+            for sid in assigned:
+                self.set_shape(sid, state="failed", error=f"server {err}")
+            return
+        self.first_ready.set()
+
+        until = f"log:{INJOB_SHAPES_DONE}" if args.keep_servers else "done"
+        rc, body = self.wait(job_id,
+                             until,
+                             server["profile"],
+                             args.shape_timeout * max(1, len(assigned)),
+                             default_fail=False)
+        if rc != Wait.REACHED:
+            self.note(server,
+                      state="lost",
+                      error=body.get("outcome") or f"job wait exit {rc}")
+        server_out = self.out / "servers" / server["label"] / "artifacts"
+        server_out.mkdir(parents=True, exist_ok=True)
+        self.compute("job",
+                     "artifacts",
+                     "--job-id",
+                     job_id,
+                     "--out-dir",
+                     str(server_out),
+                     profile=server["profile"],
+                     timeout=900)
+        for sid in assigned:
+            src_shard = server_out / "shards" / sid
+            shard = self.out / "shards" / sid
+            if src_shard.is_dir():
+                shutil.copytree(src_shard, shard, dirs_exist_ok=True)
+            if (shard / CLIENT_DIR / "summary.json").is_file():
+                self.settle(server, sid, shard, rc, body)
+            else:
+                client = shard / CLIENT_DIR / "client.json"
+                why = ("timed out"
+                       if rc == Wait.TIMED_OUT else body.get("line")
+                       or body.get("outcome") or f"job wait exit {rc}")
+                if client.is_file():
+                    why = client.read_text(
+                        encoding="utf-8").strip()[-400:] or why
+                self.set_shape(sid,
+                               state="failed",
+                               error=f"no summary.json came back: {why}")
+
     def serve(self, server: dict[str, Any]) -> None:
         """A server's thread: start it if it is ours, then take shapes."""
         sid = None
         try:
+            if (self.backends.get(server["profile"] or "")
+                    in INJOB_CLIENT_BACKENDS):
+                self.serve_injob(server)
+                return
             if server.get("owned"):
                 ok = self.start_server(server)
                 if ok:
@@ -1166,9 +1365,12 @@ class Sweep:
                     return
         except Exception as exc:  # noqa: BLE001 - recorded, then cleaned up
             why = f"{type(exc).__name__}: {exc}"
-            # The shape in hand is failed, not left looking like it runs.
+            # The shape(s) in hand are failed, not left looking like they run.
             if sid is not None and self.shapes[sid]["state"] == "running":
                 self.set_shape(sid, state="failed", error=why)
+            for asid in server.get("_assigned_shapes") or ():
+                if self.shapes[asid]["state"] in ("queued", "running"):
+                    self.set_shape(asid, state="failed", error=why)
             self.note(server, state="failed", error=why)
         finally:
             # However the first server ended, the others wait no longer.
