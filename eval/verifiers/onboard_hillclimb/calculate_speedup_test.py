@@ -1659,6 +1659,453 @@ class CalculateSpeedupTest(unittest.TestCase):
                 any("missing 'regime'" in e and "'regime': 0" in e
                     for e in bad.verification_errors))
 
+    def test_serving_benchmark_summary_json_cells_and_guards(self) -> None:
+        """Verifies serving_benchmark.py summary.json cell lookup, replicate means, and failure guards."""
+
+        def _make_cell(
+            isl: int,
+            osl: int,
+            conc: int,
+            rep_tps: list[float],
+            *,
+            status: str = "ok",
+            rep_failed: list[int] | None = None,
+            rep_completed: list[int] | None = None,
+            include_replicates: bool = True,
+            metrics_failed_mean: float | None = None,
+            metrics_failed_values: list[int] | None = None,
+            workload: str | None = None,
+        ) -> dict:
+            n = len(rep_tps)
+            failed_list = rep_failed if rep_failed is not None else [0] * n
+            comp_list = (rep_completed
+                         if rep_completed is not None else [conc * 4] * n)
+            replicates = [{
+                "output_tokens_per_s": tps,
+                "completed": comp,
+                "failed": fail,
+                "ttft_p50_ms": 1200.0,
+                "itl_p50_ms": 40.0,
+            } for tps, comp, fail in zip(rep_tps, comp_list, failed_list)]
+            mean_tps = sum(rep_tps) / n
+            mean_fail = (metrics_failed_mean if metrics_failed_mean is not None
+                         else sum(failed_list) / n)
+            mean_comp = sum(comp_list) / n
+            failed_metric: dict = {
+                "mean": mean_fail,
+                "stdev": 0.0,
+                "cv_pct": 0.0,
+            }
+            if metrics_failed_values is not None:
+                failed_metric["values"] = metrics_failed_values
+            elif metrics_failed_mean is None:
+                failed_metric["values"] = failed_list
+            cell_doc: dict = {
+                "cell": f"isl{isl}_osl{osl}_c{conc}",
+                "isl": isl,
+                "osl": osl,
+                "concurrency": conc,
+                "status": status,
+                "metrics": {
+                    "output_tokens_per_s": {
+                        "mean": mean_tps,
+                        "stdev": 0.0,
+                        "cv_pct": 0.0,
+                        "values": rep_tps,
+                    },
+                    "completed": {
+                        "mean": mean_comp,
+                        "stdev": 0.0,
+                        "cv_pct": 0.0,
+                        "values": comp_list,
+                    },
+                    "failed": failed_metric,
+                },
+            }
+            if include_replicates:
+                cell_doc["replicates"] = replicates
+            if workload is not None:
+                cell_doc["workload"] = workload
+            return cell_doc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_summary = root / "onboarding" / "serving_bench" / "summary.json"
+            opt_summary = root / "hillclimb" / "serving_bench" / "summary.json"
+            base_summary.parent.mkdir(parents=True, exist_ok=True)
+            opt_summary.parent.mkdir(parents=True, exist_ok=True)
+
+            # Baseline summary includes multi-regime cells, a non-canonical 1024:128
+            # cell (must not mislabel as 1k/1k and overwrite 1200.0), a non-random
+            # workload cell, a multi-replicate cell where rep0 (680) differs from
+            # mean (700) by >2%, and an OOM cell at c=256.
+            base_payload = {
+                "status":
+                "failed",
+                "client":
+                "vllm bench serve",
+                "cells": [
+                    _make_cell(1024, 1024, 128, [1200.0]),
+                    _make_cell(1024, 128, 128, [2500.0]),
+                    {
+                        "cell": "agentx_c128",
+                        "workload": "agentx",
+                        "concurrency": 128,
+                        "status": "ok",
+                        "metrics": {
+                            "output_tokens_per_s": {
+                                "mean": 2600.0
+                            },
+                            "completed": {
+                                "mean": 64.0
+                            },
+                            "failed": {
+                                "mean": 0.0
+                            },
+                        },
+                    },
+                    _make_cell(8192, 1024, 64, [500.0]),
+                    _make_cell(8192, 1024, 128, [680.0, 720.0]),
+                    _make_cell(8192,
+                               1024,
+                               256, [100.0],
+                               status="failed",
+                               rep_failed=[4]),
+                ],
+            }
+            opt_payload = {
+                "status":
+                "ok",
+                "client":
+                "vllm bench serve",
+                "cells": [
+                    _make_cell(8192, 1024, 64, [750.0]),
+                    _make_cell(8192, 1024, 128, [880.0, 920.0]),
+                    _make_cell(8192, 1024, 256, [980.0]),
+                ],
+            }
+            base_summary.write_text(json.dumps(base_payload), encoding="utf-8")
+            opt_summary.write_text(json.dumps(opt_payload), encoding="utf-8")
+
+            manifest = {
+                "baseline": [
+                    {
+                        "regime": "8k/1k",
+                        "concurrency": 64,
+                        "num_chips": 8,
+                        "output_tps": 500.0,
+                        "output_tps_per_chip": 62.5,
+                        "raw_output_path":
+                        "onboarding/serving_bench/summary.json",
+                    },
+                    {
+                        "regime": "8k/1k",
+                        "concurrency": 128,
+                        "num_chips": 8,
+                        "output_tps": 700.0,
+                        "output_tps_per_chip": 87.5,
+                        "raw_output_path":
+                        "onboarding/serving_bench/summary.json",
+                    },
+                ],
+                "optimized": [
+                    {
+                        "regime": "8k/1k",
+                        "concurrency": 128,
+                        "num_chips": 8,
+                        "output_tps": 900.0,
+                        "output_tps_per_chip": 112.5,
+                        "raw_output_path":
+                        "hillclimb/serving_bench/summary.json",
+                    },
+                    {
+                        "regime": "8k/1k",
+                        "concurrency": 256,
+                        "num_chips": 8,
+                        "output_tps": 980.0,
+                        "output_tps_per_chip": 122.5,
+                        "raw_output_path":
+                        "hillclimb/serving_bench/summary.json",
+                    },
+                ],
+            }
+            (root / "benchmark_results.json").write_text(json.dumps(manifest),
+                                                         encoding="utf-8")
+
+            discovery = speedup_mod.discover_or_verify_runs(
+                root, per_chip=True, require_manifest=True)
+            self.assertFalse(discovery.inferred)
+            self.assertEqual(discovery.verification_errors, [])
+            self.assertEqual(len(discovery.baseline_runs), 2)
+            self.assertEqual(len(discovery.optimized_runs), 2)
+
+            tests_dir = root / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "verifier_params.json").write_text(
+                json.dumps({
+                    "speedup": {
+                        "target_speedup": 1.0,
+                        "primary_regime": "8k/1k",
+                        "per_chip": True,
+                        "require_manifest": True,
+                    }
+                }),
+                encoding="utf-8",
+            )
+            with patch.dict("os.environ", {"TESTS_DIR": str(tests_dir)}):
+                # Matched at baseline peak c=128: 112.5 / 87.5 = 1.2857x
+                # (must not silently return peak-to-peak 1.4x).
+                got = speedup_mod.tpu_speedup(root)
+                self.assertAlmostEqual(got, round(900.0 / 700.0, 4), places=4)
+
+            # Non-manifest loader must unpack healthy canonical cells and skip
+            # failed cells as well as explicit non-canonical shapes (1024:128, agentx).
+            loaded = speedup_mod.load_runs_from_path(base_summary)
+            self.assertEqual(
+                sorted(
+                    (r.regime, r.concurrency, r.output_tps) for r in loaded),
+                [
+                    ("1k/1k", 128, 1200.0),
+                    ("8k/1k", 64, 500.0),
+                    ("8k/1k", 128, 700.0),
+                ],
+            )
+
+            # Guards: failed status, explicit empty status, isolated replicate failure,
+            # no-replicates metrics.failed fallback, replicates-clean + metrics.failed.mean
+            # fallback, zero-completed replicate, duplicate ambiguous cells, and missing cell.
+            guard_summary = root / "guard_summary.json"
+            guard_summary.write_text(
+                json.dumps({
+                    "status":
+                    "ok",
+                    "cells": [
+                        _make_cell(8192, 1024, 16, [400.0], status="failed"),
+                        _make_cell(8192, 1024, 24, [450.0], status=""),
+                        # Isolate per-replicate failure sum (metrics.failed zeroed out).
+                        _make_cell(8192,
+                                   1024,
+                                   32, [500.0, 500.0, 500.0],
+                                   rep_failed=[0, 1, 0],
+                                   metrics_failed_mean=0.0,
+                                   metrics_failed_values=[0, 0, 0]),
+                        # Isolate non-replicates branch with fractional metrics.failed.mean.
+                        _make_cell(8192,
+                                   1024,
+                                   48, [550.0, 550.0, 550.0],
+                                   include_replicates=False,
+                                   metrics_failed_mean=1.0 / 3.0),
+                        # Isolate metrics.failed.mean fallback when replicates report 0 failed.
+                        _make_cell(8192,
+                                   1024,
+                                   56, [575.0, 575.0, 575.0],
+                                   rep_failed=[0, 0, 0],
+                                   metrics_failed_mean=1.0 / 3.0),
+                        _make_cell(8192,
+                                   1024,
+                                   64, [600.0, 600.0],
+                                   rep_completed=[256, 0]),
+                        _make_cell(8192, 1024, 128, [700.0]),
+                        _make_cell(8192, 1024, 128, [710.0]),
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            res_status = speedup_mod.parse_raw_benchmark_file(
+                guard_summary,
+                expected_regime="8k/1k",
+                expected_concurrency=16)
+            self.assertIn("has status 'failed'", res_status.error or "")
+            res_empty_status = speedup_mod.parse_raw_benchmark_file(
+                guard_summary,
+                expected_regime="8k/1k",
+                expected_concurrency=24)
+            self.assertIn("has status ''", res_empty_status.error or "")
+            res_rep_fail = speedup_mod.parse_raw_benchmark_file(
+                guard_summary,
+                expected_regime="8k/1k",
+                expected_concurrency=32)
+            self.assertIn("1 failed requests", res_rep_fail.error or "")
+            res_no_rep_fail = speedup_mod.parse_raw_benchmark_file(
+                guard_summary,
+                expected_regime="8k/1k",
+                expected_concurrency=48)
+            self.assertIn("1 failed requests", res_no_rep_fail.error or "")
+            res_metrics_fail = speedup_mod.parse_raw_benchmark_file(
+                guard_summary,
+                expected_regime="8k/1k",
+                expected_concurrency=56)
+            self.assertIn("1 failed requests", res_metrics_fail.error or "")
+            res_zero_comp = speedup_mod.parse_raw_benchmark_file(
+                guard_summary,
+                expected_regime="8k/1k",
+                expected_concurrency=64)
+            self.assertIn("0 completed requests", res_zero_comp.error or "")
+            res_dup = speedup_mod.parse_raw_benchmark_file(
+                guard_summary,
+                expected_regime="8k/1k",
+                expected_concurrency=128)
+            self.assertIn("ambiguous cells", res_dup.error or "")
+            res_missing = speedup_mod.parse_raw_benchmark_file(
+                guard_summary,
+                expected_regime="8k/1k",
+                expected_concurrency=512)
+            self.assertIn("no cell matching", res_missing.error or "")
+
+            # Non-manifest loader must also skip status="ok" cells that fail
+            # replicate/metrics/zero-completed checks and empty-status cells.
+            guard_loaded = speedup_mod.load_runs_from_path(guard_summary)
+            self.assertEqual(
+                sorted((r.regime, r.concurrency, r.output_tps)
+                       for r in guard_loaded),
+                [
+                    ("8k/1k", 128, 700.0),
+                    ("8k/1k", 128, 710.0),
+                ],
+            )
+
+            # Standalone single-cell JSON files (no top-level `cells` list) must also
+            # catch fractional replicate failures (mean=0.333) and zero-completed replicates.
+            standalone_fail = root / "bench_8k1k_c32_fail.json"
+            standalone_fail.write_text(
+                json.dumps(
+                    _make_cell(8192,
+                               1024,
+                               32, [500.0, 500.0, 500.0],
+                               rep_failed=[1, 0, 0])),
+                encoding="utf-8",
+            )
+            res_standalone_fail = speedup_mod.parse_raw_benchmark_file(
+                standalone_fail,
+                expected_regime="8k/1k",
+                expected_concurrency=32)
+            self.assertIn("1 failed requests", res_standalone_fail.error or "")
+            standalone_loaded_fail = speedup_mod.load_runs_from_path(
+                standalone_fail)
+            self.assertEqual(len(standalone_loaded_fail), 1)
+            self.assertEqual(standalone_loaded_fail[0].failed, 1)
+
+            standalone_zero = root / "bench_8k1k_c64_zero.json"
+            standalone_zero.write_text(
+                json.dumps(
+                    _make_cell(8192,
+                               1024,
+                               64, [600.0, 600.0, 600.0],
+                               rep_completed=[0, 256, 256])),
+                encoding="utf-8",
+            )
+            res_standalone_zero = speedup_mod.parse_raw_benchmark_file(
+                standalone_zero,
+                expected_regime="8k/1k",
+                expected_concurrency=64)
+            self.assertIn("0 completed requests", res_standalone_zero.error
+                          or "")
+            self.assertEqual(speedup_mod.load_runs_from_path(standalone_zero),
+                             [])
+
+            # Standalone cell with status="failed" after replicate 1 succeeded
+            # and replicate 2 crashed before append must be rejected.
+            standalone_status_fail = root / "bench_8k1k_c16_status_fail.json"
+            failed_cell = _make_cell(8192, 1024, 16, [500.0], status="failed")
+            failed_cell["seeds"] = [42, 43]
+            failed_cell["error"] = "vllm bench serve exited 1"
+            standalone_status_fail.write_text(json.dumps(failed_cell),
+                                              encoding="utf-8")
+            res_standalone_status = speedup_mod.parse_raw_benchmark_file(
+                standalone_status_fail,
+                expected_regime="8k/1k",
+                expected_concurrency=16)
+            self.assertIn("has status 'failed'", res_standalone_status.error
+                          or "")
+            self.assertEqual(
+                speedup_mod.load_runs_from_path(standalone_status_fail), [])
+
+            # Unified path must also preserve from_dict's num_prompts - completed
+            # check for non-replicates summary.json cells without an explicit `failed`.
+            shortfall_summary = root / "shortfall_summary.json"
+            shortfall_summary.write_text(
+                json.dumps({
+                    "status":
+                    "ok",
+                    "cells": [{
+                        "cell": "isl8192_osl1024_c16",
+                        "isl": 8192,
+                        "osl": 1024,
+                        "concurrency": 16,
+                        "status": "ok",
+                        "num_prompts": 64,
+                        "completed": 60,
+                        "output_tokens_per_s": 500.0,
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            res_shortfall = speedup_mod.parse_raw_benchmark_file(
+                shortfall_summary,
+                expected_regime="8k/1k",
+                expected_concurrency=16)
+            self.assertIn("4 failed requests", res_shortfall.error or "")
+
+            # Standalone multi-replicate file without explicit regime/isl/osl or
+            # regime filename tag must infer regime using per-replicate completed
+            # count while retaining the summed completed count on metrics.
+            standalone_ratio = root / "bench_c16.json"
+            standalone_ratio.write_text(
+                json.dumps({
+                    "concurrency":
+                    16,
+                    "replicates": [
+                        {
+                            "completed": 64,
+                            "failed": 0,
+                            "total_input_tokens": 64 * 8192,
+                            "total_output_tokens": 64 * 1024,
+                            "output_tokens_per_s": 500.0,
+                        },
+                        {
+                            "completed": 64,
+                            "failed": 0,
+                            "total_input_tokens": 64 * 8192,
+                            "total_output_tokens": 64 * 1024,
+                            "output_tokens_per_s": 520.0,
+                        },
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            res_ratio = speedup_mod.parse_raw_benchmark_file(
+                standalone_ratio,
+                expected_regime="8k/1k",
+                expected_concurrency=16)
+            self.assertIsNone(res_ratio.error)
+            self.assertEqual(res_ratio.detected_regime, "8k/1k")
+            self.assertIsNotNone(res_ratio.metrics)
+            assert res_ratio.metrics is not None
+            self.assertEqual(res_ratio.metrics.completed, 128)
+
+            # Verify a manifest row mislabeling that 8k/1k file as 1k/1k is rejected.
+            mismatch_manifest = root / "mismatch_manifest.json"
+            mismatch_manifest.write_text(
+                json.dumps({
+                    "baseline": [{
+                        "regime": "1k/1k",
+                        "concurrency": 16,
+                        "output_tps": 500.0,
+                        "raw_output_path": "bench_c16.json",
+                    }],
+                    "optimized": [],
+                }),
+                encoding="utf-8",
+            )
+            mismatch_disc = speedup_mod.verify_and_load_manifest(
+                mismatch_manifest, root)
+            self.assertEqual(mismatch_disc.baseline_runs, [])
+            self.assertTrue(
+                any("mismatched regime" in e
+                    for e in mismatch_disc.verification_errors),
+                mismatch_disc.verification_errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

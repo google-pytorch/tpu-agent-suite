@@ -233,7 +233,7 @@ def infer_concurrency_from_filename(filename: str) -> int | None:
 
 
 def _extract_json_sources(raw: dict[str, Any]) -> tuple[dict[str, Any], ...]:
-    """Unpacks nested summary, first replicate, and mean metrics into a priority search tuple."""
+    """Unpacks nested summary, mean metrics, and first replicate into a priority search tuple."""
     summary = raw.get("summary") if isinstance(raw.get("summary"),
                                                dict) else raw
     replicates = raw.get("replicates")
@@ -246,7 +246,7 @@ def _extract_json_sources(raw: dict[str, Any]) -> tuple[dict[str, Any], ...]:
                 metrics_flat[mk] = mv["mean"]
             elif isinstance(mv, (int, float)):
                 metrics_flat[mk] = mv
-    return (summary, rep0, metrics_flat, raw)
+    return (summary, metrics_flat, rep0, raw)
 
 
 def _infer_regime_from_sources(
@@ -728,6 +728,32 @@ def load_runs_from_path(
             ]
 
         if isinstance(data, dict):
+            if isinstance(data.get("cells"), list):
+                for cell in data["cells"]:
+                    if not isinstance(cell, dict):
+                        continue
+                    completed, total_failed, health_err = _check_cell_health(
+                        cell)
+                    if health_err is not None:
+                        continue
+                    cell_regime, cell_conc = _infer_cell_regime_and_concurrency(
+                        cell)
+                    if cell_regime is None and _has_explicit_cell_shape(cell):
+                        continue
+                    cell_label = str(cell.get("cell") or f"c{cell_conc}")
+                    r = BenchmarkRunMetrics.from_dict(
+                        cell,
+                        cell_regime or inferred_regime,
+                        f"{source_desc}:{cell_label}",
+                    )
+                    if cell_conc is not None:
+                        r.concurrency = cell_conc
+                    if completed is not None:
+                        r.completed = completed
+                    r.failed = total_failed
+                    if r.output_tps > 0.0:
+                        runs.append(r)
+                return runs
             if isinstance(data.get("json_files"), dict):
                 return [
                     r for fname, item in data["json_files"].items()
@@ -747,8 +773,19 @@ def load_runs_from_path(
                                 item, norm_k, source_desc)).output_tps > 0.0)
             if runs:
                 return runs
+            if _cell_status_error(data) is not None:
+                return []
             r = BenchmarkRunMetrics.from_dict(data, inferred_regime,
                                               source_desc)
+            if isinstance(data.get("replicates"), list) or isinstance(
+                    data.get("metrics"), dict):
+                completed_agg, has_zero_completed, total_failed = (
+                    _aggregate_cell_request_counts(data))
+                if has_zero_completed:
+                    return []
+                if completed_agg is not None:
+                    r.completed = completed_agg
+                r.failed = max(r.failed, total_failed)
             return [r] if r.output_tps > 0.0 else []
 
     return []
@@ -1119,6 +1156,187 @@ def resolve_raw_output_path(
     return next((c for c in candidates if _safe_is_file(c)), candidates[0])
 
 
+def _infer_cell_regime_and_concurrency(
+    cell: dict[str, Any], ) -> tuple[str | None, int | None]:
+    """Extracts (canonical_regime, concurrency) from a serving_benchmark summary cell."""
+    sources = _extract_json_sources(cell)
+    regime = _infer_regime_from_sources(sources)
+    if regime is None and cell.get("cell"):
+        cell_name = str(cell["cell"])
+        m = re.search(r"isl(\d+)[_-]osl(\d+)", cell_name, re.IGNORECASE)
+        if m:
+            regime = infer_regime_from_isl_osl(m.group(1), m.group(2))
+        if regime is None:
+            regime = infer_regime_from_filename(cell_name)
+
+    conc = _to_int(
+        _first(
+            sources,
+            ("concurrency", "max_concurrency", "num_concurrent_requests"),
+        ))
+    if conc is None and cell.get("cell"):
+        conc = infer_concurrency_from_filename(str(cell["cell"]))
+    return regime, conc
+
+
+def _has_explicit_cell_shape(cell: dict[str, Any]) -> bool:
+    """Returns True when a summary cell declares explicit ISL/OSL, regime, or non-random workload."""
+    sources = _extract_json_sources(cell)
+    if _first(
+            sources,
+        (
+            "regime",
+            "isl",
+            "osl",
+            "random_input_len",
+            "random_output_len",
+            "input_len",
+            "output_len",
+        ),
+    ) is not None:
+        return True
+    workload = _first(sources, ("workload", ))
+    if workload is not None and str(workload).strip().lower() not in (
+            "", "random"):
+        return True
+    cell_name = str(cell.get("cell") or "")
+    return bool(re.search(r"isl\d+[_-]osl\d+", cell_name, re.IGNORECASE))
+
+
+def _metrics_failed_count(cell: dict[str, Any]) -> int:
+    """Extracts a conservative failed-request count from nested `metrics.failed`."""
+    metrics = cell.get("metrics")
+    if not isinstance(metrics, dict):
+        return 0
+    m_fail = metrics.get("failed")
+    if isinstance(m_fail, dict):
+        vals = m_fail.get("values")
+        if isinstance(vals, list) and vals:
+            val_sum = sum(
+                max(0, int(math.ceil(v))) for x in vals
+                if (v := _to_float(x, 0.0)) is not None and v > 0.0)
+            if val_sum > 0:
+                return val_sum
+        for key in ("max", "mean"):
+            fv = _to_float(m_fail.get(key), 0.0) or 0.0
+            if fv > 0.0:
+                return max(1, int(math.ceil(fv)))
+    elif m_fail is not None:
+        fv = _to_float(m_fail, 0.0) or 0.0
+        if fv > 0.0:
+            return max(1, int(math.ceil(fv)))
+    return 0
+
+
+def _aggregate_cell_request_counts(
+    cell: dict[str, Any], ) -> tuple[int | None, bool, int]:
+    """Returns (completed_sum_or_none, has_zero_completed, total_failed) across replicates."""
+    replicates = cell.get("replicates")
+    if isinstance(replicates, list) and replicates:
+        rep_dicts = [r for r in replicates if isinstance(r, dict)]
+        if rep_dicts:
+            total_failed = 0
+            completed_vals: list[int] = []
+            has_zero_completed = False
+            for rep in rep_dicts:
+                f_val = _first((rep, ), FAILED_REQUESTS_KEYS)
+                rep_failed = max(0, _to_int(f_val, 0) or 0)
+                c_val = _first((rep, ), COMPLETED_REQUESTS_KEYS)
+                rep_comp = (_to_int(c_val, 0)
+                            or 0) if c_val is not None else None
+                num_prompts = _to_int(_first(
+                    (rep, ), TOTAL_REQUESTS_KEYS), 0) or 0
+                if rep_comp is not None:
+                    completed_vals.append(rep_comp)
+                    if rep_comp <= 0:
+                        has_zero_completed = True
+                    elif rep_failed == 0 and rep_comp < num_prompts:
+                        rep_failed = num_prompts - rep_comp
+                total_failed += rep_failed
+            if total_failed == 0:
+                total_failed = _metrics_failed_count(cell)
+            return (
+                sum(completed_vals) if completed_vals else None,
+                has_zero_completed,
+                total_failed,
+            )
+
+    sources = _extract_json_sources(cell)
+    comp_raw = _first(sources, COMPLETED_REQUESTS_KEYS)
+    comp = (_to_int(comp_raw, 0) or 0) if comp_raw is not None else None
+    has_zero_completed = comp is not None and comp <= 0
+    if not has_zero_completed and isinstance(cell.get("metrics"), dict):
+        m_comp = cell["metrics"].get("completed")
+        if isinstance(m_comp, dict) and isinstance(m_comp.get("values"), list):
+            for x in m_comp["values"]:
+                cv = _to_float(x)
+                if cv is not None and cv <= 0.0:
+                    has_zero_completed = True
+                    break
+    fail_raw = _first(sources, FAILED_REQUESTS_KEYS)
+    fail_f = _to_float(fail_raw, 0.0) or 0.0
+    failed = max(1, int(math.ceil(fail_f))) if fail_f > 0.0 else 0
+    if failed == 0:
+        failed = _metrics_failed_count(cell)
+    return comp, has_zero_completed, failed
+
+
+def _cell_status_error(cell: dict[str, Any]) -> str | None:
+    """Returns an error suffix if `cell['status']` is present and not successful."""
+    raw_status = cell.get("status")
+    status = "ok" if raw_status is None else str(raw_status).strip().lower()
+    if status not in ("ok", "passed", "success"):
+        return f"has status '{status}'"
+    return None
+
+
+def _check_cell_health(
+    cell: dict[str, Any], ) -> tuple[int | None, int, str | None]:
+    """Validates cell status and aggregated request counts; returns (completed, failed, error)."""
+    status_err = _cell_status_error(cell)
+    if status_err is not None:
+        return None, 0, status_err
+
+    completed, has_zero_completed, total_failed = (
+        _aggregate_cell_request_counts(cell))
+    if has_zero_completed:
+        return completed, total_failed, "recorded 0 completed requests"
+    if total_failed > 0:
+        return completed, total_failed, f"had {total_failed} failed requests"
+    return completed, total_failed, None
+
+
+def _select_serving_summary_cell(
+    data: dict[str, Any],
+    raw_path: Path,
+    expected_regime: str,
+    expected_concurrency: int,
+) -> tuple[dict[str, Any] | None, str | None, int | None, str, str | None]:
+    """Selects a unique (regime, concurrency) cell from serving_benchmark summary.json."""
+    target_regime = normalize_regime_name(expected_regime)
+    matches: list[tuple[dict[str, Any], str | None, int | None]] = []
+    for item in data.get("cells", []):
+        if not isinstance(item, dict):
+            continue
+        cell_regime, cell_conc = _infer_cell_regime_and_concurrency(item)
+        if cell_regime == target_regime and cell_conc == expected_concurrency:
+            matches.append((item, cell_regime, cell_conc))
+
+    if not matches:
+        return (None, None, None, "",
+                f"Raw output '{raw_path.name}' has no cell matching "
+                f"{target_regime} c={expected_concurrency}")
+    if len(matches) > 1:
+        return (None, None, None, "",
+                f"Raw output '{raw_path.name}' has {len(matches)} ambiguous "
+                f"cells matching {target_regime} c={expected_concurrency}")
+
+    cell, detected_regime, detected_conc = matches[0]
+    label = (f"Raw output '{raw_path.name}' cell {target_regime} "
+             f"c={expected_concurrency}")
+    return cell, detected_regime, detected_conc, label, None
+
+
 def _parse_raw_json(
     raw_path: Path,
     expected_regime: str = PRIMARY_REGIME,
@@ -1146,52 +1364,68 @@ def _parse_raw_json(
         return RawBenchmarkParseResult(error=(
             f"Raw output '{raw_path.name}' is a summary/comparison file, "
             "not a raw benchmark output"))
+    if isinstance(data.get("cells"), list):
+        record, detected_regime, detected_conc, label, select_err = (
+            _select_serving_summary_cell(
+                data,
+                raw_path,
+                expected_regime=expected_regime,
+                expected_concurrency=expected_concurrency,
+            ))
+        if select_err is not None or record is None:
+            return RawBenchmarkParseResult(error=select_err)
+    else:
+        record = data
+        sources = _extract_json_sources(record)
+        # Use a per-replicate completed count so token-ratio fallback matches
+        # per-replicate total_input_tokens / total_output_tokens from sources.
+        per_rep_completed = (_to_int(_first(sources, COMPLETED_REQUESTS_KEYS),
+                                     0) or 0)
+        detected_regime = (_infer_regime_from_sources(sources,
+                                                      per_rep_completed)
+                           or infer_regime_from_filename(raw_path.name))
+        detected_conc = _to_int(
+            _first(
+                sources,
+                ("concurrency", "max_concurrency", "num_concurrent_requests"),
+            ))
+        if detected_conc is None:
+            detected_conc = infer_concurrency_from_filename(raw_path.name)
+        label = f"Raw output '{raw_path.name}'"
 
-    sources = _extract_json_sources(data)
-
-    completed_raw = _first(sources, COMPLETED_REQUESTS_KEYS)
-    comp_count = (_to_int(completed_raw, 0)
-                  or 0) if completed_raw is not None else 0
-    if completed_raw is not None and comp_count <= 0:
-        detected_regime = _infer_regime_from_sources(
-            sources, 0) or infer_regime_from_filename(raw_path.name)
+    agg_completed, agg_failed, health_err = _check_cell_health(record)
+    if health_err is not None:
         return RawBenchmarkParseResult(
             detected_regime=detected_regime,
-            error=f"Raw output '{raw_path.name}' recorded 0 completed requests",
+            detected_concurrency=detected_conc,
+            error=f"{label} {health_err}",
         )
 
-    detected_regime = (_infer_regime_from_sources(sources, comp_count)
-                       or infer_regime_from_filename(raw_path.name))
-    detected_conc = _to_int(
-        _first(
-            sources,
-            ("concurrency", "max_concurrency", "num_concurrent_requests"),
-        ))
-    if detected_conc is None:
-        detected_conc = infer_concurrency_from_filename(raw_path.name)
-
     metrics = BenchmarkRunMetrics.from_dict(
-        data,
+        record,
         default_regime=detected_regime or expected_regime,
         source=raw_path.name,
     )
-    if detected_conc is None:
+    metrics.failed = max(metrics.failed, agg_failed)
+    if agg_completed is not None:
+        metrics.completed = agg_completed
+    if detected_conc is not None:
+        metrics.concurrency = detected_conc
+    else:
         metrics.concurrency = expected_concurrency
     if metrics.failed > 0:
         return RawBenchmarkParseResult(
             metrics=metrics,
             detected_regime=detected_regime,
             detected_concurrency=detected_conc,
-            error=
-            f"Raw output '{raw_path.name}' had {metrics.failed} failed requests",
+            error=f"{label} had {metrics.failed} failed requests",
         )
     if metrics.output_tps <= 0.0:
         return RawBenchmarkParseResult(
             metrics=metrics,
             detected_regime=detected_regime,
             detected_concurrency=detected_conc,
-            error=(f"Raw output '{raw_path.name}' has non-positive throughput "
-                   f"({metrics.output_tps})"),
+            error=f"{label} has non-positive throughput ({metrics.output_tps})",
         )
     return RawBenchmarkParseResult(
         metrics=metrics,
