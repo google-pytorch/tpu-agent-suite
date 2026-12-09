@@ -27,6 +27,7 @@ Code in the details this suite pins:
 
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 import unittest
@@ -37,7 +38,7 @@ from test_translation_base import TranslationParityBase  # noqa: E402
 from test_translation_base import parse_yaml_frontmatter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-from framework import harnesses, jsonio, utils  # noqa: E402
+from framework import frontmatter, harnesses, jsonio, utils  # noqa: E402
 from framework.builder import harness_rules  # noqa: E402
 from framework.harnesses.antigravity import build  # noqa: E402
 
@@ -175,10 +176,19 @@ class TestAntigravityTranslationParity(TranslationParityBase,
         """Descriptions are emitted quoted so punctuation cannot break YAML."""
         for agent in self.manifest["agents"]:
             path = self.dist_dir / "agents" / f"{agent['name']}.md"
-            fields = parse_yaml_frontmatter(path.read_text(encoding="utf-8"))
+            raw = path.read_text(encoding="utf-8")
+            fields = parse_yaml_frontmatter(raw)
             self.assertEqual(
-                fields["description"], f'"{agent["description"]}"',
-                f"{agent['name']}: description must be double-quoted")
+                fields["description"],
+                json.dumps(agent["description"], ensure_ascii=False),
+                f"{agent['name']}: description must be double-quoted and escaped",
+            )
+            parsed, _ = frontmatter.parse_frontmatter_document(raw, path.name)
+            self.assertEqual(
+                parsed["description"],
+                agent["description"],
+                f"{agent['name']}: frontmatter YAML must round-trip description",
+            )
 
     def test_no_claude_tool_vocabulary_leaked(self):
         """Claude's tool names must not survive into an Antigravity build.

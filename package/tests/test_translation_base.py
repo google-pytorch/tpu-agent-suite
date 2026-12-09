@@ -23,6 +23,7 @@ metadata layout, tool vocabulary -- belongs in the per-harness suite instead.
 from __future__ import annotations
 
 import fnmatch
+import json
 import pathlib
 import shutil
 import subprocess
@@ -252,6 +253,12 @@ class TranslationParityBase:
                 if path.suffix == ".toml" and tomllib is not None:
                     # TOML escapes quotes, so compare the parsed value.
                     content = tomllib.loads(content).get("description", "")
+                elif content.startswith("---\n"):
+                    raw_desc = parse_yaml_frontmatter(content).get(
+                        "description", "")
+                    if raw_desc.startswith('"') and raw_desc.endswith('"'):
+                        # Double-quoted YAML scalars escape embedded quotes.
+                        content = json.loads(raw_desc)
                 self.assertIn(
                     agent["description"], content,
                     f"{path} does not carry the declared description")

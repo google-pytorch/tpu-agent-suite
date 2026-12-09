@@ -20,6 +20,7 @@ tooling, and distributions leave it out.
 
 from __future__ import annotations
 
+import json
 import pathlib
 from typing import Any
 
@@ -154,12 +155,13 @@ class AntigravityBuild(base.HarnessBuild):
                 tools.extend(t for t in ROOT_TOOLS if t not in tools)
 
         tools_yaml = "\n".join(f"  - {t}" for t in tools)
-        return ("---\n"
-                f"name: {agent['name']}\n"
-                f'description: "{agent["description"]}"\n'
-                f"tools:\n{tools_yaml}\n"
-                "subagent: true\n"
-                "---\n\n")
+        return (
+            "---\n"
+            f"name: {agent['name']}\n"
+            f"description: {json.dumps(agent['description'], ensure_ascii=False)}\n"
+            f"tools:\n{tools_yaml}\n"
+            "subagent: true\n"
+            "---\n\n")
 
     def translate(
         self,

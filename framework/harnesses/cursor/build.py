@@ -21,6 +21,7 @@ build tooling, and distributions leave it out.
 
 from __future__ import annotations
 
+import json
 import pathlib
 from typing import Any
 
@@ -52,7 +53,7 @@ class CursorBuild(base.HarnessBuild):
 
         rule_content = [
             "---",
-            f'description: "{manifest["description"]}"',
+            f"description: {json.dumps(manifest['description'], ensure_ascii=False)}",
             'globs: "*"',
             "alwaysApply: true",
             "---",

@@ -20,6 +20,7 @@ import json
 import os
 import sys
 import time
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -982,6 +983,69 @@ class RecipeFindsItsInputs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as mount, \
                 tempfile.TemporaryDirectory() as work:
             self._run(mount, work)
+
+
+class KeyFactors(unittest.TestCase):
+
+    def _run_with_cfg(self, cfg, *, env_fn=lambda: {"X": "1"}):
+        from unittest.mock import patch
+
+        from core import forward_run
+
+        vllm_mod = types.ModuleType("vllm")
+        vllm_mod.envs = types.SimpleNamespace(compile_factors=lambda: ["a"])
+        comp_mod = types.ModuleType("vllm.compilation")
+        backends_mod = types.ModuleType("vllm.compilation.backends")
+        backends_mod.hash_factors = lambda factors: "envhash"
+        vt_mod = types.ModuleType("vllm_torchtpu")
+        vt_comp = types.ModuleType("vllm_torchtpu.compilation")
+        tc_mod = types.ModuleType("vllm_torchtpu.compilation.tpu_compiler")
+        tc_mod._tpu_compile_env_factors = env_fn
+        tc_mod.compute_tpu_compilation_hash = lambda _c: "comphash"
+        vt_comp.tpu_compiler = tc_mod
+        worker = types.SimpleNamespace(model_runner=types.SimpleNamespace(
+            vllm_config=cfg))
+        with patch.dict(
+                sys.modules,
+            {
+                "vllm": vllm_mod,
+                "vllm.compilation": comp_mod,
+                "vllm.compilation.backends": backends_mod,
+                "vllm_torchtpu": vt_mod,
+                "vllm_torchtpu.compilation": vt_comp,
+                "vllm_torchtpu.compilation.tpu_compiler": tc_mod,
+            },
+        ):
+            return forward_run._key_factors(worker)
+
+    def test_compute_hash_present_and_missing(self):
+        for label, extra, expected in (
+            ("present", {
+                "compute_hash": lambda: "cfghash"
+            }, "cfghash"),
+            ("missing", {}, None),
+        ):
+            with self.subTest(label):
+                cfg = types.SimpleNamespace(
+                    compilation_config=types.SimpleNamespace(
+                        cache_dir="/tmp/cache"),
+                    cache_config=types.SimpleNamespace(num_gpu_blocks=128),
+                    **extra,
+                )
+                out = self._run_with_cfg(cfg)
+                self.assertEqual(out["config_hash"], expected)
+                self.assertEqual(out["env_hash"], "envhash")
+                self.assertEqual(out["compiler_hash"], "comphash")
+                self.assertEqual(out["cache_dir"], "/tmp/cache")
+                self.assertEqual(out["num_gpu_blocks"], 128)
+
+    def test_internal_error_returns_error_dict_instead_of_raising(self):
+
+        def _boom():
+            raise RuntimeError("api drift")
+
+        out = self._run_with_cfg(types.SimpleNamespace(), env_fn=_boom)
+        self.assertIn("api drift", out["error"])
 
 
 if __name__ == "__main__":

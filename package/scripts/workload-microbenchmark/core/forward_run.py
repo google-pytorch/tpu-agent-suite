@@ -1181,29 +1181,36 @@ def _key_factors(worker) -> dict:
     agree differ in code_hash. `tpu_env` is the TPU compiler's env factor dict, for diffing."""
     import hashlib
 
-    from vllm import envs
-    from vllm.compilation.backends import hash_factors
-    from vllm_torchtpu.compilation import tpu_compiler as tc
-    cfg = worker.model_runner.vllm_config
-    env = tc._tpu_compile_env_factors()
-    return {
-        "env_hash":
-        hash_factors(envs.compile_factors()),
-        "config_hash":
-        cfg.compute_hash(),
-        "compiler_hash":
-        tc.compute_tpu_compilation_hash(cfg),
-        "cache_dir":
-        cfg.compilation_config.cache_dir,
-        "num_gpu_blocks":
-        cfg.cache_config.num_gpu_blocks,
-        "tpu_env_hash":
-        hashlib.sha256(repr(sorted(env.items())).encode()).hexdigest()[:10],
-        "tpu_env": {
-            k: str(v)[:120]
-            for k, v in env.items()
+    try:
+        from vllm import envs
+        from vllm.compilation.backends import hash_factors
+        from vllm_torchtpu.compilation import tpu_compiler as tc
+        cfg = worker.model_runner.vllm_config
+        env = tc._tpu_compile_env_factors()
+        compute_hash = getattr(cfg, "compute_hash", None)
+        return {
+            "env_hash":
+            hash_factors(envs.compile_factors()),
+            "config_hash":
+            compute_hash() if callable(compute_hash) else None,
+            "compiler_hash":
+            tc.compute_tpu_compilation_hash(cfg),
+            "cache_dir":
+            cfg.compilation_config.cache_dir,
+            "num_gpu_blocks":
+            cfg.cache_config.num_gpu_blocks,
+            "tpu_env_hash":
+            hashlib.sha256(repr(sorted(
+                env.items())).encode()).hexdigest()[:10],
+            "tpu_env": {
+                k: str(v)[:120]
+                for k, v in env.items()
+            },
         }
-    }
+    except Exception as exc:
+        # Never raise from a diagnostic worker RPC: vLLM's MultiprocExecutor
+        # can retain a failed worker exception and fail the next RPC call.
+        return {"error": repr(exc)[:300]}
 
 
 def _randomize_router(worker, spec: dict, seed: int = 0):

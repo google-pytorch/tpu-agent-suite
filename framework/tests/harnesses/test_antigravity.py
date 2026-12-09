@@ -23,6 +23,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from framework import frontmatter  # noqa: E402
 from framework import harnesses  # noqa: E402
 from framework.tests.harnesses import conformance  # noqa: E402
 
@@ -63,6 +64,20 @@ class AntigravityTest(conformance.HarnessConformance):
         self.assertEqual(len(deny["injectSteps"]), 1)
         self.assertIn("Invalid workspace",
                       deny["injectSteps"][0]["ephemeralMessage"])
+
+    def test_frontmatter_escapes_quotes(self):
+        builder = self.harness.build
+        tool_map = builder.tool_map()
+        quoted = {
+            "name":
+            "sample-agent",
+            "description":
+            'Answers "what next?": handles \\path\\, --- and\nnewlines.',
+        }
+        parsed, _ = frontmatter.parse_frontmatter_document(
+            builder.frontmatter(quoted, [], tool_map), "sample-agent.md")
+        self.assertEqual(parsed["name"], "sample-agent")
+        self.assertEqual(parsed["description"], quoted["description"])
 
 
 if __name__ == "__main__":

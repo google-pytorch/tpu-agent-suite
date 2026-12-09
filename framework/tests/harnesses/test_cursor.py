@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import pathlib
 import sys
+import tempfile
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from framework import frontmatter  # noqa: E402
 from framework import harnesses  # noqa: E402
 from framework.tests.harnesses import conformance  # noqa: E402
 
@@ -55,6 +57,28 @@ class CursorTest(conformance.HarnessConformance):
         }, "sessionStart", "init-guard")
         self.assertEqual(deny.get("decision"), "cancel")
         self.assertEqual(deny.get("reason"), "Cluster down")
+
+    def test_rule_frontmatter_escapes_quoted_description(self):
+        desc = 'Answers "what next?": handles \\path\\, --- cleanly.'
+        manifest = {
+            "name": "sample",
+            "description": desc,
+            "skills": [],
+            "agents": [],
+            "hooks": [],
+            "mcp_servers": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pkg = root / "pkg"
+            out = root / "out"
+            pkg.mkdir()
+            self.harness.build.translate(pkg, out, manifest,
+                                         {"name": "cursor"})
+            mdc = (out / ".cursor" / "rules" /
+                   "sample.mdc").read_text(encoding="utf-8")
+        parsed, _ = frontmatter.parse_frontmatter_document(mdc, "sample.mdc")
+        self.assertEqual(parsed["description"], desc)
 
 
 if __name__ == "__main__":
