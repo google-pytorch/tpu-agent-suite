@@ -64,7 +64,8 @@ RUN python3 -m pip list --format=freeze \
 # The base has no rewardkit; the verifier gets it in a venv of its own that
 # does not see the system site-packages. test.sh finds it on PATH.
 RUN python3 -m venv /opt/verifier \
- && VIRTUAL_ENV=/opt/verifier uv pip install --no-cache harbor-rewardkit google-auth \
+ && VIRTUAL_ENV=/opt/verifier uv pip install --no-cache \
+      harbor-rewardkit 'litellm>=1.104.0' google-auth \
  && ln -s /opt/verifier/bin/rewardkit /usr/local/bin/rewardkit
 
 # The agent (uid 1000) writes here. /workspace/vllm-torchtpu is the base's

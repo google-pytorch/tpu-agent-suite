@@ -50,7 +50,7 @@ COPY requirements-client.txt /tmp/requirements-client.txt
 # their own installs cannot change those versions.
 RUN pip install --no-cache-dir uv \
  && uv pip install --system --no-cache -r /tmp/requirements-client.txt \
-      harbor-rewardkit google-auth cloud-diagnostics-xprof==0.1.1 \
+      harbor-rewardkit 'litellm>=1.104.0' google-auth cloud-diagnostics-xprof==0.1.1 \
  && mkdir -p /etc/nexus-host \
  && pip show $(sed -E 's/#.*//; s/[[:space:]<>=!~;\[].*//' /tmp/requirements-client.txt) \
       | awk '/^Name:/{n=$2} /^Version:/{print n"=="$2}' > /etc/nexus-host/constraints.txt \

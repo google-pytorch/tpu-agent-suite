@@ -132,7 +132,7 @@ class OnboardSglangSuiteTest(unittest.TestCase):
                 dockerfile = (task_dir / "environment" /
                               "Dockerfile").read_text("utf-8")
                 self.assertIn(
-                    "sglang-on-host@sha256:ab5499516adebb356814762423f1c5b75cdc15fb458192948ecfb8052687dc58",
+                    "sglang-on-host@sha256:134c5217dc033c1e98320d3682e248bc1e018a22174e3ec9b3bad481acca6aa7",
                     dockerfile,
                 )
                 self.assertIn("openssh-client", dockerfile)

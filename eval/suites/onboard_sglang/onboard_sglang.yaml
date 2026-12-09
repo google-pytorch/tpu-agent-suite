@@ -18,7 +18,7 @@
 suite_name: onboard_sglang
 
 environment:
-  base_image: "us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/sglang-on-host@sha256:ab5499516adebb356814762423f1c5b75cdc15fb458192948ecfb8052687dc58"
+  base_image: "us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/sglang-on-host@sha256:134c5217dc033c1e98320d3682e248bc1e018a22174e3ec9b3bad481acca6aa7"
   # Onboarding-only pods do not pull XProf traces (p95 ~4.3 GiB RSS, ~4.1 GiB
   # disk across 30d of onboarding runs); 16 GiB / 20 GiB packs cleanly on GKE
   # Autopilot n2d-* nodes without triggering 16-vCPU highmem quota exhaustion.

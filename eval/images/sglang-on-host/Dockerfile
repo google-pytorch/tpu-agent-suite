@@ -59,29 +59,31 @@ COPY requirements-client.txt /tmp/requirements-client.txt
 # need google-genai>=1.66.0, which needs tenacity<9.2.0. The base image has
 # tenacity 9.2.1, so it is downgraded to 9.1.x.
 #
-# Exception: openai is constrained to <3 instead of the base image's 2.6.1.
-# harbor-rewardkit needs litellm>=1.83, and every litellm release that
-# resolves here needs openai>=2.8.0. SGLang pins openai==2.6.1 exactly, so
-# `pip check` reports that one conflict
-# (the CI image build ignores that one check). The <3 bound comes
-# from sgl-eval, also in the base image, which needs openai>=1.0,<3.
-#
 # The base image has jax 0.10.2, so the constraints select the newest tokamax
 # and flax releases that accept it: tokamax 0.0.15 and flax 0.12.8.
 #
 # /etc/sglang-on-host/constraints.txt pins each requirements-client.txt
 # package to the version installed here, like /etc/nexus-host/constraints.txt.
-RUN { python3 -m pip list --format=freeze | grep -ivE '^(tenacity|openai)=='; echo 'openai<3'; } \
+RUN python3 -m pip list --format=freeze | grep -iv '^tenacity==' \
       > /tmp/base-constraints.txt \
  && python3 -m pip install --no-cache-dir uv \
  && uv pip install --system --no-cache \
       -c /tmp/base-constraints.txt \
       -r /tmp/requirements-client.txt \
-      harbor-rewardkit google-auth cloud-diagnostics-xprof==0.1.1 \
+      cloud-diagnostics-xprof==0.1.1 \
       tokamax flax \
  && mkdir -p /etc/sglang-on-host \
  && pip show $(sed -E 's/#.*//; s/[[:space:]<>=!~;\[].*//' /tmp/requirements-client.txt) \
       | awk '/^Name:/{n=$2} /^Version:/{print n"=="$2}' > /etc/sglang-on-host/constraints.txt \
  && rm /tmp/requirements-client.txt /tmp/base-constraints.txt
+
+# Install the verifier stack in an isolated venv so SGLang's frozen runtime
+# dependencies (aiohttp, pydantic, openai, ...) cannot force litellm to
+# backtrack below Gemini 4 reasoning_effort support (>=1.104.0), and so
+# litellm does not overwrite SGLang's pinned openai version.
+RUN uv venv /opt/verifier \
+ && VIRTUAL_ENV=/opt/verifier uv pip install --no-cache \
+      harbor-rewardkit 'litellm>=1.104.0' google-auth \
+ && ln -s /opt/verifier/bin/rewardkit /usr/local/bin/rewardkit
 
 WORKDIR /workspace

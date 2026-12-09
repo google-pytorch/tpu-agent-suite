@@ -74,11 +74,19 @@ RUN python3 -m pip list --format=freeze | grep -iv '^python-dateutil==' > /tmp/b
       -c /tmp/base-constraints.txt \
       --override /tmp/overrides.txt \
       -r /tmp/requirements-client.txt \
-      harbor-rewardkit google-auth cloud-diagnostics-xprof==0.1.1 \
+      cloud-diagnostics-xprof==0.1.1 \
  && mkdir -p /etc/vllm-on-host \
  && pip show $(sed -E 's/#.*//; s/[[:space:]<>=!~;\[].*//' /tmp/requirements-client.txt) \
       | awk '/^Name:/{n=$2} /^Version:/{print n"=="$2}' > /etc/vllm-on-host/constraints.txt \
  && rm /tmp/requirements-client.txt /tmp/base-constraints.txt /tmp/overrides.txt
+
+# Install the verifier stack in an isolated venv so the base image's frozen
+# runtime constraints cannot force litellm to backtrack below Gemini 4
+# reasoning_effort support (>=1.104.0).
+RUN uv venv /opt/verifier \
+ && VIRTUAL_ENV=/opt/verifier uv pip install --no-cache \
+      harbor-rewardkit 'litellm>=1.104.0' google-auth \
+ && ln -s /opt/verifier/bin/rewardkit /usr/local/bin/rewardkit
 
 RUN pip install --no-cache-dir tokamax "flax>=0.12.10"
 
