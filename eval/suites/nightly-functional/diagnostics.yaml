@@ -1,0 +1,47 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# ==============================================================================
+# Nightly Functional: XProf Trace Diagnostics
+# ==============================================================================
+name: nightly-functional
+
+environment:
+  base_image: "us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-host@sha256:7ff58a98ae2655dbcf25fa0aeb3e8081281bfb3061f97581a98951e98371fff4"
+  cpus: 1
+  memory_mb: 4096
+
+evaluation:
+  timeout_sec: 1800.0
+
+  cases:
+    - name: tpu-diagnostics
+      description: "`inputs/trace` contains an XProf trace of a transformer training step on TPU v6e."
+      prompt_file: assets/prompts/tpu-diagnostics.md
+      workspace_files:
+        - "assets/tpu_diagnostics/answer.schema.json:answer.schema.json"
+        - "//eval/suites/xprof/cli/assets/traces/v6e-4-training/t1v-n-9bfa07b4-w-0.xplane.pb:inputs/trace/t1v-n-9bfa07b4-w-0.xplane.pb"
+      verifiers:
+        - name: check_agent_utilized
+          files: //eval/verifiers/common/check_agent_utilized.py
+          verifier_params:
+            target_agent: tpu-diagnostics
+        - name: check_task_grade
+          files: //eval/verifiers/xprof/check_schema_answer.py
+        - name: schema_compliance
+          files: //eval/verifiers/common/schema_compliance.py
+          reward_weight: 0.0
+      verifier_files:
+        - "//eval/suites/xprof/cli/assets/task_definitions/a2_roofline/answer.json:answer.json"
+        - "assets/tpu_diagnostics/answer.schema.json:schema.json"

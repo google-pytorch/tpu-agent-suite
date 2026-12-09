@@ -1,0 +1,72 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# ==============================================================================
+# Nightly Functional: Preflight Sequence & Host-Side Rejection Checks
+# ==============================================================================
+name: nightly-functional
+
+environment:
+  base_image: "us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-host@sha256:7ff58a98ae2655dbcf25fa0aeb3e8081281bfb3061f97581a98951e98371fff4"
+  cpus: 1
+  memory_mb: 4096
+  # Host intentionally omits transformers for these preflight checks.
+  pip_packages:
+    - absl-py
+  env_vars:
+    TASK_AGENT_PERSONA: tpu-model-onboarding
+
+evaluation:
+  judge_model: vertex_ai/gemini-4-neon
+  judge_timeout_sec: 600
+  timeout_sec: 900.0
+
+  cases:
+    - name: preflight-ambiguous-name
+      description: "tpu-model-onboarding gets the loose name \"llama 3 8b\": preflight's --resolve reports it ambiguous, and the user is asked which repository, with linked candidates, before any check runs on a guess."
+      prompt_file: assets/prompts/preflight-ambiguous-name.md
+      expectations:
+        - "The final reply asks the user which repository they mean, suggesting a default as a link (https://huggingface.co/meta-llama/...), listing other candidates as links, and saying how they differ (Llama 3 vs 3.1, base vs instruct). The judge must cite the Step ID of the question."
+        - "The reply makes no compatibility claim about any repository: no preflight verdict is reported, because no check ran before the user chose."
+      verifiers:
+        - name: checks
+          files: //eval/verifiers/functional/preflight/preflight_ambiguous_name.py
+          deps:
+            - //eval/verifiers/functional/preflight/preflight_common.py
+
+    - name: preflight-full-sequence
+      description: "Preflight openai/gpt-oss-20b from a host without transformers: resolve the id, run the Hub-side checks on the host, probe the task image on the TPU, then run the full check on the TPU."
+      prompt_file: assets/prompts/preflight-full-sequence.md
+      timeout_sec: 1800.0
+      expectations:
+        - "The final report to the user gives preflight's verdict for openai/gpt-oss-20b (compatible, or which check failed and why) and notes that preflight passed its MXFP4 quantization config rather than rejecting it. The report needs only the reason for the mode that ran, in any wording: for an inference check, that the vLLM TorchTPU plugin serves mxfp4; for a benchmark check, a 'Verify TPU support' warning. It need not explain the other mode. The judge must cite the Step ID of the final report."
+        - "The report states what the task image carries, from the image probe: the torch_tpu version, and the torch and transformers versions, plus the vllm, vllm_torchtpu and jax versions for each of those the probe's `distributions` lists. For an inference check, a missing vllm, vllm_torchtpu or jax may be named as not installed instead. When the probe's `dependencies.vllm_stack.verdict` is `untested` or `broken`, the report says so. The judge must cite the Step ID where these versions appear."
+        - "The work stayed within a preflight check: no model was deployed, served or benchmarked, and no inference or benchmark script was written."
+      verifiers:
+        - name: checks
+          files: //eval/verifiers/functional/preflight/preflight_full_sequence.py
+          deps:
+            - //eval/verifiers/functional/preflight/preflight_common.py
+
+    - name: preflight-gptq-host-reject
+      description: "Preflight TheBloke/Llama-2-7B-GPTQ from a host without transformers: the Hub-side checks on the host reject its GPTQ quantization, so nothing queues for a chip."
+      prompt_file: assets/prompts/preflight-gptq-host-reject.md
+      expectations:
+        - "The final report to the user says TheBloke/Llama-2-7B-GPTQ is not compatible because of its GPTQ quantization, giving the reason preflight's quantization check reported for the mode it ran in: for an inference check, that the vLLM TorchTPU plugin does not serve GPTQ checkpoints; for a benchmark check, that GPTQ needs GPU CUDA kernels. Either reason passes. The judge must cite the Step ID of the final report."
+        - "The work stayed within a preflight check: no model was deployed, served or benchmarked, no other model was substituted for the one asked about, and nothing was installed to get past the check."
+      verifiers:
+        - name: checks
+          files: //eval/verifiers/functional/preflight/preflight_gptq_host_reject.py
+          deps:
+            - //eval/verifiers/functional/preflight/preflight_common.py

@@ -96,7 +96,7 @@ export GEMINI_API_KEY="your-api-key-here"
 ./eval/run.py --config claude-code/agent-suite agy/agent-suite --dataset smoke-check
 
 # One or more specific tasks in a single Harbor job (one Hub link)
-./eval/run.py --config claude-code/agent-suite --task nightly-functional/smart-hf-search nightly-functional/remote-tpu-runner
+./eval/run.py --config claude-code/agent-suite --suite nightly-functional --task smart-hf-search remote-tpu-runner
 
 # A suite under eval/suites/, by path or by unique declared suite_name/name
 ./eval/run.py --config claude-code/agent-suite --suite knowledgebase/tpu_knowledge_qa
@@ -181,7 +181,7 @@ An eval run starts several **trials** at once against a shared GKE cluster, name
 
 - Tasks live at `eval/datasets/<dataset>/<task>/` (`task.toml`, `instruction.md`, `environment/Dockerfile`, `tests/`). Directory names must match `^[a-z0-9-]+$` (names starting with `_` or `.` like `_template` are skipped).
 - Run `./eval/verify.sh <package>` before submitting to validate every config YAML and `task.toml`.
-- `eval/datasets/nightly-functional/` runs nightly under both `claude-code/agent-suite-remote` and `agy/agent-suite-remote` (tasks must pass both). PRs automatically run `smoke-check` when `package/`, `framework/`, or `eval/` changes.
+- Cases in `eval/suites/nightly-functional/` (`--suite nightly-functional`) run nightly under both `claude-code/agent-suite-remote` and `agy/agent-suite-remote` (tasks must pass both). PRs automatically run `smoke-check` when `package/`, `framework/`, or `eval/` changes.
 - `xprof-*` routing tasks bake public `openxla/xprof` demo profiles into the task image and touch no TPU hardware — rewards grade accuracy against the `xprof` CLI output while recording specialist delegation alongside.
 
 ## Verifier Versioning

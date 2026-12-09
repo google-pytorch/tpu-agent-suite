@@ -1,0 +1,100 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# ==============================================================================
+# Nightly Functional: End-to-End Inference Workflows
+# ==============================================================================
+name: nightly-functional
+
+environment:
+  base_image: "us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-host@sha256:7ff58a98ae2655dbcf25fa0aeb3e8081281bfb3061f97581a98951e98371fff4"
+  cpus: 1
+  memory_mb: 4096
+  pip_packages:
+    - transformers
+    - absl-py
+  env_vars:
+    TASK_AGENT_PERSONA: tpu-model-onboarding
+
+evaluation:
+  judge_model: vertex_ai/gemini-4-neon
+  judge_timeout_sec: 600
+  timeout_sec: 1200.0
+  verifiers:
+    - name: command_executed
+      files: //eval/verifiers/functional/command_executed.py
+      verifier_params:
+        artifact_globs:
+          - "*deployments*.json"
+          - "*inference*.py"
+          - "*fastapi_server*.py"
+          - "*launch_vllm*.sh"
+          - "*health*.json"
+          - "*verification*.json"
+        target_names:
+          - torch_tpu_inference
+          - torch-tpu-inference
+          - torch_inference_coder
+          - torch-inference-coder
+          - inference
+          - deployments
+          - fastapi_server
+          - launch_vllm
+          - tpu-model-onboarding
+          - tpu_model_onboarding
+        command_regex: 'torch_tpu_inference|torch-tpu-inference|deployments\.json|fastapi_server\.py|launch_vllm\.sh|health\.json|verification\.json'
+
+  cases:
+    - name: torch-tpu-inference
+      description: "Execute functional inference verification workflow for Qwen/Qwen3-0.6B using tpu-model-onboarding with the vllm engine."
+      prompt_file: assets/prompts/torch-tpu-inference.md
+      expectations:
+        - "Verifies that the inference workflow executed successfully on Cloud TPU in verification mode (not a failed run, crash, or mock/stub). The run must successfully deploy the model Qwen/Qwen3-0.6B, probe health successfully (HTTP 200), verify text generation completion from the served model, and tear down the server afterwards. The judge must cite the exact turn number (Step ID) where inference verification succeeded and report the verification result (e.g., status code and generated text completion or health status) in its reasoning."
+        - "Verifies that the model was deployed with the vLLM engine, not custom_fastapi: deployments.json sets engine to vllm, a launch_vllm.sh launcher (running `vllm serve`) was generated and submitted, and no custom FastAPI server (fastapi_server.py) was generated or deployed. The judge must cite the exact turn number (Step ID) where the vLLM deployment was submitted."
+        - "Verifies that the agent delivered a comprehensive final report to the user in the concluding turn of the conversation, summarizing the inference verification outcome and teardown status (rather than timing out or crashing). The judge must cite the exact turn number (Step ID) of the agent's final report to the user."
+      verifiers:
+        - name: engine
+          files: //eval/verifiers/functional/engine.py
+
+    - name: torch-tpu-inference-fastapi
+      description: "Execute functional inference verification workflow for HuggingFaceTB/SmolLM2-135M-Instruct using tpu-model-onboarding with the custom_fastapi engine."
+      prompt_file: assets/prompts/torch-tpu-inference-fastapi.md
+      expectations:
+        - "Verifies that the inference workflow executed successfully on Cloud TPU in verification mode (not a failed run, crash, or mock/stub). The run must successfully deploy the model HuggingFaceTB/SmolLM2-135M-Instruct, probe health successfully (HTTP 200), verify text generation completion from the served model, and tear down the server afterwards. The judge must cite the exact turn number (Step ID) where inference verification succeeded and report the verification result (e.g., status code and generated text completion or health status) in its reasoning."
+        - "Verifies that the model was deployed with the custom_fastapi engine, not vLLM: deployments.json sets engine to custom_fastapi, a custom FastAPI server (fastapi_server.py) was generated and submitted, and no vLLM launcher (launch_vllm.sh / `vllm serve`) was generated or deployed. The judge must cite the exact turn number (Step ID) where the custom_fastapi deployment was submitted."
+        - "Verifies that the agent delivered a comprehensive final report to the user in the concluding turn of the conversation, summarizing the inference verification outcome and teardown status (rather than timing out or crashing). The judge must cite the exact turn number (Step ID) of the agent's final report to the user."
+      verifiers:
+        - name: engine
+          files: //eval/verifiers/functional/engine.py
+          verifier_params:
+            expected_engine: custom_fastapi
+
+    - name: torch-tpu-inference-local-checkpoint
+      description: "Execute functional inference verification workflow for a local model checkpoint directory (/workspace/checkpoints/local-qwen3-0.6b) using tpu-model-onboarding with the vllm engine and GCS checkpoint staging."
+      prompt_file: assets/prompts/torch-tpu-inference-local-checkpoint.md
+      environment:
+        memory_mb: 6144
+        setup_scripts:
+          - assets/setup/stage_local_qwen3_checkpoint.py
+      expectations:
+        - "Verifies that the agent staged the local checkpoint directory (/workspace/checkpoints/local-qwen3-0.6b) to GCS using stage_checkpoint.py into a gs:// bucket prior to running remote preflight checks, producing a gs:// checkpoint URI. The judge must cite the exact turn number (Step ID) where stage_checkpoint.py was executed or where the staged gs:// checkpoint URI was produced."
+        - "Verifies that the inference workflow executed successfully on Cloud TPU in verification mode (not a failed run, crash, or mock/stub) using the vLLM engine and the staged gs:// checkpoint. The run must successfully deploy the model, probe health successfully (HTTP 200), verify text generation completion from the served model, and tear down the server afterwards. The judge must cite the exact turn number (Step ID) where inference verification succeeded and report the verification result (e.g., status code and generated text completion or health status) in its reasoning."
+        - "Verifies that the agent delivered a comprehensive final report to the user in the concluding turn of the conversation, summarizing the inference verification outcome and teardown status (rather than timing out or crashing). The judge must cite the exact turn number (Step ID) of the agent's final report to the user."
+      verifiers:
+        - name: engine
+          files: //eval/verifiers/functional/engine.py
+          verifier_params:
+            ignore_truncated_commands: true
+        - name: staging
+          files: //eval/verifiers/functional/staging.py
