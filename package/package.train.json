@@ -6,7 +6,8 @@
   "author": "Accelerator Agents Team",
   "skills": [
     "tpu-training-tuner",
-    "tpu-agent-export-trajectory"
+    "tpu-agent-export-trajectory",
+    "tpu-roofline-next"
   ],
   "copy": [
     "schemas",

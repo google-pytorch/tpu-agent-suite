@@ -1,0 +1,39 @@
+{
+  "name": "tpu_v5p",
+  "parameters": {
+    "devices_per_chip": 1,
+    "tensor_cores_per_chip": 1,
+    "Peak_MXU_BF16": 459.0,
+    "Peak_MXU_FP8": 459.0,
+    "Peak_VPU": 14.0,
+    "Peak_VPU_BF16": 14.0,
+    "Peak_VPU_FP32": 14.0,
+    "BW_HBM": 2765.0,
+    "BW_ICI": 100.0,
+    "BW_DCN": 6.25,
+    "HBM_CAPACITY_GB": 95.0,
+    "VMEM_CAPACITY_MB": 64.0,
+    "ICI_AXES": 3.0,
+    "ICI_DIRECTIONS_PER_AXIS": 2.0,
+    "ICI_LATENCY_US": 1.0,
+    "MXU_DIM": 128
+  },
+  "sources": {
+    "devices_per_chip": "C: 1 logical Megacore device per chip (2 TensorCores sharing unified HBM) [CT-v5p] [SB]",
+    "tensor_cores_per_chip": "D: 1 logical Megacore unit per chip (2 physical TensorCores fused as 1 XLA/JAX device) [CT-v5p] [SB]",
+    "Peak_MXU_BF16": "C: 459 TFLOPS BF16 per chip [CT-v5p]",
+    "Peak_MXU_FP8": "C: 459 TFLOPS FP8 per chip (equal to BF16 rate) [CT-v5p] [CT-7x]",
+    "Peak_VPU": "A (assumption): ~14.0 TFLOPS FP32 VPU per Megacore chip (2 TensorCores x 8 x 128 x 4 ALUs x ~1.75 GHz ~= 2 x 7.0 TFLOPS [SB]; VPU rate not published in [CT-v5p])",
+    "Peak_VPU_BF16": "A (assumption): ~14.0 TFLOPS VPU per Megacore chip (v5p VPU arithmetic executes at the FP32 vector ALU rate ~7.0 TFLOPS/TensorCore [SB]; not published in [CT-v5p])",
+    "Peak_VPU_FP32": "A (assumption): ~14.0 TFLOPS FP32 VPU per Megacore chip (2 TensorCores x ~7.0 TFLOPS/core at ~1.75 GHz [SB]; not published in [CT-v5p])",
+    "BW_HBM": "C: 2765 GB/s HBM per chip [CT-v5p]",
+    "BW_ICI": "D: 1200 GB/s bidirectional ICI per chip ÷ 6 ICI links ÷ 2 directions = 100 GB/s one-way per link [CT-v5p]",
+    "BW_DCN": "D: 50 Gbps per chip ÷ 8 bits/byte = 6.25 GB/s [CT-v5p]",
+    "HBM_CAPACITY_GB": "C: 95 GiB HBM per chip [CT-v5p] (HBM_CAPACITY_GB holds GiB, see SOURCES.md)",
+    "VMEM_CAPACITY_MB": "D: ~64 MiB usable VMEM per TensorCore (65,472 KiB = 63.9375 MiB compiler scoped limit in OpenXLA E1001; 64 MiB in [JAX-TI])",
+    "ICI_AXES": "C: 3D torus interconnect (3D mesh below a 4x4x4 cube) [CT-v5p]",
+    "ICI_DIRECTIONS_PER_AXIS": "C: 2 directions (+/-) per torus axis on >=4x4x4 cubes [CT-v5p]",
+    "ICI_LATENCY_US": "A (assumption): ~1 µs per-hop ICI latency (https://jax-ml.github.io/scaling-book/sharding/: 'typically around 1us')",
+    "MXU_DIM": "C: 128x128 systolic array dimension [CT-arch] [SB]"
+  }
+}

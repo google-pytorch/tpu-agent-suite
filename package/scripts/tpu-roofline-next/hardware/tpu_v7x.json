@@ -1,0 +1,43 @@
+{
+  "name": "tpu_v7x",
+  "parameters": {
+    "devices_per_chip": 1,
+    "tensor_cores_per_chip": 2,
+    "Peak_MXU_BF16": 1153.5,
+    "Peak_MXU_FP8": 2307.0,
+    "Peak_VPU": 18.0,
+    "Peak_VPU_BF16": 18.0,
+    "Peak_VPU_FP32": 9.0,
+    "BW_HBM": 3690.0,
+    "BW_ICI": 100.0,
+    "BW_D2D": 600.0,
+    "BW_DCN": 6.25,
+    "HBM_CAPACITY_GB": 96.0,
+    "VMEM_CAPACITY_MB": 64.0,
+    "ICI_AXES": 3.0,
+    "ICI_DIRECTIONS_PER_AXIS": 2.0,
+    "ICI_LINK_SHARING": 2.0,
+    "ICI_LATENCY_US": 1.0,
+    "MXU_DIM": 256
+  },
+  "sources": {
+    "devices_per_chip": "D: 1 TensorCore (1 logical JAX device) per preset entry [CT-7x]",
+    "tensor_cores_per_chip": "C: 2 TensorCores per physical chip [CT-7x]",
+    "Peak_MXU_BF16": "D: 2307 TFLOPS/chip ÷ 2 TensorCores/chip [CT-7x]",
+    "Peak_MXU_FP8": "D: 4614 TFLOPS/chip ÷ 2 TensorCores/chip [CT-7x]",
+    "Peak_VPU": "D: 36 TFLOPS BF16/chip ÷ 2 TensorCores/chip = 18 TFLOPS BF16 per TensorCore [SB] (Peak_VPU is a BF16 rate; SB: 9e12 FP32 / 1.8e13 BF16 FLOPs/s per core)",
+    "Peak_VPU_BF16": "D: 1.8e13 BF16 FLOPs/s = 18.0 TFLOPS BF16 per TensorCore [SB]",
+    "Peak_VPU_FP32": "D: 9e12 FP32 FLOPs/s = 9.0 TFLOPS FP32 per TensorCore [SB]",
+    "BW_HBM": "D: 7380 GB/s/chip ÷ 2 TensorCores/chip [CT-7x] (CT-7x prose rounds to ~7.37 TB/s; the spec table value is used)",
+    "BW_ICI": "D: 200 GB/s bidirectional per ICI link ÷ 2 = 100 GB/s one-way per physical link [CT-7x]; per-chip value, shared by the chip's TensorCores (see ICI_LINK_SHARING)",
+    "BW_D2D": "A (assumption): 6 x one 1D ICI link (100 GB/s one-way per link [CT-7x]) = 600 GB/s one-way; [CT-7x] states only that D2D is 6x faster than a 1D ICI link",
+    "BW_DCN": "D: 100 Gbps per chip (12.5 GB/s) ÷ 2 TensorCores/chip [CT-7x]",
+    "HBM_CAPACITY_GB": "D: 192 GiB/chip ÷ 2 TensorCores/chip = 96 GiB per TensorCore [CT-7x] (HBM_CAPACITY_GB holds GiB, see SOURCES.md)",
+    "VMEM_CAPACITY_MB": "D: 128 MiB/chip [SB] ÷ 2 TensorCores/chip = 64 MiB per TensorCore [JAX-TI] (VMEM_CAPACITY_MB holds MiB, see SOURCES.md)",
+    "ICI_AXES": "C: 3D torus interconnect [CT-7x]",
+    "ICI_DIRECTIONS_PER_AXIS": "C: 2 directions (+/-) per torus axis [CT-7x]",
+    "ICI_LINK_SHARING": "D: 2 TensorCores per chip [CT-7x] share the chip's 6 ICI links, so per-TensorCore one-way ICI egress = 6 x 100 GB/s ÷ 2 = 300 GB/s",
+    "ICI_LATENCY_US": "A (assumption): ~1 µs per-hop ICI latency (https://jax-ml.github.io/scaling-book/sharding/: 'typically around 1us')",
+    "MXU_DIM": "C: 256x256 systolic array dimension [CT-arch]"
+  }
+}

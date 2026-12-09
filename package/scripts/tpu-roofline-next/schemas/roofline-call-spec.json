@@ -1,0 +1,954 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RooflineCallSpec",
+  "description": "Call specification schema defining the contract between scripts/tpu-roofline-next/cli.py and the analytic_roofline engine.",
+  "type": "object",
+  "required": [
+    "model",
+    "regime",
+    "parallelism"
+  ],
+  "anyOf": [
+    {
+      "required": [
+        "hardware"
+      ]
+    },
+    {
+      "required": [
+        "tpu"
+      ]
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "regime": {
+            "enum": [
+              "decode",
+              "prefill"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "serving_config"
+        ],
+        "properties": {
+          "serving_config": {
+            "type": "object",
+            "required": [
+              "batch_size",
+              "context_len"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "regime": {
+            "const": "training"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "training_config"
+        ],
+        "properties": {
+          "training_config": {
+            "type": "object",
+            "required": [
+              "global_batch_size",
+              "seq_len"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "properties": {
+    "candidate_id": {
+      "type": "string",
+      "description": "Optional candidate identifier for multi-candidate exploration or sharding sweeps."
+    },
+    "backend": {
+      "type": "string",
+      "enum": [
+        "analytic_roofline"
+      ],
+      "description": "Optional roofline engine identifier (defaults to 'analytic_roofline')."
+    },
+    "backend_options": {
+      "type": "object",
+      "description": "Optional engine-specific configuration dictionary keyed by engine ID ('analytic_roofline').",
+      "properties": {
+        "analytic_roofline": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "conventions": {
+              "type": "object",
+              "description": "Optional overrides for analytic_roofline modeling conventions."
+            },
+            "modeling_conventions": {
+              "type": "object",
+              "description": "Optional overrides for analytic_roofline modeling conventions."
+            },
+            "parameters": {
+              "type": "object",
+              "description": "Optional direct symbolic parameter overrides passed to evaluate_roofline."
+            },
+            "components": {
+              "type": "array",
+              "description": "Optional explicit component graph (required when model='custom' unless top-level 'components' is provided).",
+              "items": {
+                "type": "object",
+                "required": [
+                  "component"
+                ]
+              }
+            },
+            "additional_components": {
+              "type": "array",
+              "description": "Optional component splice edits (append, prepend, insert_before, insert_after, remove).",
+              "items": {
+                "type": "object"
+              }
+            },
+            "component_overrides": {
+              "type": "object",
+              "description": "Optional per-component parameter or layer_count overrides keyed by component ID or instance ID."
+            },
+            "hardware_overrides": {
+              "type": "object",
+              "description": "Optional direct hardware parameter overrides passed to evaluate_roofline."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "model": {
+      "type": "string",
+      "description": "Set to 'custom' when specifying explicit 'components' and 'model_overrides'."
+    },
+    "model_overrides": {
+      "type": "object",
+      "description": "Optional key-value model architecture parameters or overrides (e.g., num_layers, hidden_dim, num_q_heads, num_kv_heads, head_dim, dense_ffn_hidden_dim, num_experts, top_k, expert_hidden_dim, vocab_size, num_swa_layers, num_global_layers, num_gdn_layers, num_gqa_layers).",
+      "additionalProperties": true
+    },
+    "components": {
+      "type": "array",
+      "description": "Explicit list of analytic_roofline component specifications (required when model='custom'). Discover components via '--list-components' and '--inspect-component <ID>'.",
+      "items": {
+        "type": "object",
+        "required": [
+          "component"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "component": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "layer_count": {
+            "type": [
+              "string",
+              "integer",
+              "number"
+            ]
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "additional_components": {
+      "type": "array",
+      "description": "Optional component splice edits (action: append, prepend, insert_before, insert_after, remove).",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "hardware": {
+      "type": "string",
+      "description": "Canonical hardware preset identifier key in HW_CATALOG or GCP accelerator_type (e.g., 'v7x_64', 'v5p_128', 'v5e_16', 'tpu7x-8', 'v6e-8')."
+    },
+    "tpu": {
+      "type": "object",
+      "description": "Optional GCP TPU target descriptor {'accelerator_type': ..., 'topology': ...}.",
+      "properties": {
+        "accelerator_type": {
+          "type": "string"
+        },
+        "topology": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "device_granularity": {
+      "type": "string",
+      "enum": [
+        "core",
+        "chip",
+        "auto"
+      ],
+      "description": "Whether per-rank hardware budgets target a single TensorCore ('core'), full physical chip ('chip'), or automatic resolution ('auto')."
+    },
+    "hw_overrides": {
+      "type": "object",
+      "description": "Optional key-value overrides passed to the backend's hardware configuration mapper (hw.with_overrides(**hw_overrides)).",
+      "additionalProperties": true
+    },
+    "regime": {
+      "type": "string",
+      "enum": [
+        "decode",
+        "prefill",
+        "training"
+      ],
+      "description": "Execution regime: 'decode', 'prefill', or 'training'."
+    },
+    "serving_config": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Inference serving configuration for decode and prefill regimes.",
+      "properties": {
+        "batch_size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Total batch size across all DP replicas."
+        },
+        "context_len": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "KV cache length at this decode step or prefill context."
+        },
+        "prompt_len": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Prefill prompt length in tokens."
+        },
+        "kv_prefix": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Cached KV prefix tokens already in HBM prior to active prefill chunk."
+        },
+        "active_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Active query tokens processed in the current prefill chunk or step."
+        },
+        "act_dtype": {
+          "type": "string",
+          "description": "Activation storage/compute dtype (e.g. 'bf16' for w8a16, 'fp8' for w8a8)."
+        },
+        "kv_write_dtype": {
+          "type": "string",
+          "description": "KV cache write dtype when distinct from read dtype."
+        },
+        "weight_dtype": {
+          "type": "string",
+          "enum": [
+            "bf16",
+            "fp8",
+            "fp4",
+            "int8"
+          ],
+          "description": "Weight storage dtype."
+        },
+        "kv_dtype": {
+          "type": "string",
+          "enum": [
+            "bf16",
+            "fp8",
+            "fp4",
+            "int8"
+          ],
+          "description": "KV cache storage dtype."
+        },
+        "use_fp8_gemm": {
+          "type": "boolean",
+          "description": "Use FP8 for GEMM compute."
+        },
+        "attn_matmul_dtype": {
+          "type": "string",
+          "description": "Attention QK^T / AV matmul compute precision ('' = bf16 default, 'fp8' = fp8 rate)."
+        },
+        "fp8_scale_block": {
+          "type": "integer",
+          "description": "FP8 microscale block size (0 = per-tensor)."
+        },
+        "expert_cache": {
+          "type": "boolean",
+          "description": "Model hot-expert weight residency in on-chip SRAM across decode steps."
+        },
+        "vmem_prefetch_frac": {
+          "type": "number",
+          "description": "Fraction of usable VMEM the expert prefetch cache may claim."
+        },
+        "expert_recipe": {
+          "type": "string",
+          "description": "Named precision recipe for routed experts ('' | 'W8A8' | 'W4A8' | 'W4A4')."
+        },
+        "expert_scale_block": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Weight scale-block granularity for the expert recipe."
+        },
+        "kv_block_size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Paged-attention KV cache block size in tokens."
+        },
+        "tp_rs_dtype": {
+          "type": "string",
+          "description": "ReduceScatter transport dtype."
+        },
+        "tp_ag_dtype": {
+          "type": "string",
+          "description": "AllGather transport dtype."
+        },
+        "ep_dispatch_dtype": {
+          "type": "string",
+          "description": "EP dispatch transport dtype."
+        },
+        "ep_combine_dtype": {
+          "type": "string",
+          "description": "EP combine transport dtype."
+        },
+        "moe_chunk_size": {
+          "type": "integer",
+          "description": "MoE dispatch/combine pipeline chunk size in tokens."
+        },
+        "fp4_nonexpert_compute": {
+          "type": "boolean",
+          "description": "Use FP4 compute rate on non-expert projection GEMM path when weight_dtype=='fp4'."
+        },
+        "dynamic_fp8_quant": {
+          "type": "boolean",
+          "description": "Model dynamic FP8 activation quantization scale extraction pass."
+        },
+        "serving_schedule": {
+          "type": "boolean",
+          "description": "Model fused serving-schedule mixed step (decode batch + steady-state amortized prefill tokens)."
+        },
+        "output_len": {
+          "type": "integer",
+          "description": "Mean generated tokens per request (OSL) when serving_schedule is enabled."
+        },
+        "chunk_tokens": {
+          "type": "integer",
+          "description": "Per-rank scheduler token budget for the fused step."
+        },
+        "mla_absorb_decode": {
+          "type": "boolean",
+          "description": "Enable MLA weight absorption in decode attention."
+        },
+        "attn_av_dtype": {
+          "type": "string",
+          "description": "Attention score-value (AV) matmul compute precision ('bf16', 'fp8')."
+        },
+        "kv_head_dim_sharded": {
+          "type": "boolean",
+          "description": "Whether KV head dimension is sharded over TP when TP exceeds num_kv_heads."
+        },
+        "kv_page_block_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Paged-attention KV page block size in tokens."
+        },
+        "lmhead_logits_allgather": {
+          "type": "boolean",
+          "description": "Charge TP AllGather on vocabulary logits after LM head projection."
+        },
+        "fuse_swiglu_vmem": {
+          "type": "boolean",
+          "description": "Keep intermediate gate/up/SwiGLU tensors fused in VMEM without HBM round-trips."
+        },
+        "vmem_fused_moe_roofline": {
+          "type": "boolean",
+          "description": "Fuse MoE token permute/dispatch/combine in VMEM without extra HBM round-trips."
+        },
+        "mxu_contraction_padding": {
+          "type": "boolean",
+          "description": "Whether GEMM contraction dimensions are padded to MXU systolic tile boundaries."
+        },
+        "weight_read_dtype": {
+          "type": "string",
+          "description": "Precision dtype read from HBM for GEMM weights (e.g., 'bf16', 'fp8', 'fp32')."
+        },
+        "ping_pong_microbatches": {
+          "type": "integer",
+          "description": "Number of intra-layer ping-pong microbatches for decode EP overlap."
+        },
+        "ep_comm_compute_overlap": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "overlapped",
+            "serial"
+          ],
+          "description": "Decode EP collective/compute overlap mode ('auto', 'overlapped', 'serial')."
+        },
+        "moe_gmm_tile_m": {
+          "type": "integer",
+          "description": "Grouped-matmul M-dimension tile alignment for routed experts."
+        },
+        "activation_hbm_granularity": {
+          "type": "string",
+          "description": "Activation HBM accounting granularity."
+        },
+        "execution": {
+          "type": "object",
+          "description": "Per-op-class execution matrix.",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "training_config": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Training configuration for training regime.",
+      "properties": {
+        "global_batch_size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Total sequences per step (GBS)."
+        },
+        "seq_len": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Sequence length in tokens per sequence."
+        },
+        "remat_policy": {
+          "type": "string",
+          "description": "Rematerialization policy (e.g., 'full', 'none', 'minimal', 'attn_only', 'custom')."
+        },
+        "tensors_on_device": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Explicit list of tensor names saved on device."
+        },
+        "tensors_to_offload": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Explicit list of tensor names offloaded to host DRAM."
+        },
+        "optimizer": {
+          "type": "string",
+          "description": "Optimizer type ('adamw', 'adam', 'sgd+momentum', 'muon', 'sgd')."
+        },
+        "use_fp8_gemm": {
+          "type": "boolean",
+          "description": "Use FP8 for matmuls."
+        },
+        "fp8_scale_block": {
+          "type": "integer",
+          "description": "FP8 quantization scale-block size."
+        },
+        "compute_precision": {
+          "type": "object",
+          "description": "Per-(operator-class, pass) precision map.",
+          "additionalProperties": true
+        },
+        "compute_block": {
+          "type": "object",
+          "description": "Per-(operator-class, pass) block size map.",
+          "additionalProperties": true
+        },
+        "execution": {
+          "type": "object",
+          "description": "Per-op-class execution matrix.",
+          "additionalProperties": true
+        },
+        "wgrad_dtype": {
+          "type": "string",
+          "description": "Weight gradient precision dtype (e.g., 'bf16', 'fp32')."
+        },
+        "fsdp_rs_dtype": {
+          "type": "string",
+          "description": "FSDP gradient ReduceScatter transport dtype (e.g., 'bf16', 'fp32')."
+        },
+        "weights_dtype": {
+          "type": "string",
+          "description": "Stored parameter dtype in training."
+        },
+        "weight_read_dtype": {
+          "type": "string",
+          "description": "Precision dtype read from HBM during forward/backward GEMMs (e.g., 'fp32', 'bf16', 'fp8')."
+        },
+        "fsdp_ag_dtype": {
+          "type": "string",
+          "description": "FSDP weight AllGather transport dtype (e.g., 'bf16', 'fp32')."
+        },
+        "fsdp_weight_gather": {
+          "type": "string",
+          "enum": [
+            "once_per_layer_backward",
+            "forward_gather_only",
+            "regather_for_recompute"
+          ],
+          "description": "FSDP weight gather schedule: 'once_per_layer_backward' (1 fwd AG + 1 bwd AG + 1 bwd RS), 'forward_gather_only' (1 fwd AG + 1 bwd RS; no backward weight re-gather), or 'regather_for_recompute' (extra AG during activation recomputation)."
+        },
+        "roofline_scope": {
+          "type": "string",
+          "enum": [
+            "full",
+            "matmul_attention_collectives",
+            "matmul_attention_only"
+          ],
+          "description": "Step accounting scope ('matmul_attention_collectives' omits standalone elementwise/norm/optimizer ops)."
+        },
+        "include_vocab_head": {
+          "type": "boolean",
+          "description": "Whether to include LM head / vocabulary projection and optimizer update in step totals."
+        },
+        "fuse_swiglu_vmem": {
+          "type": "boolean",
+          "description": "Whether SwiGLU gate/up/product activations stay fused in VMEM (false materializes 3*F intermediate tensors in HBM)."
+        },
+        "vmem_fused_moe_roofline": {
+          "type": "boolean",
+          "description": "Whether MoE token permute/dispatch/combine stay fused in VMEM without extra HBM round-trips."
+        },
+        "causal_attention": {
+          "type": "boolean",
+          "description": "Whether attention applies a causal triangular mask (halving attention FLOPs)."
+        },
+        "causal_swa": {
+          "type": "boolean",
+          "description": "Whether sliding-window attention applies causal masking."
+        },
+        "flash_systolic_underfill": {
+          "type": "boolean",
+          "description": "Whether attention matmuls with low contraction dimension run at half systolic rate."
+        },
+        "flash_bwd_matmuls": {
+          "type": "integer",
+          "description": "Number of equivalent attention matmuls charged in backward (e.g., 4 or 5)."
+        },
+        "remat_full_ffn": {
+          "type": "boolean",
+          "description": "Whether full rematerialization recomputes the entire FFN forward including down-projection."
+        },
+        "remat_lm_head": {
+          "type": "boolean",
+          "description": "Whether LM head forward is recomputed in backward."
+        },
+        "include_input_embedding_matmul": {
+          "type": "boolean",
+          "description": "Whether input token embedding is priced as a dense matmul."
+        },
+        "lm_head_fsdp": {
+          "type": "boolean",
+          "description": "Whether embedding and LM-head vocabulary tables are FSDP-sharded."
+        },
+        "lm_head_fsdp_regather_bwd": {
+          "type": "boolean",
+          "description": "Whether FSDP-sharded vocabulary tables are re-gathered in backward."
+        },
+        "separate_fsdp_comm_blocks": {
+          "type": "boolean",
+          "description": "Serialize FSDP communication into separate non-overlapped blocks (comm_compute_overlap == 'none')."
+        },
+        "fsdp_overlap_mode": {
+          "type": "string",
+          "description": "Optional FSDP overlap mode ('serialize' disables comm/compute overlap)."
+        },
+        "fsdp_comm_overlap_window": {
+          "type": "string",
+          "enum": [
+            "module",
+            "per_pass_module",
+            "layer",
+            "step",
+            "default"
+          ],
+          "description": "Window over which FSDP collectives overlap with compute/memory ('module' for per_module max(T_comp, T_mem, T_comm), 'per_pass_module', or 'default')."
+        },
+        "fsdp_include_d2d_phase": {
+          "type": "boolean",
+          "description": "Whether FSDP collectives include an explicit intra-chip core-to-core (D2D) phase."
+        },
+        "moe_gmm_tile_m": {
+          "type": "integer",
+          "description": "Grouped-matmul M-dimension tile alignment for routed experts."
+        },
+        "activation_hbm_granularity": {
+          "type": "string",
+          "description": "Activation HBM traffic accounting granularity."
+        },
+        "fsdp_prefetch_buffers": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Number of FSDP weight prefetch buffers."
+        },
+        "tp_ag_dtype": {
+          "type": "string"
+        },
+        "tp_rs_dtype": {
+          "type": "string"
+        },
+        "ep_a2a_dtype": {
+          "type": "string"
+        },
+        "ep_combine_dtype": {
+          "type": "string"
+        },
+        "ep_transport_scale_block": {
+          "type": "integer"
+        },
+        "ep_comm": {
+          "type": "string",
+          "enum": [
+            "a2a",
+            "ag",
+            "psum"
+          ]
+        },
+        "moe_psum_pattern": {
+          "type": "string"
+        },
+        "cp_ag_dtype": {
+          "type": "string"
+        },
+        "pp_sr_dtype": {
+          "type": "string"
+        },
+        "moe_capacity_factor": {
+          "type": "number"
+        },
+        "total_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "use_timeline_scheduler": {
+          "type": "boolean"
+        },
+        "moe_token_overlap": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "parallelism": {
+      "type": "object",
+      "description": "Parallelism configuration for inference or training. Mesh arrays are converted to tuples.",
+      "properties": {
+        "tp": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Tensor parallelism degree."
+        },
+        "ep": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "description": "Expert parallelism degree (integer scalar >= 1 or boolean true to span TP*PCP*DP)."
+        },
+        "dp": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Data parallelism degree (inference scalar degree)."
+        },
+        "pp": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Pipeline parallelism degree (inference scalar degree)."
+        },
+        "pp_layers": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": "Optional explicit per-stage transformer layer counts summing to L."
+        },
+        "cp": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Context parallelism degree (inference scalar degree)."
+        },
+        "pcp": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Prefill context parallelism degree."
+        },
+        "dcp": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Decode context parallelism degree."
+        },
+        "device_granularity": {
+          "type": "string",
+          "enum": [
+            "core",
+            "chip",
+            "auto"
+          ],
+          "description": "Per-rank device granularity ('core', 'chip', or 'auto')."
+        },
+        "fsdp": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Fully sharded data parallelism degree."
+        },
+        "attn_dp": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Attention-side data-parallelism degree."
+        },
+        "ep_comm": {
+          "type": "string",
+          "enum": [
+            "a2a",
+            "ag",
+            "all_gather",
+            "all_to_all",
+            "hierarchical_ag",
+            "psum"
+          ],
+          "description": "EP collective communication primitive ('a2a', 'ag', 'hierarchical_ag', or 'psum')."
+        },
+        "expert_tp": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Expert-weight TP degree override."
+        },
+        "latent_proj_tp": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "LatentMoE adapter TP degree override."
+        },
+        "moe_capacity_factor": {
+          "type": "number",
+          "description": "MoE routing load imbalance factor (>= 1.0)."
+        },
+        "pp_microbatches": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Number of pipeline microbatches."
+        },
+        "pp_schedule": {
+          "type": "string",
+          "description": "Pipeline schedule ('1f1b' or 'circular')."
+        },
+        "pp_virtual_stages": {
+          "type": "integer",
+          "description": "Number of virtual pipeline stages per device."
+        },
+        "ep_cp_shared": {
+          "type": "boolean",
+          "description": "Whether EP and CP share the same physical submesh."
+        },
+        "activation_partitioned": {
+          "type": "boolean",
+          "description": "Whether inter-layer activations are partitioned across TP."
+        },
+        "batch_sharded_by_ep": {
+          "type": "boolean",
+          "description": "Whether the batch is sharded across the EP axis in training."
+        },
+        "fsdp_cross_cores": {
+          "type": "boolean",
+          "description": "Whether FSDP shards across on-chip d2d cores when tp==1."
+        },
+        "fsdp_uses_cores": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Deprecated alias for fsdp_cross_cores."
+        },
+        "cores_role": {
+          "type": "string",
+          "description": "Parallelism role absorbing on-chip d2d cores."
+        },
+        "allow_split_physical_axes": {
+          "type": "boolean",
+          "description": "Allow submeshes whose factors split a physical torus axis."
+        },
+        "tp_mesh": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Explicit TP submesh dimensions (converted to tuple)."
+        },
+        "ep_mesh": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Explicit EP submesh dimensions (converted to tuple)."
+        },
+        "dp_mesh": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Explicit DP submesh dimensions (converted to tuple)."
+        },
+        "cp_mesh": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Explicit CP submesh dimensions (converted to tuple)."
+        },
+        "pp_mesh": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Explicit PP submesh dimensions (converted to tuple)."
+        },
+        "fsdp_mesh": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Explicit FSDP submesh dimensions (converted to tuple)."
+        },
+        "fsdp_transpose_mesh": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Explicit FSDP transpose submesh dimensions (converted to tuple)."
+        },
+        "attn_dp_mesh": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Explicit attention DP submesh dimensions (converted to tuple)."
+        },
+        "edp_mesh": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Explicit expert DP submesh dimensions for dual-view training (converted to tuple)."
+        }
+      },
+      "additionalProperties": true
+    },
+    "metadata": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Optional provenance and source file references.",
+      "properties": {
+        "exec_config_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Path to the execution configuration file."
+        },
+        "hardware_config_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Path to the hardware configuration file."
+        },
+        "evidence_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of architecture or model evidence file paths."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}

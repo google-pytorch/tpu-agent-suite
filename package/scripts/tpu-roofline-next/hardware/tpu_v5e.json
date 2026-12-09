@@ -1,0 +1,39 @@
+{
+  "name": "tpu_v5e",
+  "parameters": {
+    "devices_per_chip": 1,
+    "tensor_cores_per_chip": 1,
+    "Peak_MXU_BF16": 197.0,
+    "Peak_MXU_FP8": 197.0,
+    "Peak_VPU": 6.15,
+    "Peak_VPU_BF16": 6.15,
+    "Peak_VPU_FP32": 6.15,
+    "BW_HBM": 819.0,
+    "BW_ICI": 50.0,
+    "BW_DCN": 3.125,
+    "HBM_CAPACITY_GB": 16.0,
+    "VMEM_CAPACITY_MB": 128.0,
+    "ICI_AXES": 2.0,
+    "ICI_DIRECTIONS_PER_AXIS": 2.0,
+    "ICI_LATENCY_US": 1.0,
+    "MXU_DIM": 128
+  },
+  "sources": {
+    "devices_per_chip": "C: 1 logical device per chip [CT-v5e]",
+    "tensor_cores_per_chip": "C: 1 TensorCore per chip [CT-v5e]",
+    "Peak_MXU_BF16": "C: 197 TFLOPS BF16 per chip [CT-v5e]",
+    "Peak_MXU_FP8": "D: 197 TFLOPS per chip (v5e has no native FP8 MXU speedup over BF16; 393 TOPs in [CT-v5e] is INT8 only) [CT-v5e] [SB]",
+    "Peak_VPU": "A (assumption): ~6.15 TFLOPS FP32 VPU per chip (8 x 128 x 4 ALUs x ~1.5 GHz [SB]; VPU throughput is not published in [CT-v5e])",
+    "Peak_VPU_BF16": "A (assumption): ~6.15 TFLOPS VPU per chip (v5e VPU executes on FP32 vector ALUs at ~1.5 GHz [SB]; not published in [CT-v5e])",
+    "Peak_VPU_FP32": "A (assumption): ~6.15 TFLOPS FP32 VPU per chip (8 x 128 x 4 ALUs x ~1.5 GHz [SB]; not published in [CT-v5e])",
+    "BW_HBM": "D: ~819 GB/s HBM per chip ([SB] 8.19e11 B/s; [CT-v5e] lists 800 GiB/s)",
+    "BW_ICI": "D: 400 GB/s bidirectional ICI per chip ÷ 4 ICI ports ÷ 2 directions = 50 GB/s one-way per link [CT-v5e]",
+    "BW_DCN": "D: 6.4 Tbps pod DCN ÷ 256 chips ÷ 8 bits/byte = 3.125 GB/s per chip (2 x 100 Gbps NICs per 8-chip host) [CT-v5e]",
+    "HBM_CAPACITY_GB": "C: 16 GiB HBM per chip [CT-v5e] [JAX-TI] (HBM_CAPACITY_GB holds GiB, see SOURCES.md)",
+    "VMEM_CAPACITY_MB": "C: 128 MiB VMEM per TensorCore [JAX-TI] (131,072 KiB usable scoped VMEM limit in OpenXLA E1001)",
+    "ICI_AXES": "C: 2D torus interconnect (2D mesh when axis < 16) [CT-v5e]",
+    "ICI_DIRECTIONS_PER_AXIS": "C: 2 directions (+/-) per full-width 16-chip torus axis [CT-v5e] [SB]",
+    "ICI_LATENCY_US": "A (assumption): ~1 µs per-hop ICI latency (https://jax-ml.github.io/scaling-book/sharding/: 'typically around 1us')",
+    "MXU_DIM": "C: 128x128 systolic array dimension [CT-arch] [SB]"
+  }
+}

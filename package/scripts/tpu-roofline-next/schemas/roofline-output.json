@@ -1,0 +1,909 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RooflineData",
+  "type": "object",
+  "required": [
+    "metadata",
+    "parameters",
+    "modules",
+    "summary"
+  ],
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "required": [
+        "model_name",
+        "execution_phase",
+        "hardware"
+      ],
+      "properties": {
+        "model_name": {
+          "type": "string"
+        },
+        "execution_phase": {
+          "type": "string"
+        },
+        "hardware": {
+          "type": "string"
+        },
+        "roofline_engine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "analytic_roofline",
+            "roofline_agent",
+            null
+          ]
+        },
+        "source_files": {
+          "type": "object",
+          "properties": {
+            "model_blocks": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "exec_config": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hardware_config": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "evidence_files": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "type": "object",
+      "required": [
+        "hardware",
+        "precision",
+        "model"
+      ],
+      "properties": {
+        "hardware": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ParamItem"
+          }
+        },
+        "precision": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ParamItem"
+          }
+        },
+        "model": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ParamItem"
+          }
+        },
+        "sharded": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ParamItem"
+          }
+        }
+      }
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ModuleItem"
+      }
+    },
+    "hierarchy_tiers": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "required": [
+          "tier_index",
+          "tier_name",
+          "granularity",
+          "is_summary_partition",
+          "modules"
+        ],
+        "properties": {
+          "tier_index": {
+            "type": "integer"
+          },
+          "tier_name": {
+            "type": "string"
+          },
+          "granularity": {
+            "type": "string"
+          },
+          "is_summary_partition": {
+            "type": "boolean"
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/ModuleItem"
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "total_step_time_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "total_compute_time_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "total_memory_time_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "total_comm_time_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "primary_bottleneck_module_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "primary_bottleneck_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "primary_bottleneck_percentage": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "overall_bound": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "category_breakdown": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "layer_count",
+              "compute_ms",
+              "memory_ms",
+              "comm_ms",
+              "step_ms"
+            ],
+            "properties": {
+              "layer_count": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "compute_ms": {
+                "type": "number"
+              },
+              "memory_ms": {
+                "type": "number"
+              },
+              "comm_ms": {
+                "type": "number"
+              },
+              "step_ms": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "megakernel": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "MegaKernel bounds: max(total compute, memory, comm) over the full pass with no kernel boundaries. Computed by scripts/tpu-roofline-next/core/megakernel.py.",
+          "required": [
+            "per_kernel_step_time_ms",
+            "naive",
+            "unavoidable_memory"
+          ],
+          "properties": {
+            "per_kernel_step_time_ms": {
+              "type": "number"
+            },
+            "naive": {
+              "$ref": "#/definitions/MegaKernelVariant"
+            },
+            "unavoidable_memory": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/MegaKernelVariant"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "memory_bytes_by_class": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "number"
+                      }
+                    },
+                    "avoided_activation_bytes": {
+                      "type": "number"
+                    },
+                    "classification_coverage": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "provenance": {
+                      "type": "string",
+                      "enum": [
+                        "tensor_class",
+                        "hbm_budget_estimate",
+                        "unclassified"
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "module_partition": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "uses_raw_busy_times": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "onchip_capacity_mib_per_device": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_activation_working_set_mib": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "assumptions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "hbm_budget": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "weights_gib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "kv_cache_gib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "activations_gib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "optimizer_gib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gradients_gib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "transient_buffers_gib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "total_required_gib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "capacity_gib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "free_gib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "feasible": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "max_batch_at_context": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "hardware_assumptions": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "Optional list of analytical modeling assumptions or fallback hardware/topology parameters used during evaluation.",
+      "items": {
+        "type": "object"
+      }
+    },
+    "what_if_scenarios": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "Optional precision what-if scenarios (e.g., fp8_kv, fp8_full) automatically evaluated for eligible serving workloads on FP8-capable hardware.",
+      "items": {
+        "$ref": "#/definitions/WhatIfScenarioItem"
+      }
+    }
+  },
+  "definitions": {
+    "ParamItem": {
+      "type": "object",
+      "required": [
+        "symbol",
+        "name",
+        "value",
+        "unit"
+      ],
+      "properties": {
+        "symbol": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "unit": {
+          "type": "string"
+        },
+        "formula": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "citation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "OptionItem": {
+      "type": "object",
+      "required": [
+        "name",
+        "status"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "citation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "SkillRef": {
+      "type": "object",
+      "properties": {
+        "skill_file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "TermItem": {
+      "type": "object",
+      "required": [
+        "name",
+        "formula"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "formula": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "substituted_formula": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "dtype": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "throughput_symbol": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "citation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tensor_class": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "HBM tensor class of a mem_bytes_terms entry, used by the MegaKernel unavoidable-memory bound. Untagged terms count as unavoidable.",
+          "enum": [
+            "weight",
+            "kv_cache",
+            "gradient",
+            "optimizer_state",
+            "io",
+            "activation",
+            "unknown",
+            null
+          ]
+        }
+      }
+    },
+    "ModuleMetrics": {
+      "type": "object",
+      "properties": {
+        "arithmetic_intensity": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "total_flops": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "total_bytes": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "comm_payload_bytes": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "compute_time_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "memory_time_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "comm_time_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "overall_step_time_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "bound": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "raw_compute_time_ms": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Pre-overlap compute busy time, when compute_time_ms credits overlap."
+        },
+        "raw_memory_time_ms": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Pre-overlap HBM busy time, when memory_time_ms credits overlap."
+        }
+      }
+    },
+    "MegaKernelVariant": {
+      "type": "object",
+      "required": [
+        "step_time_ms",
+        "compute_time_ms",
+        "memory_time_ms",
+        "comm_time_ms",
+        "bound"
+      ],
+      "properties": {
+        "step_time_ms": {
+          "type": "number"
+        },
+        "compute_time_ms": {
+          "type": "number"
+        },
+        "memory_time_ms": {
+          "type": "number"
+        },
+        "comm_time_ms": {
+          "type": "number"
+        },
+        "bound": {
+          "type": "string",
+          "enum": [
+            "Compute",
+            "Memory",
+            "Communication"
+          ]
+        },
+        "speedup_vs_per_kernel": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "ModuleItem": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "flop_formula",
+        "mem_bytes_formula",
+        "comm_bytes_formula"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "block_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node_level": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tree_depth": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "is_leaf": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "layer_range": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "num_layers": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/OptionItem"
+          }
+        },
+        "skill_reference": {
+          "$ref": "#/definitions/SkillRef"
+        },
+        "flop_terms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/TermItem"
+          }
+        },
+        "mem_bytes_terms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/TermItem"
+          }
+        },
+        "comm_bytes_terms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/TermItem"
+          }
+        },
+        "flop_formula": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mem_bytes_formula": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "comm_bytes_formula": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unit_flops": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unit_bytes": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unit_step_time_us": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "metrics": {
+          "$ref": "#/definitions/ModuleMetrics"
+        }
+      }
+    },
+    "WhatIfScenarioItem": {
+      "type": "object",
+      "required": [
+        "scenario",
+        "label",
+        "weight_dtype",
+        "kv_dtype",
+        "act_dtype",
+        "step_time_ms",
+        "compute_time_ms",
+        "memory_time_ms",
+        "comm_time_ms",
+        "overall_bound",
+        "weights_gib",
+        "kv_cache_gib",
+        "hbm_total_gib",
+        "speedup_vs_baseline"
+      ],
+      "properties": {
+        "scenario": {
+          "type": "string",
+          "enum": [
+            "fp8_kv",
+            "fp8_full"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "weight_dtype": {
+          "type": "string"
+        },
+        "kv_dtype": {
+          "type": "string"
+        },
+        "act_dtype": {
+          "type": "string"
+        },
+        "step_time_ms": {
+          "type": "number"
+        },
+        "compute_time_ms": {
+          "type": "number"
+        },
+        "memory_time_ms": {
+          "type": "number"
+        },
+        "comm_time_ms": {
+          "type": "number"
+        },
+        "overall_bound": {
+          "type": "string"
+        },
+        "weights_gib": {
+          "type": "number"
+        },
+        "kv_cache_gib": {
+          "type": "number"
+        },
+        "hbm_total_gib": {
+          "type": "number"
+        },
+        "speedup_vs_baseline": {
+          "type": "number"
+        },
+        "kv_pool_gib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "kv_cap_reqs_per_engine": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "model1_peak_output_tok_s": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "model1_speedup_vs_baseline": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "model2_peak_output_tok_s": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "model2_speedup_vs_baseline": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

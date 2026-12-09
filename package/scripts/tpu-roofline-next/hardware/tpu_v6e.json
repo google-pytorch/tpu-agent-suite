@@ -1,0 +1,39 @@
+{
+  "name": "tpu_v6e",
+  "parameters": {
+    "devices_per_chip": 1,
+    "tensor_cores_per_chip": 1,
+    "Peak_MXU_BF16": 918.0,
+    "Peak_MXU_FP8": 918.0,
+    "Peak_VPU": 14.3,
+    "Peak_VPU_BF16": 14.3,
+    "Peak_VPU_FP32": 7.15,
+    "BW_HBM": 1638.0,
+    "BW_ICI": 100.0,
+    "BW_DCN": 12.5,
+    "HBM_CAPACITY_GB": 32.0,
+    "VMEM_CAPACITY_MB": 128.0,
+    "ICI_AXES": 2.0,
+    "ICI_DIRECTIONS_PER_AXIS": 2.0,
+    "ICI_LATENCY_US": 1.0,
+    "MXU_DIM": 256
+  },
+  "sources": {
+    "devices_per_chip": "C: 1 logical device per chip [CT-v6e]",
+    "tensor_cores_per_chip": "C: 1 TensorCore per chip [CT-v6e]",
+    "Peak_MXU_BF16": "C: 918 TFLOPS BF16 per chip [CT-v6e]",
+    "Peak_MXU_FP8": "C: 918 TFLOPS FP8 per chip (v6e column of the [CT-7x] comparison table; [JAX-TI] fp8_ops_per_second = 9.20e14, i.e. FP8 runs at the BF16 rate)",
+    "Peak_VPU": "A (assumption): ~14.3 TFLOPS BF16 VPU peak, derived as 918 TFLOPS MXU ÷ 64; the ~64x MXU-to-VPU BF16 ratio is stated in [SB] for TPU7x and assumed to carry over to v6e (v6e VPU throughput is not published in [CT-v6e])",
+    "Peak_VPU_BF16": "A (assumption): ~14.3 TFLOPS BF16 VPU peak (918 TFLOPS MXU ÷ 64 heuristic from [SB]; v6e VPU throughput is not published in [CT-v6e])",
+    "Peak_VPU_FP32": "A (assumption): ~7.15 TFLOPS FP32 VPU peak (half of packed BF16 VPU rate ~14.3 TFLOPS [SB]; v6e VPU throughput is not published in [CT-v6e])",
+    "BW_HBM": "C: 1638 GB/s HBM per chip [CT-v6e]",
+    "BW_ICI": "D: 800 GB/s bidirectional ICI per chip ÷ 4 ICI ports ÷ 2 directions = 100 GB/s one-way per link [CT-v6e]",
+    "BW_DCN": "D: 100 Gbps per chip ÷ 8 bits/byte = 12.5 GB/s (v6e column of the [CT-7x] comparison table; consistent with 4 x 200 Gbps NICs per 8-chip host in [CT-v6e])",
+    "HBM_CAPACITY_GB": "C: 32 GiB HBM per chip (v6e column of the [CT-7x] comparison table; [CT-v6e] writes '32 GB'; [JAX-TI] 34.4e9 bytes) (HBM_CAPACITY_GB holds GiB, see SOURCES.md)",
+    "VMEM_CAPACITY_MB": "C: 128 MiB VMEM per TensorCore [JAX-TI] (VMEM_CAPACITY_MB holds MiB, see SOURCES.md)",
+    "ICI_AXES": "C: 2D torus interconnect [CT-v6e]",
+    "ICI_DIRECTIONS_PER_AXIS": "C: 2 directions (+/-) per torus axis [CT-v6e]",
+    "ICI_LATENCY_US": "A (assumption): ~1 µs per-hop ICI latency (https://jax-ml.github.io/scaling-book/sharding/: 'typically around 1us')",
+    "MXU_DIM": "C: 256x256 systolic array dimension [CT-v6e]"
+  }
+}
