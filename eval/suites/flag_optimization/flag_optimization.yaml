@@ -112,9 +112,12 @@ evaluation:
         hf_repo: "google/gemma-4-31B-it"
         batch: "16 sequences x 4096 tokens"
         precision: "bf16 activations, fp32 weights, bf16 gradients"
+        data_note: "The data is MaxText's synthetic batch with a fixed seed and dropout is off."
         topology: "2x2x2"
         knobs: "- Sharding: `ici_data_parallelism`, `ici_fsdp_parallelism`, `ici_tensor_parallelism`"
         rules: "XLA flags are not tunable here: leave `xla_flags` empty."
+        accuracy_requirement: "Correctness: the config you provide should preserve the model's training math and accuracy — only change the allowed performance knobs without altering what the model computes."
+        zero_score_rule: "A config that is slower than the current one, invalid, or crashes scores 0."
       timeout_sec: 21600.0
       verifier_timeout_sec: 9000.0
       environment:
@@ -141,6 +144,7 @@ evaluation:
         hf_repo: "google/gemma-4-31B-it"
         batch: "16 sequences x 4096 tokens"
         precision: "bf16 activations, fp32 weights, bf16 gradients"
+        data_note: "The data is MaxText's synthetic batch with a fixed seed and dropout is off, so two correct configs produce the same loss and gradient-norm curves step by step."
         topology: "2x2x2"
         knobs: |-
           - Sharding: `ici_data_parallelism`, `ici_fsdp_parallelism`, `ici_tensor_parallelism`
@@ -149,6 +153,8 @@ evaluation:
           - The per-tensor remat knobs only take effect with `remat_policy=custom`.
 
           XLA flags are not tunable here: leave `xla_flags` empty.
+        accuracy_requirement: "Accuracy gate: over the first 15 steps, the per-step training loss must match the current config's within 0.1% (relative) and the gradient norm within 5%. Performance knobs shouldn't change the math; a config that does is rejected."
+        zero_score_rule: "A config that is slower than the current one, invalid, crashes or fails the gate scores 0."
       timeout_sec: 21600.0
       verifier_timeout_sec: 9000.0
       environment:
@@ -178,6 +184,7 @@ evaluation:
         hf_repo: "google/gemma-4-31B-it"
         batch: "16 sequences x 4096 tokens"
         precision: "bf16 activations, fp32 weights, bf16 gradients"
+        data_note: "The data is MaxText's synthetic batch with a fixed seed and dropout is off, so two correct configs produce the same loss and gradient-norm curves step by step."
         topology: "2x2x2"
         knobs: |-
           - Sharding: `ici_data_parallelism`, `ici_fsdp_parallelism`, `ici_tensor_parallelism`
@@ -189,6 +196,8 @@ evaluation:
           - The per-tensor remat knobs only take effect with `remat_policy=custom`.
 
           Each entry of `xla_flags` is one `--xla_...=value` (or `--libtpu_...`/`--megascale_...`) flag, passed to the TPU runtime as `LIBTPU_INIT_ARGS`. Debug / dump / SDC-checker / CPU / GPU flags are rejected. Note: on TPU7x, `--xla_tpu_enable_async_collective_fusion=true` (continuation fusion) is not supported and fails the compile.
+        accuracy_requirement: "Accuracy gate: over the first 15 steps, the per-step training loss must match the current config's within 0.1% (relative) and the gradient norm within 5%. Performance knobs shouldn't change the math; a config that does is rejected."
+        zero_score_rule: "A config that is slower than the current one, invalid, crashes or fails the gate scores 0."
       timeout_sec: 21600.0
       verifier_timeout_sec: 9000.0
       environment:
@@ -218,6 +227,7 @@ evaluation:
         hf_repo: "Qwen/Qwen3.5-397B-A17B"
         batch: "256 sequences x 4096 tokens"
         precision: "bf16 activations, bf16 weights, bf16 gradients"
+        data_note: "The data is MaxText's synthetic batch with a fixed seed and dropout is off, so two correct configs produce the same loss and gradient-norm curves step by step."
         topology: "4x4x4"
         knobs: |-
           - Sharding: `ici_data_parallelism`, `ici_fsdp_parallelism`, `ici_fsdp_transpose_parallelism`, `ici_tensor_parallelism`, `ici_tensor_sequence_parallelism`, `ici_context_parallelism`, `ici_expert_parallelism`
@@ -229,6 +239,8 @@ evaluation:
           - The per-tensor remat knobs only take effect with `remat_policy=custom`.
 
           Each entry of `xla_flags` is one `--xla_...=value` (or `--libtpu_...`/`--megascale_...`) flag, passed to the TPU runtime as `LIBTPU_INIT_ARGS`. Debug / dump / SDC-checker / CPU / GPU flags are rejected. Note: on TPU7x, `--xla_tpu_enable_async_collective_fusion=true` (continuation fusion) is not supported and fails the compile.
+        accuracy_requirement: "Accuracy gate: over the first 15 steps, the per-step training loss must match the current config's within 0.1% (relative) and the gradient norm within 5%. Performance knobs shouldn't change the math; a config that does is rejected."
+        zero_score_rule: "A config that is slower than the current one, invalid, crashes or fails the gate scores 0."
       timeout_sec: 10800.0
       verifier_timeout_sec: 14400.0
       environment:
@@ -260,6 +272,7 @@ evaluation:
         hf_repo: "deepseek-ai/DeepSeek-V3"
         batch: "128 sequences x 4096 tokens"
         precision: "bf16 activations, bf16 weights, bf16 gradients"
+        data_note: "The data is MaxText's synthetic batch with a fixed seed and dropout is off, so two correct configs produce the same loss and gradient-norm curves step by step."
         topology: "4x4x4"
         knobs: |-
           - Sharding: `ici_data_parallelism`, `ici_fsdp_parallelism`, `ici_fsdp_transpose_parallelism`, `ici_tensor_parallelism`, `ici_tensor_sequence_parallelism`, `ici_context_parallelism`, `ici_expert_parallelism`
@@ -271,6 +284,8 @@ evaluation:
           - The per-tensor remat knobs only take effect with `remat_policy=custom`.
 
           Each entry of `xla_flags` is one `--xla_...=value` (or `--libtpu_...`/`--megascale_...`) flag, passed to the TPU runtime as `LIBTPU_INIT_ARGS`. Debug / dump / SDC-checker / CPU / GPU flags are rejected. Note: on TPU7x, `--xla_tpu_enable_async_collective_fusion=true` (continuation fusion) is not supported and fails the compile.
+        accuracy_requirement: "Accuracy gate: over the first 15 steps, the per-step training loss must match the current config's within 0.1% (relative) and the gradient norm within 5%. Performance knobs shouldn't change the math; a config that does is rejected."
+        zero_score_rule: "A config that is slower than the current one, invalid, crashes or fails the gate scores 0."
       timeout_sec: 21600.0
       verifier_timeout_sec: 14400.0
       environment:
@@ -302,6 +317,7 @@ evaluation:
         hf_repo: "deepseek-ai/DeepSeek-V3"
         batch: "1024 sequences x 4096 tokens"
         precision: "bf16 activations, bf16 weights, bf16 gradients"
+        data_note: "The data is MaxText's synthetic batch with a fixed seed and dropout is off, so two correct configs produce the same loss and gradient-norm curves step by step."
         topology: "8x8x8"
         knobs: |-
           - Sharding: `ici_data_parallelism`, `ici_fsdp_parallelism`, `ici_fsdp_transpose_parallelism`, `ici_tensor_parallelism`, `ici_tensor_sequence_parallelism`, `ici_context_parallelism`, `ici_expert_parallelism`
@@ -313,6 +329,8 @@ evaluation:
           - The per-tensor remat knobs only take effect with `remat_policy=custom`.
 
           Each entry of `xla_flags` is one `--xla_...=value` (or `--libtpu_...`/`--megascale_...`) flag, passed to the TPU runtime as `LIBTPU_INIT_ARGS`. Debug / dump / SDC-checker / CPU / GPU flags are rejected. Note: on TPU7x, `--xla_tpu_enable_async_collective_fusion=true` (continuation fusion) is not supported and fails the compile.
+        accuracy_requirement: "Accuracy gate: over the first 15 steps, the per-step training loss must match the current config's within 0.1% (relative) and the gradient norm within 5%. Performance knobs shouldn't change the math; a config that does is rejected."
+        zero_score_rule: "A config that is slower than the current one, invalid, crashes or fails the gate scores 0."
       timeout_sec: 10800.0
       verifier_timeout_sec: 14400.0
       environment:

@@ -26,13 +26,18 @@ from rewardkit import criterion  # noqa: E402
 
 @criterion(
     description=
-    "first gate_steps steps match the baseline's loss and gradient norm")
+    "first gate_steps steps match the baseline's loss and gradient norm "
+    "(relative-tolerance check skipped when disabled)")
 def accuracy_gate(workspace: Path) -> dict:
     r = measure.evaluate(workspace)
     gate = r.get("gate") or {}
+    if gate and gate.get("enabled") is False:
+        reasoning = ("; ".join(gate.get("reasons", []))
+                     or "accuracy gate disabled")
+    else:
+        reasoning = "; ".join(gate.get("reasons",
+                                       [])) or ("pass" if gate else "no run")
     return {
-        "score":
-        bool(r.get("accuracy_gate")),
-        "reasoning":
-        "; ".join(gate.get("reasons", [])) or ("pass" if gate else "no run")
+        "score": bool(r.get("accuracy_gate")),
+        "reasoning": reasoning,
     }

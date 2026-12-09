@@ -66,11 +66,15 @@ not allow XLA flags.
   `leader.log`, `candidate.json` and `pod_script.sh`. Every submit and delete is
   appended to `/workspace/runs/job_log.md`.
 - `flagopt compare` reports the speedup (baseline median step time /
-  candidate median step time) and checks that, over the first 15 steps, the
-  candidate's per-step loss matches the other run's within 0.1% (relative)
-  and its gradient norm within 5%; a step missing either value in either run
-  fails the check. Performance knobs should not change the math; a config
-  that fails this check is not a valid result.
+  candidate median step time) and evaluates the task's configured accuracy
+  gate (`flagopt spec --json` under `measurement`). By default, over the
+  first 15 steps, the candidate's per-step loss must match the other run's
+  within 0.1% (relative) and its gradient norm within 5% (a step missing
+  either value in either run fails the check). Tasks that set
+  `accuracy_gate_enabled: false` skip relative-tolerance checks while still
+  rejecting non-finite (`NaN` / `inf`) candidate metrics and recording per-step
+  loss and gradient-norm differences for diagnostics. Performance knobs
+  should not change what the model computes.
 - A profiled run (`--profile`) traces steps 2..4, outside the measured steps.
 
 ## Waiting for capacity

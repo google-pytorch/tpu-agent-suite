@@ -54,6 +54,7 @@ FLAGOPT_DIR = ASSETS / "flagopt"
 CATALOG_PATH = FLAGOPT_DIR / "tasks.json"
 VERIFIERS = REPO / "eval" / "verifiers" / "flag_optimization"
 GEMMA = "flagopt-gemma4-31b-v7x-2x2x2-sharding"
+GEMMA_GATED = "flagopt-gemma4-31b-v7x-2x2x2-sharding-remat"
 
 HAVE_SUITE_DEPS = all(
     importlib.util.find_spec(m) is not None for m in ("pydantic", "yaml"))
@@ -289,12 +290,20 @@ class SuiteTest(unittest.TestCase):
                 self.assertIn(
                     f"`{cl['accelerator']}` `{spec['cluster']['topology']}` slice",
                     text)
-                self.assertIn(
-                    f"over the first {meas['gate_steps']} steps, the per-step "
-                    f"training loss must match the current config's within "
-                    f"{meas['loss_rtol'] * 100:g}% (relative) and the "
-                    f"gradient norm within {meas['grad_norm_rtol'] * 100:g}%",
-                    text)
+                if spec["measurement"].get("accuracy_gate_enabled", True):
+                    self.assertIn(
+                        f"over the first {meas['gate_steps']} steps, the per-step "
+                        f"training loss must match the current config's within "
+                        f"{meas['loss_rtol'] * 100:g}% (relative) and the "
+                        f"gradient norm within {meas['grad_norm_rtol'] * 100:g}%",
+                        text)
+                    self.assertIn("or fails the gate scores 0", text)
+                else:
+                    self.assertIn("preserve the model's training math", text)
+                    self.assertNotIn("0.1%", text)
+                    self.assertNotIn("fails the gate", text)
+                    self.assertNotIn("same loss and gradient-norm curves",
+                                     text)
                 self.assertNotIn(CATALOG["maxtext"]["image"], text)
                 self.assertNotIn("configured GKE cluster", text)
                 for snippet in (
@@ -341,6 +350,13 @@ class SuiteTest(unittest.TestCase):
                                  CATALOG["measurement"]["loss_rtol"])
                 self.assertEqual(float(venv["GRAD_NORM_RTOL"]),
                                  CATALOG["measurement"]["grad_norm_rtol"])
+                if task_id == GEMMA:
+                    self.assertFalse(
+                        spec["measurement"]["accuracy_gate_enabled"])
+                else:
+                    self.assertTrue(
+                        spec["measurement"]["accuracy_gate_enabled"])
+                self.assertNotIn("ACCURACY_GATE", venv)
                 self.assertNotIn("gke_cluster", cfg["metadata"])
 
     def test_cluster_target_is_left_to_the_config(self):
@@ -554,12 +570,14 @@ def _metrics(n: int, *, loss=lambda i: 10.0 - 0.01 * i, grad_norm=1.0):
 class AccuracyGateTest(unittest.TestCase):
 
     def setUp(self):
-        self.spec = _spec(GEMMA)
+        self.spec = _spec(GEMMA_GATED)
+        self.ungated_spec = _spec(GEMMA)
         self.n = self.spec["measurement"]["gate_steps"]
 
     def test_identical_runs_pass(self):
         gate = flagopt.accuracy_gate(self.spec, _metrics(self.n),
                                      _metrics(self.n))
+        self.assertTrue(gate["enabled"])
         self.assertTrue(gate["pass"], gate["reasons"])
 
     def test_missing_candidate_grad_norm_fails(self):
@@ -592,6 +610,121 @@ class AccuracyGateTest(unittest.TestCase):
         gate = flagopt.accuracy_gate(self.spec, _metrics(self.n),
                                      parsed["metrics"])
         self.assertFalse(gate["pass"])
+
+    def test_disabled_gate_passes_diverging_runs_with_diagnostics(self):
+        """Tasks with accuracy_gate_enabled=false pass while logging diffs."""
+        base = _metrics(self.n)
+        cand = _metrics(self.n,
+                        loss=lambda i: 15.0 - 0.01 * i,
+                        grad_norm=250.0)
+        gate = flagopt.accuracy_gate(self.ungated_spec, base, cand)
+        self.assertFalse(gate["enabled"])
+        self.assertTrue(gate["pass"])
+        self.assertEqual(gate["reasons"], [])
+        self.assertIsNone(gate["loss_rtol"])
+        self.assertIsNone(gate["grad_norm_rtol"])
+        self.assertGreater(gate["max_loss_rel_diff"], 0.4)
+        self.assertGreater(gate["max_grad_norm_rel_diff"], 100.0)
+        self.assertEqual(len(gate["per_step"]), self.n)
+        json.dumps(gate, allow_nan=False)
+
+    def test_disabled_gate_ignores_missing_steps_and_missing_values(self):
+        # Missing grad_norm (e.g. stdout fallback) and missing candidate steps
+        # are skipped when the relative-tolerance gate is disabled.
+        gate_none = flagopt.accuracy_gate(self.ungated_spec, _metrics(self.n),
+                                          _metrics(self.n, grad_norm=None))
+        self.assertFalse(gate_none["enabled"])
+        self.assertTrue(gate_none["pass"])
+        self.assertEqual(gate_none["reasons"], [])
+        json.dumps(gate_none, allow_nan=False)
+
+        gate_missing_step = flagopt.accuracy_gate(self.ungated_spec,
+                                                  _metrics(self.n),
+                                                  _metrics(self.n)[1:])
+        self.assertFalse(gate_missing_step["enabled"])
+        self.assertTrue(gate_missing_step["pass"])
+        self.assertEqual(gate_missing_step["reasons"], [])
+        self.assertEqual(len(gate_missing_step["per_step"]), self.n - 1)
+        json.dumps(gate_missing_step, allow_nan=False)
+
+    def test_disabled_gate_still_rejects_nonfinite_candidate_metrics(self):
+        base = _metrics(self.n)
+        for kwargs in ({
+                "loss": lambda i: float("nan")
+        }, {
+                "loss": lambda i: float("inf")
+        }, {
+                "grad_norm": float("nan")
+        }):
+            with self.subTest(**{k: str(v) for k, v in kwargs.items()}):
+                gate = flagopt.accuracy_gate(self.ungated_spec, base,
+                                             _metrics(self.n, **kwargs))
+                self.assertFalse(gate["enabled"])
+                self.assertFalse(gate["pass"])
+                self.assertTrue(gate["reasons"])
+                json.dumps(gate, allow_nan=False)
+        # Even if baseline is missing that step, candidate NaN loss still fails.
+        gate_missing_base = flagopt.accuracy_gate(
+            self.ungated_spec,
+            base[1:],
+            _metrics(self.n, loss=lambda i: float("nan") if i == 0 else 10.0),
+        )
+        self.assertFalse(gate_missing_base["pass"])
+        self.assertIn("step 0", gate_missing_base["reasons"][0])
+
+    def test_inf_tolerances_disable_relative_checks_and_stay_json_safe(self):
+        base = _metrics(self.n)
+        cand = _metrics(self.n,
+                        loss=lambda i: 15.0 - 0.01 * i,
+                        grad_norm=250.0)
+        gate = flagopt.accuracy_gate(self.spec,
+                                     base,
+                                     cand,
+                                     loss_rtol=float("inf"),
+                                     grad_norm_rtol=float("inf"))
+        self.assertTrue(gate["enabled"])
+        self.assertTrue(gate["pass"], gate["reasons"])
+        self.assertIsNone(gate["loss_rtol"])
+        self.assertIsNone(gate["grad_norm_rtol"])
+        json.dumps(gate, allow_nan=False)
+        # Finite check still runs when enabled with unbounded tolerances.
+        gate_nan = flagopt.accuracy_gate(
+            self.spec,
+            base,
+            _metrics(self.n, grad_norm=float("nan")),
+            loss_rtol=float("inf"),
+            grad_norm_rtol=float("inf"),
+        )
+        self.assertFalse(gate_nan["pass"])
+
+    def test_parse_helpers_reject_invalid_values(self):
+        self.assertFalse(flagopt.parse_gate_enabled("false"))
+        self.assertTrue(flagopt.parse_gate_enabled("true"))
+        self.assertTrue(flagopt.parse_gate_enabled("", default=True))
+        self.assertIsNone(flagopt.parse_rtol("inf"))
+        self.assertIsNone(flagopt.parse_rtol("off"))
+        self.assertEqual(flagopt.parse_rtol("", default=0.001), 0.001)
+        with self.assertRaises(ValueError):
+            flagopt.parse_gate_enabled("maybe")
+        with self.assertRaises(ValueError):
+            flagopt.parse_gate_enabled("none")
+        with self.assertRaises(ValueError):
+            flagopt.parse_rtol(-0.1)
+        with self.assertRaises(ValueError):
+            flagopt.parse_rtol("nan")
+
+    def test_instruction_vars_grammar_with_partial_tolerances(self):
+        iv = _load("instruction_vars_under_test",
+                   SUITE / "instruction_vars.py")
+        spec = _spec(GEMMA_GATED)
+        spec["measurement"]["loss_rtol"] = None
+        spec["measurement"]["grad_norm_rtol"] = 0.05
+        pvars = iv.prompt_vars(spec)
+        self.assertIn(
+            "the per-step gradient norm must match the current config's "
+            "within 5% (relative)",
+            pvars["accuracy_requirement"],
+        )
 
 
 class RunCandidateTest(unittest.TestCase):
@@ -1163,8 +1296,49 @@ class FlagoptCliTest(unittest.TestCase):
                  str(fast_dir)], env)
             self.assertEqual(rc, 0)
             cmp_doc = json.loads(out)
+            self.assertFalse(cmp_doc["accuracy_gate"]["enabled"])
             self.assertTrue(cmp_doc["accuracy_gate"]["pass"])
             self.assertAlmostEqual(cmp_doc["speedup"], 1.25, places=4)
+
+            # `spec` omits the gate line when disabled and shows it when enabled,
+            # while diverging loss fails only on gated tasks.
+            rc, out, _ = self._cli(["spec"], env)
+            self.assertEqual(rc, 0)
+            self.assertNotIn("Accuracy gate:", out)
+            rc, out, _ = self._cli(["spec"], {
+                **env, "FLAGOPT_TASK": GEMMA_GATED
+            })
+            self.assertEqual(rc, 0)
+            self.assertIn("Accuracy gate: enabled", out)
+            rc, out, _ = self._cli(
+                [
+                    "run", "baseline", "--label", "drift", "--runs-dir",
+                    str(runs)
+                ],
+                {
+                    **env, "FAKE_STEP_TIME": "1.6",
+                    "FAKE_LOSS_SCALE": "1.5"
+                },
+            )
+            self.assertEqual(rc, 0, out)
+            drift_dir = next(p for p in runs.iterdir()
+                             if p.is_dir() and "-drift-" in p.name)
+            rc, out, _ = self._cli(
+                ["compare", str(base_dir),
+                 str(drift_dir)], env)
+            self.assertEqual(rc, 0)
+            self.assertTrue(json.loads(out)["accuracy_gate"]["pass"])
+            rc, out, _ = self._cli(
+                ["compare", str(base_dir),
+                 str(drift_dir)],
+                {
+                    **env, "FLAGOPT_TASK": GEMMA_GATED
+                },
+            )
+            self.assertEqual(rc, 0)
+            gated_cmp = json.loads(out)
+            self.assertTrue(gated_cmp["accuracy_gate"]["enabled"])
+            self.assertFalse(gated_cmp["accuracy_gate"]["pass"])
 
             # `list` shows our jobs; `logs --tail 2` prints tail of our job.
             rc, out, _ = self._cli(["list", "--runs-dir", str(runs)], env)
@@ -1356,7 +1530,7 @@ class SpecForTheAgentTest(unittest.TestCase):
                         }) for i in range(n))
         cand = flagopt.parse_log(log, keys)["metrics"]
         self.assertIsNone(cand[0]["grad_norm"])
-        gate = flagopt.accuracy_gate(self.spec, _metrics(n), cand)
+        gate = flagopt.accuracy_gate(_spec(GEMMA_GATED), _metrics(n), cand)
         self.assertFalse(gate["pass"])
         self.assertIn("candidate grad_norm None", gate["reasons"][0])
 
@@ -1382,9 +1556,11 @@ class MeasureTest(unittest.TestCase):
     }
 
     @staticmethod
-    def setup_tests_dir(tmp: Path, config: dict | None):
+    def setup_tests_dir(tmp: Path,
+                        config: dict | None,
+                        task_id: str = GEMMA_GATED):
         """A tests/ dir as the suite stages it, with a recorded baseline."""
-        spec = _spec(GEMMA)
+        spec = _spec(task_id)
         meas = spec["measurement"]
         tests = tmp / "tests"
         for dim in ("throughput_improvement", "config_valid", "candidate_ran",
@@ -1396,7 +1572,7 @@ class MeasureTest(unittest.TestCase):
             shutil.copy2(FLAGOPT_DIR / name, tests)
         (tests / "baselines").mkdir()
         metrics = _metrics(meas["steps"])
-        (tests / "baselines" / f"{GEMMA}.json").write_text(
+        (tests / "baselines" / f"{task_id}.json").write_text(
             json.dumps({
                 "task_id": spec["task_id"],
                 "image": spec["cluster"]["image"],
@@ -1421,7 +1597,7 @@ class MeasureTest(unittest.TestCase):
         env = dict(os.environ,
                    PYTHONDONTWRITEBYTECODE="1",
                    TESTS_DIR=str(tests),
-                   FLAGOPT_TASK=GEMMA,
+                   FLAGOPT_TASK=task_id,
                    LOGS_DIR=str(tmp / "logs"),
                    WORKSPACE_DIR=str(ws),
                    FLAGOPT_LOG_DIR=str(tmp / "logs" / "verifier"),
@@ -1435,10 +1611,16 @@ class MeasureTest(unittest.TestCase):
                    FAKE_STEP_TIME="1.6")
         return tests, ws, env
 
-    def _measure(self, config, *, loss_scale=1.0, step_time=1.6, **fake_env):
+    def _measure(self,
+                 config,
+                 *,
+                 task_id: str = GEMMA_GATED,
+                 loss_scale=1.0,
+                 step_time=1.6,
+                 **fake_env):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            tests, ws, env = self.setup_tests_dir(tmp, config)
+            tests, ws, env = self.setup_tests_dir(tmp, config, task_id=task_id)
             env["FAKE_LOSS_SCALE"] = str(loss_scale)
             env["FAKE_STEP_TIME"] = str(step_time)
             env.update(fake_env)
@@ -1459,6 +1641,13 @@ class MeasureTest(unittest.TestCase):
                      if calls_log.exists() else [])
             report = (tmp / "logs" / "verifier" /
                       "verification.md").read_text("utf-8")
+            ver_json = (tmp / "logs" / "verifier" /
+                        "verification.json").read_text("utf-8")
+
+            def _reject_non_json(const: str):
+                raise ValueError(f"non-RFC8259 JSON constant: {const}")
+
+            json.loads(ver_json, parse_constant=_reject_non_json)
         return result, calls, report
 
     def test_missing_deliverable_submits_nothing(self):
@@ -1489,6 +1678,11 @@ class MeasureTest(unittest.TestCase):
         self.assertIn(f"--image {CATALOG['maxtext']['image']}", submits[0])
         self.assertTrue(any(" job cancel " in c for c in calls))
         self.assertEqual(result["backend"], "gke_job")
+        self.assertTrue(result["accuracy_gate_enabled"])
+        self.assertEqual(result["loss_rtol"],
+                         CATALOG["measurement"]["loss_rtol"])
+        self.assertEqual(result["grad_norm_rtol"],
+                         CATALOG["measurement"]["grad_norm_rtol"])
         self.assertAlmostEqual(result["speedup"], 1.25, places=4)
         self.assertTrue(result["accuracy_gate"])
         # The reward is the throughput improvement, speedup - 1.
@@ -1509,10 +1703,66 @@ class MeasureTest(unittest.TestCase):
         self.assertLess(result["speedup"], 1.0)
         self.assertEqual(result["improvement_score"], 0.0)
 
-    def test_changed_math_fails_the_gate(self):
-        result, _, _ = self._measure(self.GOOD, loss_scale=1.01)
+    def test_changed_math_fails_the_gate_on_gated_task(self):
+        result, _, _ = self._measure(self.GOOD,
+                                     task_id=GEMMA_GATED,
+                                     loss_scale=1.01)
+        self.assertTrue(result["accuracy_gate_enabled"])
         self.assertFalse(result["accuracy_gate"])
         self.assertEqual(result["improvement_score"], 0.0)
+
+    def test_disabled_gate_on_gemma_sharding_scores_improvement(self):
+        result, _, report = self._measure(self.GOOD,
+                                          task_id=GEMMA,
+                                          loss_scale=1.5)
+        self.assertFalse(result["accuracy_gate_enabled"])
+        self.assertTrue(result["accuracy_gate"])
+        self.assertIsNone(result["loss_rtol"])
+        self.assertIsNone(result["grad_norm_rtol"])
+        self.assertAlmostEqual(result["improvement_score"], 0.25, places=4)
+        self.assertGreater(result["gate"]["max_loss_rel_diff"], 0.4)
+        self.assertIn("enabled=False pass=True", report)
+
+    def test_disabled_gate_still_rejects_nan_loss_end_to_end(self):
+        result, _, report = self._measure(self.GOOD,
+                                          task_id=GEMMA,
+                                          loss_scale=float("nan"))
+        self.assertFalse(result["accuracy_gate_enabled"])
+        self.assertFalse(result["accuracy_gate"])
+        self.assertEqual(result["improvement_score"], 0.0)
+        self.assertIn("enabled=False pass=False", report)
+
+    def test_env_overrides_toggle_and_inf_tolerances(self):
+        # Re-enabling the gate via ACCURACY_GATE=true rejects changed math.
+        re_enabled, _, _ = self._measure(self.GOOD,
+                                         task_id=GEMMA,
+                                         loss_scale=1.01,
+                                         ACCURACY_GATE="true")
+        self.assertTrue(re_enabled["accuracy_gate_enabled"])
+        self.assertFalse(re_enabled["accuracy_gate"])
+        self.assertEqual(re_enabled["improvement_score"], 0.0)
+
+        # Disabling via ACCURACY_GATE=false or inf tolerances on a gated task.
+        disabled_env, _, _ = self._measure(self.GOOD,
+                                           task_id=GEMMA_GATED,
+                                           loss_scale=1.5,
+                                           ACCURACY_GATE="false")
+        self.assertFalse(disabled_env["accuracy_gate_enabled"])
+        self.assertTrue(disabled_env["accuracy_gate"])
+        self.assertAlmostEqual(disabled_env["improvement_score"],
+                               0.25,
+                               places=4)
+
+        inf_env, _, _ = self._measure(self.GOOD,
+                                      task_id=GEMMA_GATED,
+                                      loss_scale=1.5,
+                                      LOSS_RTOL="inf",
+                                      GRAD_NORM_RTOL="inf")
+        self.assertTrue(inf_env["accuracy_gate_enabled"])
+        self.assertTrue(inf_env["accuracy_gate"])
+        self.assertIsNone(inf_env["loss_rtol"])
+        self.assertIsNone(inf_env["grad_norm_rtol"])
+        self.assertAlmostEqual(inf_env["improvement_score"], 0.25, places=4)
 
     def test_unreadable_candidate_log_is_an_infra_error(self):
         """A run whose log can't be read says nothing about the config."""
@@ -1581,10 +1831,10 @@ class VerifierBudgetTest(unittest.TestCase):
                   errors: tuple[str, ...] = ()):
         tests, ws, env = MeasureTest.setup_tests_dir(tmp, MeasureTest.GOOD)
         if not recorded:
-            (tests / "baselines" / f"{GEMMA}.json").unlink()
+            (tests / "baselines" / f"{GEMMA_GATED}.json").unlink()
         env["VERIFY_DEADLINE_SEC"] = deadline
         calls = []
-        spec = _spec(GEMMA)
+        spec = _spec(GEMMA_GATED)
         summary = flagopt.summarize(spec, _metrics(26))
 
         def fake_run(_spec, _cand, **kw):
@@ -1968,34 +2218,39 @@ class RewardkitTest(unittest.TestCase):
     """The compiled tests/ directory through its generated test.sh."""
 
     def test_reward_json(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            _, ws, env = MeasureTest.setup_tests_dir(tmp / "unused",
-                                                     MeasureTest.GOOD)
-            tests = tmp / "tests"
-            shutil.copytree(compiled() / GEMMA / "tests", tests)
-            shutil.copytree(tmp / "unused" / "tests" / "baselines",
-                            tests / "baselines",
-                            dirs_exist_ok=True)
-            bin_dir = Path(sys.executable).parent
-            env.update(TESTS_DIR=str(tests),
-                       PATH=f"{bin_dir}:{env.get('PATH', '')}")
-            subprocess.run(["bash", str(tests / "test.sh")],
-                           env=env,
-                           check=True,
-                           capture_output=True,
-                           text=True,
-                           timeout=300)
-            reward = json.loads((tmp / "unused" / "logs" / "verifier" /
-                                 "reward.json").read_text("utf-8"))
-        self.assertEqual(
-            sorted(reward),
-            sorted([
-                "accuracy_gate", "candidate_ran", "config_valid",
-                "infra_error", "throughput_improvement", "reward"
-            ]))
-        self.assertAlmostEqual(reward["reward"], 0.25, places=3)
-        self.assertEqual(reward["infra_error"], 0.0)
+        for task_id, loss_scale in ((GEMMA_GATED, "1.0"), (GEMMA, "1.5")):
+            with self.subTest(
+                    task=task_id), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                _, ws, env = MeasureTest.setup_tests_dir(tmp / "unused",
+                                                         MeasureTest.GOOD,
+                                                         task_id=task_id)
+                tests = tmp / "tests"
+                shutil.copytree(compiled() / task_id / "tests", tests)
+                shutil.copytree(tmp / "unused" / "tests" / "baselines",
+                                tests / "baselines",
+                                dirs_exist_ok=True)
+                bin_dir = Path(sys.executable).parent
+                env.update(TESTS_DIR=str(tests),
+                           FAKE_LOSS_SCALE=loss_scale,
+                           PATH=f"{bin_dir}:{env.get('PATH', '')}")
+                subprocess.run(["bash", str(tests / "test.sh")],
+                               env=env,
+                               check=True,
+                               capture_output=True,
+                               text=True,
+                               timeout=300)
+                reward = json.loads((tmp / "unused" / "logs" / "verifier" /
+                                     "reward.json").read_text("utf-8"))
+                self.assertEqual(
+                    sorted(reward),
+                    sorted([
+                        "accuracy_gate", "candidate_ran", "config_valid",
+                        "infra_error", "throughput_improvement", "reward"
+                    ]))
+                self.assertAlmostEqual(reward["reward"], 0.25, places=3)
+                self.assertEqual(reward["accuracy_gate"], 1.0)
+                self.assertEqual(reward["infra_error"], 0.0)
 
 
 if __name__ == "__main__":

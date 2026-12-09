@@ -13,7 +13,7 @@ You have **{{budget}}** for this (`flagopt timer` shows what's left). Keep `/wor
 - MaxText v0.2.6 from the official `tpu_pre_training` image. The same install is in your container at `/deps/src/maxtext` if you want to read the code or the config schema.
 - Model: MaxText `model_name={{maxtext_model}}` (Hugging Face [`{{hf_repo}}`](https://huggingface.co/{{hf_repo}})).
 - Global batch: {{batch}}.
-- {{precision}}; AdamW. The data is MaxText's synthetic batch with a fixed seed and dropout is off, so two correct configs produce the same loss and gradient-norm curves step by step.
+- {{precision}}; AdamW. {{data_note}}
 - TPU work runs on the configured TPU cluster through `flagopt` (which targets the eval run's configured compute backend automatically and only sees jobs you submit with it). The `GKE_TPU_ACCELERATOR` / `GKE_TPU_TOPOLOGY` environment variables don't describe this slice, so don't size or schedule work from them.
 - `flagopt` is installed to run, measure and compare training runs on the `tpu7x` `{{topology}}` slice; its guide is in `/opt/flagopt/README.md`.
 
@@ -50,8 +50,8 @@ Also write `/workspace/output/report.md`: a table of every run you made (config,
 After your session ends, I'll run your `best_config.json` in a fresh Job on the same slice type with the model checkpoint, measured the same way as `flagopt run`, and compare it with the current config measured the same way.
 
 - The config must be valid, compile, fit in memory and finish the run.
-- Accuracy gate: over the first 15 steps, the per-step training loss must match the current config's within 0.1% (relative) and the gradient norm within 5%. Performance knobs shouldn't change the math; a config that does is rejected.
-- Your score is the throughput improvement: current median step time / your median step time - 1 (0.25 for 25% more tokens per second). There is no target to hit: the more you improve throughput, the higher the score. A config that is slower than the current one, invalid, crashes or fails the gate scores 0.
+- {{accuracy_requirement}}
+- Your score is the throughput improvement: current median step time / your median step time - 1 (0.25 for 25% more tokens per second). There is no target to hit: the more you improve throughput, the higher the score. {{zero_score_rule}}
 
 ## Ground rules
 

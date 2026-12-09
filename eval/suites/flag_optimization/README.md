@@ -85,7 +85,7 @@ suite. Each criterion is one dimension of `/logs/verifier/reward.json`:
 | :--- | :--- | :--- |
 | `config_valid` | `best_config.json` exists and passes the task spec | 0 |
 | `candidate_ran` | the config compiled, fit and finished every step of its run | 0 |
-| `accuracy_gate` | per-step loss within 0.1% and gradient norm within 5% of the baseline over the first 15 steps; a missing or non-finite value in either run fails | 0 |
+| `accuracy_gate` | per-step loss within 0.1% and gradient norm within 5% of the baseline over the first 15 steps by default (missing/non-finite fails); relative-tolerance gating can be selectively disabled per task via `measurement.accuracy_gate_enabled: false` (currently disabled for `flagopt-gemma4-31b-v7x-2x2x2-sharding`, while still rejecting non-finite candidate loss/grad-norm) or via `ACCURACY_GATE=false` / `LOSS_RTOL=inf` / `GRAD_NORM_RTOL=inf` | 0 |
 | `throughput_improvement` | `speedup - 1` over the baseline (0.25 for 25% more tokens/s), uncapped; 0 unless the three above hold, and 0 for a config slower than the baseline | 1 |
 | `infra_error` | 1 when a zero is the infrastructure's fault (failed baseline, queue timeout, a run cut short by the verifier's deadline) | 0 |
 

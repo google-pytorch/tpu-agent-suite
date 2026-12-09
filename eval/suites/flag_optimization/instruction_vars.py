@@ -71,6 +71,8 @@ XLA_TUNABLE = (
     "fusion) is not supported and fails the compile.")
 XLA_FIXED = "XLA flags are not tunable here: leave `xla_flags` empty."
 
+_FLAGOPT = None
+
 
 def load_flagopt():
     """The flagopt module of this suite (it lives in the task image).
@@ -78,6 +80,9 @@ def load_flagopt():
     Loaded without writing bytecode: assets/flagopt/ is copied into the image
     as is, and a stray __pycache__ there would change its content hash.
     """
+    global _FLAGOPT
+    if _FLAGOPT is not None:
+        return _FLAGOPT
     spec = importlib.util.spec_from_file_location(
         "flagopt", SUITE_DIR / "assets" / "flagopt" / "flagopt.py")
     module = importlib.util.module_from_spec(spec)
@@ -87,6 +92,7 @@ def load_flagopt():
         spec.loader.exec_module(module)
     finally:
         sys.dont_write_bytecode = previous
+    _FLAGOPT = module
     return module
 
 
@@ -139,6 +145,57 @@ def prompt_vars(spec: dict[str, Any]) -> dict[str, str]:
     rules_text = ("\n".join(rules) + "\n\n"
                   if rules else "") + (XLA_TUNABLE if xla else XLA_FIXED)
     hours = spec["time_budget_sec"] / 3600
+    meas = spec["measurement"]
+    flagopt = load_flagopt()
+    gate_enabled = flagopt.parse_gate_enabled(
+        meas.get("accuracy_gate_enabled"), default=True)
+    if gate_enabled:
+        data_note = (
+            "The data is MaxText's synthetic batch with a fixed seed and "
+            "dropout is off, so two correct configs produce the same loss "
+            "and gradient-norm curves step by step.")
+        loss_rtol = flagopt.parse_rtol(meas.get("loss_rtol"))
+        gn_rtol = flagopt.parse_rtol(meas.get("grad_norm_rtol"))
+        if loss_rtol is not None and gn_rtol is not None:
+            checks_text = (
+                f"the per-step training loss must match the current config's "
+                f"within {loss_rtol * 100:g}% (relative) and "
+                f"the gradient norm within {gn_rtol * 100:g}%")
+        elif loss_rtol is not None:
+            checks_text = (
+                f"the per-step training loss must match the current config's "
+                f"within {loss_rtol * 100:g}% (relative)")
+        elif gn_rtol is not None:
+            checks_text = (
+                f"the per-step gradient norm must match the current config's "
+                f"within {gn_rtol * 100:g}% (relative)")
+        else:
+            checks_text = ""
+        if checks_text:
+            accuracy_requirement = (
+                f"Accuracy gate: over the first {int(meas['gate_steps'])} "
+                f"steps, {checks_text}. Performance knobs shouldn't "
+                "change the math; a config that does is rejected.")
+        else:
+            accuracy_requirement = (
+                f"Accuracy gate: over the first {int(meas['gate_steps'])} "
+                "steps, both runs must log finite training loss and gradient "
+                "norms. Performance knobs shouldn't change the math; a config "
+                "that does is rejected.")
+        zero_score_rule = (
+            "A config that is slower than the current one, invalid, crashes "
+            "or fails the gate scores 0.")
+    else:
+        data_note = (
+            "The data is MaxText's synthetic batch with a fixed seed and "
+            "dropout is off.")
+        accuracy_requirement = (
+            "Correctness: the config you provide should preserve the model's "
+            "training math and accuracy — only change the allowed performance "
+            "knobs without altering what the model computes.")
+        zero_score_rule = (
+            "A config that is slower than the current one, invalid, or "
+            "crashes scores 0.")
     return {
         "model":
         model["display"].split(" (")[0].strip(),
@@ -159,12 +216,18 @@ def prompt_vars(spec: dict[str, Any]) -> dict[str, str]:
         "precision": (f"{DTYPE[fixed['dtype']]} activations, "
                       f"{DTYPE[fixed['weight_dtype']]} weights, "
                       f"{DTYPE[fixed['grad_dtype']]} gradients"),
+        "data_note":
+        data_note,
         "topology":
         hw["topology"],
         "knobs":
         "\n".join(knobs),
         "rules":
         rules_text,
+        "accuracy_requirement":
+        accuracy_requirement,
+        "zero_score_rule":
+        zero_score_rule,
     }
 
 

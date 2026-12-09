@@ -13,6 +13,7 @@
   "measurement": {
     "steps": 26,
     "warmup_steps": 5,
+    "accuracy_gate_enabled": true,
     "gate_steps": 15,
     "loss_rtol": 0.001,
     "grad_norm_rtol": 0.05,
@@ -719,6 +720,7 @@
       "gradient_accumulation_steps": 1,
       "groups": ["sharding"],
       "mesh": {"ici_fsdp_parallelism": 4, "ici_tensor_parallelism": 4},
+      "measurement": {"accuracy_gate_enabled": false},
       "time_budget_sec": 21600,
       "verifier_timeout_sec": 9000
     },

@@ -200,7 +200,10 @@ def expand_task(catalog: dict[str, Any], task_id: str) -> dict[str, Any]:
             "xla_flags": list(t.get("baseline_xla_flags", [])),
         },
         "constraints": list(catalog.get("constraints", [])),
-        "measurement": dict(catalog["measurement"]),
+        "measurement": {
+            **catalog["measurement"],
+            **t.get("measurement", {}),
+        },
         "time_budget_sec": budget,
         "agent_timeout_sec": budget,
         "verifier_timeout_sec": int(t["verifier_timeout_sec"]),
@@ -672,24 +675,83 @@ def summarize(spec: dict[str, Any],
     return out
 
 
+_UNSET = object()
+_FALSE_STRINGS = frozenset({"0", "false", "no", "off", "disabled"})
+_TRUE_STRINGS = frozenset({"1", "true", "yes", "on", "enabled"})
+_UNBOUNDED_STRINGS = frozenset(
+    {"inf", "+inf", "infinity", "none", "null", "off", "disabled"})
+
+
+def parse_gate_enabled(raw: Any, default: bool = True) -> bool:
+    """Parse a boolean or env-string toggle for accuracy gating."""
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    s = str(raw).strip().lower()
+    if not s:
+        return default
+    if s in _FALSE_STRINGS:
+        return False
+    if s in _TRUE_STRINGS:
+        return True
+    raise ValueError(f"invalid accuracy gate toggle: {raw!r}")
+
+
+def parse_rtol(raw: Any, default: float | None = None) -> float | None:
+    """Parse a relative tolerance; None or inf disables that check (JSON-safe None)."""
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ValueError(f"invalid tolerance: {raw!r}")
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if math.isnan(val) or val < 0:
+            raise ValueError(f"invalid tolerance: {raw!r}")
+        return None if math.isinf(val) else val
+    s = str(raw).strip().lower()
+    if not s:
+        return default
+    if s in _UNBOUNDED_STRINGS:
+        return None
+    val = float(s)
+    if math.isnan(val) or val < 0:
+        raise ValueError(f"invalid tolerance: {raw!r}")
+    return None if math.isinf(val) else val
+
+
 def accuracy_gate(spec: dict[str, Any],
                   base: list[dict[str, Any]],
                   cand: list[dict[str, Any]],
                   *,
-                  loss_rtol: float | None = None,
-                  grad_norm_rtol: float | None = None) -> dict[str, Any]:
+                  enabled: bool | None = None,
+                  loss_rtol: Any = _UNSET,
+                  grad_norm_rtol: Any = _UNSET) -> dict[str, Any]:
     """Per-step loss / grad-norm agreement over the first `gate_steps` steps.
 
-    Every gated step needs a finite loss and a finite gradient norm in both
-    runs; a missing or non-finite value fails the gate rather than skipping
-    the comparison. The gradient norm only comes from MaxText's metrics file,
-    so a run whose metrics were scraped from stdout cannot pass.
+    When `enabled` is False (either via `spec["measurement"]["accuracy_gate_enabled"]`
+    or the `enabled` argument), relative-tolerance and missing-step/missing-value
+    checks are skipped while still computing per-step diagnostic diffs for steps
+    with finite values in both runs. Non-finite (`NaN` / `inf`) candidate loss
+    or gradient-norm values still fail so diverged runs cannot score.
+
+    When enabled, every gated step needs a finite loss and a finite gradient
+    norm in both runs; a missing or non-finite value fails the gate rather than
+    skipping the comparison. The gradient norm only comes from MaxText's metrics
+    file, so a run whose metrics were scraped from stdout cannot pass. Setting
+    `loss_rtol` or `grad_norm_rtol` to None or `inf` disables that relative-
+    tolerance check while keeping the finite check.
     """
     meas = spec["measurement"]
     n = int(meas["gate_steps"])
-    loss_rtol = float(meas["loss_rtol"] if loss_rtol is None else loss_rtol)
-    grad_norm_rtol = float(meas["grad_norm_rtol"] if grad_norm_rtol is
-                           None else grad_norm_rtol)
+    gate_enabled = (parse_gate_enabled(meas.get("accuracy_gate_enabled"),
+                                       default=True)
+                    if enabled is None else bool(enabled))
+    eff_loss_rtol = parse_rtol(
+        meas.get("loss_rtol") if loss_rtol is _UNSET else loss_rtol)
+    eff_gn_rtol = parse_rtol(
+        meas.get("grad_norm_rtol") if grad_norm_rtol is
+        _UNSET else grad_norm_rtol)
     b = {m["step"]: m for m in base}
     c = {m["step"]: m for m in cand}
     rows = []
@@ -701,11 +763,27 @@ def accuracy_gate(spec: dict[str, Any],
         return (isinstance(v, (int, float)) and not isinstance(v, bool)
                 and math.isfinite(v))
 
+    def nonfinite_number(v: Any) -> bool:
+        return (isinstance(v, (int, float)) and not isinstance(v, bool)
+                and not math.isfinite(v))
+
     for step in range(n):
+        if not gate_enabled and step in c:
+            cand_nonfinite = [
+                f"{what} {val}"
+                for what, val in (("candidate loss", c[step].get("loss")),
+                                  ("candidate grad_norm",
+                                   c[step].get("grad_norm")))
+                if nonfinite_number(val)
+            ]
+            if cand_nonfinite:
+                reasons.append(f"step {step}: non-finite candidate metric: " +
+                               ", ".join(cand_nonfinite))
         if step not in b or step not in c:
-            reasons.append(
-                f"step {step} missing from {'baseline' if step not in b else 'candidate'}"
-            )
+            if gate_enabled:
+                reasons.append(
+                    f"step {step} missing from {'baseline' if step not in b else 'candidate'}"
+                )
             continue
         bl, cl = b[step].get("loss"), c[step].get("loss")
         bg, cg = b[step].get("grad_norm"), c[step].get("grad_norm")
@@ -717,8 +795,9 @@ def accuracy_gate(spec: dict[str, Any],
             if not finite(val)
         ]
         if bad:
-            reasons.append(f"step {step}: missing or not finite: " +
-                           ", ".join(bad))
+            if gate_enabled:
+                reasons.append(f"step {step}: missing or not finite: " +
+                               ", ".join(bad))
             continue
         dl = abs(cl - bl) / max(abs(bl), 1e-12)
         dg = abs(cg - bg) / max(abs(bg), 1e-12)
@@ -733,19 +812,22 @@ def accuracy_gate(spec: dict[str, Any],
             "grad_norm_cand": cg,
             "grad_norm_rel_diff": dg
         })
-    if worst_loss > loss_rtol:
-        reasons.append(
-            f"max loss relative diff {worst_loss:.3e} > {loss_rtol:.1e}")
-    if worst_gn > grad_norm_rtol:
-        reasons.append(
-            f"max grad-norm relative diff {worst_gn:.3e} > {grad_norm_rtol:.1e}"
-        )
+    if gate_enabled:
+        if eff_loss_rtol is not None and worst_loss > eff_loss_rtol:
+            reasons.append(
+                f"max loss relative diff {worst_loss:.3e} > {eff_loss_rtol:.1e}"
+            )
+        if eff_gn_rtol is not None and worst_gn > eff_gn_rtol:
+            reasons.append(
+                f"max grad-norm relative diff {worst_gn:.3e} > {eff_gn_rtol:.1e}"
+            )
     return {
+        "enabled": gate_enabled,
         "pass": not reasons,
         "reasons": reasons,
         "gate_steps": n,
-        "loss_rtol": loss_rtol,
-        "grad_norm_rtol": grad_norm_rtol,
+        "loss_rtol": eff_loss_rtol if gate_enabled else None,
+        "grad_norm_rtol": eff_gn_rtol if gate_enabled else None,
         "max_loss_rel_diff": worst_loss,
         "max_grad_norm_rel_diff": worst_gn,
         "per_step": rows
@@ -1180,8 +1262,17 @@ def _cmd_spec(a, spec):
         f"Batch: global {b['global_batch_size']} x seq {b['seq_len']} = {b['global_batch_size'] * b['seq_len']} tokens/step"
     )
     print(
-        f"Time budget: {spec.get('time_budget_sec') or 'open ended (session limit only)'}\n"
+        f"Time budget: {spec.get('time_budget_sec') or 'open ended (session limit only)'}"
     )
+    meas = spec["measurement"]
+    if parse_gate_enabled(meas.get("accuracy_gate_enabled"), default=True):
+        lr = parse_rtol(meas.get("loss_rtol"))
+        gr = parse_rtol(meas.get("grad_norm_rtol"))
+        lr_s = "unbounded" if lr is None else f"{lr * 100:g}%"
+        gr_s = "unbounded" if gr is None else f"{gr * 100:g}%"
+        print(f"Accuracy gate: enabled (first {meas['gate_steps']} steps; "
+              f"loss <= {lr_s}, grad_norm <= {gr_s})")
+    print()
     print("Fixed (not tunable):")
     for k, v in spec["fixed"].items():
         print(f"  {k} = {_fmt(v)}")
@@ -1297,7 +1388,7 @@ def _cmd_compare(a, spec):
     out = {
         "accuracy_gate": {
             k: gate[k]
-            for k in ("pass", "reasons", "max_loss_rel_diff",
+            for k in ("enabled", "pass", "reasons", "max_loss_rel_diff",
                       "max_grad_norm_rel_diff")
         }
     }

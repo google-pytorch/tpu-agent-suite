@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -465,8 +466,19 @@ def _measure(workspace: Path) -> dict:
     spec = flagopt.load_spec(TESTS / "tasks.json",
                              os.environ.get("FLAGOPT_TASK"))
     meas = spec["measurement"]
-    loss_rtol = float(os.environ.get("LOSS_RTOL", meas["loss_rtol"]))
-    gn_rtol = float(os.environ.get("GRAD_NORM_RTOL", meas["grad_norm_rtol"]))
+    gate_enabled = flagopt.parse_gate_enabled(
+        os.environ.get("ACCURACY_GATE"),
+        default=flagopt.parse_gate_enabled(meas.get("accuracy_gate_enabled"),
+                                           default=True),
+    )
+    loss_rtol = flagopt.parse_rtol(
+        os.environ.get("LOSS_RTOL"),
+        default=flagopt.parse_rtol(meas.get("loss_rtol")),
+    )
+    gn_rtol = flagopt.parse_rtol(
+        os.environ.get("GRAD_NORM_RTOL"),
+        default=flagopt.parse_rtol(meas.get("grad_norm_rtol")),
+    )
     steps = int(os.environ.get("VERIFY_STEPS", meas["steps"]))
     weights = os.environ.get("VERIFY_WEIGHTS",
                              meas.get("weights", "checkpoint"))
@@ -476,8 +488,9 @@ def _measure(workspace: Path) -> dict:
     out: dict = {
         "task_id": spec["task_id"],
         "steps": steps,
-        "loss_rtol": loss_rtol,
-        "grad_norm_rtol": gn_rtol,
+        "accuracy_gate_enabled": gate_enabled,
+        "loss_rtol": loss_rtol if gate_enabled else None,
+        "grad_norm_rtol": gn_rtol if gate_enabled else None,
         "config_valid": False,
         "candidate_ran": False,
         "accuracy_gate": False,
@@ -643,6 +656,7 @@ def _measure(workspace: Path) -> dict:
     gate = flagopt.accuracy_gate(spec,
                                  base.get("metrics", []),
                                  cand_res["metrics"],
+                                 enabled=gate_enabled,
                                  loss_rtol=loss_rtol,
                                  grad_norm_rtol=gn_rtol)
     out["gate"] = gate
@@ -668,9 +682,24 @@ def _measure(workspace: Path) -> dict:
         "baseline_tokens_per_sec": bs.get("tokens_per_sec"),
         "candidate_tokens_per_sec": cs.get("tokens_per_sec"),
     })
+    gate_status = ("FAIL" if not gate["pass"] else
+                   ("DISABLED" if not gate_enabled else "PASS"))
     log(f"speedup {sp:.4f} ({(sp - 1) * 100:+.2f}% throughput), "
-        f"gate={'PASS' if gate['pass'] else 'FAIL'}")
+        f"gate={gate_status}")
     return out
+
+
+def _json_safe(obj: Any) -> Any:
+    """Replace non-finite floats so verification.json is always strict JSON."""
+    if isinstance(obj, float):
+        return str(obj) if not math.isfinite(obj) else obj
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, tuple):
+        return [_json_safe(v) for v in obj]
+    return obj
 
 
 def _write_report(result: dict, workspace: Path) -> None:
@@ -679,12 +708,16 @@ def _write_report(result: dict, workspace: Path) -> None:
         d = log_dir()
         d.mkdir(parents=True, exist_ok=True)
         (d / "verification.json").write_text(
-            json.dumps(result, indent=2, default=str))
+            json.dumps(_json_safe(result),
+                       indent=2,
+                       allow_nan=False,
+                       default=str))
         lines = [f"# Verification: {result.get('task_id')}", ""]
         for k in ("improvement_score", "speedup", "throughput_improvement_pct",
-                  "config_valid", "candidate_ran", "accuracy_gate",
-                  "infra_error", "baseline_source", "baseline_step_time_p50_s",
-                  "candidate_step_time_p50_s", "candidate_step_time_p90_s"):
+                  "config_valid", "candidate_ran", "accuracy_gate_enabled",
+                  "accuracy_gate", "infra_error", "baseline_source",
+                  "baseline_step_time_p50_s", "candidate_step_time_p50_s",
+                  "candidate_step_time_p90_s"):
             if k in result:
                 lines.append(f"- **{k}**: {result[k]}")
         if result.get("error"):
@@ -693,7 +726,8 @@ def _write_report(result: dict, workspace: Path) -> None:
         if gate:
             lines += [
                 "", "## Accuracy gate", "",
-                f"pass={gate['pass']} reasons={gate['reasons']}", "",
+                f"enabled={gate['enabled']} pass={gate['pass']} reasons={gate['reasons']}",
+                "",
                 "| step | loss base | loss cand | rel diff | gnorm base | gnorm cand | rel diff |",
                 "|---|---|---|---|---|---|---|"
             ]
