@@ -492,6 +492,111 @@ class TestGitOps(unittest.TestCase):
         self.assertEqual(
             self._prep(7, [c_next["sha"]], [1])["worktree"], "wt-1")
 
+    def test_init_reroots_vllm_plugin_and_patch_applies(self) -> None:
+        vllm_repo = self.base / "vllm_torchtpu_src"
+        (vllm_repo / "src" / "vllm_torchtpu").mkdir(parents=True)
+        (vllm_repo / "tests").mkdir(parents=True)
+        _wt(vllm_repo / "src" / "vllm_torchtpu" / "__init__.py", "V = 1\n")
+        _wt(vllm_repo / "src" / "vllm_torchtpu" / "attn.py", "TILE = 64\n")
+        _wt(vllm_repo / "tests" / "test_attn.py", "assert True\n")
+        _wt(vllm_repo / "__flags.json", '{"env": {"ROOT_FLAG": 1}}\n')
+
+        ws = self.base / "ws_vllm"
+        ws.mkdir()
+        init = git_ops.init_campaign_repo(
+            8,
+            vllm_repo,
+            ws,
+            initial_flags={"server_args": ["--max-num-seqs", "32"]},
+        )
+        self.assertEqual(init["code_prefix"], "src")
+        # Only `vllm_torchtpu/` + `__flags.json` land in the repo; --initial-flags wins.
+        tree = subprocess.run(
+            [
+                "git", f"--git-dir={git_ops.paths.get_campaign_git_dir(8)}",
+                "ls-tree", "-r", "--name-only", init["sha"]
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        self.assertEqual(
+            sorted(tree),
+            [
+                "__flags.json", "vllm_torchtpu/__init__.py",
+                "vllm_torchtpu/attn.py"
+            ],
+        )
+        self.assertEqual(
+            git_ops.read_flags_from_commit(8, init["sha"]),
+            {"server_args": ["--max-num-seqs", "32"]},
+        )
+
+        prep = git_ops.prepare_worktree(8, ws, [init["sha"]], parent_ids=[1])
+        wt = Path(prep["worktree_path"])
+        _wt(wt / "vllm_torchtpu" / "attn.py", "TILE = 128\n")
+        _wt(wt / "__flags.json", '{"server_args": ["--max-num-seqs", "64"]}\n')
+        c2 = git_ops.propose_candidate_commit(8, ws, prep["worktree"],
+                                              init["sha"])
+        code_diff, flags_diff = git_ops.compute_candidate_diffs(
+            8, init["sha"], c2["sha"])
+        self.assertIn("a/vllm_torchtpu/attn.py", code_diff)
+        self.assertNotIn("__flags.json", code_diff)
+        self.assertIn("64", flags_diff)
+
+        # The exported patch applies cleanly and idempotently via apply_vllm_patch.sh.
+        patch_path = self.base / "cand.patch"
+        self.assertEqual(
+            git_ops.export_code_patch(8, init["sha"], c2["sha"], patch_path),
+            patch_path)
+        target_src = self.base / "installed_src"
+        shutil.copytree(vllm_repo / "src", target_src)
+        applier = (Path(__file__).resolve().parents[3] / "package" /
+                   "scripts" / "common" / "vllm_patches" /
+                   "apply_vllm_patch.sh")
+        for _ in range(2):
+            proc = subprocess.run(
+                ["bash",
+                 str(applier),
+                 str(patch_path),
+                 str(target_src)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+        self.assertEqual(
+            (target_src / "vllm_torchtpu" /
+             "attn.py").read_text(encoding="utf-8"),
+            "TILE = 128\n",
+        )
+
+        # Other layouts: --code-dir at the package itself, an explicit probe
+        # prefix (good and bad), and a tree with no plugin (imported as-is).
+        ws2 = self.base / "ws_pkg"
+        ws2.mkdir()
+        pkg_init = git_ops.init_campaign_repo(
+            9, vllm_repo / "src" / "vllm_torchtpu", ws2)
+        self.assertEqual(pkg_init["code_prefix"], ".")
+        ws3 = self.base / "ws_prefix"
+        ws3.mkdir()
+        prefixed = git_ops.init_campaign_repo(10,
+                                              vllm_repo,
+                                              ws3,
+                                              code_prefix="src")
+        self.assertEqual(prefixed["code_prefix"], "src")
+        # Without --initial-flags the source root's __flags.json is kept (else {}).
+        self.assertEqual(git_ops.read_flags_from_commit(10, prefixed["sha"]),
+                         {"env": {
+                             "ROOT_FLAG": 1
+                         }})
+        self.assertEqual(git_ops.read_flags_from_commit(9, pkg_init["sha"]),
+                         {})
+        with self.assertRaises(constants.ValidationError):
+            git_ops.init_campaign_repo(11, vllm_repo, ws3, code_prefix="lib")
+        self.assertIsNone(
+            git_ops.init_campaign_repo(12, self.code_dir, ws3)["code_prefix"])
+
 
 if __name__ == "__main__":
     unittest.main()

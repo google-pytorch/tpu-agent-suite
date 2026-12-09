@@ -161,6 +161,29 @@ class TestSchemaValidation(unittest.TestCase):
             with self.assertRaises(constants.ValidationError):
                 schemas.load_json_object(bad_utf8.name, "Protocol Config")
 
+        # `base_eval_args` (lm_eval flags) and `eval_recipe_args` (eval_recipe.sh keys).
+        good_eval = schemas.validate_protocol_config(
+            _proto(execution_spec=dict(
+                espec,
+                base_eval_args=(
+                    '--model_args \'{"enable_thinking": false}\' --seed 42'),
+                eval_recipe_args=
+                "EVAL_TASKS=mmlu_pro EVAL_LIMIT=full SERVER_WAIT_TIMEOUT_S=9600",
+            )))
+        self.assertEqual(
+            good_eval["execution_spec"]["eval_recipe_args"],
+            "EVAL_TASKS=mmlu_pro EVAL_LIMIT=full SERVER_WAIT_TIMEOUT_S=9600")
+        # Thin wiring check: reserved flags + delegated eval_args/recipe_args validators.
+        for bad_eval_spec in (
+                dict(espec, base_eval_args="--tasks gsm8k"),
+                dict(espec, base_eval_args="--model_args model=evil"),
+                dict(espec, eval_recipe_args="SERVED_MODEL_NAME=evil"),
+        ):
+            with self.subTest(bad_eval_spec=bad_eval_spec):
+                with self.assertRaises(constants.ValidationError):
+                    schemas.validate_protocol_config(
+                        _proto(execution_spec=bad_eval_spec))
+
     def test_hypothesis_and_flags_validation(self):
         self.assertEqual(
             schemas.validate_hypothesis_config(_hyp())["target_scope"], "step")
@@ -238,12 +261,24 @@ class TestSchemaValidation(unittest.TestCase):
         }, {
                 "eval_limit": 1
         }, {
+                "eval_recipe_args": "EVAL_LIMIT=1"
+        }, {
                 "base_eval_args": "--num_fewshot 0"
         }, {
                 "model": "tiny"
         }):
             with self.assertRaises(constants.ValidationError):
                 schemas.validate_flags_dict(bf)
+
+        with self.assertRaises(constants.ValidationError):
+            schemas.validate_flags_dict(
+                {"server_args": ["--no-enable-prefix-caching"]},
+                base_server_args="--enable-prefix-caching --port 8000",
+            )
+        schemas.validate_flags_dict(
+            {"server_args": ["--max-num-seqs", "64"]},
+            base_server_args="--enable-prefix-caching --port 8000",
+        )
 
 
 if __name__ == "__main__":

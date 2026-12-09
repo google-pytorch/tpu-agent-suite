@@ -237,6 +237,9 @@ def propose_candidate(
             supersedes_id=supersedes_id,
             wt_state=wt_state,
         )
+        base_server_args = db.exec_query(
+            conn, "get_protocol_by_id",
+            id=int(campaign["protocol"])).fetchone()["exec_base_server_args"]
 
         # Run slow git staging/object writes outside SQLite BEGIN IMMEDIATE.
         commit_info = git_ops.propose_candidate_commit(
@@ -247,6 +250,7 @@ def propose_candidate(
             message=short_innovation,
             state=wt_state,
             worktree_dir=resolved_wt,
+            base_server_args=base_server_args,
         )
 
         pinned_cid: int | None = None

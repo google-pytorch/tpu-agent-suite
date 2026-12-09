@@ -155,6 +155,7 @@ def _stage_target_inputs(
         "base_server_args": protocol_row["exec_base_server_args"],
         "base_client_args": protocol_row["exec_base_client_args"],
         "base_eval_args": protocol_row["exec_base_eval_args"],
+        "eval_recipe_args": protocol_row["exec_eval_recipe_args"],
         "accuracy_metric": protocol_row["accuracy_gate_metric"],
     }
     if extra_context:
@@ -1304,6 +1305,8 @@ def _record_dispatched_job(
                 kind=kind,
                 baseline_candidate=baseline_candidate_id,
                 baseline_measurement=baseline_measurement_id,
+                accuracy_value=None,
+                passed_accuracy=None,
                 status=constants.JobStatus.DISPATCHED.value,
             )
     except BaseException:
@@ -1429,6 +1432,10 @@ def submit_microbenchmark(
             )
 
     requested_trial = trial.strip() if trial and trial.strip() else None
+    if requested_trial == campaign_ops.IMPORTED_BASELINE_TRIAL:
+        raise constants.ValidationError(
+            f"trial name {requested_trial!r} is reserved for imported baselines"
+        )
     if requested_trial is not None:
         _verify_microbenchmark_group_baseline(
             conn,
@@ -1556,6 +1563,10 @@ def submit_e2e_benchmark(
         workspace, out_dir, "--out-dir") if out_dir is not None else None)
 
     requested_trial = trial.strip() if trial and trial.strip() else None
+    if requested_trial == campaign_ops.IMPORTED_BASELINE_TRIAL:
+        raise constants.ValidationError(
+            f"trial name {requested_trial!r} is reserved for imported baselines"
+        )
     if (state == constants.CampaignState.ACTIVE.value
             and candidate_id != int(campaign["champion"])):
         assert round_id is not None

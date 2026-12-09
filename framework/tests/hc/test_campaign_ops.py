@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import shutil
@@ -25,7 +26,7 @@ from unittest import mock
 
 from framework import items, jsonio
 from framework import paths as base_paths
-from framework.hc import campaign_ops, cli, constants, db, paths
+from framework.hc import campaign_ops, cli, constants, db, git_ops, paths
 from framework.tests.hc import _helpers
 
 Path = pathlib.Path
@@ -352,6 +353,59 @@ class TestCampaignLifecycleCli(_helpers.HcCliTestCase):
         parsed = cli.build_parser().parse_args(
             ["--package", "sym-pkg@2.0.0", "round", "open"])
         self.assertEqual(parsed.package, "sym-pkg@2.0.0")
+
+    def test_open_campaign_initial_flags_and_required_code_dir(self) -> None:
+        # --code-dir is required on campaign open.
+        self.assertNotEqual(
+            self._run_hc("campaign", "open", str(self.camp_json),
+                         str(self.proto_json))[0],
+            0,
+        )
+
+        # Reject --initial-flags colliding with locked base_server_args.
+        proto_locked = _helpers.make_protocol_cfg(is_micro=False)
+        proto_locked["execution_spec"]["base_server_args"] = (
+            "--max-model-len 32768 --enable-prefix-caching --port 8000")
+        proto_locked_path = self.base / "proto_locked.json"
+        jsonio.write_json(proto_locked_path, proto_locked)
+        bad_flags = self.base / "bad_flags.json"
+        jsonio.write_json(bad_flags,
+                          {"server_args": ["--no-enable-prefix-caching"]})
+        self.assertNotEqual(
+            self._run_hc("campaign", "open", str(self.camp_json),
+                         str(proto_locked_path), "--code-dir",
+                         str(self.code_dir), "--initial-flags",
+                         str(bad_flags))[0],
+            0,
+        )
+        self.assertIn("locked", self._last_stderr)
+
+        good_flags = self.base / "init_flags.json"
+        jsonio.write_json(
+            good_flags,
+            {
+                "env": {
+                    "VLLM_ASYNC_SCHEDULING": 1
+                },
+                "server_args": ["--tensor-parallel-size", "8"],
+            },
+        )
+        rc, out = self._run_hc("campaign", "open", str(self.camp_json),
+                               str(proto_locked_path), "--code-dir",
+                               str(self.code_dir), "--initial-flags",
+                               str(good_flags))
+        self.assertEqual(rc, 0, msg=self._last_stderr)
+        opened_doc = json.loads(out)
+        self.assertIsNone(opened_doc["code_prefix"])
+        self.assertEqual(
+            git_ops.read_flags_from_commit(1, opened_doc["sha"]),
+            {
+                "env": {
+                    "VLLM_ASYNC_SCHEDULING": 1
+                },
+                "server_args": ["--tensor-parallel-size", "8"],
+            },
+        )
 
 
 if __name__ == "__main__":

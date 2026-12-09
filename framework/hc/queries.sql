@@ -42,7 +42,7 @@ INSERT INTO Protocols (
     has_accuracy_gate, accuracy_gate_metric, accuracy_gate_comparator,
     accuracy_gate_threshold, accuracy_gate_is_relative, accuracy_gate_relative_to,
     exec_image, exec_microbenchmark_target, exec_base_server_args,
-    exec_base_client_args, exec_base_eval_args
+    exec_base_client_args, exec_base_eval_args, exec_eval_recipe_args
 ) VALUES (
     :workload_kind, :primary_metric, :compute_profile, :primary_metric_unit,
     :primary_metric_direction, :primary_metric_statistic, :min_replicates,
@@ -51,7 +51,7 @@ INSERT INTO Protocols (
     :has_accuracy_gate, :accuracy_gate_metric, :accuracy_gate_comparator,
     :accuracy_gate_threshold, :accuracy_gate_is_relative, :accuracy_gate_relative_to,
     :exec_image, :exec_microbenchmark_target, :exec_base_server_args,
-    :exec_base_client_args, :exec_base_eval_args
+    :exec_base_client_args, :exec_base_eval_args, :exec_eval_recipe_args
 );
 
 -- name: insert_protocol_cell
@@ -384,7 +384,7 @@ INSERT INTO Jobs (
 ) VALUES (
     :job_id, :round, :candidate, :protocol, :trial, :kind,
     NULL, :baseline_candidate, :baseline_measurement,
-    NULL, NULL, :status
+    :accuracy_value, :passed_accuracy, :status
 );
 
 -- name: list_non_failed_candidate_round_trials

@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS Protocols (
     exec_microbenchmark_target TEXT,
     exec_base_server_args TEXT,
     exec_base_client_args TEXT,
-    exec_base_eval_args TEXT
+    exec_base_eval_args TEXT,
+    exec_eval_recipe_args TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS Protocol_Cells (

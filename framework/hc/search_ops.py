@@ -423,6 +423,8 @@ def search_candidates(
             doc["diff_base"] = diff_base_enum.value
             doc["code_diff"] = code_diff
             doc["flags_diff"] = flags_diff
+            doc["flags"] = git_ops.read_flags_from_commit(
+                campaign_id, str(row["sha"]))
         results.append(doc)
     return results
 

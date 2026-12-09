@@ -250,6 +250,10 @@ class TestStatusAndSearchCommands(_helpers.HcCliTestCase):
         self.assertIn("+TILE_N = 512", str(cand3_init["code_diff"]))
         self.assertNotIn("__flags.json", str(cand3_champ["code_diff"]))
         self.assertIn("--xla_test=2", str(cand3_champ["flags_diff"]))
+        self.assertEqual(cand3_champ["flags"],
+                         {"env": {
+                             "XLA_FLAGS": "--xla_test=2"
+                         }})
 
         # Verify --baseline-measurement 1 overrides current_baseline (2) for candidate 2.
         cand2_default = self._parse_jsonl(

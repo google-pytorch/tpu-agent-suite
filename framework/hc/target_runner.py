@@ -17,6 +17,11 @@ Staged into a job's working directory beside canonical launcher scripts
 (`serve_vllm.sh`, `serve_sglang.sh`, `eval_recipe.sh`, `forward_run.py`) to run
 `serve-vllm`, `serve-sglang`, `eval-vllm`, or `run-microbenchmark` from sealed
 `__hc_context.json`, candidate `__flags.json`, and optional `candidate.patch`.
+
+Stdlib only: it runs with the target image's Python. `validate_candidate_server_args`,
+`parse_eval_recipe_args` and `extract_and_format_eval_model_args` are also imported
+by the host (`framework.hc.schemas`) so `campaign open` and `candidate propose`
+enforce the same rules the target does.
 """
 
 from __future__ import annotations
@@ -42,6 +47,38 @@ FLAGS_FILENAME = "__flags.json"
 PATCH_FILENAME = "candidate.patch"
 VLLM_PATCHES_FILE = "vllm_patches.txt"
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_OPTION_TOKEN_RE = re.compile(r"^--?[A-Za-z][A-Za-z0-9_-]*$")
+_BASH_DQ_ESCAPE_RE = re.compile(
+    r"(\$\{(?:SERVED_MODEL_NAME|EVAL_BASE_URL)\})|([\\\"$`])")
+DEFAULT_EVAL_SEED = "42,42,None,42"
+DEFAULT_EVAL_MODEL_ARGS = "num_concurrent=16"
+_LOCKED_EVAL_MODEL_ARG_KEYS = frozenset({"model", "base_url"})
+# `eval_recipe.sh` KEY=VALUE arguments a protocol may set; the rest are derived.
+_EVAL_RECIPE_KEYS = frozenset({
+    "EVAL_TASKS",
+    "EVAL_LIMIT",
+    "SERVER_WAIT_TIMEOUT_S",
+    "LM_EVAL_VERSION",
+    "EVAL_COORD_PORT",
+})
+_LOCKED_EVAL_RECIPE_KEYS = frozenset({"SERVED_MODEL_NAME", "SERVER_PORT"})
+_EVAL_LIMIT_RE = re.compile(r"^(full|[1-9][0-9]*)$")
+_PLAIN_VALUE_RE = re.compile(r"^[^\s\x00-\x1f\x7f]+$")
+_BLOCKED_SERVER_FLAG_NAMES = frozenset({
+    "model",
+    "model-path",
+    "served-model-name",
+    "load-format",
+    "revision",
+    "code-revision",
+    "tokenizer",
+})
+_BLOCKED_SERVER_FLAG_PREFIXES = ("tokenizer-", )
+_SERVER_FLAG_ALIASES: dict[str, str] = {
+    "-tp": "tensor-parallel-size",
+    "-pp": "pipeline-parallel-size",
+    "-dp": "data-parallel-size",
+}
 
 # Canonical launcher filenames staged into the job working directory.
 LAUNCHERS: dict[str, str] = {
@@ -159,25 +196,64 @@ def _launcher(workdir: Path, kind: str) -> Path:
     raise FileNotFoundError(f"{LAUNCHERS[kind]} was not staged into {workdir}")
 
 
+def _canonical_server_flag_key(token: str) -> str | None:
+    """Return canonical option key for a CLI flag token, or None if not an option."""
+    flag = token.split("=", 1)[0]
+    if not _OPTION_TOKEN_RE.fullmatch(flag):
+        return None
+    if flag in _SERVER_FLAG_ALIASES:
+        return _SERVER_FLAG_ALIASES[flag]
+    if flag.startswith("--"):
+        stem = flag[2:].replace("_", "-")
+        if stem.startswith("no-") and len(stem) > 3:
+            stem = stem[3:]
+        return stem
+    return flag.replace("_", "-")
+
+
+def _is_blocked_server_flag(canonical_key: str) -> bool:
+    return (canonical_key in _BLOCKED_SERVER_FLAG_NAMES
+            or canonical_key.startswith(_BLOCKED_SERVER_FLAG_PREFIXES))
+
+
+def validate_candidate_server_args(
+    cand_server_args: Sequence[str],
+    base_server_args: str | Sequence[str] | None = None,
+) -> None:
+    """Reject candidate `server_args` that violate the blocklist or collide with `base_server_args`."""
+    tokens = [str(t) for t in cand_server_args]
+    if (tokens and not tokens[0].startswith("-")) or "--" in tokens:
+        raise ValueError(
+            f"{FLAGS_FILENAME}.server_args cannot contain positional arguments or '--'"
+        )
+    locked_keys = {
+        key
+        for tok in _tokens(base_server_args)
+        if (key := _canonical_server_flag_key(tok)) is not None
+    }
+    for tok in tokens:
+        key = _canonical_server_flag_key(tok)
+        if key is None:
+            continue
+        if _is_blocked_server_flag(key):
+            raise ValueError(
+                f"{FLAGS_FILENAME}.server_args cannot set reserved flag {tok!r}"
+            )
+        if key in locked_keys:
+            raise ValueError(
+                f"{FLAGS_FILENAME}.server_args cannot override locked "
+                f"base_server_args flag {tok!r}")
+
+
 def serving_args(workdir: Path, *, engine: str,
                  cli_args: Sequence[str]) -> list[str]:
     """Build the argument list for `serve_vllm.sh` or `serve_sglang.sh`."""
     ctx = _load_json_dict(workdir / CONTEXT_FILENAME, required=True)
     flags = _load_json_dict(workdir / FLAGS_FILENAME)
     cand_server_args = _tokens(flags.get("server_args"))
-    cand_known, _ = _parse_flags(
-        cand_server_args,
-        "--model",
-        "--model-path",
-        "--served-model-name",
-    )
-    if ((cand_server_args and not cand_server_args[0].startswith("-"))
-            or "--" in cand_server_args
-            or any(v is not None for v in vars(cand_known).values())):
-        raise ValueError(
-            f"{FLAGS_FILENAME}.server_args cannot override model or --served-model-name"
-        )
-    combined = _tokens(ctx.get("base_server_args")) + cand_server_args
+    base_tokens = _tokens(ctx.get("base_server_args"))
+    validate_candidate_server_args(cand_server_args, base_tokens)
+    combined = base_tokens + cand_server_args
     cli = [str(a) for a in cli_args]
     if _parse_flags(cli, "--port")[0].port is not None:
         _, combined = _parse_flags(combined, "--port")
@@ -314,10 +390,105 @@ def serve(workdir: Path, engine: str, cli_args: Sequence[str]) -> int:
     return 1  # unreachable
 
 
+def parse_eval_recipe_args(raw: str | None) -> dict[str, str]:
+    """Parse protocol `eval_recipe_args` (`KEY=VALUE ...`) for `eval_recipe.sh`.
+
+    Only the recipe's optional keys may appear; `SERVED_MODEL_NAME` and
+    `SERVER_PORT` are derived by the runner and locked.
+    """
+    out: dict[str, str] = {}
+    for tok in _tokens(raw):
+        key, sep, val = tok.partition("=")
+        if not sep or not key or not val:
+            raise ValueError(
+                f"eval_recipe_args entry {tok!r} must be KEY=VALUE")
+        if key in _LOCKED_EVAL_RECIPE_KEYS:
+            raise ValueError(f"eval_recipe_args cannot set locked key {key}")
+        if key not in _EVAL_RECIPE_KEYS:
+            raise ValueError(
+                f"eval_recipe_args has unknown key {key}; accepted: "
+                f"{' '.join(sorted(_EVAL_RECIPE_KEYS))}")
+        if key in out:
+            raise ValueError(f"eval_recipe_args sets {key} more than once")
+        if key == "EVAL_LIMIT":
+            ok = bool(_EVAL_LIMIT_RE.fullmatch(val))
+        elif key == "SERVER_WAIT_TIMEOUT_S":
+            ok = val.isdigit() and int(val) >= 1
+        elif key == "EVAL_COORD_PORT":
+            ok = val.isdigit() and 1 <= int(val) <= 65535
+        else:
+            ok = bool(_PLAIN_VALUE_RE.fullmatch(val))
+        if not ok:
+            raise ValueError(f"eval_recipe_args has invalid {key}={val!r}")
+        out[key] = val
+    return out
+
+
 def _default_eval_task(ctx: Mapping[str, Any]) -> str:
     want = str(ctx.get("accuracy_metric") or "").strip()
     inferred = want.split("/", 1)[0].strip() if "/" in want else ""
-    return str(ctx.get("eval_tasks") or inferred or "mmlu_pro").strip()
+    return inferred or "mmlu_pro"
+
+
+def _escape_bash_dq(text: str) -> str:
+    """Escape `text` for bash double quotes while preserving `${SERVED_MODEL_NAME}` and `${EVAL_BASE_URL}`."""
+    return _BASH_DQ_ESCAPE_RE.sub(
+        lambda m: m.group(1) if m.group(1) is not None else "\\" + m.group(2),
+        text,
+    )
+
+
+def _check_model_arg_keys(keys: Sequence[Any]) -> None:
+    for key in keys:
+        if not isinstance(key,
+                          str) or not key or not _PLAIN_VALUE_RE.fullmatch(
+                              key) or "=" in key:
+            raise ValueError(f"--model_args has invalid key {key!r}")
+        if key in _LOCKED_EVAL_MODEL_ARG_KEYS:
+            raise ValueError(
+                f"--model_args cannot set locked key {key!r}; the runner "
+                "injects model=${SERVED_MODEL_NAME} and base_url=${EVAL_BASE_URL}"
+            )
+
+
+def extract_and_format_eval_model_args(
+        eval_tokens: Sequence[str]) -> tuple[str, list[str]]:
+    """Split `--model_args` out of `base_eval_args` tokens and lock `model` / `base_url`.
+
+    Returns `(model_args_expr, remaining_tokens)`; the expression is a
+    double-quoted bash word for `eval_cmd.txt`. JSON (`{...}`) and
+    comma-separated `k=v` forms are both accepted; absent, the default is
+    `num_concurrent=16`.
+    """
+    parser = _FlagParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--model_args", action="append", default=[])
+    ns, rest = parser.parse_known_args([str(t) for t in eval_tokens])
+    if len(ns.model_args) > 1:
+        raise ValueError("base_eval_args sets --model_args twice")
+    raw: str | None = ns.model_args[0] if ns.model_args else None
+
+    locked = [("model", "${SERVED_MODEL_NAME}"),
+              ("base_url", "${EVAL_BASE_URL}")]
+    if raw is not None and raw.lstrip().startswith("{"):
+        try:
+            parsed = json.loads(raw)
+        except ValueError as exc:
+            raise ValueError(f"--model_args is not valid JSON: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("--model_args JSON must be an object")
+        _check_model_arg_keys(list(parsed))
+        payload = dict(locked)
+        payload.update(parsed)
+        body = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    else:
+        extra = (DEFAULT_EVAL_MODEL_ARGS if raw is None else raw.strip())
+        pairs = [p for p in extra.split(",") if p] if extra else []
+        for pair in pairs:
+            if "=" not in pair:
+                raise ValueError(f"--model_args entry {pair!r} must be k=v")
+        _check_model_arg_keys([p.split("=", 1)[0] for p in pairs])
+        body = ",".join([f"{k}={v}" for k, v in locked] + pairs)
+    return f'"{_escape_bash_dq(body)}"', rest
 
 
 def eval_args(workdir: Path, cli_args: Sequence[str]) -> list[str]:
@@ -326,19 +497,19 @@ def eval_args(workdir: Path, cli_args: Sequence[str]) -> list[str]:
     flags = _load_json_dict(workdir / FLAGS_FILENAME)
     model = _resolve_model(workdir, ctx)
     served_name = str(ctx.get("target_model") or model or "model").strip()
-    task = _default_eval_task(ctx)
-    limit = str(ctx.get("eval_limit") or "100").strip()
     server_tokens = _tokens(ctx.get("base_server_args")) + _tokens(
         flags.get("server_args"))
     port = (str(ctx.get("server_port") or "").strip()
             or _parse_flags(server_tokens, "--port")[0].port or "8000")
 
-    args = [
-        f"SERVED_MODEL_NAME={served_name}",
-        f"EVAL_TASKS={task}",
-        f"EVAL_LIMIT={limit}",
-        f"SERVER_PORT={port}",
-    ]
+    recipe = {
+        "SERVED_MODEL_NAME": served_name,
+        "EVAL_TASKS": _default_eval_task(ctx),
+        "EVAL_LIMIT": "100",
+        "SERVER_PORT": port,
+    }
+    recipe.update(parse_eval_recipe_args(ctx.get("eval_recipe_args")))
+    args = [f"{k}={v}" for k, v in recipe.items()]
     for tok in cli_args:
         if "=" in tok:
             key, val = tok.split("=", 1)
@@ -361,17 +532,27 @@ def eval_args(workdir: Path, cli_args: Sequence[str]) -> list[str]:
         )
     eval_cmd = workdir / "eval_cmd.txt"
     if not eval_cmd.is_file():
-        extra = " ".join(
-            shlex.quote(t) for t in _tokens(ctx.get("base_eval_args")))
-        line = (
-            "lm_eval --model local-chat-completions "
-            '--tasks "${EVAL_TASKS}" '
-            '--model_args "model=${SERVED_MODEL_NAME},base_url=${EVAL_BASE_URL},num_concurrent=16" '
-            "--apply_chat_template --log_samples "
-            '--output_path "${EVAL_OUTPUT_DIR}" '
-            "${EVAL_LIMIT_ARG}")
-        eval_cmd.write_text(f"{line} {extra}".rstrip() + "\n",
-                            encoding="utf-8")
+        model_args_expr, extra_tokens = extract_and_format_eval_model_args(
+            _tokens(ctx.get("base_eval_args")))
+        has_seed = _parse_flags(extra_tokens, "--seed")[0].seed is not None
+        cmd_parts = [
+            "lm_eval",
+            "--model",
+            "local-chat-completions",
+            "--tasks",
+            '"${EVAL_TASKS}"',
+            "--model_args",
+            model_args_expr,
+            "--apply_chat_template",
+            "--log_samples",
+            "--output_path",
+            '"${EVAL_OUTPUT_DIR}"',
+            "${EVAL_LIMIT_ARG}",
+        ]
+        if not has_seed:
+            cmd_parts.extend(["--seed", DEFAULT_EVAL_SEED])
+        cmd_parts.extend(shlex.quote(t) for t in extra_tokens)
+        eval_cmd.write_text(" ".join(cmd_parts) + "\n", encoding="utf-8")
     return args
 
 
@@ -411,14 +592,17 @@ def _is_multihost_worker(env: Mapping[str, str]) -> bool:
 
 
 def run_eval(workdir: Path, cli_args: Sequence[str]) -> int:
-    """Run the shipped accuracy recipe, then write `summary.json` on host 0."""
-    flags = _load_json_dict(workdir / FLAGS_FILENAME)
-    env = _job_env(flags)
+    """Run the shipped accuracy recipe, then write `summary.json` on host 0.
+
+    The recipe (and so `lm_eval`) runs with the job's own environment, never
+    the candidate's `__flags.json` `env`: that reaches only the server, which
+    `vllm_server_cmd.txt` starts through `serve-vllm`. Otherwise a candidate
+    `PYTHONPATH` or `PYTHONSTARTUP` could shadow the grader.
+    """
     args = eval_args(workdir, cli_args)
     proc = subprocess.run(
         ["bash", str(_launcher(workdir, "eval")), *args],
         cwd=workdir,
-        env=env,
         check=False)
     if _is_multihost_worker(os.environ):
         return proc.returncode

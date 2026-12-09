@@ -25,7 +25,7 @@ import shlex
 from typing import Any, Mapping
 
 from framework import jsonio, utils
-from framework.hc import constants
+from framework.hc import constants, target_runner
 
 Path = pathlib.Path
 
@@ -38,6 +38,7 @@ _RESERVED_CONTEXT_FLAG_KEYS = frozenset({
     "client_args",
     "eval_args",
     "eval_limit",
+    "eval_recipe_args",
     "eval_tasks",
     "model",
     "target_model",
@@ -49,7 +50,6 @@ _RESERVED_EVAL_FLAGS = (
     "--limit",
     "-L",
     "--model",
-    "--model_args",
     "--output_path",
     "-o",
 )
@@ -131,8 +131,12 @@ def _is_non_null_scalar_flag_value(val: Any) -> bool:
     return val is not None and _is_scalar_flag_value(val)
 
 
-def validate_flags_dict(raw: Any) -> dict[str, Any]:
-    """Validate a parsed `__flags.json` object."""
+def validate_flags_dict(
+    raw: Any,
+    *,
+    base_server_args: str | None = None,
+) -> dict[str, Any]:
+    """Validate a parsed `__flags.json` object (and optional `base_server_args` collisions)."""
     if not isinstance(raw, dict):
         raise constants.ValidationError(
             f"{constants.FLAGS_FILENAME} must contain a JSON dictionary")
@@ -178,6 +182,15 @@ def validate_flags_dict(raw: Any) -> dict[str, Any]:
             raise constants.ValidationError(
                 f"unsupported value type for {constants.FLAGS_FILENAME}[{key!r}]"
             )
+    raw_server_args = raw.get("server_args")
+    if raw_server_args is not None:
+        try:
+            tokens = (shlex.split(raw_server_args) if isinstance(
+                raw_server_args, str) else [str(t) for t in raw_server_args])
+            target_runner.validate_candidate_server_args(
+                tokens, base_server_args)
+        except ValueError as exc:
+            raise constants.ValidationError(str(exc)) from exc
     return raw
 
 
@@ -279,7 +292,7 @@ def validate_protocol_config(
 
     spec = out["execution_spec"]
     for k in ("microbenchmark_target", "base_server_args", "base_client_args",
-              "base_eval_args"):
+              "base_eval_args", "eval_recipe_args"):
         spec.setdefault(k, None)
     target = spec["microbenchmark_target"]
     if is_microbenchmark:
@@ -299,6 +312,14 @@ def validate_protocol_config(
             "Protocol Config.execution_spec.microbenchmark_target is only allowed on microbenchmark protocols"
         )
 
+    if spec["eval_recipe_args"]:
+        try:
+            target_runner.parse_eval_recipe_args(spec["eval_recipe_args"])
+        except ValueError as exc:
+            raise constants.ValidationError(
+                f"Protocol Config.execution_spec.eval_recipe_args: {exc}"
+            ) from exc
+
     if spec["base_eval_args"]:
         try:
             eval_tokens = shlex.split(spec["base_eval_args"])
@@ -312,6 +333,12 @@ def validate_protocol_config(
                 raise constants.ValidationError(
                     f"Protocol Config.execution_spec.base_eval_args cannot specify {tok!r} (managed by accuracy protocol)"
                 )
+        try:
+            target_runner.extract_and_format_eval_model_args(eval_tokens)
+        except ValueError as exc:
+            raise constants.ValidationError(
+                f"Protocol Config.execution_spec.base_eval_args: {exc}"
+            ) from exc
     return out
 
 

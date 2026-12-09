@@ -15,10 +15,12 @@
 
 from __future__ import annotations
 
+import math
 import os
 import pathlib
 import shutil
 import sqlite3
+import uuid
 from typing import Any
 
 from framework import items, jsonio
@@ -31,6 +33,7 @@ _HC_DIR = pathlib.Path(__file__).resolve().parent
 _REPO_OR_PKG_ROOT = _HC_DIR.parents[1]
 TARGET_RUNNER_FILENAME = "target_runner.py"
 SEALED_MANIFEST_FILENAME = "manifest.json"
+IMPORTED_BASELINE_TRIAL = "imported_baseline"
 
 
 def cancel_dispatched_jobs(
@@ -121,6 +124,7 @@ def insert_protocol(conn: sqlite3.Connection, validated: dict[str,
         exec_base_server_args=exec_spec["base_server_args"],
         exec_base_client_args=exec_spec["base_client_args"],
         exec_base_eval_args=exec_spec["base_eval_args"],
+        exec_eval_recipe_args=exec_spec["eval_recipe_args"],
     )
     protocol_id = int(cur.lastrowid)
     for idx, cell in enumerate(validated["measurement_cells"]):
@@ -564,7 +568,8 @@ def open_campaign(
     campaign_config_path: Path,
     protocol_config_path: Path,
     code_dir: Path,
-    microbenchmark_protocol_path: Path | None,
+    initial_flags_path: Path | None = None,
+    microbenchmark_protocol_path: Path | None = None,
     package: str | None = None,
     telem: telemetry.TelemetryBuffer,
 ) -> dict[str, Any]:
@@ -595,6 +600,15 @@ def open_campaign(
             is_microbenchmark=True,
         ) if microbenchmark_protocol_path is not None else None)
 
+        base_server_args = protocol_cfg["execution_spec"]["base_server_args"]
+        initial_flags: dict[str, Any] | None = None
+        if initial_flags_path is not None:
+            initial_flags = schemas.validate_flags_dict(
+                schemas.load_json_object(initial_flags_path,
+                                         "--initial-flags"),
+                base_server_args=base_server_args,
+            )
+
         to_copy, sweep_src, companions = _resolve_campaign_scripts(
             engine=campaign_cfg["engine"],
             has_accuracy_gate=protocol_cfg["accuracy_gate"] is not None,
@@ -608,6 +622,7 @@ def open_campaign(
             package=package,
             prefix="Microbenchmark Protocol Config.execution_spec",
         ) if micro_cfg is not None else None)
+
         git_ops.verify_init_worktree_inputs(code_dir, workspace)
 
         created_at = utils.utc_now_iso()
@@ -657,8 +672,13 @@ def open_campaign(
                             runner_src=runner_src,
                         ))
 
-                git_info = git_ops.init_campaign_repo(campaign_id, code_dir,
-                                                      workspace)
+                git_info = git_ops.init_campaign_repo(
+                    campaign_id,
+                    code_dir,
+                    workspace,
+                    initial_flags=initial_flags,
+                    base_server_args=base_server_args,
+                )
 
                 initial_cand_id = insert_candidate(
                     conn,
@@ -697,6 +717,7 @@ def open_campaign(
         microbenchmark_protocol_id=micro_id,
         initial_version=initial_cand_id,
         sha=git_info["sha"],
+        code_prefix=git_info["code_prefix"],
         script_digests=script_digests,
     )
     return {
@@ -706,6 +727,7 @@ def open_campaign(
         "microbenchmark_protocol_id": micro_id,
         "initial_version": initial_cand_id,
         "sha": git_info["sha"],
+        "code_prefix": git_info["code_prefix"],
         "script_digests": script_digests,
     }
 
@@ -952,6 +974,135 @@ def close_campaign(
     }
 
 
+def _validate_import_file(path: Path, label: str) -> None:
+    if path.is_symlink() or not path.is_file():
+        raise constants.ValidationError(
+            f"{label} must be an existing non-symlink file: {path}")
+
+
+def _stage_and_insert_imported_baseline(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: int,
+    initial_id: int,
+    protocol_id: int,
+    protocol_row: sqlite3.Row,
+    protocol_cells: list[sqlite3.Row],
+    summary_path: Path | None,
+    accuracy_score: float | None,
+    accuracy_summary_path: Path | None,
+    telem: telemetry.TelemetryBuffer,
+) -> tuple[Path | None, str | None]:
+    """Stage imported baseline summaries and insert synthetic `Succeeded` rows.
+
+    Returns `(created_import_dir, imported_acc_job_id)`. Runs inside the caller's
+    DB transaction so any downstream verification failure rolls back cleanly.
+    """
+    from framework.hc import candidate_ops, metrics
+
+    import_dir = paths.get_campaign_root(campaign_id) / "imported_baseline"
+    created_import_dir: Path | None = None
+
+    def _ensure_import_dir() -> Path:
+        nonlocal created_import_dir
+        if not import_dir.exists():
+            import_dir.mkdir(parents=True, exist_ok=True)
+            created_import_dir = import_dir
+        return import_dir
+
+    try:
+        if summary_path is not None:
+            sealed_summary = _ensure_import_dir() / "benchmark_summary.json"
+            shutil.copy2(summary_path, sealed_summary)
+            init_row = candidate_ops.get_campaign_candidate(
+                conn, campaign_id, initial_id)
+            init_flags = git_ops.read_flags_from_commit(
+                campaign_id, str(init_row["sha"]))
+            imp_e2e_job_id = (
+                f"imported_e2e_c{campaign_id}_{uuid.uuid4().hex[:8]}")
+            parsed_import = metrics.parse_benchmark_summary(
+                job_id=imp_e2e_job_id,
+                summary_path=sealed_summary,
+                protocol_row=protocol_row,
+                protocol_cells=protocol_cells,
+                flags=init_flags,
+            )
+            summary_image = parsed_import.environment.get("image")
+            expected_image = protocol_row["exec_image"]
+            if (summary_image and expected_image
+                    and str(summary_image) != str(expected_image)):
+                raise constants.ValidationError(
+                    f"imported benchmark summary image {summary_image!r} does not "
+                    f"match protocol execution_spec.image {expected_image!r}")
+            db.exec_query(
+                conn,
+                "insert_job",
+                job_id=imp_e2e_job_id,
+                round=None,
+                candidate=initial_id,
+                protocol=protocol_id,
+                trial=IMPORTED_BASELINE_TRIAL,
+                kind=constants.JobKind.E2E_BENCHMARK.value,
+                baseline_candidate=None,
+                baseline_measurement=None,
+                accuracy_value=None,
+                passed_accuracy=None,
+                status=constants.JobStatus.SUCCEEDED.value,
+            )
+            metrics.record_pooled_measurement(
+                conn,
+                campaign_id=campaign_id,
+                round_id=None,
+                trial=IMPORTED_BASELINE_TRIAL,
+                candidate_id=initial_id,
+                protocol_row=protocol_row,
+                protocol_cells=protocol_cells,
+                parsed_jobs=[parsed_import],
+                trigger_job_id=imp_e2e_job_id,
+                telem=telem,
+            )
+
+        imp_acc_job_id: str | None = None
+        imported_acc_val: float | None = None
+        if accuracy_summary_path is not None:
+            sealed_acc = _ensure_import_dir() / "accuracy_summary.json"
+            shutil.copy2(accuracy_summary_path, sealed_acc)
+            imp_acc_job_id = (
+                f"imported_acc_c{campaign_id}_{uuid.uuid4().hex[:8]}")
+            imported_acc_val = metrics.parse_accuracy_summary(
+                job_id=imp_acc_job_id,
+                summary_path=sealed_acc,
+                metric_name=str(protocol_row["accuracy_gate_metric"]),
+            )
+        elif accuracy_score is not None:
+            imp_acc_job_id = (
+                f"imported_acc_c{campaign_id}_{uuid.uuid4().hex[:8]}")
+            imported_acc_val = float(accuracy_score)
+
+        if imp_acc_job_id is not None and imported_acc_val is not None:
+            db.exec_query(
+                conn,
+                "insert_job",
+                job_id=imp_acc_job_id,
+                round=None,
+                candidate=initial_id,
+                protocol=protocol_id,
+                trial=None,
+                kind=constants.JobKind.ACCURACY.value,
+                baseline_candidate=None,
+                baseline_measurement=None,
+                accuracy_value=imported_acc_val,
+                passed_accuracy=None,
+                status=constants.JobStatus.SUCCEEDED.value,
+            )
+    except BaseException:
+        if created_import_dir is not None and created_import_dir.exists():
+            shutil.rmtree(created_import_dir, ignore_errors=True)
+        raise
+
+    return created_import_dir, imp_acc_job_id
+
+
 def set_campaign_baseline(
     conn: sqlite3.Connection,
     *,
@@ -959,10 +1110,26 @@ def set_campaign_baseline(
     workspace: Path,
     package: str | None = None,
     candidate_id: int,
+    summary_path: Path | None = None,
+    accuracy_score: float | None = None,
+    accuracy_summary_path: Path | None = None,
     telem: telemetry.TelemetryBuffer,
 ) -> dict[str, Any]:
     """Implement `runtime.py hc campaign set-baseline <candidate ID>`."""
     from framework.hc import decisions, jobs_ops
+
+    if accuracy_score is not None and accuracy_summary_path is not None:
+        raise constants.ValidationError(
+            "--accuracy-score and --accuracy-summary are mutually exclusive")
+    if accuracy_score is not None and (isinstance(accuracy_score, bool)
+                                       or not math.isfinite(accuracy_score)):
+        raise constants.ValidationError(
+            f"--accuracy-score must be a finite number, got {accuracy_score!r}"
+        )
+    if summary_path is not None:
+        _validate_import_file(summary_path, "--summary")
+    if accuracy_summary_path is not None:
+        _validate_import_file(accuracy_summary_path, "--accuracy-summary")
 
     campaign = get_campaign_for_run(conn, run_id)
     campaign_id = int(campaign["id"])
@@ -987,115 +1154,154 @@ def set_campaign_baseline(
         telem=telem,
     )
 
-    with db.transaction(conn):
-        fresh = get_campaign_for_run(conn, run_id)
-        if int(fresh["id"]) != campaign_id:
-            raise constants.InvalidStateError(
-                f"active campaign for run {run_id!r} changed from {campaign_id} to {fresh['id']}"
-            )
-        if fresh["state"] != constants.CampaignState.UNANCHORED.value:
-            raise constants.InvalidStateError(
-                f"campaign set-baseline is only allowed while Unanchored, got {fresh['state']}"
-            )
+    created_import_dir: Path | None = None
+    try:
+        with db.transaction(conn):
+            fresh = get_campaign_for_run(conn, run_id)
+            if int(fresh["id"]) != campaign_id:
+                raise constants.InvalidStateError(
+                    f"active campaign for run {run_id!r} changed from {campaign_id} to {fresh['id']}"
+                )
+            if fresh["state"] != constants.CampaignState.UNANCHORED.value:
+                raise constants.InvalidStateError(
+                    f"campaign set-baseline is only allowed while Unanchored, got {fresh['state']}"
+                )
 
-        in_flight = db.exec_query(
-            conn,
-            "list_candidate_in_flight_e2e_or_accuracy_jobs",
-            candidate_id=initial_id,
-            e2e_kind=constants.JobKind.E2E_BENCHMARK.value,
-            accuracy_kind=constants.JobKind.ACCURACY.value,
-            status=constants.JobStatus.DISPATCHED.value,
-        ).fetchall()
-        if in_flight:
-            ids = ", ".join(str(r["job_id"]) for r in in_flight)
-            raise constants.InvalidStateError(
-                f"cannot set-baseline while jobs remain Dispatched: {ids}")
-
-        protocol_id = int(fresh["protocol"])
-        protocol_row, protocol_cells = load_protocol_and_cells(
-            conn, protocol_id)
-        assert int(protocol_row["has_accuracy_gate"]) == 1
-
-        base_meas = db.exec_query(
-            conn,
-            "get_latest_subject_protocol_measurement",
-            subject_id=initial_id,
-            protocol_id=protocol_id,
-        ).fetchone()
-        if base_meas is None:
-            raise constants.InvalidStateError(
-                f"initial_version ({initial_id}) has no Succeeded E2E_Benchmark Measurement"
-            )
-        baseline_mid = int(base_meas["id"])
-        if not decisions.measurement_meets_min_replicates(
-                conn, baseline_mid, protocol_row, protocol_cells):
-            raise constants.InvalidStateError(
-                f"initial_version E2E Measurement {baseline_mid} does not meet "
-                f"min_replicates={protocol_row['min_replicates']} on every protocol cell"
-            )
-
-        acc_jobs = db.exec_query(
-            conn,
-            "list_candidate_succeeded_accuracy_jobs",
-            candidate_id=initial_id,
-            protocol_id=protocol_id,
-            kind=constants.JobKind.ACCURACY.value,
-            status=constants.JobStatus.SUCCEEDED.value,
-        ).fetchall()
-        if not acc_jobs or acc_jobs[0]["accuracy_value"] is None:
-            raise constants.InvalidStateError(
-                f"initial_version ({initial_id}) has no Succeeded Accuracy job"
-            )
-
-        latest_acc_val = float(acc_jobs[0]["accuracy_value"])
-        relative_to_val = protocol_row["accuracy_gate_relative_to"]
-        anchoring_relative = (bool(protocol_row["accuracy_gate_is_relative"])
-                              and relative_to_val is None)
-
-        effective_protocol = dict(protocol_row)
-        if anchoring_relative:
-            relative_to_val = latest_acc_val
-            effective_protocol["accuracy_gate_relative_to"] = relative_to_val
-
-        if decisions.evaluate_accuracy_gate(effective_protocol,
-                                            latest_acc_val) is not True:
-            raise constants.InvalidStateError(
-                f"initial_version accuracy ({latest_acc_val}) did not satisfy protocol.accuracy_gate"
-            )
-
-        if anchoring_relative:
-            db.exec_query(
+            in_flight = db.exec_query(
                 conn,
-                "set_protocol_accuracy_relative_to",
-                relative_to=relative_to_val,
-                id=protocol_id,
-            )
-            for aj in acc_jobs:
-                if aj["accuracy_value"] is not None:
-                    passed_j = decisions.evaluate_accuracy_gate(
-                        effective_protocol, float(aj["accuracy_value"]))
-                    db.exec_query(
-                        conn,
-                        "set_job_passed_accuracy",
-                        passed_accuracy=1 if passed_j else 0,
-                        job_id=str(aj["job_id"]),
-                    )
+                "list_candidate_in_flight_e2e_or_accuracy_jobs",
+                candidate_id=initial_id,
+                e2e_kind=constants.JobKind.E2E_BENCHMARK.value,
+                accuracy_kind=constants.JobKind.ACCURACY.value,
+                status=constants.JobStatus.DISPATCHED.value,
+            ).fetchall()
+            if in_flight:
+                ids = ", ".join(str(r["job_id"]) for r in in_flight)
+                raise constants.InvalidStateError(
+                    f"cannot set-baseline while jobs remain Dispatched: {ids}")
 
-        cur = db.exec_query(
-            conn,
-            "anchor_campaign_baseline",
-            champion=initial_id,
-            entry_baseline=baseline_mid,
-            current_baseline=baseline_mid,
-            state=constants.CampaignState.ACTIVE.value,
-            id=campaign_id,
-        )
-        if cur.rowcount != 1:
-            raise constants.InvalidStateError(
-                f"campaign {campaign_id} is no longer Unanchored")
+            protocol_id = int(fresh["protocol"])
+            protocol_row, protocol_cells = load_protocol_and_cells(
+                conn, protocol_id)
+            assert int(protocol_row["has_accuracy_gate"]) == 1
+
+            imp_acc_job_id: str | None = None
+            if (summary_path is not None or accuracy_score is not None
+                    or accuracy_summary_path is not None):
+                created_import_dir, imp_acc_job_id = (
+                    _stage_and_insert_imported_baseline(
+                        conn,
+                        campaign_id=campaign_id,
+                        initial_id=initial_id,
+                        protocol_id=protocol_id,
+                        protocol_row=protocol_row,
+                        protocol_cells=protocol_cells,
+                        summary_path=summary_path,
+                        accuracy_score=accuracy_score,
+                        accuracy_summary_path=accuracy_summary_path,
+                        telem=telem,
+                    ))
+
+            base_meas = db.exec_query(
+                conn,
+                "get_latest_subject_protocol_measurement",
+                subject_id=initial_id,
+                protocol_id=protocol_id,
+            ).fetchone()
+            if base_meas is None:
+                raise constants.InvalidStateError(
+                    f"initial_version ({initial_id}) has no Succeeded E2E_Benchmark Measurement"
+                )
+            baseline_mid = int(base_meas["id"])
+            if not decisions.measurement_meets_min_replicates(
+                    conn, baseline_mid, protocol_row, protocol_cells):
+                raise constants.InvalidStateError(
+                    f"initial_version E2E Measurement {baseline_mid} does not meet "
+                    f"min_replicates={protocol_row['min_replicates']} on every protocol cell"
+                )
+
+            acc_jobs = db.exec_query(
+                conn,
+                "list_candidate_succeeded_accuracy_jobs",
+                candidate_id=initial_id,
+                protocol_id=protocol_id,
+                kind=constants.JobKind.ACCURACY.value,
+                status=constants.JobStatus.SUCCEEDED.value,
+            ).fetchall()
+            if not acc_jobs or acc_jobs[0]["accuracy_value"] is None:
+                raise constants.InvalidStateError(
+                    f"initial_version ({initial_id}) has no Succeeded Accuracy job"
+                )
+            latest_acc_val = float(acc_jobs[0]["accuracy_value"])
+
+            relative_to_val = protocol_row["accuracy_gate_relative_to"]
+            anchoring_relative = (bool(
+                protocol_row["accuracy_gate_is_relative"])
+                                  and relative_to_val is None)
+            effective_protocol = dict(protocol_row)
+            if anchoring_relative:
+                relative_to_val = latest_acc_val
+                effective_protocol["accuracy_gate_relative_to"] = (
+                    relative_to_val)
+
+            if decisions.evaluate_accuracy_gate(effective_protocol,
+                                                latest_acc_val) is not True:
+                raise constants.InvalidStateError(
+                    f"initial_version accuracy ({latest_acc_val}) did not satisfy protocol.accuracy_gate"
+                )
+
+            if anchoring_relative:
+                db.exec_query(
+                    conn,
+                    "set_protocol_accuracy_relative_to",
+                    relative_to=relative_to_val,
+                    id=protocol_id,
+                )
+                for aj in acc_jobs:
+                    if aj["accuracy_value"] is not None:
+                        passed_j = decisions.evaluate_accuracy_gate(
+                            effective_protocol, float(aj["accuracy_value"]))
+                        db.exec_query(
+                            conn,
+                            "set_job_passed_accuracy",
+                            passed_accuracy=1 if passed_j else 0,
+                            job_id=str(aj["job_id"]),
+                        )
+            elif imp_acc_job_id is not None:
+                db.exec_query(
+                    conn,
+                    "set_job_passed_accuracy",
+                    passed_accuracy=1,
+                    job_id=imp_acc_job_id,
+                )
+
+            cur = db.exec_query(
+                conn,
+                "anchor_campaign_baseline",
+                champion=initial_id,
+                entry_baseline=baseline_mid,
+                current_baseline=baseline_mid,
+                state=constants.CampaignState.ACTIVE.value,
+                id=campaign_id,
+            )
+            if cur.rowcount != 1:
+                raise constants.InvalidStateError(
+                    f"campaign {campaign_id} is no longer Unanchored")
+    except BaseException:
+        if created_import_dir is not None and created_import_dir.exists():
+            shutil.rmtree(created_import_dir, ignore_errors=True)
+        raise
 
     telem.campaign_id = campaign_id
     telem.round_id = None
+    imported = {
+        "benchmark_summary":
+        str(summary_path.resolve()) if summary_path is not None else None,
+        "accuracy_summary": (str(accuracy_summary_path.resolve())
+                             if accuracy_summary_path is not None else None),
+        "accuracy_score":
+        float(accuracy_score) if accuracy_score is not None else None,
+    }
     telem.record(
         "campaign.baseline_set",
         campaign_id=campaign_id,
@@ -1103,6 +1309,7 @@ def set_campaign_baseline(
         entry_baseline=baseline_mid,
         current_baseline=baseline_mid,
         accuracy_relative_to=relative_to_val,
+        imported=imported,
     )
     return {
         "campaign_id": campaign_id,
@@ -1111,4 +1318,5 @@ def set_campaign_baseline(
         "entry_baseline": baseline_mid,
         "current_baseline": baseline_mid,
         "accuracy_relative_to": relative_to_val,
+        "imported": imported,
     }

@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from framework import jsonio, utils
 from framework.hc import constants, paths, schemas
@@ -37,6 +37,7 @@ WORKTREES_SUBDIR: str = paths.WORKTREES_SUBDIR
 _WORKTREES_META_SUBDIR = "hc-worktrees"
 _WORKTREE_ID_RE = re.compile(r"^wt-([1-9][0-9]*)$")
 _WORKTREES_LOCK_FILENAME = ".worktrees.lock"
+_VLLM_PLUGIN_PKG = "vllm_torchtpu"
 _GIT_IDENTITY_ENV = {
     "GIT_AUTHOR_NAME": "TPU agent suite",
     "GIT_AUTHOR_EMAIL": "hc@tpu-agent-suite.local",
@@ -187,7 +188,11 @@ def _stage_and_write_tree(git_dir: Path, work_tree: Path,
                     index_file=index_file).stdout.decode("ascii").strip()
 
 
-def validate_and_canonicalize_flags_file(flags_path: Path) -> dict[str, Any]:
+def validate_and_canonicalize_flags_file(
+    flags_path: Path,
+    *,
+    base_server_args: str | None = None,
+) -> dict[str, Any]:
     """Validate `flags_path` as canonical `__flags.json`, rewriting canonical form if needed."""
     if flags_path.is_symlink() or not flags_path.is_file():
         raise constants.ValidationError(
@@ -198,7 +203,8 @@ def validate_and_canonicalize_flags_file(flags_path: Path) -> dict[str, Any]:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise constants.ValidationError(
             f"invalid JSON in {constants.FLAGS_FILENAME}: {exc}") from exc
-    validated = schemas.validate_flags_dict(parsed)
+    validated = schemas.validate_flags_dict(parsed,
+                                            base_server_args=base_server_args)
     canonical_text = schemas.format_canonical_flags(validated)
     if raw_text != canonical_text:
         jsonio.write_text_atomic(flags_path, canonical_text, mkdir=False)
@@ -234,9 +240,10 @@ def _find_worktree_anomaly(wt_dir: Path) -> str | None:
 
 
 def verify_worktree_hygiene(
-        wt_dir: Path,
-        *,
-        conflicted_paths: Sequence[str] = (),
+    wt_dir: Path,
+    *,
+    conflicted_paths: Sequence[str] = (),
+    base_server_args: str | None = None,
 ) -> None:
     """Verify a worktree has no `.git`, no symlinks, no unresolved conflicts, and valid `__flags.json`."""
     if wt_dir.is_symlink():
@@ -262,7 +269,8 @@ def verify_worktree_hygiene(
                     f"unresolved conflict marker in {rel.as_posix()}:{marker_line}"
                 )
 
-    validate_and_canonicalize_flags_file(wt_dir / constants.FLAGS_FILENAME)
+    validate_and_canonicalize_flags_file(wt_dir / constants.FLAGS_FILENAME,
+                                         base_server_args=base_server_args)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -432,6 +440,56 @@ def unpin_candidate_ref(campaign_id: int | str, candidate_id: int) -> None:
     )
 
 
+def _normalize_code_prefix(prefix: str) -> str:
+    """Normalize a repo-relative plugin prefix to `'.'` or a POSIX relative path."""
+    cleaned = prefix.strip().strip("/")
+    if not cleaned or cleaned == ".":
+        return "."
+    try:
+        rel = utils.safe_relative(cleaned, "code_prefix")
+    except utils.TpuAgentSuiteError as exc:
+        raise constants.ValidationError(str(exc)) from exc
+    return rel.as_posix() if rel.parts else "."
+
+
+def _locate_plugin(code_path: Path,
+                   code_prefix: str | None) -> tuple[Path, str] | None:
+    """Return `(plugin_dir, prefix)` for `vllm_torchtpu/` inside `code_path`, or None.
+
+    With `code_prefix`, the plugin must be at `<prefix>/vllm_torchtpu/`.
+    Otherwise the shallowest `vllm_torchtpu/__init__.py` wins (skipping
+    `.git`, `__pycache__` and `build/lib`); a source directory that is itself
+    the package (`code_path.resolve().name == "vllm_torchtpu"` with an
+    `__init__.py`) returns `(code_path, ".")`.
+    """
+    if code_prefix is not None:
+        prefix = _normalize_code_prefix(code_prefix)
+        plugin_dir = (code_path if prefix == "." else code_path /
+                      prefix) / _VLLM_PLUGIN_PKG
+        if not (plugin_dir / "__init__.py").is_file():
+            raise constants.ValidationError(
+                f"no {_VLLM_PLUGIN_PKG}/__init__.py under code prefix {prefix!r}"
+            )
+        return plugin_dir, prefix
+    if (code_path.resolve().name == _VLLM_PLUGIN_PKG
+            and (code_path / "__init__.py").is_file()):
+        return code_path, "."
+    best: tuple[int, str, Path] | None = None
+    for dirpath, dirnames, filenames in os.walk(code_path, followlinks=False):
+        cur = Path(dirpath)
+        rel = cur.relative_to(code_path)
+        dirnames[:] = [
+            d for d in dirnames if d not in (".git", "__pycache__")
+            and not (rel.parts == ("build", ) and d == "lib")
+        ]
+        if cur.name == _VLLM_PLUGIN_PKG and "__init__.py" in filenames:
+            prefix = rel.parent.as_posix() if rel.parent.parts else "."
+            key = (len(rel.parts), prefix, cur)
+            if best is None or key < best:
+                best = key
+    return (best[2], best[1]) if best is not None else None
+
+
 def _git_diff(
         campaign_id: int | str,
         base_sha: str,
@@ -529,12 +587,21 @@ def init_campaign_repo(
     campaign_id: int | str,
     code_dir: str | Path,
     workspace: str | Path,
-) -> dict[str, str]:
+    *,
+    code_prefix: str | None = None,
+    initial_flags: Mapping[str, Any] | None = None,
+    base_server_args: str | None = None,
+) -> dict[str, Any]:
     """Import `code_dir` read-only into a fresh bare git repo as `initial_version`.
 
-    Uses a transient staging copy (omitting `.git` and seeding `__flags.json` if
-    absent) so `code_dir` is never mutated and no editable worktree is created
-    until `candidate prepare` runs.
+    Uses a transient staging copy (omitting `.git`) so `code_dir` is never
+    mutated and no editable worktree is created until `candidate prepare` runs.
+    When the tree holds a `vllm_torchtpu/` package (at `code_prefix`, or
+    auto-detected), only that package is imported, re-rooted so the repo is
+    exactly `vllm_torchtpu/` + `__flags.json` and candidate patches apply with
+    `apply_vllm_patch.sh` as-is; any other tree is imported unchanged.
+    `__flags.json` comes from `initial_flags`, else the source root's file,
+    else `{}`.
     """
     cid = paths.validate_campaign_id(campaign_id)
     git_dir = paths.get_campaign_git_dir(cid)
@@ -547,22 +614,47 @@ def init_campaign_repo(
     ws_path = Path(workspace)
     verify_init_worktree_inputs(code_path, ws_path)
 
+    located = _locate_plugin(code_path, code_prefix)
     campaign_root = paths.get_campaign_root(cid)
     campaign_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=campaign_root,
                                      prefix=".init_stage.") as tmp:
         tmp_path = Path(tmp)
         stage_dir = tmp_path / "snapshot"
-        shutil.copytree(
-            code_path,
-            stage_dir,
-            symlinks=True,
-            ignore=shutil.ignore_patterns(".git"),
-        )
+        if located is None:
+            shutil.copytree(
+                code_path,
+                stage_dir,
+                symlinks=True,
+                ignore=shutil.ignore_patterns(".git"),
+            )
+            resolved_prefix = None
+        else:
+            plugin_dir, resolved_prefix = located
+            stage_dir.mkdir()
+            ignore = ([".git", constants.FLAGS_FILENAME]
+                      if plugin_dir == code_path else [".git"])
+            shutil.copytree(
+                plugin_dir,
+                stage_dir / _VLLM_PLUGIN_PKG,
+                symlinks=True,
+                ignore=shutil.ignore_patterns(*ignore),
+            )
+            source_flags = code_path / constants.FLAGS_FILENAME
+            if source_flags.is_file() and not source_flags.is_symlink():
+                shutil.copy2(source_flags,
+                             stage_dir / constants.FLAGS_FILENAME)
+
         flags_path = stage_dir / constants.FLAGS_FILENAME
-        if not flags_path.exists():
+        if initial_flags is not None:
+            jsonio.write_text_atomic(
+                flags_path,
+                schemas.format_canonical_flags(initial_flags),
+                mkdir=False,
+            )
+        elif not flags_path.exists():
             jsonio.write_text_atomic(flags_path, "{}\n", mkdir=False)
-        verify_worktree_hygiene(stage_dir)
+        verify_worktree_hygiene(stage_dir, base_server_args=base_server_args)
 
         git_dir.mkdir(parents=True, exist_ok=True)
         tmp_index = tmp_path / "index"
@@ -578,6 +670,7 @@ def init_campaign_repo(
         "sha": sha,
         "tree_sha": tree_sha,
         "patch_sha": patch_sha,
+        "code_prefix": resolved_prefix,
     }
 
 
@@ -962,6 +1055,7 @@ def propose_candidate_commit(
     message: str = "candidate",
     state: WorktreeState | None = None,
     worktree_dir: Path | None = None,
+    base_server_args: str | None = None,
 ) -> dict[str, Any]:
     """Validate `<workspace>/worktrees/<id>/`, write a commit on `staged_parents`, and return metadata."""
     cid = paths.validate_campaign_id(campaign_id)
@@ -976,7 +1070,8 @@ def propose_candidate_commit(
     staged_parents = list(wt_state.staged_parents)
 
     verify_worktree_hygiene(resolved_wt,
-                            conflicted_paths=wt_state.conflicted_paths)
+                            conflicted_paths=wt_state.conflicted_paths,
+                            base_server_args=base_server_args)
 
     git_dir = paths.get_campaign_git_dir(cid)
     tree_sha = _stage_and_write_tree(git_dir, resolved_wt,

@@ -18,13 +18,14 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import shutil
 import sqlite3
 import unittest
 from unittest import mock
 
 from framework import jsonio
-from framework.hc import (campaign_ops, constants, db, jobs_ops, round_ops,
-                          telemetry)
+from framework.hc import (campaign_ops, constants, db, jobs_ops, paths,
+                          round_ops, telemetry)
 from framework.tests.hc import _helpers, test_jobs_ops
 
 
@@ -229,6 +230,8 @@ class TestBaselineAndRoundClose(test_jobs_ops.LocalHcJobsTestCase):
                           kind="E2E_Benchmark",
                           baseline_candidate=None,
                           baseline_measurement=None,
+                          accuracy_value=None,
+                          passed_accuracy=None,
                           status="Dispatched")
 
         saw_in_tx = False
@@ -372,6 +375,193 @@ class TestBaselineAndRoundClose(test_jobs_ops.LocalHcJobsTestCase):
                     close_reason="Aborted",
                     telem=telem,
                 )
+
+    def test_set_baseline_imports_summary_and_accuracy(self) -> None:
+        proto_cfg = _helpers.make_protocol_cfg(is_micro=False)
+        proto_cfg["execution_spec"]["base_server_args"] = (
+            "--max-model-len 32768 --enable-prefix-caching --port 8000")
+        proto_path = self.base / "proto_import.json"
+        jsonio.write_json(proto_path, proto_cfg)
+        self.assertEqual(
+            self._run_hc("campaign", "open", str(self.camp_json),
+                         str(proto_path), "--code-dir", str(self.code_dir))[0],
+            0,
+        )
+
+        # Under-replicated imported summary fails and rolls back cleanly.
+        bad_summary = self.base / "underrep_summary.json"
+        jsonio.write_json(
+            bad_summary,
+            {
+                "status":
+                "ok",
+                "environment": {
+                    "image": proto_cfg["execution_spec"]["image"]
+                },
+                "cells": [{
+                    "prefill":
+                    1024,
+                    "decode":
+                    1024,
+                    "concurrency":
+                    16,
+                    "status":
+                    "ok",
+                    "replicates": [{
+                        "replicate": 1,
+                        "output_tokens_per_s": 1000.0
+                    }],
+                }],
+            },
+        )
+        self.assertNotEqual(
+            self._run_hc("campaign", "set-baseline", "1", "--summary",
+                         str(bad_summary), "--accuracy-score", "0.825")[0],
+            0,
+        )
+        with db.open_db() as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM Measurements").fetchone()
+                [0],
+                0,
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM Jobs").fetchone()[0], 0)
+        self.assertFalse(
+            (paths.get_campaign_root(1) / "imported_baseline").exists())
+
+        # Summary with mismatched image is rejected and rolled back.
+        wrong_img_summary = self.base / "wrong_img_summary.json"
+        jsonio.write_json(
+            wrong_img_summary,
+            {
+                "status":
+                "ok",
+                "environment": {
+                    "image": "gcr.io/other/wrong:v9"
+                },
+                "cells": [{
+                    "prefill":
+                    1024,
+                    "decode":
+                    1024,
+                    "concurrency":
+                    16,
+                    "status":
+                    "ok",
+                    "replicates": [
+                        {
+                            "replicate": 1,
+                            "output_tokens_per_s": 1000.0
+                        },
+                        {
+                            "replicate": 2,
+                            "output_tokens_per_s": 1000.0
+                        },
+                    ],
+                }],
+            },
+        )
+        self.assertNotEqual(
+            self._run_hc("campaign", "set-baseline", "1", "--summary",
+                         str(wrong_img_summary), "--accuracy-score",
+                         "0.825")[0],
+            0,
+        )
+        self.assertIn("does not match protocol execution_spec.image",
+                      self._last_stderr)
+        self.assertFalse(
+            (paths.get_campaign_root(1) / "imported_baseline").exists())
+
+        # Valid imported summary + recorded accuracy score activates campaign with 0 live jobs.
+        good_summary = self.base / "baseline_summary.json"
+        jsonio.write_json(
+            good_summary,
+            {
+                "status":
+                "ok",
+                "environment": {
+                    "image": proto_cfg["execution_spec"]["image"],
+                    "engine_version": "0.10.0",
+                },
+                "cells": [{
+                    "prefill":
+                    1024,
+                    "decode":
+                    1024,
+                    "concurrency":
+                    16,
+                    "status":
+                    "ok",
+                    "replicates": [
+                        {
+                            "replicate": 1,
+                            "output_tokens_per_s": 1000.0
+                        },
+                        {
+                            "replicate": 2,
+                            "output_tokens_per_s": 1000.0
+                        },
+                    ],
+                }],
+            },
+        )
+        rc_imp, out_imp = self._run_hc("campaign",
+                                       "set-baseline", "1", "--summary",
+                                       str(good_summary), "--accuracy-score",
+                                       "0.825")
+        self.assertEqual(rc_imp, 0, msg=self._last_stderr)
+        imp_doc = json.loads(out_imp)
+        self.assertEqual(imp_doc["state"], "Active")
+        self.assertAlmostEqual(imp_doc["accuracy_relative_to"], 0.825)
+        self.assertEqual(imp_doc["entry_baseline"], 1)
+        self.assertEqual(
+            imp_doc["imported"],
+            {
+                "benchmark_summary": str(good_summary.resolve()),
+                "accuracy_summary": None,
+                "accuracy_score": 0.825,
+            },
+        )
+
+        rc_st, out_st = self._run_hc("status")
+        self.assertEqual(rc_st, 0)
+        st_doc = json.loads(out_st)
+        self.assertEqual(st_doc["campaign_state"], "Active")
+        self.assertAlmostEqual(
+            st_doc["protocol"]["accuracy_gate"]["relative_to"], 0.825)
+
+        # Also verify --accuracy-summary path in a fresh campaign (and mutual exclusion).
+        self.assertEqual(self._run_hc("campaign", "close")[0], 0)
+        shutil.rmtree(self.workspace / "worktrees", ignore_errors=True)
+        self.assertEqual(
+            self._run_hc("campaign", "open", str(self.camp_json),
+                         str(proto_path), "--code-dir", str(self.code_dir))[0],
+            0,
+        )
+        acc_summary = self.base / "acc_summary.json"
+        jsonio.write_json(
+            acc_summary,
+            {
+                "status": "ok",
+                "scores": {
+                    "exact_match,custom-extract": 0.75
+                },
+            },
+        )
+        self.assertNotEqual(
+            self._run_hc("campaign", "set-baseline", "2", "--summary",
+                         str(good_summary), "--accuracy-score", "0.75",
+                         "--accuracy-summary", str(acc_summary))[0],
+            0,
+        )
+        rc_imp2, out_imp2 = self._run_hc("campaign", "set-baseline", "2",
+                                         "--summary", str(good_summary),
+                                         "--accuracy-summary",
+                                         str(acc_summary))
+        self.assertEqual(rc_imp2, 0, msg=self._last_stderr)
+        self.assertAlmostEqual(
+            json.loads(out_imp2)["accuracy_relative_to"], 0.75)
 
 
 if __name__ == "__main__":

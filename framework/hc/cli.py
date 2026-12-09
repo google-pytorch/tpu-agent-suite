@@ -123,10 +123,19 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
                         metavar="protocol_config",
                         type=Path,
                         help="Protocol Config JSON file")
-    p_open.add_argument("--code-dir",
-                        type=Path,
-                        required=True,
-                        help="Source directory imported as initial_version")
+    p_open.add_argument(
+        "--code-dir",
+        type=Path,
+        required=True,
+        help="Source directory imported as initial_version",
+    )
+    p_open.add_argument(
+        "--initial-flags",
+        dest="initial_flags_path",
+        type=Path,
+        default=None,
+        help="Optional JSON file seeding initial_version __flags.json",
+    )
     p_open.add_argument("--microbenchmark-protocol",
                         dest="microbenchmark_protocol_path",
                         type=Path,
@@ -149,6 +158,28 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
     p_set_base.add_argument("candidate_id",
                             type=parse_positive_int,
                             help="initial_version candidate ID")
+    p_set_base.add_argument(
+        "--summary",
+        dest="summary_path",
+        type=Path,
+        default=None,
+        help="Optional verified baseline benchmark summary.json to import",
+    )
+    acc_grp = p_set_base.add_mutually_exclusive_group()
+    acc_grp.add_argument(
+        "--accuracy-score",
+        dest="accuracy_score",
+        type=float,
+        default=None,
+        help="Optional recorded baseline accuracy score to import",
+    )
+    acc_grp.add_argument(
+        "--accuracy-summary",
+        dest="accuracy_summary_path",
+        type=Path,
+        default=None,
+        help="Optional verified baseline accuracy summary.json to import",
+    )
 
     p_block = _add_cmd(camp_sub, "block", campaign_ops.block_campaign,
                        "Halt the campaign pending human intervention")

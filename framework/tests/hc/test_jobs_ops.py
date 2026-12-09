@@ -27,8 +27,8 @@ from unittest import mock
 
 from framework import jsonio, run_state, utils
 from framework.compute.drivers import jobs as compute_jobs
-from framework.hc import (campaign_ops, constants, db, jobs_ops, paths,
-                          sweep_runner, telemetry)
+from framework.hc import (campaign_ops, constants, db, git_ops, jobs_ops,
+                          paths, sweep_runner, telemetry)
 from framework.tests.hc import _helpers
 
 Path = pathlib.Path
@@ -318,6 +318,8 @@ class TestJobsOps(LocalHcJobsTestCase):
                               kind="Microbenchmark",
                               baseline_candidate=None,
                               baseline_measurement=c1_mid,
+                              accuracy_value=None,
+                              passed_accuracy=None,
                               status="Dispatched")
             # Exact matches pass; omitted or differing bindings fail.
             for tr, cid, b_cid, b_mid in (("tm", 1, None, None),
@@ -439,6 +441,8 @@ class TestJobsOps(LocalHcJobsTestCase):
                                   kind="E2E_Benchmark",
                                   baseline_candidate=None,
                                   baseline_measurement=None,
+                                  accuracy_value=None,
+                                  passed_accuracy=None,
                                   status="Dispatched")
 
             def fake_compute(*, subargs, **_kw):
@@ -531,6 +535,8 @@ class TestJobsOps(LocalHcJobsTestCase):
                                   kind=kind,
                                   baseline_candidate=None,
                                   baseline_measurement=None,
+                                  accuracy_value=None,
+                                  passed_accuracy=None,
                                   status="Dispatched")
             p_row, p_cells = campaign_ops.load_protocol_and_cells(conn, 1)
 
@@ -638,6 +644,8 @@ class TestJobsOps(LocalHcJobsTestCase):
                               kind="E2E_Benchmark",
                               baseline_candidate=None,
                               baseline_measurement=None,
+                              accuracy_value=None,
+                              passed_accuracy=None,
                               status="Dispatched")
             p_row, p_cells = campaign_ops.load_protocol_and_cells(conn, 1)
             jrow = dict(
@@ -701,6 +709,42 @@ class TestJobsOps(LocalHcJobsTestCase):
                 release.set()
                 self.assertEqual(sorted(f1.result() + f2.result()), [sw_id])
         self.assertEqual(cleanups, 1)
+
+    def test_stage_target_inputs_wires_eval_args(self) -> None:
+        base_eval = '--model_args \'{"enable_thinking": false, "num_concurrent": 512}\''
+        eval_recipe = "EVAL_TASKS=mmlu_pro EVAL_LIMIT=full SERVER_WAIT_TIMEOUT_S=9600"
+        stage_dir = self.base / "stage_eval_ctx"
+        with mock.patch.object(git_ops,
+                               "read_flags_from_commit",
+                               return_value={}), \
+             mock.patch.object(git_ops,
+                               "export_code_patch",
+                               return_value=None):
+            _, inputs = jobs_ops._stage_target_inputs(
+                campaign_id=1,
+                candidate_id=1,
+                initial_sha="a" * 40,
+                candidate_sha="a" * 40,
+                campaign_row={
+                    "target_model": "m",
+                    "engine": "vllm",
+                    "accelerator": "v6e-8",
+                },
+                protocol_row={
+                    "exec_base_server_args": "--port 8000",
+                    "exec_base_client_args": None,
+                    "exec_base_eval_args": base_eval,
+                    "exec_eval_recipe_args": eval_recipe,
+                    "accuracy_gate_metric": "mmlu_pro/exact_match",
+                },
+                runner_mode="eval-vllm",
+                staging_dir=stage_dir,
+                companion_rels=[],
+            )
+        ctx = jsonio.load_json(stage_dir / "__hc_context.json")
+        self.assertEqual(ctx["base_eval_args"], base_eval)
+        self.assertEqual(ctx["eval_recipe_args"], eval_recipe)
+        self.assertTrue(any(i.endswith(":__hc_context.json") for i in inputs))
 
 
 if __name__ == "__main__":

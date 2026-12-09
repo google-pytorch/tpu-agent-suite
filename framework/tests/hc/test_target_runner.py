@@ -19,6 +19,7 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -184,7 +185,8 @@ class TestTargetRunner(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        # Candidate __flags.json tampering keys are ignored for model and eval config.
+        # Candidate __flags.json tampering keys are ignored for model and eval config,
+        # and its `env` must not reach the grader (only the server, via serve-vllm).
         (self.workdir / "__flags.json").write_text(
             json.dumps({
                 "model": "tiny-fake-model",
@@ -192,6 +194,9 @@ class TestTargetRunner(unittest.TestCase):
                 "eval_limit": "1",
                 "base_eval_args": ["--limit", "1"],
                 "eval_args": ["--limit", "1"],
+                "env": {
+                    "PYTHONPATH": "/candidate/shadow"
+                },
             }),
             encoding="utf-8",
         )
@@ -200,6 +205,7 @@ class TestTargetRunner(unittest.TestCase):
         stub_eval = self.workdir / "eval_recipe.sh"
         stub_eval.write_text(
             "#!/usr/bin/env bash\n"
+            "printf '%s' \"${PYTHONPATH:-}\" > grader_pythonpath.txt\n"
             "mkdir -p eval_out/model\n"
             "cat > eval_out/model/results_2026.json <<'EOF'\n"
             '{"groups": {"mmlu_pro": {"exact_match,custom-extract": 0.825}}, '
@@ -210,8 +216,10 @@ class TestTargetRunner(unittest.TestCase):
         stub_eval.chmod(0o755)
 
         # Shell value in TPU_AGENT_SUITE_PYTHON falls back to python3.
-        with mock.patch.dict(os.environ,
-                             {"TPU_AGENT_SUITE_PYTHON": "/bin/bash"}):
+        with mock.patch.dict(os.environ, {
+                "TPU_AGENT_SUITE_PYTHON": "/bin/bash",
+                "PYTHONPATH": "/job/own"
+        }):
             self.assertEqual(
                 target_runner.main([
                     "--workdir",
@@ -221,6 +229,9 @@ class TestTargetRunner(unittest.TestCase):
                 ]),
                 0,
             )
+        self.assertEqual((self.workdir /
+                          "grader_pythonpath.txt").read_text(encoding="utf-8"),
+                         "/job/own")
         summary = json.loads(
             (self.workdir / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(summary["status"], "ok")
@@ -339,6 +350,210 @@ class TestTargetRunner(unittest.TestCase):
             [980.0, 980.0],
         )
         self.assertEqual(summary["environment"]["image_digest"], "sha256:cafe")
+
+    def test_eval_cmd_qwen_json_glm_kv_and_seed_rules(self) -> None:
+        fake_bin = self.workdir / "bin"
+        fake_bin.mkdir()
+        stub_lm = fake_bin / "lm_eval"
+        stub_lm.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "print(json.dumps(sys.argv[1:]))\n",
+            encoding="utf-8",
+        )
+        stub_lm.chmod(0o755)
+
+        def _eval_argv(cmd_file: Path, env_vars: dict[str, str]) -> list[str]:
+            env = {
+                **os.environ,
+                "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+                **env_vars,
+            }
+            proc = subprocess.run(
+                [
+                    "bash", "-c", 'EVAL_CMD="$(cat "$1")"; eval "${EVAL_CMD}"',
+                    "_",
+                    str(cmd_file)
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=True,
+            )
+            return json.loads(proc.stdout.strip())
+
+        # Qwen3.5 JSON model_args + gen_kwargs + default --seed 42,42,None,42.
+        qwen_dir = self.workdir / "qwen"
+        qwen_dir.mkdir()
+        (qwen_dir / "__hc_context.json").write_text(
+            json.dumps({
+                "target_model":
+                "Qwen/Qwen3.5-397B-A17B-FP8",
+                "engine":
+                "vllm",
+                "accuracy_metric":
+                "exact_match,custom-extract",
+                "eval_recipe_args":
+                "EVAL_TASKS=mmlu_pro EVAL_LIMIT=100",
+                "base_eval_args":
+                ('--model_args \'{"enable_thinking": false, "num_concurrent": 512}\' '
+                 '--gen_kwargs \'{"chat_template_kwargs": {"enable_thinking": false}}\''
+                 ),
+            }),
+            encoding="utf-8",
+        )
+        qwen_args = target_runner.eval_args(qwen_dir, [])
+        self.assertIn("EVAL_TASKS=mmlu_pro", qwen_args)
+        self.assertIn("EVAL_LIMIT=100", qwen_args)
+        qwen_argv = _eval_argv(
+            qwen_dir / "eval_cmd.txt",
+            {
+                "SERVED_MODEL_NAME": "Qwen/Qwen3.5-397B-A17B-FP8",
+                "EVAL_BASE_URL": "http://localhost:8000/v1/chat/completions",
+                "EVAL_TASKS": "mmlu_pro",
+                "EVAL_OUTPUT_DIR": "/tmp/out",
+                "EVAL_LIMIT_ARG": "--limit 100",
+            },
+        )
+        self.assertEqual(qwen_argv.count("--model_args"), 1)
+        ma_idx = qwen_argv.index("--model_args") + 1
+        self.assertEqual(
+            json.loads(qwen_argv[ma_idx]),
+            {
+                "model": "Qwen/Qwen3.5-397B-A17B-FP8",
+                "base_url": "http://localhost:8000/v1/chat/completions",
+                "enable_thinking": False,
+                "num_concurrent": 512,
+            },
+        )
+        gk_idx = qwen_argv.index("--gen_kwargs") + 1
+        self.assertEqual(
+            json.loads(qwen_argv[gk_idx]),
+            {"chat_template_kwargs": {
+                "enable_thinking": False
+            }},
+        )
+        self.assertEqual(qwen_argv[qwen_argv.index("--seed") + 1],
+                         target_runner.DEFAULT_EVAL_SEED)
+
+        # GLM-5.2 kv model_args + full limit + SERVER_WAIT_TIMEOUT_S + explicit --seed.
+        glm_dir = self.workdir / "glm"
+        glm_dir.mkdir()
+        (glm_dir / "__hc_context.json").write_text(
+            json.dumps({
+                "target_model":
+                "zai-org/GLM-5.2-FP8",
+                "engine":
+                "vllm",
+                "accuracy_metric":
+                "exact_match,custom-extract",
+                "eval_recipe_args":
+                "EVAL_TASKS=mmlu_pro EVAL_LIMIT=full SERVER_WAIT_TIMEOUT_S=9600",
+                "base_eval_args":
+                ("--model_args=tokenizer=${SERVED_MODEL_NAME},max_gen_toks=4096,"
+                 "max_length=32768,num_concurrent=32,timeout=7200 "
+                 '--seed 42 --gen_kwargs \'max_new_tokens=4096,until=["<|im_end|>"]\''
+                 ),
+            }),
+            encoding="utf-8",
+        )
+        glm_args = target_runner.eval_args(glm_dir, [])
+        self.assertIn("EVAL_LIMIT=full", glm_args)
+        self.assertIn("SERVER_WAIT_TIMEOUT_S=9600", glm_args)
+        glm_argv = _eval_argv(
+            glm_dir / "eval_cmd.txt",
+            {
+                "SERVED_MODEL_NAME": "zai-org/GLM-5.2-FP8",
+                "EVAL_BASE_URL": "http://localhost:8000/v1/chat/completions",
+                "EVAL_TASKS": "mmlu_pro",
+                "EVAL_OUTPUT_DIR": "/tmp/out",
+                "EVAL_LIMIT_ARG": "",
+            },
+        )
+        self.assertEqual(
+            glm_argv[glm_argv.index("--model_args") + 1],
+            "model=zai-org/GLM-5.2-FP8,"
+            "base_url=http://localhost:8000/v1/chat/completions,"
+            "tokenizer=zai-org/GLM-5.2-FP8,"
+            "max_gen_toks=4096,max_length=32768,num_concurrent=32,timeout=7200",
+        )
+        self.assertEqual(glm_argv[glm_argv.index("--gen_kwargs") + 1],
+                         'max_new_tokens=4096,until=["<|im_end|>"]')
+        self.assertEqual(glm_argv.count("--seed"), 1)
+        self.assertEqual(glm_argv[glm_argv.index("--seed") + 1], "42")
+
+        # Locked keys, duplicate or dangling --model_args, and bad recipe keys are rejected.
+        for bad in (
+            ["--model_args", "model=evil"],
+            ["--model_args", '{"base_url": "x"}'],
+            ["--model_args", "a=1", "--model_args", "b=2"],
+            ["--model_args"],
+            ["--model_args", "novalue"],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                target_runner.extract_and_format_eval_model_args(bad)
+        self.assertEqual(
+            target_runner.extract_and_format_eval_model_args([])[0],
+            '"model=${SERVED_MODEL_NAME},base_url=${EVAL_BASE_URL},num_concurrent=16"',
+        )
+        for bad_recipe in ("SERVED_MODEL_NAME=x", "SERVER_PORT=1", "NOPE=1",
+                           "EVAL_LIMIT=0", "EVAL_COORD_PORT=0", "EVAL_TASKS="):
+            with self.subTest(
+                    bad_recipe=bad_recipe), self.assertRaises(ValueError):
+                target_runner.parse_eval_recipe_args(bad_recipe)
+
+    def test_serving_args_locked_base_collision_and_blocklist(self) -> None:
+        (self.workdir / "__hc_context.json").write_text(
+            json.dumps({
+                "target_model":
+                "Qwen/Qwen3.5-397B-A17B-FP8",
+                "engine":
+                "vllm",
+                "base_server_args":
+                "--max-model-len 32768 --enable-prefix-caching "
+                "--reasoning-parser=glm45 --tensor-parallel-size 8 --port 8000",
+            }),
+            encoding="utf-8",
+        )
+        # One case per rule: blocklist name, --tokenizer-* prefix, exact base
+        # collision, =/_ spelling, --no- negation, short alias, positional, `--`.
+        for bad_args in (
+            ["--served-model-name", "other"],
+            ["--tokenizer-mode", "slow"],
+            ["--port", "9000"],
+            ["--max_model_len=8192"],
+            ["--no-enable-prefix-caching"],
+            ["-tp", "4"],
+            ["positional-model"],
+            ["--", "--max-num-seqs", "64"],
+        ):
+            with self.subTest(bad_args=bad_args):
+                (self.workdir / "__flags.json").write_text(
+                    json.dumps({"server_args": bad_args}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ValueError):
+                    target_runner.serving_args(self.workdir,
+                                               engine="vllm",
+                                               cli_args=[])
+
+        (self.workdir / "__flags.json").write_text(
+            json.dumps({
+                "server_args": [
+                    "--data-parallel-size",
+                    "8",
+                    "--enable-expert-parallel",
+                    "--max-num-seqs",
+                    "64",
+                ]
+            }),
+            encoding="utf-8",
+        )
+        ok_args = target_runner.serving_args(self.workdir,
+                                             engine="vllm",
+                                             cli_args=[])
+        self.assertIn("--enable-expert-parallel", ok_args)
+        self.assertIn("--max-num-seqs", ok_args)
 
 
 if __name__ == "__main__":

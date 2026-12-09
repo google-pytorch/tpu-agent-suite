@@ -50,6 +50,7 @@ Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`
 │   │   ├── serving_sweep.py           # Audit copy of host E2E sweep driver
 │   │   ├── forward_run.py             # Sealed when microbenchmark_target is .json
 │   │   └── microbenchmark_p<pid>/     # Sealed workspace microbenchmark target
+│   ├── imported_baseline/             # Sealed copies of baseline summaries imported via `campaign set-baseline`
 │   ├── sweeps/                        # Sweep working directories (per-sweep .cleanup.lock)
 │   └── logs/events.jsonl              # Campaign-scoped JSONL telemetry
 ├── sealed_jobs/<job_id>/
@@ -63,7 +64,7 @@ Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`
 
 Shipped benchmark and serving scripts are declared once in `package/package.release.json` under `"hillclimber"` (`e2e_sweep_script`, `e2e_sweep_companions`, `serving_scripts`, `vllm_patch_applier`, `accuracy_scripts`, `microbenchmark_runner`), verified at build time by `compiler.py verify`, bundled into distributions (including `--skills` subset builds), and published in `tpu-agent-suite-build.json`.
 
-- **Main E2E protocol (`hc-protocol.json`):** Specifies `image` and optional `base_server_args`, `base_client_args`, and `base_eval_args` (checked at `campaign open` to be disjoint from flags managed by `eval_recipe.sh`, such as `--tasks` and `--limit`). It carries no script paths: `campaign open` resolves only the scripts needed for `(campaign.engine, protocol.accuracy_gate)` from `tpu-agent-suite-build.json`, seals them under canonical filenames in `campaigns/<id>/scripts/`, and records `e2e_sweep_script` + companion host paths and SHA-256 digests in `manifest.json` so `serving_sweep.py` can run in place on the host after digest verification. If `accuracy_gate` is non-null for an engine with no `accuracy_scripts` entry (e.g. `sglang`), `campaign open` fails fast.
+- **Main E2E protocol (`hc-protocol.json`):** Specifies `image`, locked `base_server_args` (campaign invariants that candidates cannot override), optional `base_client_args`, `base_eval_args` (extra `lm_eval` flags; may carry `--model_args` in JSON or comma-separated `k=v` form, into which the runner injects locked `model=${SERVED_MODEL_NAME}` and `base_url=${EVAL_BASE_URL}`; `--tasks`, `--limit`, `--model` and `--output_path` are rejected at `campaign open`), and `eval_recipe_args` (`KEY=VALUE` arguments for `eval_recipe.sh`: `EVAL_TASKS`, `EVAL_LIMIT` including `full`, `SERVER_WAIT_TIMEOUT_S`, `LM_EVAL_VERSION`, `EVAL_COORD_PORT`; `SERVED_MODEL_NAME` and `SERVER_PORT` are derived and locked). It carries no script paths: `campaign open` resolves only the scripts needed for `(campaign.engine, protocol.accuracy_gate)` from `tpu-agent-suite-build.json`, seals them under canonical filenames in `campaigns/<id>/scripts/`, and records `e2e_sweep_script` + companion host paths and SHA-256 digests in `manifest.json` so `serving_sweep.py` can run in place on the host after digest verification. If `accuracy_gate` is non-null for an engine with no `accuracy_scripts` entry (e.g. `sglang`), `campaign open` fails fast.
 - **Microbenchmark protocol:** Requires `execution_spec.microbenchmark_target` naming either a `<plan>.steps.json` file (which also seals `forward_run.py`) or a standalone single-file `.py` script inside `<workspace>/` (outside `<workspace>/worktrees/`). Mutable via `campaign set-microbenchmark-protocol` only until the first `Microbenchmark` job is dispatched.
 
 ---
@@ -71,8 +72,8 @@ Shipped benchmark and serving scripts are declared once in `package/package.rele
 ## State Transitions & Key Invariants
 
 - **Campaigns (`CampaignState`):**
-  - Open in `Unanchored` with `initial_version` imported read-only from `--code-dir` via a transient staging copy into `campaigns/<id>/git/` (including canonical `__flags.json`, with `.git` stripped; no editable worktree is created until `candidate prepare`).
-  - Transition to `Active` once baseline measurements anchor `champion` and `entry_baseline`.
+  - Open in `Unanchored` with `initial_version` imported read-only from `--code-dir` via a transient staging copy into `campaigns/<id>/git/`. `initial_version` holds only `vllm_torchtpu/` (re-rooted from `<prefix>/vllm_torchtpu/` in `--code-dir`) plus canonical `__flags.json` (seeded via `--initial-flags <path>`, else the source root's file, else `{}`), so candidate patches apply with `apply_vllm_patch.sh` as-is and no edit can land outside the plugin; a tree with no `vllm_torchtpu/` is imported unchanged (`.git` stripped). No editable worktree is created until `candidate prepare`.
+  - Transition to `Active` once baseline measurements anchor `champion` and `entry_baseline` (from live settled jobs or verified summaries imported via `campaign set-baseline --summary ... --accuracy-score ...`).
   - `campaign block <reason>` transitions `Unanchored` or `Active` -> `Blocked`; `campaign unblock` restores `Active` (if `entry_baseline` is set) or `Unanchored`.
   - `campaign close [--abort]` transitions to terminal `Closed` (`Manual` or `Aborted`) and flushes `campaign.closed` first, then cancels remaining `Dispatched` jobs.
 - **Rounds (`RoundState`):**
@@ -102,9 +103,9 @@ Every `{{runtime}} hc` call in compiled prompts automatically receives `--packag
 
 | Command | Description |
 | :--- | :--- |
-| `campaign open <campaign.json> <protocol.json> --code-dir <dir> [--microbenchmark-protocol <micro.json>]` | Open a new `Unanchored` campaign, seal scripts, and initialize `git/` from `--code-dir` without modifying it in place. |
+| `campaign open <campaign.json> <protocol.json> --code-dir <dir> [--initial-flags <flags.json>] [--microbenchmark-protocol <micro.json>]` | Open a new `Unanchored` campaign, seal scripts, and initialize `git/` from `--code-dir` without mutating local checkouts. |
 | `campaign set-microbenchmark-protocol <micro.json>` | Set or replace the microbenchmark protocol before any `Microbenchmark` job runs. |
-| `campaign set-baseline <candidate_id>` | Verify settled `initial_version` E2E + Accuracy runs, anchor `entry_baseline` / `current_baseline` (and relative `accuracy_gate.relative_to`), and activate the campaign. |
+| `campaign set-baseline <candidate_id> [--summary <summary.json>] [--accuracy-score <float> \| --accuracy-summary <summary.json>]` | Verify settled (or imported) `initial_version` E2E + Accuracy runs, anchor `entry_baseline` / `current_baseline` (and relative `accuracy_gate.relative_to`), and activate the campaign. |
 | `campaign block <reason>` / `campaign unblock` | Pause a campaign pending human intervention, or resume a `Blocked` campaign. |
 | `campaign close [--abort]` | Cancel `Dispatched` jobs and close the active campaign (`Manual` or `Aborted`). |
 | `status` | Return active campaign summary (open round, champion, stopping-rule progress, open hypotheses, and active protocol). |
@@ -115,7 +116,7 @@ Every `{{runtime}} hc` call in compiled prompts automatically receives `--packag
 | `candidate prepare <p1> [<p2>] [--worktree <id>] [--discard]` | Acquire (or reuse) and populate `<workspace>/worktrees/wt-<N>/` from 1–2 parent candidates (`available=false`). |
 | `candidate propose --worktree <id> [--keep] [--hypotheses <id> ...] [--supersedes <id>] --innovation <text> --short-innovation <text>` | Commit `<workspace>/worktrees/<id>/` as an immutable candidate, pin `refs/candidates/<id>`, and release (`available=true` unless `--keep`). |
 | `candidate abandon <id> <reason>` | Mark a non-`Promoted`, non-`Superseded` candidate as `Abandoned`. |
-| `candidate search [--id <id>] [--round-created <id>] [--state <s>] [--baseline-measurement <id>] [--diff-base <initial\|champion>]` | Dual-mode JSONL search over candidates with derived `state`, `prior_decisions_count`, and specific-query code/flags diffs. |
+| `candidate search [--id <id>] [--round-created <id>] [--state <s>] [--baseline-measurement <id>] [--diff-base <initial\|champion>]` | Dual-mode JSONL search over candidates with derived `state`, `prior_decisions_count`, and specific-query `flags`, `code_diff`, and `flags_diff`. |
 | `review add (--candidate <id> \| --hypothesis <id>) --approval <Pass\|ConditionalPass\|Fail> --comments <text> [--short-comments <text>] [--conditions <text>]` | Record a qualitative review (`--conditions` required iff `ConditionalPass`). |
 | `review search [--id <id>] [--candidate <id> \| --hypothesis <id>]` | Dual-mode JSONL search over candidate and hypothesis reviews. |
 | `measurement search [--id <id>] [--candidate <id>] [--trial <str>]` | JSONL search over recorded benchmark measurements, environment metadata, artifacts, jobs, and per-cell metrics. |
@@ -132,7 +133,7 @@ Every `{{runtime}} hc` call in compiled prompts automatically receives `--packag
 
 Target TPU serving and accuracy jobs run `target_runner.py` inside the staged job working directory alongside canonical sealed launchers (`serve_vllm.sh`, `serve_sglang.sh`, `eval_recipe.sh`):
 
-- **`__hc_context.json` (required, campaign-fixed):** Supplies `target_model` / `weights_path`, `engine`, `base_server_args`, `base_eval_args`, `accuracy_metric`, and optional `eval_tasks`, `eval_limit`, and `server_port`.
-- **`__flags.json` (optional, candidate-authored):** Supplies candidate `env` variables and extra `server_args`. Reserved model/accuracy keys (`model`, `target_model`, `eval_limit`, `base_eval_args`, etc.) and `--model` / `--model-path` / `--served-model-name` flags inside `server_args` are rejected so a candidate cannot swap out the model or weaken its accuracy gate.
+- **`__hc_context.json` (required, campaign-fixed):** Supplies `target_model` / `weights_path`, `engine`, locked `base_server_args`, `base_eval_args`, `eval_recipe_args`, `accuracy_metric`, and optional `server_port`. Without `--model_args` in `base_eval_args` the runner emits `model=${SERVED_MODEL_NAME},base_url=${EVAL_BASE_URL},num_concurrent=16`; an explicit `--model_args ""` emits only the locked keys. Inside `--model_args` values, `${SERVED_MODEL_NAME}` and `${EVAL_BASE_URL}` are left for the recipe to expand (e.g. `tokenizer=${SERVED_MODEL_NAME}`); every other `$`, backtick and quote is escaped.
+- **`__flags.json` (optional, candidate-authored):** Supplies candidate `env` variables (applied to the server process only, never to `eval_recipe.sh` / `lm_eval`) and extra tunable `server_args`. Reserved model/accuracy keys (`model`, `target_model`, `base_eval_args`, `eval_recipe_args`, etc.), hard-blocked `server_args` flags (`--model`, `--model-path`, `--served-model-name`, `--load-format`, `--revision`, `--code-revision`, `--tokenizer*`), and any flag colliding with locked `base_server_args` are rejected.
 - **`candidate.patch` (optional, non-empty):** Listed in `vllm_patches.txt` for `serve_vllm.sh` (`apply_vllm_patch.sh`) on `serve-vllm`, or applied idempotently via `git apply -p1` against installed `sglang` on `serve-sglang`. Empty/whitespace patches are skipped.
-- **Modes:** `serve-vllm` and `serve-sglang` `exec` the staged bash launcher in place; `eval-vllm` invokes `eval_recipe.sh` (which starts the server through `target_runner.py serve-vllm` and runs `lm_eval`) and reduces `eval_out/**/results_*.json` into `summary.json`.
+- **Modes:** `serve-vllm` and `serve-sglang` `exec` the staged bash launcher in place; `eval-vllm` invokes `eval_recipe.sh` (which starts the server through `target_runner.py serve-vllm` and runs `lm_eval` with locked `model=${SERVED_MODEL_NAME}` and `base_url=${EVAL_BASE_URL}` in `kv` or `json` format and default `--seed 42,42,None,42` unless `base_eval_args` sets `--seed`) and reduces `eval_out/**/results_*.json` into `summary.json`.
