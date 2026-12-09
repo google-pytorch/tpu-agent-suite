@@ -1197,7 +1197,9 @@ _patch_trial_agent_user(_HarborTrial)
 # out to copy them into Harbor's `/logs/artifacts/`.
 #
 # Intercepting `Trial._collect_artifacts_phased` stages each run's `artifacts/`
-# directory into `agent_env_paths.artifacts_dir` (`/logs/artifacts`) inside the
+# directory (plus compute `job.json` records from `runs/jobs/` and
+# `campaigns/sealed_jobs/` into `jobs/<job_id>/job.json`, sealed winning on
+# collision) into `agent_env_paths.artifacts_dir` (`/logs/artifacts`) inside the
 # agent container right after the agent completes (skipping `xprof_spill_*`
 # entries and replacing oversized raw profiler traces with lightweight
 # `.omitted.json` sidecars: 512 MiB cap for rank-0/unranked `.xplane.pb`, 64 MiB
@@ -1264,12 +1266,30 @@ def write_omitted(dst: Path, size: int) -> None:
         encoding="utf-8",
     )
 
+def is_real_dir(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode)
+    except OSError:
+        return False
+
+def remove_existing(path: Path) -> None:
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(st.st_mode):
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+def ensure_real_dir(path: Path) -> None:
+    if not is_real_dir(path):
+        path.unlink(missing_ok=True)
+        path.mkdir(parents=True, exist_ok=True)
+
 def copy_symlink(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.is_symlink() or dst.is_file():
-        dst.unlink()
-    elif dst.is_dir():
-        shutil.rmtree(dst)
+    remove_existing(dst)
     os.symlink(os.readlink(src), dst)
 
 if runs_dir.is_dir():
@@ -1312,6 +1332,54 @@ if runs_dir.is_dir():
                     shutil.copy2(src_file, dst_file)
                 except OSError:
                     continue
+
+# Stage only `job.json` (never logs or raw traces) into `<target>/jobs/<id>/`
+# so every task captures job records under a clean path prefix.
+# Sealed campaign records are copied second so they overwrite any same-id copy.
+max_job_json_bytes = 1024 * 1024
+no_follow = getattr(os, "O_NOFOLLOW", 0)
+non_block = getattr(os, "O_NONBLOCK", 0)
+read_flags = os.O_RDONLY | no_follow | non_block
+write_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | no_follow
+
+def stage_job_json(src_file: Path, dst_dir: Path) -> None:
+    try:
+        with open(src_file, "rb",
+                  opener=lambda p, _: os.open(p, read_flags)) as sf:
+            st = os.fstat(sf.fileno())
+            if (not stat.S_ISREG(st.st_mode)
+                    or st.st_size > max_job_json_bytes):
+                return
+            data = sf.read(max_job_json_bytes + 1)
+        if len(data) > max_job_json_bytes:
+            return
+        ensure_real_dir(dst_dir.parent)
+        ensure_real_dir(dst_dir)
+        dst_file = dst_dir / "job.json"
+        remove_existing(dst_file)
+        with open(dst_file, "wb",
+                  opener=lambda p, _: os.open(p, write_flags, 0o644)) as df:
+            df.write(data)
+    except OSError:
+        return
+
+if not target_dir.is_symlink() and is_real_dir(runs_dir.parent):
+    jobs_dst = target_dir / "jobs"
+    for jobs_root in (
+        runs_dir / "jobs",
+        runs_dir.parent / "campaigns" / "sealed_jobs",
+    ):
+        if not (is_real_dir(jobs_root.parent) and is_real_dir(jobs_root)):
+            continue
+        try:
+            entries = sorted(jobs_root.iterdir())
+        except OSError:
+            continue
+        for job_entry in entries:
+            name = job_entry.name
+            if name.startswith(".") or not is_real_dir(job_entry):
+                continue
+            stage_job_json(job_entry / "job.json", jobs_dst / name)
 
 if target_dir.is_dir():
     for root, dirs, files in os.walk(target_dir):

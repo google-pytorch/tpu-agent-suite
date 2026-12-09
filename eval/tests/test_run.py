@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import importlib.util
 import io
@@ -28,6 +29,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, MagicMock, patch
 
@@ -3923,6 +3925,262 @@ class TestRunSuiteOption(unittest.TestCase):
             self.assertFalse((env_art / "huge.pt.trace.json.zst").exists())
             self.assertTrue(
                 (env_art / "huge.pt.trace.json.zst.omitted.json").is_file())
+
+
+class TestSitecustomizeStageJobJson(unittest.TestCase):
+    """Tests for staging compute job.json records in sitecustomize."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.env_art = self.root / "logs" / "artifacts"
+
+    def _write_job(self, store: str, job_id: str,
+                   payload: dict[str, Any] | bytes) -> Path:
+        job_dir = self.root / store / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        path = job_dir / "job.json"
+        if isinstance(payload, bytes):
+            path.write_bytes(payload)
+        else:
+            path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+        return path
+
+    def _read_staged_job(self, job_id: str) -> dict[str, Any]:
+        return json.loads((self.env_art / "jobs" / job_id /
+                           "job.json").read_text(encoding="utf-8"))
+
+    def _run_stage(self,
+                   env_art: Path | None = None,
+                   runs_dir: Path | None = None) -> None:
+        from eval.adapter import sitecustomize
+
+        target = env_art or self.env_art
+        suite_runs = runs_dir or (self.root / "runs")
+
+        async def _exec(cmd: str, **_kw):
+            subprocess.run(["sh", "-c", cmd], check=True)
+            return SimpleNamespace(return_code=0)
+
+        class DummyTrial:
+            agent_environment = SimpleNamespace(exec=_exec)
+
+            def __init__(self, artifacts_dir: Path) -> None:
+                self.agent_env_paths = SimpleNamespace(
+                    artifacts_dir=artifacts_dir)
+
+            async def _collect_artifacts_phased(self, **_kw) -> None:
+                pass
+
+        with patch.object(sitecustomize, "SUITE_RUNS_DIR", str(suite_runs)):
+            sitecustomize._patch_trial_stage_suite_artifacts(DummyTrial)
+            asyncio.run(
+                DummyTrial(target)._collect_artifacts_phased(
+                    artifacts_dir=self.root / "out"))
+
+    def test_stages_regular_job_skips_siblings_and_prefers_sealed(
+            self) -> None:
+        j1_file = self._write_job("runs/jobs", "job-1", {"job_id": "job-1"})
+        (j1_file.parent / "output.log").write_text("huge log\n",
+                                                   encoding="utf-8")
+        j2_unsealed = self._write_job("runs/jobs", "job-2", {
+            "job_id": "job-2",
+            "source": "forged",
+        })
+        os.chmod(j2_unsealed, 0o444)
+        self._write_job("campaigns/sealed_jobs", "job-2", {
+            "job_id": "job-2",
+            "source": "sealed",
+        })
+
+        self._run_stage()
+
+        self.assertEqual(self._read_staged_job("job-1"), {"job_id": "job-1"})
+        self.assertFalse(
+            (self.env_art / "jobs" / "job-1" / "output.log").exists())
+        self.assertEqual(
+            self._read_staged_job("job-2"),
+            {
+                "job_id": "job-2",
+                "source": "sealed",
+            },
+        )
+
+    def test_skips_hidden_oversized_fifo_and_symlinked_sources(self) -> None:
+        secret = self.root / "secret.txt"
+        secret.write_text("do-not-leak\n", encoding="utf-8")
+        valid_dir = self._write_job("runs/jobs", "job-ok", {
+            "job_id": "job-ok"
+        }).parent
+
+        self._write_job("runs/jobs", ".hidden", {"job_id": ".hidden"})
+        self._write_job("runs/jobs", "job-big", b"x" * (1024 * 1024 + 1))
+
+        link_file_dir = self.root / "runs" / "jobs" / "job-link-file"
+        link_file_dir.mkdir(parents=True)
+        os.symlink(secret, link_file_dir / "job.json")
+        os.symlink(valid_dir, self.root / "runs" / "jobs" / "job-link-dir")
+
+        fifo_dir = self.root / "runs" / "jobs" / "job-src-fifo"
+        fifo_dir.mkdir(parents=True)
+        os.mkfifo(fifo_dir / "job.json")
+
+        self._run_stage()
+
+        self.assertEqual(self._read_staged_job("job-ok"), {"job_id": "job-ok"})
+        for skipped in (".hidden", "job-big", "job-link-file", "job-link-dir",
+                        "job-src-fifo"):
+            with self.subTest(skipped=skipped):
+                self.assertFalse((self.env_art / "jobs" / skipped).exists())
+
+    def test_skips_symlinked_roots_and_target(self) -> None:
+        self._write_job("real_jobs", "job-r", {"job_id": "job-r"})
+        (self.root / "runs").mkdir()
+        os.symlink(self.root / "real_jobs", self.root / "runs" / "jobs")
+
+        self._write_job("real_campaigns/sealed_jobs", "job-s",
+                        {"job_id": "job-s"})
+        os.symlink(self.root / "real_campaigns", self.root / "campaigns")
+
+        self._run_stage()
+        self.assertFalse((self.env_art / "jobs").exists())
+
+        # Replace symlinked runs/jobs with a real source and verify both a
+        # symlinked runs_dir.parent and a symlinked target_dir are skipped.
+        (self.root / "runs" / "jobs").unlink()
+        self._write_job("runs/jobs", "job-real", {"job_id": "job-real"})
+        sym_parent = self.root / "suite_link"
+        os.symlink(self.root, sym_parent)
+        self._run_stage(runs_dir=sym_parent / "runs")
+        self.assertFalse((self.env_art / "jobs").exists())
+
+        real_target = self.root / "real_target"
+        real_target.mkdir()
+        sym_target = self.root / "logs" / "artifacts_link"
+        sym_target.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(real_target, sym_target)
+
+        self._run_stage(env_art=sym_target)
+        self.assertFalse((real_target / "jobs").exists())
+
+    def test_invalid_sealed_job_preserves_staged_unsealed_copy(self) -> None:
+        self._write_job("runs/jobs", "job-big", {
+            "job_id": "job-big",
+            "source": "unsealed",
+        })
+        self._write_job("campaigns/sealed_jobs", "job-big",
+                        b"x" * (1024 * 1024 + 1))
+
+        self._write_job("runs/jobs", "job-sym", {
+            "job_id": "job-sym",
+            "source": "unsealed",
+        })
+        secret = self.root / "secret.txt"
+        secret.write_text('{"source": "secret"}\n', encoding="utf-8")
+        sym_dir = self.root / "campaigns" / "sealed_jobs" / "job-sym"
+        sym_dir.mkdir(parents=True)
+        os.symlink(secret, sym_dir / "job.json")
+
+        self._write_job("campaigns/sealed_jobs", "job-only-bad",
+                        b"x" * (1024 * 1024 + 1))
+
+        self._run_stage()
+
+        for job_id in ("job-big", "job-sym"):
+            with self.subTest(job_id=job_id):
+                self.assertEqual(
+                    self._read_staged_job(job_id),
+                    {
+                        "job_id": job_id,
+                        "source": "unsealed",
+                    },
+                )
+        self.assertFalse((self.env_art / "jobs" / "job-only-bad").exists())
+
+    def test_replaces_planted_destination_hazards_safely(self) -> None:
+        secret = self.root / "secret.txt"
+        secret.write_text("do-not-leak\n", encoding="utf-8")
+        forged_dir = self.root / "forged_dir"
+        forged_dir.mkdir()
+        (forged_dir / "job.json").write_text('{"forged": true}\n',
+                                             encoding="utf-8")
+
+        for job_id in ("job-1", "job-2", "job-dir", "job-fifo"):
+            self._write_job("runs/jobs", job_id, {"job_id": job_id})
+
+        # Planted symlink at dst_file, symlink at jobs/<id>, directory holding a
+        # symlink at dst_file, and FIFO at dst_file.
+        (self.env_art / "jobs" / "job-1").mkdir(parents=True)
+        os.symlink(secret, self.env_art / "jobs" / "job-1" / "job.json")
+        os.symlink(forged_dir, self.env_art / "jobs" / "job-2")
+
+        dst_dir_attack = self.env_art / "jobs" / "job-dir" / "job.json"
+        dst_dir_attack.mkdir(parents=True)
+        os.symlink(secret, dst_dir_attack / "job.json")
+
+        (self.env_art / "jobs" / "job-fifo").mkdir(parents=True)
+        os.mkfifo(self.env_art / "jobs" / "job-fifo" / "job.json")
+
+        self._run_stage()
+
+        for job_id in ("job-1", "job-2", "job-dir", "job-fifo"):
+            with self.subTest(job_id=job_id):
+                self.assertEqual(self._read_staged_job(job_id),
+                                 {"job_id": job_id})
+        self.assertFalse((self.env_art / "jobs" / "job-2").is_symlink())
+        self.assertEqual(secret.read_text(encoding="utf-8"), "do-not-leak\n")
+        self.assertEqual(
+            json.loads((forged_dir / "job.json").read_text(encoding="utf-8")),
+            {"forged": True},
+        )
+
+    def test_replaces_symlinked_jobs_destination_root(self) -> None:
+        forged_dir = self.root / "forged_dir"
+        forged_dir.mkdir()
+        (forged_dir / "job.json").write_text('{"forged": true}\n',
+                                             encoding="utf-8")
+        self._write_job("campaigns/sealed_jobs", "job-2", {
+            "job_id": "job-2",
+            "source": "sealed",
+        })
+        self.env_art.mkdir(parents=True)
+        os.symlink(forged_dir, self.env_art / "jobs")
+
+        self._run_stage()
+
+        self.assertFalse((self.env_art / "jobs").is_symlink())
+        self.assertEqual(
+            self._read_staged_job("job-2"),
+            {
+                "job_id": "job-2",
+                "source": "sealed",
+            },
+        )
+        self.assertEqual(
+            json.loads((forged_dir / "job.json").read_text(encoding="utf-8")),
+            {"forged": True},
+        )
+
+    def test_copy_symlink_replaces_existing_fifo_and_dir(self) -> None:
+        run_art = self.root / "runs" / "run1" / "artifacts"
+        run_art.mkdir(parents=True)
+        os.symlink("target", run_art / "link_over_fifo")
+        os.symlink("target", run_art / "link_over_dir")
+
+        self.env_art.mkdir(parents=True)
+        os.mkfifo(self.env_art / "link_over_fifo")
+        existing_dir = self.env_art / "link_over_dir"
+        existing_dir.mkdir()
+        (existing_dir / "nested.txt").write_text("old\n", encoding="utf-8")
+
+        self._run_stage()
+
+        for name in ("link_over_fifo", "link_over_dir"):
+            with self.subTest(name=name):
+                dst = self.env_art / name
+                self.assertTrue(dst.is_symlink())
+                self.assertEqual(os.readlink(dst), "target")
 
 
 class TestRunSuiteAndSitecustomizeProvenance(unittest.TestCase):
