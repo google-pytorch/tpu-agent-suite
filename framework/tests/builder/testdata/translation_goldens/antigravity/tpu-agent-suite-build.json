@@ -1,0 +1,46 @@
+{
+   "agent_tools" : {
+      "entry" : [
+         "read"
+      ],
+      "worker" : [
+         "read",
+         "write",
+         "shell",
+         "custom_runner",
+         "query_db"
+      ]
+   },
+   "compatibility_target" : "antigravity",
+   "contracts" : {
+      "entry" : {
+         "accepts" : "",
+         "produces" : ""
+      },
+      "worker" : {
+         "accepts" : "schemas/in.json",
+         "produces" : "schemas/out.json"
+      }
+   },
+   "delegation" : {
+      "graph" : {
+         "entry" : [
+            "worker"
+         ],
+         "worker" : []
+      },
+      "max_depth" : 3,
+      "roots" : [
+         "worker"
+      ]
+   },
+   "generated" : true,
+   "harness" : "antigravity",
+   "include_internal" : false,
+   "skill_allowed_tools" : {
+      "entry" : null
+   },
+   "source" : "valid-pkg",
+   "version" : "1.0.0",
+   "version_range" : ">=1.0.0"
+}

@@ -122,6 +122,23 @@ make build          # compile dist/<harness>/tpu-agent-suite for all four harnes
 make install-plugin # compile and install native user-level plugin (optional HARNESS=claude-code|antigravity|codex)
 ```
 
+To regenerate cross-harness compiler translation goldens after an intentional
+translator change (never edit files under `testdata/translation_goldens/` by
+hand; review the resulting `git diff` across all harnesses):
+
+```bash
+UPDATE_GOLDENS=1 python3 -m unittest framework/tests/builder/test_translation_goldens.py
+```
+
+When adding a new compiler feature (for example, a new frontmatter field,
+template token, or hook option), add a minimal case to
+`_create_golden_package()` in `test_translation_goldens.py` and re-run with
+`UPDATE_GOLDENS=1`. Because `_create_golden_package()` builds on the shared
+`helpers._create_valid_package()` fixture, unrelated edits to that shared
+fixture will also churn the goldens; regenerating and reviewing the diff is the
+expected response. Shared `compute` and `journal` prose blocks are collapsed
+automatically, so wording edits there do not require updating goldens.
+
 What each one catches:
 
 - **`verify`** is the structural merge gate. It validates `package.release.json` against the

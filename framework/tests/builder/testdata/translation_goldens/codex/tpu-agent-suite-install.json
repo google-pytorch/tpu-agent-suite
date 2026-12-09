@@ -1,0 +1,109 @@
+{
+   "copies" : [
+      {
+         "destination" : ".agents/skills/entry",
+         "source" : "skills/entry",
+         "store" : "workspace"
+      },
+      {
+         "destination" : ".codex/agents",
+         "source" : "agents",
+         "store" : "workspace"
+      },
+      {
+         "destination" : "docs",
+         "source" : "docs",
+         "store" : "central"
+      },
+      {
+         "destination" : "environment",
+         "source" : "environment",
+         "store" : "central"
+      },
+      {
+         "destination" : "framework",
+         "source" : "framework",
+         "store" : "central"
+      },
+      {
+         "destination" : "memory",
+         "source" : "memory",
+         "store" : "central"
+      },
+      {
+         "destination" : "references",
+         "source" : "references",
+         "store" : "central"
+      },
+      {
+         "destination" : "schemas",
+         "source" : "schemas",
+         "store" : "central"
+      },
+      {
+         "destination" : "scripts",
+         "source" : "scripts",
+         "store" : "central"
+      },
+      {
+         "destination" : "tpu-agent-suite-build.json",
+         "source" : "tpu-agent-suite-build.json",
+         "store" : "central"
+      },
+      {
+         "destination" : ".codex/hooks.json",
+         "source" : ".codex/hooks.json",
+         "store" : "workspace"
+      }
+   ],
+   "environment_path" : ".tpu-agent-suite/environment.json",
+   "harness" : "codex",
+   "json_merges" : [],
+   "markdown_merges" : [
+      {
+         "content" : "This applies only inside the `entry` skill or its agents, or on a task that skill covers, even before you load it. For anything else, ignore this and just do the task.\n\nAlways run python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py compute --package valid-pkg@1.0.0 instead of raw kubectl.",
+         "marker" : "tpu-agent-suite:valid-pkg:guidelines",
+         "path" : "AGENTS.md"
+      }
+   ],
+   "ownership_path" : ".tpu-agent-suite/ownership.json",
+   "toml_sets" : [
+      {
+         "key" : "enabled",
+         "path" : ".codex/config.toml",
+         "section" : "agents",
+         "value" : true
+      },
+      {
+         "key" : "max_concurrent_threads_per_session",
+         "path" : ".codex/config.toml",
+         "section" : "agents",
+         "value" : 20
+      },
+      {
+         "key" : "max_depth",
+         "path" : ".codex/config.toml",
+         "section" : "agents",
+         "value" : 3
+      },
+      {
+         "key" : "writable_roots",
+         "path" : ".codex/config.toml",
+         "section" : "sandbox_workspace_write",
+         "value" : [
+            "~/.tpu-agent-suite"
+         ]
+      },
+      {
+         "key" : "hooks",
+         "path" : ".codex/config.toml",
+         "section" : "features",
+         "value" : true
+      }
+   ],
+   "version_command" : [
+      "codex",
+      "--version"
+   ],
+   "version_range" : ">=0.1.0"
+}

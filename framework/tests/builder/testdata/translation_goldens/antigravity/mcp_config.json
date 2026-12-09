@@ -1,0 +1,9 @@
+{
+   "mcpServers" : {
+      "query_db" : {
+         "args" : [],
+         "command" : "python3",
+         "env" : {}
+      }
+   }
+}

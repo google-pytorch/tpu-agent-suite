@@ -1,0 +1,10 @@
+{
+   "author" : "TPU agent suite framework",
+   "description" : "Valid test package",
+   "displayName" : "valid-pkg",
+   "name" : "valid-pkg",
+   "suggestedPrompts" : [
+      "Run this workflow."
+   ],
+   "version" : "1.0.0"
+}

@@ -23,7 +23,8 @@ default_install_hook_types:
 # pages cite; reformatting them would corrupt the record. Keep them byte-identical.
 # Generated symbol catalogs are TSV, where a trailing tab is an empty final
 # column: trimming it drops a field from every row. Keep them byte-identical.
-exclude: ^package/(.*\.md$|data/knowledgebase/raw/|data/knowledgebase/wiki/codebases/.*/catalog/)
+# Golden compiler-translation snapshots are verified byte-for-byte in tests.
+exclude: ^package/(.*\.md$|data/knowledgebase/raw/|data/knowledgebase/wiki/codebases/.*/catalog/)|^framework/tests/builder/testdata/translation_goldens/
 default_stages:
   - pre-commit # Run locally
   - manual # Run in CI

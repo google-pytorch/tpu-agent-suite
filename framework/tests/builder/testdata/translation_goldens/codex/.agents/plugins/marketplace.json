@@ -1,0 +1,17 @@
+{
+   "metadata" : {
+      "description" : "Valid test package"
+   },
+   "name" : "valid-pkg-marketplace",
+   "owner" : {
+      "name" : "TPU agent suite framework"
+   },
+   "plugins" : [
+      {
+         "description" : "Valid test package",
+         "name" : "valid-pkg",
+         "source" : "./",
+         "version" : "1.0.0"
+      }
+   ]
+}

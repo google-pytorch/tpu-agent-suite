@@ -1,0 +1,168 @@
+{
+   "copies" : [
+      {
+         "destination" : ".claude/skills/entry",
+         "source" : "project/skills/entry",
+         "store" : "workspace"
+      },
+      {
+         "destination" : ".claude/agents",
+         "source" : "project/agents",
+         "store" : "workspace"
+      },
+      {
+         "destination" : "docs",
+         "source" : "docs",
+         "store" : "central"
+      },
+      {
+         "destination" : "environment",
+         "source" : "environment",
+         "store" : "central"
+      },
+      {
+         "destination" : "framework",
+         "source" : "framework",
+         "store" : "central"
+      },
+      {
+         "destination" : "memory",
+         "source" : "memory",
+         "store" : "central"
+      },
+      {
+         "destination" : "references",
+         "source" : "references",
+         "store" : "central"
+      },
+      {
+         "destination" : "schemas",
+         "source" : "schemas",
+         "store" : "central"
+      },
+      {
+         "destination" : "scripts",
+         "source" : "scripts",
+         "store" : "central"
+      },
+      {
+         "destination" : "tpu-agent-suite-build.json",
+         "source" : "tpu-agent-suite-build.json",
+         "store" : "central"
+      },
+      {
+         "destination" : ".claude/hooks.json",
+         "source" : "project/hooks.json",
+         "store" : "workspace"
+      }
+   ],
+   "environment_path" : ".tpu-agent-suite/environment.json",
+   "harness" : "claude-code",
+   "json_merges" : [
+      {
+         "path" : ".claude/settings.local.json",
+         "value" : {
+            "approved_directories" : [
+               "~/.tpu-agent-suite"
+            ],
+            "env" : {
+               "BASH_DEFAULT_TIMEOUT_MS" : "3900000",
+               "BASH_MAX_TIMEOUT_MS" : "3900000",
+               "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" : "20",
+               "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH" : "3"
+            },
+            "hooks" : {
+               "PreToolUse" : [
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py hook-dispatch --harness claude-code --package valid-pkg@1.0.0 --hook enforce-skill-tools --event PreToolUse --timeout 15 --on-failure deny --builtin skill-tools || { echo 'tpu-agent-suite: hook enforce-skill-tools: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=deny' >&2; exit 2; }",
+                           "timeout" : 20,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py hook-dispatch --harness claude-code --package valid-pkg@1.0.0 --hook validate-delegate-request --event PreToolUse --timeout 15 --on-failure deny --builtin validate-schema || { echo 'tpu-agent-suite: hook validate-delegate-request: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=deny' >&2; exit 2; }",
+                           "timeout" : 20,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py hook-dispatch --harness claude-code --package valid-pkg@1.0.0 --hook validate-delegate-result --event SubagentStop --timeout 15 --on-failure deny --handback-event PreToolUse --builtin validate-schema || { echo 'tpu-agent-suite: hook validate-delegate-result: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=deny would loop on SubagentStop' >&2; exit 0; }",
+                           "timeout" : 20,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "SubagentHandback"
+                  }
+               ],
+               "SessionStart" : [
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py hook-dispatch --harness claude-code --package valid-pkg@1.0.0 --hook session-run-init --event SessionStart --timeout 30 --on-failure allow --builtin start-run || { echo 'tpu-agent-suite: hook session-run-init: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SessionStart' >&2; exit 0; }",
+                           "timeout" : 35,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py hook-dispatch --harness claude-code --package valid-pkg@1.0.0 --hook custom-start-script --event SessionStart --timeout 15 --on-failure allow --script scripts/custom.py || { echo 'tpu-agent-suite: hook custom-start-script: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SessionStart' >&2; exit 0; }",
+                           "timeout" : 20,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  }
+               ],
+               "SubagentStop" : [
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py hook-dispatch --harness claude-code --package valid-pkg@1.0.0 --hook validate-delegate-result --event SubagentStop --timeout 15 --on-failure deny --builtin validate-schema || { echo 'tpu-agent-suite: hook validate-delegate-result: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=deny would loop on SubagentStop' >&2; exit 0; }",
+                           "timeout" : 20,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  }
+               ]
+            },
+            "permissions" : {
+               "deny" : [
+                  "Read(~/.tpu-agent-suite/campaigns/**)",
+                  "Write(~/.tpu-agent-suite/campaigns/**)",
+                  "Edit(~/.tpu-agent-suite/campaigns/**)",
+                  "Write(~/.tpu-agent-suite/packages/**)",
+                  "Edit(~/.tpu-agent-suite/packages/**)"
+               ]
+            }
+         }
+      }
+   ],
+   "markdown_merges" : [
+      {
+         "content" : "This applies only inside the `entry` skill or its agents, or on a task that skill covers, even before you load it. For anything else, ignore this and just do the task.\n\nAlways run python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py compute --package valid-pkg@1.0.0 instead of raw kubectl.",
+         "marker" : "tpu-agent-suite:valid-pkg:guidelines",
+         "path" : "CLAUDE.md"
+      }
+   ],
+   "ownership_path" : ".tpu-agent-suite/ownership.json",
+   "toml_sets" : [],
+   "version_command" : [
+      "claude",
+      "--version"
+   ],
+   "version_range" : ">=2.0.0"
+}

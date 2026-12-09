@@ -1,0 +1,81 @@
+{
+   "copies" : [
+      {
+         "destination" : ".agents/plugin.json",
+         "source" : "plugin.json",
+         "store" : "workspace"
+      },
+      {
+         "destination" : ".agents/skills/entry",
+         "source" : "skills/entry",
+         "store" : "workspace"
+      },
+      {
+         "destination" : ".agents/agents",
+         "source" : "agents",
+         "store" : "workspace"
+      },
+      {
+         "destination" : "docs",
+         "source" : "docs",
+         "store" : "central"
+      },
+      {
+         "destination" : "environment",
+         "source" : "environment",
+         "store" : "central"
+      },
+      {
+         "destination" : "framework",
+         "source" : "framework",
+         "store" : "central"
+      },
+      {
+         "destination" : "memory",
+         "source" : "memory",
+         "store" : "central"
+      },
+      {
+         "destination" : "references",
+         "source" : "references",
+         "store" : "central"
+      },
+      {
+         "destination" : "schemas",
+         "source" : "schemas",
+         "store" : "central"
+      },
+      {
+         "destination" : "scripts",
+         "source" : "scripts",
+         "store" : "central"
+      },
+      {
+         "destination" : "tpu-agent-suite-build.json",
+         "source" : "tpu-agent-suite-build.json",
+         "store" : "central"
+      },
+      {
+         "destination" : ".agents/hooks.json",
+         "source" : "hooks.json",
+         "store" : "workspace"
+      }
+   ],
+   "environment_path" : ".tpu-agent-suite/environment.json",
+   "harness" : "antigravity",
+   "json_merges" : [],
+   "markdown_merges" : [
+      {
+         "content" : "This applies only inside the `entry` skill or its agents, or on a task that skill covers, even before you load it. For anything else, ignore this and just do the task.\n\nAlways run python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py compute --package valid-pkg@1.0.0 instead of raw kubectl.",
+         "marker" : "tpu-agent-suite:valid-pkg:guidelines",
+         "path" : "AGENTS.md"
+      }
+   ],
+   "ownership_path" : ".tpu-agent-suite/ownership.json",
+   "toml_sets" : [],
+   "version_command" : [
+      "agy",
+      "--version"
+   ],
+   "version_range" : ">=1.0.0"
+}

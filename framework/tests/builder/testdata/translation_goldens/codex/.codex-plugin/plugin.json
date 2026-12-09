@@ -1,0 +1,24 @@
+{
+   "author" : {
+      "name" : "TPU agent suite framework"
+   },
+   "description" : "Valid test package",
+   "hooks" : "./.codex-plugin/hooks.json",
+   "interface" : {
+      "capabilities" : [
+         "Interactive",
+         "Write"
+      ],
+      "category" : "Productivity",
+      "defaultPrompt" : [
+         "Run this workflow."
+      ],
+      "developerName" : "TPU agent suite framework",
+      "displayName" : "valid-pkg",
+      "longDescription" : "Valid test package",
+      "shortDescription" : "Valid test package"
+   },
+   "name" : "valid-pkg",
+   "skills" : "./skills/",
+   "version" : "1.0.0"
+}

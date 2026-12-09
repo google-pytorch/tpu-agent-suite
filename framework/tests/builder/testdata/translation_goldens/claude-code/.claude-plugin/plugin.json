@@ -1,0 +1,10 @@
+{
+   "author" : {
+      "name" : "TPU agent suite framework"
+   },
+   "description" : "Valid test package",
+   "displayName" : "valid-pkg",
+   "license" : "Apache-2.0",
+   "name" : "valid-pkg",
+   "version" : "1.0.0"
+}

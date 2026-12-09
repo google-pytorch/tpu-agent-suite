@@ -1,0 +1,57 @@
+{
+   "agent_tools" : {
+      "entry" : [
+         "read"
+      ],
+      "worker" : [
+         "read",
+         "write",
+         "shell",
+         "custom_runner",
+         "query_db"
+      ]
+   },
+   "compatibility_target" : "claude",
+   "contracts" : {
+      "entry" : {
+         "accepts" : "",
+         "produces" : ""
+      },
+      "worker" : {
+         "accepts" : "schemas/in.json",
+         "produces" : "schemas/out.json"
+      }
+   },
+   "delegation" : {
+      "graph" : {
+         "entry" : [
+            "worker"
+         ],
+         "worker" : []
+      },
+      "max_depth" : 3,
+      "roots" : [
+         "worker"
+      ]
+   },
+   "generated" : true,
+   "harness" : "claude-code",
+   "include_internal" : false,
+   "skill_allowed_tools" : {
+      "entry" : [
+         "Skill",
+         "TaskCreate",
+         "TaskGet",
+         "TaskList",
+         "TaskOutput",
+         "TaskUpdate",
+         "TodoWrite",
+         "ToolSearch",
+         "delegate",
+         "read"
+      ]
+   },
+   "source" : "valid-pkg",
+   "version" : "1.0.0",
+   "version_range" : ">=2.0.0"
+}
