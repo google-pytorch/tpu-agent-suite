@@ -502,6 +502,56 @@ evaluation:
         with self.assertRaisesRegex(ValueError, "endpoint_url"):
             tc.resolve_prompt()
 
+    def test_prompt_vars_default_fallback(self) -> None:
+        template = ("Benchmark {{model_name}} on {{ regime :-8k/1k }} "
+                    "(ISL={{isl:-8192}}, OSL={{osl:-1024}}){{suffix:-}} "
+                    "and keep {{literal_token}}.")
+
+        tc_defaults = schema.TestCase(
+            name="tc_defaults",
+            prompt=template,
+            prompt_vars={"model_name": "Demo/Model"},
+        )
+        self.assertEqual(
+            tc_defaults.resolve_prompt(),
+            "Benchmark Demo/Model on 8k/1k (ISL=8192, OSL=1024) "
+            "and keep {{literal_token}}.",
+        )
+
+        tc_override = schema.TestCase(
+            name="tc_override",
+            prompt=template,
+            prompt_vars={
+                "model_name": "Demo/Model",
+                "regime": "33k/2.5k",
+                "isl": "33200",
+                "osl": "2500",
+                "suffix": "!",
+            },
+        )
+        self.assertEqual(
+            tc_override.resolve_prompt(),
+            "Benchmark Demo/Model on 33k/2.5k (ISL=33200, OSL=2500)! "
+            "and keep {{literal_token}}.",
+        )
+
+        tc_empty_vars = schema.TestCase(
+            name="tc_empty_vars",
+            prompt="Run {{regime:-8k/1k}} with {{literal_token}}.",
+        )
+        self.assertEqual(
+            tc_empty_vars.resolve_prompt(),
+            "Run 8k/1k with {{literal_token}}.",
+        )
+
+        tc_unused = schema.TestCase(
+            name="tc_unused",
+            prompt="Run {{regime:-8k/1k}}.",
+            prompt_vars={"extra_key": "value"},
+        )
+        with self.assertRaisesRegex(ValueError, "extra_key"):
+            tc_unused.resolve_prompt()
+
     def test_case_workspace_and_test_files(self) -> None:
         tc = schema.TestCase(
             name="tc",

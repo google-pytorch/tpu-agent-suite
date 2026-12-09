@@ -40,7 +40,12 @@ All 5 cases share
 [`onboard_hillclimb_template.md`](./assets/prompts/onboard_hillclimb_template.md)
 on `nexus-host`. Phase 1 brings up and freezes the unmodified vLLM baseline;
 Phase 2 iteratively optimizes **`output_tps_per_chip = output_tps / num_chips`**
-on the `8k/1k` concurrency sweep and captures a post-hill-climb XProf trace.
+on the target concurrency sweep (default `8k/1k`) and captures a post-hill-climb
+XProf trace. Suites reusing `onboard_hillclimb_template.md` can override the
+default `8k/1k` I/O lengths via `prompt_vars` (`regime`, `regime_slug`, `isl`,
+`osl`, `min_model_len`, and optionally `regime_label`); when omitted, every
+placeholder defaults to `8k/1k` (`ISL=8192`, `OSL=1024`,
+`--max-model-len >= 9216`, `regime_slug=8k1k`, `regime_label=Prefill`).
 
 | Case | Model | Params | Nightly Routing |
 | :--- | :--- | :--- | :--- |

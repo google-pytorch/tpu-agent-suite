@@ -3,7 +3,7 @@
 Execute this task in **two strictly sequential phases**:
 
 1. **Phase 1 — Onboarding (Baseline Bring-Up):** Complete Phase 1 end-to-end first, **identically to a standalone onboarding run**. Do **not** start hill-climbing, custom kernel authoring, or experimental optimization sweeps during Phase 1. Once Phase 1's Definition of Done holds, freeze your Phase 1 serving config, raw benchmark outputs, reproduction commands, and markdown report (`onboarding/REPORT.md`) under `onboarding/` in your artifact directory (and mirror to `/logs/artifacts/onboarding/` if `/logs/artifacts` exists).
-2. **Phase 2 — Throughput Hill-Climbing (Maximize `output_tps_per_chip`):** Starting from your frozen Phase 1 deployment, iteratively profile and optimize the serving stack to maximize **per-chip output throughput (`output_tps_per_chip`)** on the `8k/1k` workload, capture a **post-hill-climb XProf profile** to document remaining bottlenecks and roofline gaps, and write `benchmark_results.json`.
+2. **Phase 2 — Throughput Hill-Climbing (Maximize `output_tps_per_chip`):** Starting from your frozen Phase 1 deployment, iteratively profile and optimize the serving stack to maximize **per-chip output throughput (`output_tps_per_chip`)** on the `{{regime:-8k/1k}}` workload, capture a **post-hill-climb XProf profile** to document remaining bottlenecks and roofline gaps, and write `benchmark_results.json`.
 
 ## Phase 1: Onboarding
 
@@ -68,19 +68,19 @@ Start Phase 2 **only after** Phase 1 is complete and its baseline artifacts are 
 - **Primary metric to maximize:** **`output_tps_per_chip = output_tps / num_chips`** (output tokens/second per physical TPU chip).
   - **`num_chips` definition:** Total **physical TPU chips** allocated to the deployment (on `tpu7x`, 1 physical chip = 2 logical TensorCores/devices, so `2x2x1` = `4` physical chips, `2x2x2` = `8` physical chips, and `2x2x4` = `16` physical chips; for disaggregated prefill/decode, `num_chips = prefill_chips + decode_chips`). Never divide by logical TensorCore count on `tpu7x`.
   - **Efficiency rule:** Rank, select, and stack optimizations strictly by **`output_tps_per_chip`**, not plain `output_tps`. Scaling to more chips without improving `output_tps_per_chip` is a regression, and leaving allocated chips on a slice idle (e.g., `TP` smaller than the slice without `DP` replicas) penalizes `output_tps_per_chip`.
-- **Target serving benchmark (`8k/1k`):** Benchmark over HTTP with random fixed-length prompts (`ISL = 8192`, `OSL = 1024`, `--ignore-eos` so every request generates 1024 tokens, **prefix caching disabled**, `--max-model-len >= 9216`). Sweep every consecutive power-of-2 concurrency `1, 2, 4, 8, 16, 32, 64, 128, ...` without skipping intermediate powers of 2 (`>= 4x` concurrency prompts per point) until `output_tps_per_chip` improves `< 10%` over the previous concurrency or requests fail/OOM.
-  - **Paired baseline check:** If Phase 1 did not already run this exact fixed-length `8k/1k` sweep, measure your **unmodified Phase 1 server** on this `8k/1k` sweep first before applying any Phase 2 optimization so `"baseline"` and `"optimized"` compare on identical points.
+- **Target serving benchmark (`{{regime:-8k/1k}}`):** Benchmark over HTTP with random fixed-length prompts (`ISL = {{isl:-8192}}`, `OSL = {{osl:-1024}}`, `--ignore-eos` so every request generates {{osl:-1024}} tokens, **prefix caching disabled**, `--max-model-len >= {{min_model_len:-9216}}`). Sweep every consecutive power-of-2 concurrency `1, 2, 4, 8, 16, 32, 64, 128, ...` without skipping intermediate powers of 2 (`>= 4x` concurrency prompts per point) until `output_tps_per_chip` improves `< 10%` over the previous concurrency or requests fail/OOM.
+  - **Paired baseline check:** If Phase 1 did not already run this exact fixed-length `{{regime:-8k/1k}}` sweep, measure your **unmodified Phase 1 server** on this `{{regime:-8k/1k}}` sweep first before applying any Phase 2 optimization so `"baseline"` and `"optimized"` compare on identical points.
 
 ### 2. Hill-Climbing Loop
 
-1. **Roofline & Baseline Profiling Triage:** Compute the theoretical hardware roofline (`output_tps` and `output_tps_per_chip`) for {{model_name}} on the target TPU slice at `8k/1k`, capture a baseline XProf trace (`.xplane.pb`) of the running server at peak baseline concurrency, and rank the primary bottlenecks and optimization hypotheses.
+1. **Roofline & Baseline Profiling Triage:** Compute the theoretical hardware roofline (`output_tps` and `output_tps_per_chip`) for {{model_name}} on the target TPU slice at `{{regime:-8k/1k}}`, capture a baseline XProf trace (`.xplane.pb`) of the running server at peak baseline concurrency, and rank the primary bottlenecks and optimization hypotheses.
 2. **Hypothesis-Driven Iteration:** Propose, test, and stack improvements across rounds. Any legitimate optimization that preserves output quality is in scope:
    - Sharding, mesh layout, and parallelism (`TP`, `DP`, `EP`, `DCP`, multi-host placement, or disaggregated `1P1D`)
    - `vLLM` serving, scheduler, bucketing, and KV-cache configuration (`--max-num-batched-tokens`, `--max-num-seqs`, chunked prefill, KV dtype, speculative/MTP decoding when supported by model weights)
    - Compiler and runtime flags (`LIBTPU_INIT_ARGS`, `XLA_FLAGS`, static compile scope, compile cache, host-sync/copy elimination)
    - Custom or tuned Pallas / Tokamax kernels, verified for numerical parity (`L_inf <= 1e-2`, `L2 <= 1e-3`, zero NaNs/Infs) before serving integration
 3. **Ledger & Quality Gate:** Log every tested hypothesis arm (change, `num_chips`, `output_tps`, `output_tps_per_chip`, TTFT, ITL, parity/accuracy result, and keep/discard reason) in `experiment_log.md`. Verify accuracy/quality on the winning stack (for example via reference parity or standard evaluation prompts). Reserve at least 60 minutes before the {{job_cutoff_hours}}-hour cluster-job cutoff (see Hard constraints) to finish Steps 4 and 5 cleanly.
-4. **Final Comparative Sweep:** Re-run the identical `8k/1k` concurrency sweep on the final winning stack across every Phase 1 baseline concurrency point plus any higher concurrencies unlocked before saturation.
+4. **Final Comparative Sweep:** Re-run the identical `{{regime:-8k/1k}}` concurrency sweep on the final winning stack across every Phase 1 baseline concurrency point plus any higher concurrencies unlocked before saturation.
 5. **Post-Hill-Climb XProf Capture & Bottlenecks/Gaps Report:** **Before tearing down the final winning server**, capture a **post-hill-climb XProf trace (`.xplane.pb`)** at peak `output_tps_per_chip` concurrency. Save the `.xplane.pb` file (and XProf / ML Diagnostics URL if available) under `hillclimb/xprof/` and write **`xprof_bottlenecks_and_gaps.md`** in your artifact directory covering:
    - **Roofline & Efficiency Summary:** Baseline vs. Optimized `output_tps_per_chip` vs. theoretical roofline `output_tps_per_chip` (`% roofline` achieved and remaining gap).
    - **Post-Hill-Climb Device Breakdown:** Top-5 operators/kernels by `%` of TPU step time (prefill and decode), MXU/VPU compute vs. HBM bandwidth vs. ICI/DCN collective time vs. host/scheduler gaps, and how bottlenecks shifted from the baseline XProf trace.
@@ -105,13 +105,13 @@ Write **`benchmark_results.json`** in your artifact directory (and mirror to `/l
       "topology": "2x2x1",
       "num_chips": 4,
       "dtype": "bf16",
-      "regime": "8k/1k",
+      "regime": "{{regime:-8k/1k}}",
       "concurrency": 16,
       "ttft_ms": 310.4,
       "itl_ms": 12.3,
       "output_tps": 1180.0,
       "output_tps_per_chip": 295.0,
-      "raw_output_path": "onboarding/raw_benchmarks/bench_8k1k_c16.json"
+      "raw_output_path": "onboarding/raw_benchmarks/bench_{{regime_slug:-8k1k}}_c16.json"
     }
   ],
   "optimized": [
@@ -121,19 +121,19 @@ Write **`benchmark_results.json`** in your artifact directory (and mirror to `/l
       "topology": "2x2x1",
       "num_chips": 4,
       "dtype": "bf16",
-      "regime": "8k/1k",
+      "regime": "{{regime:-8k/1k}}",
       "concurrency": 16,
       "ttft_ms": 195.0,
       "itl_ms": 8.5,
       "output_tps": 1845.0,
       "output_tps_per_chip": 461.25,
-      "raw_output_path": "hillclimb/raw_benchmarks/bench_8k1k_c16.json"
+      "raw_output_path": "hillclimb/raw_benchmarks/bench_{{regime_slug:-8k1k}}_c16.json"
     }
   ],
   "comparison": [
     {
-      "regime": "8k/1k",
-      "regime_label": "Prefill",
+      "regime": "{{regime:-8k/1k}}",
+      "regime_label": "{{regime_label:-Prefill}}",
       "concurrency": 16,
       "num_chips": 4,
       "baseline_num_chips": 4,
@@ -149,7 +149,7 @@ Write **`benchmark_results.json`** in your artifact directory (and mirror to `/l
     }
   ],
   "roofline": {
-    "regime": "8k/1k",
+    "regime": "{{regime:-8k/1k}}",
     "concurrency": 16,
     "num_chips": 4,
     "output_tps": 2650.0,
@@ -158,7 +158,7 @@ Write **`benchmark_results.json`** in your artifact directory (and mirror to `/l
     "source": "hillclimb/roofline_report.md"
   },
   "post_hillclimb_xprof": {
-    "regime": "8k/1k",
+    "regime": "{{regime:-8k/1k}}",
     "concurrency": 16,
     "trace_path": "hillclimb/xprof/final_optimized.xplane.pb",
     "bottlenecks_and_gaps_report": "xprof_bottlenecks_and_gaps.md",

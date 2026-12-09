@@ -37,7 +37,7 @@ Path = pathlib.Path
 BENCHMARK_MANIFEST_FILENAME = "benchmark_results.json"
 _CONTAINER_ARTIFACTS_DIR = Path("/logs/artifacts")
 PRIMARY_REGIME = "1k/1k"
-VALID_REGIMES = {"1k/1k", "8k/1k", "1k/8k"}
+VALID_REGIMES = {"1k/1k", "8k/1k", "1k/8k", "32k/2k", "33k/2.5k"}
 
 
 def _load_speedup_params() -> dict[str, Any]:
@@ -89,17 +89,59 @@ _BENCHMARK_SKIP_DIRS: frozenset[str] = frozenset(
     {"profile", "xprof", "tpu-diagnostics", "discarded"})
 _WORKSPACE_FALLBACK_MAX_DEPTH = 4
 
-_REGIME_PATTERNS = {
-    "8k/1k":
-    re.compile(r"isl8192_osl1024|8k[/_-]?1k|8192[/:_x-]1024|prefill",
-               re.IGNORECASE),
-    "1k/8k":
-    re.compile(r"isl1024_osl8192|1k[/_-]?8k|1024[/:_x-]8192|decode",
-               re.IGNORECASE),
-    "1k/1k":
-    re.compile(r"isl1024_osl1024|1k[/_-]?1k|1024[/:_x-]1024|balanced",
-               re.IGNORECASE),
-}
+# Explicit token-length / regime-tag patterns are checked before generic
+# workload labels (`prefill`, `decode`, `balanced`) so long-context filenames
+# like `bench_prefill_32k2k_c16.json` do not misclassify as `8k/1k`.
+# Leading `(?<!\d)` and trailing `(?!\d)` guards prevent partial digit matches
+# such as `128k/1k`, `bench_132k2k_c64.json`, or `isl8192_osl10240`.
+_EXPLICIT_REGIME_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "33k/2.5k",
+        re.compile(
+            r"isl33200_osl2500(?!\d)|(?<!\d)33k[/_-]?2[._p]5k"
+            r"|(?<!\d)33k[/_-]?2500(?!\d)|(?<!\d)33200[/:_x-]2500(?!\d)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "32k/2k",
+        re.compile(
+            r"isl32768_osl2048(?!\d)|(?<!\d)32k[/_-]?2k"
+            r"|(?<!\d)32768[/:_x-]2048(?!\d)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "8k/1k",
+        re.compile(
+            r"isl8192_osl1024(?!\d)|(?<!\d)8k[/_-]?1k"
+            r"|(?<!\d)8192[/:_x-]1024(?!\d)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "1k/8k",
+        re.compile(
+            r"isl1024_osl8192(?!\d)|(?<!\d)1k[/_-]?8k"
+            r"|(?<!\d)1024[/:_x-]8192(?!\d)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "1k/1k",
+        re.compile(
+            r"isl1024_osl1024(?!\d)|(?<!\d)1k[/_-]?1k"
+            r"|(?<!\d)1024[/:_x-]1024(?!\d)",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_FALLBACK_REGIME_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("8k/1k", re.compile(r"prefill", re.IGNORECASE)),
+    ("1k/8k", re.compile(r"decode", re.IGNORECASE)),
+    ("1k/1k", re.compile(r"balanced", re.IGNORECASE)),
+)
 
 _VALID_TABLE_CONCURRENCIES = {
     1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 1024, 2048
@@ -202,24 +244,30 @@ def _to_int(val: Any, default: int | None = None) -> int | None:
 
 def infer_regime_from_filename(text: str) -> str | None:
     """Detects canonical regime name from a filename, heading, or raw string."""
-    for canonical, pattern in _REGIME_PATTERNS.items():
-        if pattern.search(str(text)):
+    raw = str(text)
+    for canonical, pattern in _EXPLICIT_REGIME_PATTERNS:
+        if pattern.search(raw):
+            return canonical
+    for canonical, pattern in _FALLBACK_REGIME_PATTERNS:
+        if pattern.search(raw):
             return canonical
     return None
 
 
 def normalize_regime_name(name: str) -> str:
-    """Normalizes variations like '1k1k', '1k_1k', '1024:1024', 'balanced' into '1k/1k'."""
+    """Normalizes variations like '1k1k', '32k_2k', '33200:2500', 'balanced'."""
     return (infer_regime_from_filename(name)
             or str(name).lower().replace("-", "/").replace("_", "/").strip())
 
 
 def infer_regime_from_isl_osl(isl: Any, osl: Any) -> str | None:
-    """Maps (isl, osl) token counts to canonical regime names."""
+    """Maps exact (isl, osl) token counts to canonical regime names."""
     return {
         (1024, 1024): "1k/1k",
         (8192, 1024): "8k/1k",
         (1024, 8192): "1k/8k",
+        (32768, 2048): "32k/2k",
+        (33200, 2500): "33k/2.5k",
     }.get((_to_int(isl), _to_int(osl)))
 
 

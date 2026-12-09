@@ -47,10 +47,13 @@ RewardAggregation = Literal[
     "any-pass",
 ]
 
-# Matches double-brace template placeholders `{{var_name}}` (with optional
-# inner whitespace). Any placeholder whose key is not in `prompt_vars` is left
-# untouched; a `prompt_vars` key that no placeholder uses is rejected.
-_PROMPT_VAR_RE = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
+# Matches double-brace template placeholders `{{var_name}}` or
+# `{{var_name:-default}}` (with optional inner whitespace). Plain placeholders
+# whose key is not in `prompt_vars` are left untouched; placeholders with a
+# `:-default` fallback expand to `default` when omitted; a `prompt_vars` key
+# that no placeholder uses is rejected.
+_PROMPT_VAR_RE = re.compile(
+    r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)(?:\s*:-([^{}]*?))?\s*\}\}")
 
 
 def resolve_path(
@@ -564,9 +567,11 @@ class TestCase(StrictModel):
     prompt_vars: NonNullDict[str, Any] = pydantic.Field(
         default_factory=dict,
         description=(
-            "Template variables substituted into {{var}} placeholders in prompt"
-            " or prompt_file when present. Placeholders not in prompt_vars are"
-            " left untouched. A key that no placeholder uses is an error."),
+            "Template variables substituted into {{var}} or {{var:-default}}"
+            " placeholders in prompt or prompt_file. Plain placeholders not in"
+            " prompt_vars are left untouched; {{var:-default}} expands to its"
+            " default when omitted. A key that no placeholder uses is an error."
+        ),
     )
     environment: CaseEnvironmentOverride | None = pydantic.Field(
         default=None,
@@ -689,25 +694,27 @@ class TestCase(StrictModel):
         return self.render_prompt(raw)
 
     def render_prompt(self, raw: str) -> str:
-        """Substitutes prompt_vars into the {{var}} placeholders of raw text.
+        """Substitutes prompt_vars into {{var}} / {{var:-default}} placeholders.
 
-        A placeholder with no matching key is left untouched, so a prompt can
-        carry literal `{{text}}`. A key that no placeholder uses is an error.
+        A plain placeholder with no matching key is left untouched, so a prompt
+        can carry literal `{{text}}`. A placeholder with a `:-default` fallback
+        expands to its default value when not present in `prompt_vars`. A key in
+        `prompt_vars` that no placeholder uses is an error.
 
         Raises:
             ValueError: If prompt_vars holds a key the text never references.
         """
-        if not self.prompt_vars:
-            return raw
-
         used: set[str] = set()
 
         def _substitute(match: re.Match[str]) -> str:
             key = match.group(1)
-            if key not in self.prompt_vars:
-                return match.group(0)
-            used.add(key)
-            return str(self.prompt_vars[key])
+            default = match.group(2)
+            if key in self.prompt_vars:
+                used.add(key)
+                return str(self.prompt_vars[key])
+            if default is not None:
+                return default
+            return match.group(0)
 
         rendered = _PROMPT_VAR_RE.sub(_substitute, raw)
         unused = sorted(set(self.prompt_vars) - used)

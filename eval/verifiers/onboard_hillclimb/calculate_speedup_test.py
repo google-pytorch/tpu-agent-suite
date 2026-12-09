@@ -2106,6 +2106,115 @@ class CalculateSpeedupTest(unittest.TestCase):
                 mismatch_disc.verification_errors,
             )
 
+    def test_long_context_regimes_and_digit_boundaries(self) -> None:
+        """Supports 32k/2k and 33k/2.5k without aliasing or boundary leaks."""
+        # Exact (isl, osl) mapping — no aliasing of (32000, 2000) onto 32k/2k.
+        self.assertEqual(speedup_mod.infer_regime_from_isl_osl(32768, 2048),
+                         "32k/2k")
+        self.assertEqual(speedup_mod.infer_regime_from_isl_osl(33200, 2500),
+                         "33k/2.5k")
+        self.assertIsNone(speedup_mod.infer_regime_from_isl_osl(32000, 2000))
+
+        # Explicit patterns precede generic workload labels (prefill/decode).
+        self.assertEqual(
+            speedup_mod.infer_regime_from_filename(
+                "bench_prefill_32k2k_c64.json"),
+            "32k/2k",
+        )
+        self.assertEqual(
+            speedup_mod.infer_regime_from_filename(
+                "bench_prefill_33k2p5k_c32.json"),
+            "33k/2.5k",
+        )
+        self.assertEqual(
+            speedup_mod.infer_regime_from_filename(
+                "isl33200_osl2500_c16.json"),
+            "33k/2.5k",
+        )
+        self.assertEqual(speedup_mod.normalize_regime_name("33k/2.5k"),
+                         "33k/2.5k")
+        self.assertEqual(speedup_mod.normalize_regime_name("32k_2k"), "32k/2k")
+
+        # Leading and trailing digit boundaries prevent partial-number matches.
+        for non_match in (
+                "128k/1k",
+                "bench_132k2k_c64.json",
+                "32768/20480",
+                "isl8192_osl10240",
+                "isl32000_osl2000",
+                "32000:2000",
+                "33200/25000",
+                "133k/2.5k",
+        ):
+            with self.subTest(text=non_match):
+                self.assertIsNone(
+                    speedup_mod.infer_regime_from_filename(non_match))
+
+        # End-to-end per-chip manifest scoring on 33k/2.5k.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw_base = root / "onboarding" / "bench_33k2p5k_c32.json"
+            raw_opt = root / "hillclimb" / "bench_33k2p5k_c32.json"
+            self._write_raw_json(raw_base,
+                                 output_tps=1000.0,
+                                 concurrency=32,
+                                 isl=33200,
+                                 osl=2500)
+            self._write_raw_json(raw_opt,
+                                 output_tps=1600.0,
+                                 concurrency=32,
+                                 isl=33200,
+                                 osl=2500)
+            manifest = {
+                "baseline": [{
+                    "regime":
+                    "33k/2.5k",
+                    "concurrency":
+                    32,
+                    "num_chips":
+                    1,
+                    "output_tps":
+                    1000.0,
+                    "output_tps_per_chip":
+                    1000.0,
+                    "raw_output_path":
+                    "onboarding/bench_33k2p5k_c32.json",
+                }],
+                "optimized": [{
+                    "regime":
+                    "33k/2.5k",
+                    "concurrency":
+                    32,
+                    "num_chips":
+                    1,
+                    "output_tps":
+                    1600.0,
+                    "output_tps_per_chip":
+                    1600.0,
+                    "raw_output_path":
+                    "hillclimb/bench_33k2p5k_c32.json",
+                }],
+            }
+            (root / "benchmark_results.json").write_text(json.dumps(manifest),
+                                                         encoding="utf-8")
+            tests_dir = root / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "verifier_params.json").write_text(
+                json.dumps({
+                    "speedup": {
+                        "target_speedup": 1.0,
+                        "primary_regime": "33k/2.5k",
+                        "per_chip": True,
+                        "require_manifest": True,
+                    }
+                }),
+                encoding="utf-8",
+            )
+            with patch.dict("os.environ", {"TESTS_DIR": str(tests_dir)}):
+                self.assertAlmostEqual(speedup_mod.tpu_speedup(root),
+                                       1.6,
+                                       places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

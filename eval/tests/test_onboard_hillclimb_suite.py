@@ -29,7 +29,7 @@ import types
 import unittest
 from unittest import mock
 
-from eval.suite_to_harbor import suite_to_harbor
+from eval.suite_to_harbor import schema, suite_to_harbor
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 SUITE_DIR = REPO / "eval" / "suites" / "nightly-onboard-optimize"
@@ -513,6 +513,82 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
             r_cheat = json.loads(
                 (logs / "verifier" / "reward.json").read_text("utf-8"))
             self.assertEqual(r_cheat["reward"], 0.0)
+
+    def test_template_parametrizes_io_lengths_without_leaking_defaults(
+            self) -> None:
+        template_rel = "assets/prompts/onboard_hillclimb_template.md"
+        base_vars = {
+            "model_name": "Demo/Model",
+            "topology_target": "30B MoE model",
+            "session_hours": "18",
+            "job_cutoff_hours": "17.5",
+            "model_notes": "None — follow the standard workflow above.",
+        }
+
+        default_prompt = schema.TestCase(
+            name="default_8k1k",
+            prompt_file=template_rel,
+            prompt_vars=base_vars,
+        ).resolve_prompt(source_root=SUITE_DIR)
+        self.assertIsNone(re.search(r"\{\{.*?\}\}", default_prompt))
+        self.assertIn("`8k/1k`", default_prompt)
+        self.assertIn("`ISL = 8192`, `OSL = 1024`", default_prompt)
+        self.assertIn("generates 1024 tokens", default_prompt)
+        self.assertIn("`--max-model-len >= 9216`", default_prompt)
+        self.assertIn("bench_8k1k_c16.json", default_prompt)
+        self.assertIn('"regime_label": "Prefill"', default_prompt)
+
+        regimes = (
+            {
+                "regime": "33k/2.5k",
+                "regime_slug": "33k2p5k",
+                "isl": "33200",
+                "osl": "2500",
+                "min_model_len": "131072",
+            },
+            {
+                "regime": "32k/2k",
+                "regime_slug": "32k2k",
+                "isl": "32768",
+                "osl": "2048",
+                "min_model_len": "34816",
+                "regime_label": "LongPrefill",
+            },
+        )
+        for overrides in regimes:
+            with self.subTest(regime=overrides["regime"]):
+                rendered = schema.TestCase(
+                    name=f"custom_{overrides['regime_slug']}",
+                    prompt_file=template_rel,
+                    prompt_vars={
+                        **base_vars,
+                        **overrides,
+                    },
+                ).resolve_prompt(source_root=SUITE_DIR)
+                self.assertIsNone(re.search(r"\{\{.*?\}\}", rendered))
+                for stale in ("8k/1k", "8k1k", "8192", "1024", "9216"):
+                    self.assertNotIn(stale, rendered)
+                self.assertIn(f"`{overrides['regime']}`", rendered)
+                self.assertIn(
+                    f"`ISL = {overrides['isl']}`, `OSL = {overrides['osl']}`",
+                    rendered,
+                )
+                self.assertIn(f"generates {overrides['osl']} tokens", rendered)
+                self.assertIn(
+                    f"`--max-model-len >= {overrides['min_model_len']}`",
+                    rendered,
+                )
+                slug = overrides["regime_slug"]
+                self.assertIn(
+                    f"onboarding/raw_benchmarks/bench_{slug}_c16.json",
+                    rendered,
+                )
+                self.assertIn(
+                    f"hillclimb/raw_benchmarks/bench_{slug}_c16.json",
+                    rendered,
+                )
+                expected_label = overrides.get("regime_label", "Prefill")
+                self.assertIn(f'"regime_label": "{expected_label}"', rendered)
 
 
 if __name__ == "__main__":
