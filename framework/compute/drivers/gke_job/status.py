@@ -62,6 +62,30 @@ def live_status_retrying_new_job(
             time.sleep(delays.pop(0))
 
 
+def _container_time_bounds(
+        pods: list[dict[str, Any]]) -> tuple[str | None, str | None]:
+    """Earliest workload container `startedAt` and latest `finishedAt`."""
+    started: list[tuple[float, str]] = []
+    finished: list[tuple[float, str]] = []
+    for pod in pods:
+        statuses = (pod.get("status") or {}).get("containerStatuses") or []
+        targets = [cs for cs in statuses if cs.get("name") == "workload"]
+        for cs in targets or statuses:
+            state = cs.get("state") or {}
+            active = state.get("running") or state.get("terminated") or {}
+            s_stamp = active.get("startedAt")
+            s_ts = parse_time(s_stamp)
+            if s_stamp and s_ts is not None:
+                started.append((s_ts, s_stamp))
+            f_stamp = (state.get("terminated") or {}).get("finishedAt")
+            f_ts = parse_time(f_stamp)
+            if f_stamp and f_ts is not None:
+                finished.append((f_ts, f_stamp))
+    earliest = min(started, key=lambda p: p[0])[1] if started else None
+    latest = max(finished, key=lambda p: p[0])[1] if finished else None
+    return earliest, latest
+
+
 def live_status(kube: Kubectl,
                 job_id: str) -> base.AsynchronousExecutionResult:
     """The driver's `get_status` from the cluster, without the record write."""
@@ -84,6 +108,19 @@ def live_status(kube: Kubectl,
 
     start_time = job_status.get("startTime")
     end_time = job_status.get("completionTime")
+
+    def _set_timing(
+        target_pods: list[dict[str, Any]],
+        *,
+        finished_fallback: str | None = None,
+        include_finished: bool = True,
+    ) -> None:
+        started, finished = _container_time_bounds(target_pods)
+        if started:
+            details["container_started_at"] = started
+        if include_finished and (finished or finished_fallback):
+            details["container_finished_at"] = finished or finished_fallback
+
     # A multi-host Job is one pod per node, and is done when all are.
     hosts = (int(spec.get("completions") or 1)
              if spec.get("completionMode") == "Indexed" else 1)
@@ -91,6 +128,7 @@ def live_status(kube: Kubectl,
         details["hosts"] = hosts
 
     if job_status.get("succeeded", 0) >= hosts:
+        _set_timing(pods, finished_fallback=end_time)
         return base.AsynchronousExecutionResult(
             job_id=job_id,
             status="COMPLETED",
@@ -102,7 +140,8 @@ def live_status(kube: Kubectl,
 
     if job_status.get("failed", 0):
         failed_pods = first_failures(pods)
-        if not (failed_pods and failed(failed_pods[0])):
+        has_current_failure = bool(failed_pods and failed(failed_pods[0]))
+        if not has_current_failure:
             # A --serve Job with backoffLimit > 0 can spawn a replacement pod
             # before status is read; fall back to all pods for the exit reason.
             failed_pods = first_failures(all_pods)
@@ -114,6 +153,13 @@ def live_status(kube: Kubectl,
             # The other hosts are stopped with it; theirs isn't the failure.
             details["failed_host"] = pod_index(failed_pods[0])
             error = f"host {details['failed_host']} of {hosts}: {error}"
+        # `first_failures` sorts rather than filters; exclude live replacement
+        # pods and older failed attempts when falling back to `all_pods`.
+        timing_pods = (pods if has_current_failure else current_pods([
+            p for p in failed_pods
+            if failed(p) or (p.get("status") or {}).get("phase") == "Failed"
+        ]))
+        _set_timing(timing_pods, finished_fallback=end_time)
         return base.AsynchronousExecutionResult(
             job_id=job_id,
             status="FAILED",
@@ -129,6 +175,7 @@ def live_status(kube: Kubectl,
         details.update(kueue)
         if kueue.get("eviction_reason"):
             # The time limit stopped it after it ran. Keep the Job for logs.
+            _set_timing(pods, finished_fallback=kueue.get("evicted_at"))
             return base.AsynchronousExecutionResult(
                 job_id=job_id,
                 status="FAILED",
@@ -226,6 +273,7 @@ def live_status(kube: Kubectl,
                 error=reason,
                 details=details,
             )
+        _set_timing(pods, include_finished=False)
         return base.AsynchronousExecutionResult(
             job_id=job_id,
             status="RUNNING",

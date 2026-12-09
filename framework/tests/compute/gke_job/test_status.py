@@ -840,5 +840,191 @@ class TestGkeJobPodRanking(GkeJobLifecycleBase):
         self.assertIn("OOMKilled", result.error or "")
 
 
+class TestGkeJobTiming(GkeJobLifecycleBase):
+    """Raw cluster execution timestamps persisted to job.json."""
+
+    def setUp(self):
+        super().setUp()
+        self.rec = jobs.JobRecord.create(job_id="run-1", backend="gke_job")
+
+    @staticmethod
+    def _cs(name: str, started: str, finished: str | None = None):
+        if finished is not None:
+            return {
+                "name": name,
+                "state": {
+                    "terminated": {
+                        "exitCode": 0,
+                        "startedAt": started,
+                        "finishedAt": finished,
+                    }
+                },
+            }
+        return {"name": name, "state": {"running": {"startedAt": started}}}
+
+    @classmethod
+    def _pod(cls, name: str, phase: str, cs: list[dict[str, Any]], **kw: Any):
+        p = failed_pod(name=name, phase=phase, **kw)
+        p["status"]["containerStatuses"] = cs
+        return p
+
+    @staticmethod
+    def _oom_pod() -> dict[str, Any]:
+        p = failed_pod(name="p-old",
+                       created="2026-12-08T00:01:00Z",
+                       exit_code=137,
+                       container_reason="OOMKilled")
+        p["status"]["containerStatuses"][0]["state"]["terminated"].update({
+            "startedAt":
+            "2026-12-08T00:02:00Z",
+            "finishedAt":
+            "2026-12-08T00:05:00Z",
+        })
+        return p
+
+    def _poll(self, pods: list[dict[str, Any]], **job_fields: Any):
+        job_fields.setdefault("startTime", "2026-12-08T00:01:00Z")
+        return self.status(
+            FakeKubectl({
+                "get job": (0, job_json(**job_fields), ""),
+                "get pods": (0, json.dumps({"items": pods}), ""),
+            }))
+
+    def _extra(self) -> dict[str, Any]:
+        loaded = jobs.JobRecord.load("run-1")
+        assert loaded is not None
+        return loaded.extra
+
+    def test_record_live_timing_noop_retry_and_terminal_guard(self):
+        stale = jobs.JobRecord.load("run-1")
+        assert stale is not None
+        jobs.record_live_timing("run-1",
+                                admitted_at="2026-12-08T00:01:00Z",
+                                container_started_at="2026-12-08T00:02:00Z")
+        with patch.object(jobs.JobRecord, "save") as mock_save:
+            jobs.record_live_timing(
+                "run-1",
+                admitted_at="2026-12-08T00:01:00Z",
+                container_started_at="2026-12-08T00:02:00Z")
+            mock_save.assert_not_called()
+        jobs.record_live_timing("run-1",
+                                container_started_at="2026-12-08T00:10:00Z")
+        stale.mark("CANCELLED")
+        self.assertEqual(self._extra()["admitted_at"], "2026-12-08T00:01:00Z")
+        self.assertEqual(self._extra()["container_started_at"],
+                         "2026-12-08T00:10:00Z")
+        # In-lock terminal guard blocks a late update from a stale load.
+        self.rec.status = "RUNNING"
+        with patch.object(jobs.JobRecord, "load", return_value=self.rec):
+            jobs.record_live_timing(
+                "run-1", container_started_at="2026-12-08T00:59:00Z")
+        self.assertEqual(self._extra()["container_started_at"],
+                         "2026-12-08T00:10:00Z")
+
+    def test_multihost_lagging_and_completed_ignores_sidecar(self):
+        p0_run = self._pod(
+            "p0",
+            "Running", [
+                self._cs("gke-gcsfuse-sidecar", "2026-12-08T00:00:30Z"),
+                self._cs("workload", "2026-12-08T00:02:00Z"),
+            ],
+            index=0)
+        p1_pend = self._pod("p1", "Pending", [], index=1, node=None)
+        self.assertEqual(
+            self._poll([p0_run, p1_pend], hosts=2, active=2).status, "PENDING")
+        self.assertEqual(self._extra()["admitted_at"], "2026-12-08T00:01:00Z")
+        self.assertNotIn("container_started_at", self._extra())
+
+        self._poll([
+            self._pod(
+                "p0",
+                "Succeeded", [
+                    self._cs("gke-gcsfuse-sidecar", "2026-12-08T00:00:30Z",
+                             "2026-12-08T00:20:00Z"),
+                    self._cs("workload", "2026-12-08T00:02:00Z",
+                             "2026-12-08T00:12:00Z"),
+                ],
+                index=0),
+            self._pod("p1",
+                      "Succeeded", [
+                          self._cs("workload", "2026-12-08T00:02:30Z",
+                                   "2026-12-08T00:13:00Z"),
+                      ],
+                      index=1),
+        ],
+                   hosts=2,
+                   succeeded=2,
+                   completionTime="2026-12-08T00:13:05Z")
+        self.assertEqual(self._extra()["container_started_at"],
+                         "2026-12-08T00:02:00Z")
+        self.assertEqual(self._extra()["container_finished_at"],
+                         "2026-12-08T00:13:00Z")
+
+    def test_failed_replacement_keeps_failed_pod_times(self):
+        replacement = self._pod("p-new",
+                                "Running",
+                                [self._cs("workload", "2026-12-08T00:07:00Z")],
+                                created="2026-12-08T00:06:00Z")
+        st = self._poll([self._oom_pod(), replacement], failed=1, active=1)
+        self.assertEqual(st.details["container_started_at"],
+                         "2026-12-08T00:02:00Z")
+        self.assertEqual(st.details["container_finished_at"],
+                         "2026-12-08T00:05:00Z")
+
+    def test_evicted_without_statuses_does_not_leak_replacement(self):
+        jobs.record_live_timing("run-1",
+                                container_started_at="2026-12-08T00:02:00Z")
+        evicted_no_cs = failed_pod(name="p-ev",
+                                   created="2026-12-08T00:01:00Z",
+                                   reason="Evicted")
+        replacement = self._pod("p-new",
+                                "Running",
+                                [self._cs("workload", "2026-12-08T00:07:00Z")],
+                                created="2026-12-08T00:06:00Z")
+        self._poll([evicted_no_cs, replacement], failed=1, active=1)
+        self.assertEqual(self._extra()["container_started_at"],
+                         "2026-12-08T00:02:00Z")
+
+    def test_kueue_retry_and_podless_eviction_fallback(self):
+        retry_pod = self._pod("p-retry",
+                              "Running",
+                              [self._cs("workload", "2026-12-08T00:10:00Z")],
+                              created="2026-12-08T00:09:00Z")
+        self._poll([self._oom_pod(), retry_pod], active=1)
+        self.assertEqual(self._extra()["container_started_at"],
+                         "2026-12-08T00:10:00Z")
+        self.assertNotIn("container_finished_at", self._extra())
+
+        with patch.object(gke_job.status,
+                          "kueue_admission",
+                          return_value=(False, {
+                              "eviction_reason": "MaximumExecutionTime",
+                              "eviction_message": "limit",
+                              "evicted_at": "2026-12-08T01:00:00Z",
+                          })):
+            self._poll([], suspend=True)
+        self.assertEqual(self._extra()["container_started_at"],
+                         "2026-12-08T00:10:00Z")
+        self.assertEqual(self._extra()["container_finished_at"],
+                         "2026-12-08T01:00:00Z")
+
+    def test_cancel_retains_live_container_start(self):
+        running = self._pod("p-new", "Running",
+                            [self._cs("workload", "2026-12-08T00:07:00Z")])
+        fake = FakeKubectl({
+            "get job": (0, job_json(active=1,
+                                    startTime="2026-12-08T00:01:00Z"), ""),
+            "get pods": (0, json.dumps({"items": [running]}), ""),
+            "delete job": (0, "", ""),
+        })
+        with patch.object(subprocess, "run", fake):
+            make_driver().cancel("run-1")
+        rec = jobs.JobRecord.load("run-1")
+        assert rec is not None
+        self.assertEqual(rec.status, "CANCELLED")
+        self.assertEqual(rec.extra["container_started_at"],
+                         "2026-12-08T00:07:00Z")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -113,6 +113,26 @@ def utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
+def timing_extra(
+    *,
+    admitted_at: str | None = None,
+    container_started_at: str | None = None,
+    container_finished_at: str | None = None,
+) -> dict[str, str]:
+    """Non-empty raw cluster-timestamp keys for `JobRecord.extra`.
+
+    Returns only newly observed values so updating `extra` under lock lets the
+    latest attempt overwrite prior attempts (e.g. after preemption retry) while
+    preserving earlier timestamps when a later poll omits them.
+    """
+    pairs = (
+        ("admitted_at", admitted_at),
+        ("container_started_at", container_started_at),
+        ("container_finished_at", container_finished_at),
+    )
+    return {k: v for k, v in pairs if v}
+
+
 # Statuses a job does not come back from. A record in one of these is left
 # alone by later status reads and by cancel.
 TERMINAL_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
@@ -333,6 +353,14 @@ class JobRecord:
             self.directory / "job.json",
             json.dumps(dataclasses.asdict(self), indent=2))
 
+    def _reload_in_place(self) -> None:
+        """Refresh dataclass fields from `job.json` (caller holds `.seal.lock`)."""
+        on_disk = jsonio.load_json_or_empty(self.directory / "job.json")
+        if on_disk and on_disk.get("job_id") == self.job_id:
+            latest = type(self)._from_dict(on_disk)
+            for field in dataclasses.fields(self):
+                setattr(self, field.name, getattr(latest, field.name))
+
     def mark(self,
              status: str,
              exit_code: int | None = None,
@@ -349,14 +377,10 @@ class JobRecord:
         sharing the record).
         """
         with utils.path_lock(self.directory / SEAL_LOCK_FILENAME):
-            on_disk = jsonio.load_json_or_empty(self.directory / "job.json")
-            if on_disk and on_disk.get("job_id") == self.job_id:
-                latest = type(self)._from_dict(on_disk)
-                for field in dataclasses.fields(self):
-                    setattr(self, field.name, getattr(latest, field.name))
-                if (latest.status in TERMINAL_STATUSES
-                        and status not in TERMINAL_STATUSES):
-                    return self
+            self._reload_in_place()
+            if (self.status in TERMINAL_STATUSES
+                    and status not in TERMINAL_STATUSES):
+                return self
             self.status = status
             if exit_code is not None:
                 self.exit_code = exit_code
@@ -367,6 +391,35 @@ class JobRecord:
                 self.end_time = self.end_time or utc_now()
             self.save()
         return self
+
+
+def record_live_timing(
+    job_id: str,
+    *,
+    admitted_at: str | None = None,
+    container_started_at: str | None = None,
+) -> None:
+    """Best-effort live cluster timestamp update for a non-terminal job."""
+    updates = timing_extra(
+        admitted_at=admitted_at,
+        container_started_at=container_started_at,
+    )
+    if not updates:
+        return
+    record = JobRecord.load(job_id)
+    if (record is None or record.status in TERMINAL_STATUSES
+            or all(record.extra.get(k) == v for k, v in updates.items())):
+        return
+    try:
+        with utils.path_lock(record.directory / SEAL_LOCK_FILENAME):
+            record._reload_in_place()
+            if (record.status in TERMINAL_STATUSES or all(
+                    record.extra.get(k) == v for k, v in updates.items())):
+                return
+            record.extra.update(updates)
+            record.save()
+    except OSError:
+        pass
 
 
 def list_jobs(

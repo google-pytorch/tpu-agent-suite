@@ -49,9 +49,13 @@ def mark_terminal(record: jobs.JobRecord,
     Jobs that never start are deleted right away, so the record is the
     only place left to explain them.
     """
-    extra = ({
-        "never_started": True
-    } if status.details.get("never_started") else {})
+    extra: dict[str, Any] = jobs.timing_extra(
+        admitted_at=status.start_time,
+        container_started_at=status.details.get("container_started_at"),
+        container_finished_at=status.details.get("container_finished_at"),
+    )
+    if status.details.get("never_started"):
+        extra["never_started"] = True
     record.mark(status.status,
                 exit_code=status.exit_code,
                 error=status.error,
@@ -156,6 +160,11 @@ def read_and_record_status(kube: Kubectl, config: GkeJobConfig,
         ) from exc
     note_last_seen(job_id, status)
     if status.status in ("PENDING", "RUNNING"):
+        jobs.record_live_timing(
+            job_id,
+            admitted_at=status.start_time,
+            container_started_at=status.details.get("container_started_at"),
+        )
         renew_token_secret(kube, config, job_id)
     if status.details.get("never_started"):
         # Its pod may hold a TPU node or start later, and the reaper skips
@@ -224,11 +233,15 @@ def delete_job(kube: Kubectl,
     else:
         # The error is the Job's state at cancel time, not a failure.
         error = status.error if status is not None else None
+        extra: dict[str, Any] = (jobs.timing_extra(
+            admitted_at=status.start_time,
+            container_started_at=status.details.get("container_started_at"),
+        ) if status is not None else {})
+        if never_ran:
+            extra["never_started"] = True
         record.mark("CANCELLED",
                     error=f"Cancelled while: {error}" if error else None,
-                    **({
-                        "never_started": True
-                    } if never_ran else {}))
+                    **extra)
 
 
 def settle_record(kube: Kubectl, config: GkeJobConfig, storage: StagingClient,
