@@ -108,6 +108,11 @@
       "maximum": 10,
       "default": 5,
       "description": "How many ranked gaps get a full diagnosis and hypotheses."
+    },
+    "use_hc": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, read prior attempts from the active Hillclimber campaign via `runtime.py hc {hypothesis,candidate,decision} search` instead of `tried`, register proposed hypotheses via `runtime.py hc hypothesis add` (requiring an open round), and write a reconciled `hc-profile.json` (`hc_profile`)."
     }
   },
   "examples": [
@@ -130,6 +135,20 @@
           "evidence": "./.work/GLM-5.2-FP8/hill-climb/j-8f2c/bench/2-moe-gate-a1.result.json"
         }
       ],
+      "top_n": 5
+    },
+    {
+      "run_id": "20260921T120000Z-abcdef012345",
+      "engine": "vllm",
+      "model": "zai-org/GLM-5.2-FP8",
+      "tpu": {
+        "accelerator_type": "tpu7x-8",
+        "topology": "2x2x2"
+      },
+      "baseline": "./.work/GLM-5.2-FP8/hill-climb/j-8f2c/bench/base.result.json",
+      "source_job": "j-8f2c",
+      "checkout": "/workspace/vllm-torchtpu",
+      "use_hc": true,
       "top_n": 5
     }
   ]

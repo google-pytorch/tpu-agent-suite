@@ -250,7 +250,7 @@
           },
           "tried": {
             "type": "string",
-            "description": "What the request's `tried` already tested on this op."
+            "description": "What prior attempts (from the request's `tried`, or `hc ... search` when `use_hc` is true) already tested on this op."
           },
           "report": {
             "type": "string",
@@ -300,6 +300,11 @@
                     "type": "string"
                   },
                   "description": "Paths, source locations and knowledge-base citations behind the claim."
+                },
+                "hc_hypothesis_id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Optional hypothesis ID returned by `runtime.py hc hypothesis add` when `use_hc` is true."
                 }
               }
             }
@@ -321,6 +326,12 @@
         "type": "string"
       },
       "description": "The traces and events parquets the shares came from."
+    },
+    "hc_profile": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Optional path to a reconciled per-regime profile JSON conforming to `hc-profile.json`, consumed by `runtime.py hc hypothesis search --roofline ... --profile ...`."
     }
   },
   "examples": [
@@ -399,6 +410,57 @@
       "traces": [
         "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-forward-bench/j-8f2c/base/jobs/j-91/profile/rank0.xplane.pb"
       ]
+    },
+    {
+      "status": "triaged",
+      "summary": "1 gap above 0.5%: MoE dispatch all-to-all 6.1% (registered as hc hypothesis #7).",
+      "engine": "vllm",
+      "gaps": [
+        {
+          "rank": 1,
+          "op": "MoE: dispatch all-to-all",
+          "layer_kind": "moe",
+          "regimes": [
+            "decode-b64-kv8k"
+          ],
+          "measured_ms": 4.2,
+          "floor_ms": 1.1,
+          "gap_ms": 3.1,
+          "share": 0.083,
+          "headroom": 0.74,
+          "e2e_ceiling_pct": 6.1,
+          "bound_by": "communication",
+          "diagnosis": {
+            "where": "the all-to-all after the router, every MoE layer",
+            "why": "wait on the last arriver, not transfer",
+            "remove": "overlap the dispatch with the shared expert",
+            "class": "kernel",
+            "evidence": [
+              "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-performance-optimization/j-8f2c/diag/1/summary.md"
+            ]
+          },
+          "neighbours": [],
+          "hypotheses": [
+            {
+              "lever": "XLA_FLAGS=--xla_tpu_enable_async_all_to_all=true",
+              "route": "flag-env",
+              "claim": "the all-to-all waits 2.6 ms per step behind the shared expert; async lets them overlap",
+              "expected_gain_pct": 3.0,
+              "cost": "one env arm",
+              "evidence": [
+                "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-performance-optimization/j-8f2c/diag/1/summary.md"
+              ],
+              "hc_hypothesis_id": 7
+            }
+          ]
+        }
+      ],
+      "decomposition": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-performance-optimization/j-8f2c/decomposition.md",
+      "roofline": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/roofline/roofline_result.json",
+      "traces": [
+        "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-forward-bench/j-8f2c/base/jobs/j-91/profile/rank0.xplane.pb"
+      ],
+      "hc_profile": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-performance-optimization/j-8f2c/hc_profile.json"
     },
     {
       "status": "invalid_input",

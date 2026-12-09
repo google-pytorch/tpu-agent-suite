@@ -141,6 +141,32 @@ class TestPerfTriageSchemas(unittest.TestCase):
             sorted(agent.get("delegates")),
             ["tpu-diagnostics", "tpu-knowledge-base", "tpu-roofline"])
 
+    def test_hc_fields_enforce_non_trivial_constraints(self):
+        req_schema = _load(REQUEST)
+        self.assertIs(req_schema["properties"]["use_hc"]["default"], False)
+
+        res_schema = _load(RESULT)
+        triaged = _triaged()
+        for bad_profile in ("", "   "):
+            with self.subTest(bad_profile=bad_profile):
+                self.assertNotEqual(
+                    _errors(dict(triaged, hc_profile=bad_profile), res_schema),
+                    [],
+                )
+
+        gap = next(g for g in triaged["gaps"] if g.get("hypotheses"))
+        base_hyp = gap["hypotheses"][0]
+        for bad_id in (0, -1):
+            with self.subTest(bad_id=bad_id):
+                bad_hyp = dict(base_hyp, hc_hypothesis_id=bad_id)
+                self.assertNotEqual(
+                    _errors(
+                        dict(triaged, gaps=[dict(gap, hypotheses=[bad_hyp])]),
+                        res_schema,
+                    ),
+                    [],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

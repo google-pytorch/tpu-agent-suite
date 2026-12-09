@@ -38,7 +38,8 @@ hypotheses, report.
 `run_id`, `engine`, `model`, `tpu` and `baseline` are required. You cannot
 ask anyone. A request missing one, a `baseline` that is not a `measured`
 forward-bench-result with traces on its baseline arm, a `roofline` path that
-does not exist, or an engine the procedure has no section for, returns
+does not exist, an engine the procedure has no section for, or `use_hc: true`
+without an `Active` Hillclimber campaign and open round, returns
 `invalid_input` with one `missing` entry per gap.
 
 ## Delegates
@@ -57,7 +58,8 @@ Write everything under
 `{{runs}}/<run_id>/artifacts/tpu-performance-optimization/<source_job or label>/`.
 
 Return `triaged` with `engine`, `gaps`, `decomposition`, `roofline` and
-`traces`. Shares are measured; floors, headroom, ceilings and expected gains
-are modelled, and labelled so. An op with no floor carries `no_floor` with the
-reason and no headroom, ceiling or rank. Return `failed` with
-`failure_reason` when a delegate or a script fails.
+`traces` (plus `hc_profile` and `hc_hypothesis_id` on each proposed hypothesis
+when `use_hc` is true). Shares are measured; floors, headroom, ceilings and
+expected gains are modelled, and labelled so. An op with no floor carries
+`no_floor` with the reason and no headroom, ceiling or rank. Return `failed`
+with `failure_reason` when a delegate or a script fails.

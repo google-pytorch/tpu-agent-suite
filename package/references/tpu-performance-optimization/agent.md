@@ -45,6 +45,9 @@ Each failure returns `invalid_input` before any delegation.
 - **The baseline is measured and profiled.** `baseline` reads as a forward-bench-result with
   status `measured`, and its baseline arm has `traces`, `evidence` and `cost_model`.
 - **A `roofline` path, when given, exists** and reads as a `modeled` roofline-result.
+- **When `use_hc` is `true`, an `Active` Hillclimber campaign with an open round exists.** Run
+  `{{runtime}} hc status --run-id <run_id>` before any delegation; if it fails, `campaign_state` is
+  not `"Active"`, or `open_round_id` is `null`, return `invalid_input` naming `use_hc`.
 
 ## The two inputs this joins
 
@@ -348,8 +351,26 @@ one**, and say which regime every number belongs to.
    Every entry cut goes into "Examined, Not Selected" with its `e2e_ceiling` and largest
    per-regime ceiling.
 
-8. Mark each row the request's `tried` names with its lever and outcome. Drop a row only by rule
-   (already accepted, or e2e ceiling under 0.5%) and write why.
+8. Mark each row that prior attempts already tested with its lever and outcome:
+   - When `use_hc` is `false` or omitted, read prior attempts from the request's `tried` list.
+   - When `use_hc` is `true`, read prior attempts from the active Hillclimber campaign instead of
+     `tried` (pass `--run-id <run_id>` from the request):
+
+     ```bash
+     {{runtime}} hc hypothesis search --run-id <run_id>
+     {{runtime}} hc candidate search --run-id <run_id>
+     ```
+
+     `hc candidate search` returns each candidate's `hypotheses` list and computed `CandidateState`
+     (`Promoted` for wins; `E2E_Regressed`, `Microbench_Regressed`, or `E2E_Accuracy_Failed` for
+     losses; `Abandoned` or `Superseded` for retired attempts; plus `Untested` / `*_In_Flight` /
+     `*_Passed` / `E2E_Viable`). When you need the verdict and reason for a specific candidate,
+     query `{{runtime}} hc decision search --run-id <run_id> --candidate <id>` (bare `hc decision
+     search` returns measurement IDs without candidate IDs). Match prior hypotheses, candidates,
+     and decisions by target op / relayout edge and lever mechanism so promoted, open, refuted, and
+     losing attempts are marked accurately.
+
+   Drop a row only by rule (already accepted, or e2e ceiling under 0.5%) and write why.
 
 Write the ranked shortlist to `<workdir>/ranked.csv`; it is the one table you keep in view.
 
@@ -536,8 +557,23 @@ none.
 5. **Keep them orthogonal.** Two hypotheses on one row act on different mechanisms, so either can
    be tested and stacked alone. Two that change the same flag or the same code are one hypothesis;
    keep the one the evidence supports better.
-6. **Do not repeat what was tried.** A lever the request's `tried` lists on this op is proposed
-   again only when the diagnosis shows why it lost, and the claim says so.
+6. **Do not repeat what was tried.** A lever already listed on this op (in the request's `tried`,
+   or in `{{runtime}} hc {hypothesis,candidate,decision} search --run-id <run_id>` when `use_hc` is
+   `true`) is proposed again only when the diagnosis shows why it lost or was refuted, and the
+   claim says so.
+7. **When `use_hc` is `true`, register each proposed hypothesis with
+   `{{runtime}} hc hypothesis add --run-id <run_id>`:**
+   - If Step 4.8 already found an equivalent `Open` hypothesis in `hc hypothesis search`, reuse its
+     `id` as `hc_hypothesis_id` instead of re-adding it.
+   - Otherwise, write `<workdir>/hypotheses/<slug>.json` conforming to {{schema:hc-hypothesis.json}}
+     (map `diagnosis.class == "kernel"` to `canonical_ops`, `redundant-relayout` to
+     `redundant_relayout`, and step-wide levers to `step`; use exact `roofline_data.json`
+     `(layer_kind, operator)` names, never summary row `TOTAL`; keep `target_code_refs` relative to
+     the campaign/plugin repo root, e.g. `vllm_torchtpu/...`, with no leading `/` or `..`, omitting
+     `unknown`).
+   - Run `{{runtime}} hc hypothesis add --run-id <run_id> <workdir>/hypotheses/<slug>.json` and
+     record the returned `hypothesis_id` in the entry's `hc_hypothesis_id` field (fix any
+     validation error immediately while the roofline, traces, and checkout are in view).
 
 Each `hypotheses` entry is a proposal, not a measurement: the caller has it reviewed and tested.
 
@@ -551,12 +587,33 @@ their own after the diagnosis. A short report fills the header, Section 4 and a 
 diagnosis, and writes `Short report: uniform, no Step 5 diagnosis.` in place of the other
 sections.
 
+When `use_hc` is `true`, also write `<workdir>/hc_profile.json` conforming to
+{{schema:hc-profile.json}} from the reconciled per-regime numbers (`join.csv`, `cost_model.json`,
+and Step 5.7 `redundant-relayout` findings):
+
+- **Served scaling (twin profiles):** For `## vllm` twin captures, `step_ms` **must** be the
+  **served** full-model single-pass step time (from `cost_model.json` or the scaled layer sum
+  `Σ n_k × twin_layer_ms + per_step_ms`), **never** the raw twin `step_ms` from `windows.csv` —
+  mixing twin `step_ms` with served `measured_ms` inflates every share and ceiling by the layer
+  scaling factor.
+- **Valid non-negative weights:** Populate `regimes[].weight` from measured regime shares (or
+  normalize estimated Step 4.2 weights so `sum(regime.weight) <= 1.0`, never copying unnormalized
+  worst-case estimates whose sum exceeds `1.0`) and set `unpriced_weight = 1.0 - sum(regime.weight)`
+  (>= 0.0).
+- **Exact names, no `TOTAL`:** Use exact `roofline_data.json` `(layer_kind, operator)` names and
+  never reference summary row `TOTAL` in `canonical_ops` or `relayout_edges`.
+- **Validate before returning:** Run
+  `{{runtime}} hc hypothesis search --run-id <run_id> --roofline <roofline_data.json> --profile <workdir>/hc_profile.json`
+  and fix any validation error before returning `hc_profile`.
+
 Return `triaged` with one `gaps` entry per ranked row in rank order, then the `no floor` ops by
 share: `op`, `layer_kind`, `regimes`, `measured_ms` and `share`; `rank`, `floor_ms`, `gap_ms`,
 `headroom` and `e2e_ceiling_pct` for a ranked row, `no_floor` for the others; `bound_by`,
 `diagnosis` (where, why, what would remove it, class, evidence paths), `neighbours`, `tried`,
-`report` and `hypotheses`. Add `decomposition`, `roofline` (the result the floors came from) and
-`traces` (the traces and parquets the shares came from).
+`report` and `hypotheses` (with `hc_hypothesis_id` on each hypothesis when `use_hc` is `true`).
+Add `decomposition`, `roofline` (the result the floors came from), `traces` (the traces and
+parquets the shares came from), and `hc_profile` (the path to `<workdir>/hc_profile.json` when
+`use_hc` is `true`).
 
 ---
 
