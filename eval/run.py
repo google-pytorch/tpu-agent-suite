@@ -1160,6 +1160,50 @@ def _dataset_task_dirs(entry: dict[str, Any]) -> list[Path]:
     ]
 
 
+def check_local_smoke_compute(config: dict[str, Any]) -> None:
+    """Refuse smoke-check tasks that have not declared themselves TPU-free."""
+    import tomllib
+
+    agents = config.get("agents") or []
+    env_override = ((config.get("environment") or {}).get("env")
+                    or {}).get("COMPUTE_BACKEND") if isinstance(
+                        config.get("environment"), dict) else None
+
+    def _agent_backend(agent: dict[str, Any]) -> str:
+        raw = env_override if env_override is not None else (
+            agent.get("env") or {}).get("COMPUTE_BACKEND")
+        return (resolve_template(raw) or os.environ.get("COMPUTE_BACKEND")
+                or "gke_job").strip().lower()
+
+    if not agents or any(_agent_backend(agent) != "local" for agent in agents):
+        return
+
+    smoke_root = (DATASETS_DIR / "smoke-check").resolve()
+    selected = [
+        task_dir for entry in config.get("datasets") or []
+        for task_dir in _dataset_task_dirs(entry)
+    ]
+    selected += [
+        task_dir for entry in config.get("tasks") or []
+        if (task_dir := _task_path(entry)) is not None
+    ]
+    unsupported = []
+    for task_dir in selected:
+        if not task_dir.resolve().is_relative_to(smoke_root):
+            continue
+        metadata = tomllib.loads(
+            (task_dir /
+             "task.toml").read_text(encoding="utf-8")).get("metadata") or {}
+        if metadata.get("requires_tpu") is not False:
+            unsupported.append(_task_label(task_dir))
+    if unsupported:
+        raise RuntimeError(
+            "TPUs are not enabled for smoke checks when COMPUTE_BACKEND=local. "
+            "These tasks require a TPU or have not declared "
+            "[metadata].requires_tpu = false:\n  - " +
+            "\n  - ".join(unsupported))
+
+
 def _missing_required_env(task_dir: Path) -> list[str]:
     """Names in task.toml `[metadata].required_env` that are unset or empty.
 
@@ -1586,6 +1630,43 @@ def drop_host_adc(config: dict[str, Any]) -> None:
             if env.get(var) in targets:
                 del env[var]
     print("==> [auth] no host ADC mounted into the trial pod")
+
+
+def drop_unused_compute_kubeconfig(config: dict[str, Any]) -> None:
+    """Remove unused compute kubeconfig mounts and unset GKE cluster vars.
+
+    When `setup_gke_credentials_if_needed()` returns None (e.g.
+    `COMPUTE_BACKEND=local`), neither `${EVAL_KUBECONFIG}` nor the compute
+    cluster variables (`GKE_CLUSTER`, `GKE_LOCATION`, `GKE_PROJECT`) are needed;
+    dropping them prevents Harbor from failing on missing `${EVAL_KUBECONFIG}`
+    or unset `${GKE_CLUSTER}` templates.
+    """
+    env_spec = config.get("environment")
+    removed_targets: set[str] = set()
+    if isinstance(env_spec, dict):
+        mounts = env_spec.get("mounts") or []
+        unused = [
+            m for m in mounts
+            if isinstance(m, dict) and m.get("source") == "${EVAL_KUBECONFIG}"
+        ]
+        if unused:
+            env_spec["mounts"] = [m for m in mounts if m not in unused]
+            removed_targets = {
+                m.get("target")
+                for m in unused if isinstance(m.get("target"), str)
+            }
+            print(
+                "==> [auth] no compute kubeconfig mounted into the trial pod")
+
+    for agent in config.get("agents", []):
+        agent_env = agent.get("env")
+        if not isinstance(agent_env, dict):
+            continue
+        if removed_targets and agent_env.get("KUBECONFIG") in removed_targets:
+            del agent_env["KUBECONFIG"]
+        for var in ("GKE_CLUSTER", "GKE_LOCATION", "GKE_PROJECT"):
+            if var in agent_env and not resolve_template(agent_env.get(var)):
+                del agent_env[var]
 
 
 # Harbor expands ${VAR} under `agents[].env` but not under
@@ -3195,6 +3276,7 @@ def main() -> None:
             elif args.dataset:
                 apply_dataset(config, args.dataset)
             require_dataset(config, config_path)
+            check_local_smoke_compute(config)
             publish_skipped_tasks_summary(check_task_requirements(config))
             run_dataset_setup_if_present(config)
             stage_base_digests(config)
@@ -3264,6 +3346,8 @@ def main() -> None:
                 if gke_creds:
                     os.environ["EVAL_KUBECONFIG"] = str(
                         gke_creds.kubeconfig_path)
+                else:
+                    drop_unused_compute_kubeconfig(config)
                 harbor_kubeconfig = setup_harbor_gke_kubeconfig_if_needed(
                     config, Path(scratch_dir))
 

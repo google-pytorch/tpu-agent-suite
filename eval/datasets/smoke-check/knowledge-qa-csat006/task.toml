@@ -20,6 +20,7 @@ description = "I am serving a model with the vLLM TPU backend on TPU v6e."
 
 [metadata]
 category = "smoke-check"
+requires_tpu = false
 
 # Answered from tpu-knowledge-base. CI builds the pages it needs before the run
 # (see the smoke-check jobs), so the time here is for the `ask` calls, not for

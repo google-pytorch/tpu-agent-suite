@@ -139,6 +139,7 @@ test-eval:
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_claude_session_supervisor.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_ici_mesh_portfolio_verifier.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_invoked_subagent.py" -v
+	$(PYTHON) -m unittest discover -s eval/tests -p "test_subagent_registration.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_golden_config_pickup.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_schema_compliance.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_cpu_batch_verifier.py" -v

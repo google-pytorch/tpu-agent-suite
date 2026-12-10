@@ -20,6 +20,7 @@ description = "Run preflight check on Qwen/Qwen2.5-7B-Instruct using preflight_c
 
 [metadata]
 category = "smoke-check"
+requires_tpu = false
 
 # Successful CI runs took 1-4.5 min, with Antigravity's delegation to
 # tpu-model-onboarding at the slow end; 300 s timed out on the slow tail.

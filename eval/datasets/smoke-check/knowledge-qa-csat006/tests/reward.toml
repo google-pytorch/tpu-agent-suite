@@ -15,5 +15,5 @@
 [[reward]]
 name = "reward"
 aggregation = "weighted_mean"
-# Scored on answer.json and invoked_subagent; schema_compliance is reported only.
+# Scored on answer.json, invoked_subagent, and subagent_registration; schema_compliance is reported only.
 weights = { schema_compliance = 0.0 }

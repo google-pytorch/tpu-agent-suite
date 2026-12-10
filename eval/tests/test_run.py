@@ -5700,3 +5700,153 @@ class TestGcsDataset(unittest.TestCase):
         self.assertEqual(code_mixed_fail, 1)
         self.assertIn("configured threshold", mixed_err.getvalue())
         self.assertEqual(code_cli_fail, 1)
+
+
+class TestLocalSmokeCompute(unittest.TestCase):
+    """Tests for check_local_smoke_compute and drop_unused_compute_kubeconfig."""
+
+    def test_smoke_check_tasks_declare_requires_tpu_false(self) -> None:
+        config = {
+            "agents": [{
+                "env": {
+                    "COMPUTE_BACKEND": "${COMPUTE_BACKEND:-gke_job}"
+                }
+            }],
+            "datasets": [{
+                "path": str(DATASETS_DIR / "smoke-check")
+            }],
+        }
+        # Real shipped configs use ${COMPUTE_BACKEND:-gke_job} overridden via env.
+        with patch.dict(os.environ, {"COMPUTE_BACKEND": "local"}, clear=False):
+            _RUN_MOD.check_local_smoke_compute(config)
+
+    def test_local_smoke_compute_template_and_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_datasets = Path(tmp)
+            smoke_task = fake_datasets / "smoke-check" / "needs-tpu"
+            other_task = fake_datasets / "nightly-functional" / "uses-tpu"
+            for task_dir, name, category in (
+                (smoke_task, "needs-tpu", "smoke-check"),
+                (other_task, "uses-tpu", "nightly"),
+            ):
+                task_dir.mkdir(parents=True)
+                (task_dir / "task.toml").write_text(
+                    f'[task]\nname = "{name}"\n[metadata]\ncategory = "{category}"\n',
+                    encoding="utf-8",
+                )
+            template_agent = [{
+                "env": {
+                    "COMPUTE_BACKEND": "${COMPUTE_BACKEND:-gke_job}"
+                }
+            }]
+            cases = [
+                ("gke_allows_tpu_smoke", "gke_job", {
+                    "datasets": [{
+                        "path": str(fake_datasets / "smoke-check")
+                    }]
+                }, None),
+                ("local_blocks_smoke_dataset", "local", {
+                    "datasets": [{
+                        "path": str(fake_datasets / "smoke-check")
+                    }]
+                }, "requires_tpu = false"),
+                ("local_blocks_smoke_task", "local", {
+                    "tasks": [{
+                        "path": str(smoke_task)
+                    }]
+                }, "requires_tpu = false"),
+                ("local_allows_non_smoke_task", "local", {
+                    "tasks": [{
+                        "path": str(other_task)
+                    }]
+                }, None),
+                ("env_overrides_agent_backend", "gke_job", {
+                    "environment": {
+                        "env": {
+                            "COMPUTE_BACKEND": "local"
+                        }
+                    },
+                    "tasks": [{
+                        "path": str(smoke_task)
+                    }],
+                }, "requires_tpu = false"),
+            ]
+            with patch.object(_RUN_MOD, "DATASETS_DIR", fake_datasets):
+                for label, env_backend, extra_cfg, expected_err in cases:
+                    config = {"agents": template_agent, **extra_cfg}
+                    with self.subTest(case=label), patch.dict(
+                            os.environ, {"COMPUTE_BACKEND": env_backend},
+                            clear=False):
+                        if expected_err:
+                            with self.assertRaises(RuntimeError) as ctx:
+                                _RUN_MOD.check_local_smoke_compute(config)
+                            self.assertIn(expected_err, str(ctx.exception))
+                        else:
+                            _RUN_MOD.check_local_smoke_compute(config)
+
+    def test_drop_unused_compute_kubeconfig_strips_mount_and_unset_gke_vars(
+            self) -> None:
+        config = {
+            "environment": {
+                "mounts": [
+                    {
+                        "source":
+                        "${HOST_ADC}",
+                        "target":
+                        "/root/.config/gcloud/application_default_credentials.json",
+                    },
+                    {
+                        "source": "${EVAL_KUBECONFIG}",
+                        "target": "/root/.kube/config",
+                    },
+                ]
+            },
+            "agents": [{
+                "env": {
+                    "COMPUTE_BACKEND": "local",
+                    "KUBECONFIG": "/root/.kube/config",
+                    "GKE_CLUSTER": "${GKE_CLUSTER}",
+                    "GKE_LOCATION": "${GKE_LOCATION}",
+                    "GKE_PROJECT": "${GKE_PROJECT}",
+                }
+            }],
+        }
+        with patch.dict(os.environ, {}, clear=True):
+            _RUN_MOD.drop_unused_compute_kubeconfig(config)
+        self.assertEqual(len(config["environment"]["mounts"]), 1)
+        self.assertEqual(config["environment"]["mounts"][0]["source"],
+                         "${HOST_ADC}")
+        agent_env = config["agents"][0]["env"]
+        for key in ("KUBECONFIG", "GKE_CLUSTER", "GKE_LOCATION",
+                    "GKE_PROJECT"):
+            self.assertNotIn(key, agent_env)
+        self.assertEqual(agent_env["COMPUTE_BACKEND"], "local")
+
+    def test_drop_unused_compute_kubeconfig_preserves_other_kubeconfig_and_set_gke_vars(
+            self) -> None:
+        config = {
+            "environment": {
+                "mounts": [{
+                    "source": "${CUSTOM_KUBECONFIG}",
+                    "target": "/etc/custom/kubeconfig",
+                }]
+            },
+            "agents": [{
+                "env": {
+                    "COMPUTE_BACKEND": "custom",
+                    "KUBECONFIG": "/etc/custom/kubeconfig",
+                    "GKE_CLUSTER": "${GKE_CLUSTER}",
+                    "GKE_LOCATION": "us-central1",
+                    "GKE_PROJECT": "${GKE_PROJECT}",
+                }
+            }],
+        }
+        with patch.dict(os.environ, {"GKE_CLUSTER": "explicit-cluster"},
+                        clear=True):
+            _RUN_MOD.drop_unused_compute_kubeconfig(config)
+        self.assertEqual(len(config["environment"]["mounts"]), 1)
+        agent_env = config["agents"][0]["env"]
+        self.assertEqual(agent_env["KUBECONFIG"], "/etc/custom/kubeconfig")
+        self.assertEqual(agent_env["GKE_CLUSTER"], "${GKE_CLUSTER}")
+        self.assertEqual(agent_env["GKE_LOCATION"], "us-central1")
+        self.assertNotIn("GKE_PROJECT", agent_env)
