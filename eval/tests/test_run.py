@@ -1157,10 +1157,10 @@ class TestBuildParser(unittest.TestCase):
         args = parser.parse_args(["-c", "cfg", "--share-org", "custom-org"])
         self.assertEqual(args.share_org, "custom-org")
 
-    def test_default_min_score_is_one(self) -> None:
+    def test_default_min_score_is_none(self) -> None:
         parser = build_parser()
         args = parser.parse_args(["-c", "cfg"])
-        self.assertEqual(args.min_score, 1.0)
+        self.assertIsNone(args.min_score)
 
     def test_custom_min_score(self) -> None:
         parser = build_parser()
@@ -1254,6 +1254,124 @@ class TestCheckJobScores(unittest.TestCase):
         passed, summaries = check_job_scores(self.job_dir, min_score=1.0)
         self.assertTrue(passed)
         self.assertEqual(len(summaries), 1)
+
+    def test_per_task_min_scores_and_cli_override(self) -> None:
+        flagopt_dir = self.job_dir / "flagopt-task"
+        strict_dir = self.job_dir / "strict-task"
+        flagopt_dir.mkdir()
+        strict_dir.mkdir()
+        (flagopt_dir / "task.toml").write_text(
+            '[task]\nname = "flag_optimization/flagopt-task"\n\n'
+            "[metadata]\nmin_score = 0.01\n",
+            encoding="utf-8",
+        )
+        (strict_dir / "task.toml").write_text(
+            '[task]\nname = "other/strict-task"\n',
+            encoding="utf-8",
+        )
+        job_result = {
+            "trial_results": [
+                {
+                    "trial_name": "flagopt-task__aaa",
+                    "task_name": "flagopt-task",
+                    "task_id": {
+                        "path": str(flagopt_dir)
+                    },
+                    "verifier_result": {
+                        "rewards": {
+                            "reward": 0.05
+                        }
+                    },
+                },
+                {
+                    "trial_name": "strict-task__bbb",
+                    "task_name": "strict-task",
+                    "task_id": {
+                        "path": str(strict_dir)
+                    },
+                    "verifier_result": {
+                        "rewards": {
+                            "reward": 1.0
+                        }
+                    },
+                },
+            ]
+        }
+        (self.job_dir / "result.json").write_text(json.dumps(job_result),
+                                                  encoding="utf-8")
+        # When min_score=None, per-task threshold (0.01) applies to flagopt-task,
+        # while strict-task defaults to 1.0.
+        passed, summaries = check_job_scores(self.job_dir, min_score=None)
+        self.assertTrue(passed)
+        self.assertEqual(summaries[0]["min_score"], 0.01)
+        self.assertEqual(summaries[1]["min_score"], 1.0)
+
+        # Explicit min_score overrides per-task metadata.
+        passed_strict, summaries_strict = check_job_scores(self.job_dir,
+                                                           min_score=1.0)
+        self.assertFalse(passed_strict)
+        self.assertFalse(summaries_strict[0]["passed"])
+        self.assertEqual(summaries_strict[0]["min_score"], 1.0)
+
+    def test_per_task_min_score_reads_trial_config_json_fallback(self) -> None:
+        task_dir = self.job_dir / "src-task"
+        task_dir.mkdir()
+        (task_dir / "task.toml").write_text(
+            '[task]\nname = "suite/src-task"\n\n[metadata]\nmin_score = 0.01\n',
+            encoding="utf-8",
+        )
+        t_dir = self.job_dir / "src-task__xyz"
+        t_dir.mkdir()
+        (t_dir / "config.json").write_text(
+            json.dumps({"task": {
+                "path": str(task_dir)
+            }}),
+            encoding="utf-8",
+        )
+        (self.job_dir / "result.json").write_text(
+            json.dumps({
+                "trial_results": [{
+                    "trial_name": "src-task__xyz",
+                    "verifier_result": {
+                        "rewards": {
+                            "reward": 0.02
+                        }
+                    },
+                }]
+            }),
+            encoding="utf-8",
+        )
+        passed, summaries = check_job_scores(self.job_dir, min_score=None)
+        self.assertTrue(passed)
+        self.assertEqual(summaries[0]["min_score"], 0.01)
+
+    def test_check_job_scores_rejects_invalid_task_min_score(self) -> None:
+        t2 = self.job_dir / "t2"
+        t2.mkdir()
+        (self.job_dir / "result.json").write_text(
+            json.dumps({
+                "trial_results": [{
+                    "trial_name": "t2__aaa",
+                    "task_id": {
+                        "path": str(t2)
+                    },
+                    "verifier_result": {
+                        "rewards": {
+                            "reward": 0.5
+                        }
+                    },
+                }]
+            }),
+            encoding="utf-8",
+        )
+        for bad_val in ('"not-a-number"', "-0.5", "true", "nan"):
+            (t2 / "task.toml").write_text(
+                f'[task]\nname = "demo/t2"\n\n[metadata]\nmin_score = {bad_val}\n',
+                encoding="utf-8",
+            )
+            with self.subTest(bad_val=bad_val):
+                with self.assertRaisesRegex(RuntimeError, "min_score"):
+                    check_job_scores(self.job_dir, min_score=None)
 
 
 class TestFailedCriteria(unittest.TestCase):
@@ -5447,3 +5565,138 @@ class TestGcsDataset(unittest.TestCase):
             str(summary), "--no-upload", "--no-report", "--dry-run"
         ], lambda *a, **k: MagicMock(returncode=0))
         self.assertFalse(summary.exists())
+
+    def test_main_uses_task_metadata_min_score_and_cli_override(self) -> None:
+        ds_dir = self.temp_dir / "local-min-score-ds"
+        task_dir = ds_dir / "low-thresh-task"
+        task_dir.mkdir(parents=True)
+        (task_dir / "task.toml").write_text(
+            '[task]\nname = "demo/low-thresh-task"\n\n'
+            "[metadata]\nmin_score = 0.01\n",
+            encoding="utf-8",
+        )
+        (task_dir / "instruction.md").write_text("do work\n", encoding="utf-8")
+
+        strict_dir = ds_dir / "strict-task"
+        strict_dir.mkdir(parents=True)
+        (strict_dir / "task.toml").write_text(
+            '[task]\nname = "demo/strict-task"\n',
+            encoding="utf-8",
+        )
+        (strict_dir / "instruction.md").write_text("do work\n",
+                                                   encoding="utf-8")
+
+        def make_fake_run(target_jobs_dir: Path,
+                          trial_rewards: list[tuple[Path, str, float]]):
+
+            def fake_run(cmd, *args, **kwargs):
+                res = MagicMock()
+                res.returncode = 0
+                if isinstance(cmd, list) and Path(cmd[0]).name == "harbor":
+                    if cmd[1] == "run":
+                        job_dir = target_jobs_dir / cmd[cmd.index("--job-name")
+                                                        + 1]
+                        job_dir.mkdir(parents=True, exist_ok=True)
+                        (job_dir / "result.json").write_text(
+                            '{"id": "job-uuid-min"}', encoding="utf-8")
+                        for t_path, t_name, reward_val in trial_rewards:
+                            trial = job_dir / f"{t_name}__t1"
+                            trial.mkdir(parents=True)
+                            (trial / "result.json").write_text(
+                                json.dumps({
+                                    "trial_name": f"{t_name}__t1",
+                                    "task_name": t_name,
+                                    "task_id": {
+                                        "path": str(t_path)
+                                    },
+                                    "verifier_result": {
+                                        "rewards": {
+                                            "reward": reward_val
+                                        }
+                                    },
+                                }),
+                                encoding="utf-8",
+                            )
+                return res
+
+            return fake_run
+
+        pass_jobs = self.temp_dir / "jobs-min-score-pass"
+        meta_fail_jobs = self.temp_dir / "jobs-min-score-meta-fail"
+        cli_fail_jobs = self.temp_dir / "jobs-min-score-cli-fail"
+        mixed_fail_jobs = self.temp_dir / "jobs-min-score-mixed-fail"
+
+        with patch.object(_RUN_MOD.shutil, "which", side_effect=self._which):
+            code_pass = self._run_main(
+                [
+                    "--dataset",
+                    str(ds_dir),
+                    "--no-upload",
+                    "--no-report",
+                    "-o",
+                    str(pass_jobs),
+                ],
+                make_fake_run(
+                    pass_jobs,
+                    [(task_dir, "low-thresh-task", 0.05),
+                     (strict_dir, "strict-task", 1.0)],
+                ),
+            )
+            single_err = io.StringIO()
+            with contextlib.redirect_stderr(single_err):
+                code_single_fail = self._run_main(
+                    [
+                        "--dataset",
+                        str(ds_dir),
+                        "-t",
+                        "low-thresh-task",
+                        "--no-upload",
+                        "--no-report",
+                        "-o",
+                        str(meta_fail_jobs),
+                    ],
+                    make_fake_run(
+                        meta_fail_jobs,
+                        [(task_dir, "low-thresh-task", 0.005)],
+                    ),
+                )
+            mixed_err = io.StringIO()
+            with contextlib.redirect_stderr(mixed_err):
+                code_mixed_fail = self._run_main(
+                    [
+                        "--dataset",
+                        str(ds_dir),
+                        "--no-upload",
+                        "--no-report",
+                        "-o",
+                        str(mixed_fail_jobs),
+                    ],
+                    make_fake_run(
+                        mixed_fail_jobs,
+                        [(task_dir, "low-thresh-task", 0.005),
+                         (strict_dir, "strict-task", 1.0)],
+                    ),
+                )
+            code_cli_fail = self._run_main(
+                [
+                    "--dataset",
+                    str(ds_dir),
+                    "--min-score",
+                    "1.0",
+                    "--no-upload",
+                    "--no-report",
+                    "-o",
+                    str(cli_fail_jobs),
+                ],
+                make_fake_run(
+                    cli_fail_jobs,
+                    [(task_dir, "low-thresh-task", 0.05),
+                     (strict_dir, "strict-task", 1.0)],
+                ),
+            )
+        self.assertEqual(code_pass, 0)
+        self.assertEqual(code_single_fail, 1)
+        self.assertIn("0.01", single_err.getvalue())
+        self.assertEqual(code_mixed_fail, 1)
+        self.assertIn("configured threshold", mixed_err.getvalue())
+        self.assertEqual(code_cli_fail, 1)

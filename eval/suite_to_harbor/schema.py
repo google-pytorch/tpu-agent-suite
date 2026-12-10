@@ -123,6 +123,12 @@ def _strip_nonempty(v: Any) -> Any:
     return v
 
 
+def _reject_bool(v: Any) -> Any:
+    if isinstance(v, bool):
+        raise ValueError("Value must be a number, not a boolean")
+    return v
+
+
 _T = TypeVar("_T")
 _K = TypeVar("_K")
 _V = TypeVar("_V")
@@ -130,6 +136,7 @@ _V = TypeVar("_V")
 NonNullList = Annotated[list[_T], pydantic.BeforeValidator(_none_to_list)]
 NonNullDict = Annotated[dict[_K, _V], pydantic.BeforeValidator(_none_to_dict)]
 CleanList = Annotated[list[_T], pydantic.BeforeValidator(_clean_str_list)]
+NonBoolFloat = Annotated[float, pydantic.BeforeValidator(_reject_bool)]
 
 
 class StrictModel(pydantic.BaseModel):
@@ -540,6 +547,25 @@ class KbBlackoutSpec(StrictModel):
         return self.model_dump(exclude_none=True)
 
 
+MIN_SCORE_METADATA_KEY = "min_score"
+
+_RESERVED_METADATA_HINTS = {
+    KB_BLACKOUT_METADATA_KEY: "set kb_blackout on each case",
+    MIN_SCORE_METADATA_KEY: "set min_score on evaluation or each case",
+}
+
+
+def _reject_reserved_metadata(
+    metadata: dict[str, Any] | None,
+    scope: str,
+) -> None:
+    if not metadata:
+        return
+    for key, hint in _RESERVED_METADATA_HINTS.items():
+        if key in metadata:
+            raise ValueError(f"{scope} cannot carry {key}: {hint}")
+
+
 class TestCase(StrictModel):
     """Individual test case in an evaluation suite."""
 
@@ -577,6 +603,15 @@ class TestCase(StrictModel):
         default=None,
         description="Optional per-case container/resource overrides.",
     )
+    min_score: NonBoolFloat | None = pydantic.Field(
+        default=None,
+        ge=0.0,
+        allow_inf_nan=False,
+        description=(
+            "Optional pass threshold for eval/run.py when --min-score is not "
+            "passed on the CLI, overriding evaluation.min_score."),
+    )
+
     workspace_files: NonNullList[str | FileStaging] = pydantic.Field(
         default_factory=list,
         description=
@@ -660,11 +695,9 @@ class TestCase(StrictModel):
     )
 
     @pydantic.model_validator(mode="after")
-    def _validate_kb_blackout_metadata(self) -> TestCase:
-        if self.metadata and KB_BLACKOUT_METADATA_KEY in self.metadata:
-            raise ValueError(
-                f"TestCase '{self.name}': set kb_blackout on the case, not "
-                f"under metadata.{KB_BLACKOUT_METADATA_KEY}")
+    def _validate_reserved_metadata(self) -> TestCase:
+        _reject_reserved_metadata(self.metadata,
+                                  f"TestCase '{self.name}' metadata")
         return self
 
     @pydantic.model_validator(mode="after")
@@ -944,6 +977,14 @@ class EvaluationConfig(StrictModel):
             "Default RewardKit aggregation strategy for generated reward.toml."
         ),
     )
+    min_score: NonBoolFloat | None = pydantic.Field(
+        default=None,
+        ge=0.0,
+        allow_inf_nan=False,
+        description=(
+            "Optional default pass threshold for eval/run.py when --min-score "
+            "is not passed on the CLI (defaults to 1.0 when unset)."),
+    )
     script_verifiers: NonNullList[str | ScriptCheck] = pydantic.Field(
         default_factory=list,
         validation_alias=pydantic.AliasChoices("verifiers",
@@ -980,14 +1021,10 @@ class EvaluationConfig(StrictModel):
     )
 
     @pydantic.model_validator(mode="after")
-    def _validate_kb_blackout_metadata(self) -> EvaluationConfig:
-        # The metadata is merged into every case's [metadata], so a spec here
-        # would black out the KB for the whole suite; there is no suite-level
-        # default.
-        if self.metadata and KB_BLACKOUT_METADATA_KEY in self.metadata:
-            raise ValueError(
-                "evaluation.metadata cannot carry "
-                f"{KB_BLACKOUT_METADATA_KEY}: set kb_blackout on each case")
+    def _validate_reserved_metadata(self) -> EvaluationConfig:
+        # evaluation.metadata is merged into every case's [metadata], so
+        # reserved schema fields belong on EvaluationConfig or each case.
+        _reject_reserved_metadata(self.metadata, "evaluation.metadata")
         return self
 
     def normalized_script_verifiers(self) -> list[ScriptCheck]:

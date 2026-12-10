@@ -89,8 +89,10 @@ suite. Each criterion is one dimension of `/logs/verifier/reward.json`:
 | `throughput_improvement` | `speedup - 1` over the baseline (0.25 for 25% more tokens/s), uncapped; 0 unless the three above hold, and 0 for a config slower than the baseline | 1 |
 | `infra_error` | 1 when a zero is the infrastructure's fault (failed baseline, queue timeout, a run cut short by the verifier's deadline) | 0 |
 
-`reward` is the throughput improvement: there is no target or pass
-threshold. All criteria read one measurement (`measure.py`): it validates the
+`reward` is the uncapped throughput improvement (`speedup - 1`);
+`flag_optimization.yaml` sets `min_score: 0.01` so `eval/run.py` passes trials
+with at least a 1% speedup (`reward >= 0.01`). All criteria read one
+measurement (`measure.py`): it validates the
 config (an invalid one submits nothing), deletes Jobs the agent left behind,
 takes the baseline (see below), runs the agent's config in a fresh Job with
 the checkpoint weights (once more if its step time is noisy), and computes
@@ -149,7 +151,7 @@ shared-capacity TPU v7x cluster: `claude-code/agent-suite-shared-capacity[-remot
 `flagopt`, so both arms can score).
 
 ```bash
-# one task
+# one task (`min_score: 0.01` is configured in flag_optimization.yaml)
 python3 eval/run.py -c claude-code/agent-suite-shared-capacity-remote \
   -s flag_optimization -t flagopt-gemma4-31b-v7x-2x2x2-sharding
 

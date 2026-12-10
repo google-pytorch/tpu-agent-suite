@@ -279,6 +279,8 @@ def generate_task_toml(
         **(eval_cfg.verifier_env if eval_cfg is not None else {}),
         **case.verifier_env,
     }
+    min_score = (case.min_score if case.min_score is not None else
+                 (eval_cfg.min_score if eval_cfg is not None else None))
     doc: dict[str, Any] = {
         "version":
         "1.0",
@@ -304,6 +306,9 @@ def generate_task_toml(
             ({
                 schema.KB_BLACKOUT_METADATA_KEY: case.kb_blackout.canonical()
             } if case.kb_blackout is not None else None),
+            ({
+                schema.MIN_SCORE_METADATA_KEY: min_score
+            } if min_score is not None else None),
         ),
         "agent": {
             "timeout_sec": float(agent_timeout),

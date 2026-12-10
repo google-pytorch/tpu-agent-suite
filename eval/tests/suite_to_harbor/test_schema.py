@@ -1080,5 +1080,102 @@ evaluation:
                 self.assertEqual(doc["metadata"].get("kb_blackout"), expected)
 
 
+class MinScoreSchemaTest(unittest.TestCase):
+
+    def test_min_score_defaults_to_none_and_accepts_non_negative_float(
+            self) -> None:
+        eval_cfg = schema.EvaluationConfig(
+            cases=[schema.TestCase(name="c", prompt="p")])
+        self.assertIsNone(eval_cfg.min_score)
+        self.assertIsNone(eval_cfg.cases[0].min_score)
+
+        suite = schema.EvalSuite.from_yaml("""
+name: s
+evaluation:
+  min_score: 0.01
+  cases:
+    - name: c1
+      prompt: "p1"
+    - name: c2
+      prompt: "p2"
+      min_score: 0.0
+""")
+        self.assertEqual(suite.evaluation.min_score, 0.01)
+        self.assertIsNone(suite.evaluation.cases[0].min_score)
+        self.assertEqual(suite.evaluation.cases[1].min_score, 0.0)
+
+    def test_min_score_rejects_negative_bool_or_metadata_key(self) -> None:
+        with self.assertRaises(pydantic.ValidationError):
+            schema.EvaluationConfig(
+                min_score=-0.1,
+                cases=[schema.TestCase(name="c", prompt="p")],
+            )
+        with self.assertRaises(pydantic.ValidationError):
+            schema.TestCase(name="c", prompt="p", min_score=-1.0)
+        for bad_bool in (True, False):
+            with self.subTest(bad_bool=bad_bool):
+                with self.assertRaises(pydantic.ValidationError):
+                    schema.TestCase(name="c", prompt="p", min_score=bad_bool)
+                with self.assertRaises(pydantic.ValidationError):
+                    schema.EvaluationConfig(
+                        min_score=bad_bool,
+                        cases=[schema.TestCase(name="c", prompt="p")],
+                    )
+        with self.assertRaises(pydantic.ValidationError):
+            schema.EvalSuite.from_yaml("""
+name: s
+evaluation:
+  min_score: true
+  cases:
+    - name: c
+      prompt: "p"
+      min_score: false
+""")
+        with self.assertRaisesRegex(pydantic.ValidationError, "min_score"):
+            schema.TestCase(name="c", prompt="p", metadata={"min_score": 0.5})
+        with self.assertRaisesRegex(pydantic.ValidationError, "min_score"):
+            schema.EvalSuite.from_yaml("""
+name: s
+evaluation:
+  metadata:
+    min_score: 0.5
+  cases:
+    - name: c
+      prompt: "p"
+""")
+
+    def test_min_score_reaches_task_toml_metadata(self) -> None:
+        import tomllib
+
+        from eval.suite_to_harbor import template_generators
+
+        eval_cfg = schema.EvaluationConfig(
+            min_score=0.01,
+            cases=[
+                schema.TestCase(name="c1", prompt="p1"),
+                schema.TestCase(name="c2", prompt="p2", min_score=0.25),
+            ],
+        )
+        doc1 = tomllib.loads(
+            template_generators.generate_task_toml(eval_cfg.cases[0], "s",
+                                                   schema.EnvironmentConfig(),
+                                                   eval_cfg))
+        self.assertEqual(doc1["metadata"].get("min_score"), 0.01)
+
+        doc2 = tomllib.loads(
+            template_generators.generate_task_toml(eval_cfg.cases[1], "s",
+                                                   schema.EnvironmentConfig(),
+                                                   eval_cfg))
+        self.assertEqual(doc2["metadata"].get("min_score"), 0.25)
+
+        doc_default = tomllib.loads(
+            template_generators.generate_task_toml(
+                schema.TestCase(name="c3", prompt="p3"),
+                "s",
+                schema.EnvironmentConfig(),
+            ))
+        self.assertNotIn("min_score", doc_default["metadata"])
+
+
 if __name__ == "__main__":
     unittest.main()

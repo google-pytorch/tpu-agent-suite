@@ -23,6 +23,7 @@ import dataclasses
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -33,7 +34,9 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -404,14 +407,14 @@ def harbor_image_tag(task_dir: Path, subdir: str,
         return None
 
     env_dir = task_dir / subdir
-    task_toml = task_dir / "task.toml"
     # No Dockerfile means Harbor has no image to build from this directory --
     # tests/ usually holds only test.sh -- so there is nothing to prebuild.
-    if not (env_dir / "Dockerfile").is_file() or not task_toml.is_file():
+    if not (env_dir / "Dockerfile").is_file():
         return None
 
-    import tomllib
-    data = tomllib.loads(task_toml.read_text(encoding="utf-8"))
+    data = _read_task_toml(task_dir)
+    if not data:
+        return None
     name = (data.get("task") or {}).get("name", "")
     if "/" not in name:
         return None
@@ -822,8 +825,9 @@ def failed_criteria(trial_dir: Path, reasoning_chars: int = 300) -> list[str]:
 
 
 def check_job_scores(
-        job_dir: Path,
-        min_score: float = 1.0) -> tuple[bool, list[dict[str, Any]]]:
+    job_dir: Path,
+    min_score: float | None = 1.0,
+) -> tuple[bool, list[dict[str, Any]]]:
     """Inspect trial results in job_dir and verify each meets min_score.
 
     Returns (all_passed, trial_summaries).
@@ -882,13 +886,15 @@ def check_job_scores(
         except (ValueError, TypeError):
             score_val = 0.0
 
-        passed = score_val >= min_score
+        trial_min = _trial_min_score(job_dir, tr, trial_name, min_score)
+        passed = score_val >= trial_min
         if not passed:
             all_passed = False
 
         summary = {
             "trial_name": trial_name,
             "score": score_val,
+            "min_score": trial_min,
             "passed": passed,
         }
         report = read_failure_report(job_dir / trial_name)
@@ -1130,6 +1136,14 @@ def _task_label(task_dir: Path) -> str:
         return str(task_dir)
 
 
+def _read_task_toml(task_dir: Path) -> dict[str, Any]:
+    """Parsed task.toml mapping for task_dir, or {} if missing."""
+    task_toml = task_dir / "task.toml"
+    if not task_toml.is_file():
+        return {}
+    return tomllib.loads(task_toml.read_text(encoding="utf-8"))
+
+
 def _dataset_task_dirs(entry: dict[str, Any]) -> list[Path]:
     """Expand a `datasets` entry the way Harbor does.
 
@@ -1153,13 +1167,7 @@ def _missing_required_env(task_dir: Path) -> list[str]:
     arrives as "", and `${VAR:-}` forwards "" instead of defaulting. The pod
     would otherwise be the first place to notice (e.g. a 401 on a gated model).
     """
-    import tomllib
-
-    task_toml = task_dir / "task.toml"
-    if not task_toml.is_file():
-        return []
-    metadata = tomllib.loads(task_toml.read_text(encoding="utf-8")).get(
-        "metadata", {})
+    metadata = _read_task_toml(task_dir).get("metadata", {})
     return [
         name for name in metadata.get("required_env", [])
         if not os.environ.get(name)
@@ -1879,19 +1887,58 @@ def stage_package_if_needed(
         kb_blackout_manifest=staging_result.kb_blackout_manifest)
 
 
+def task_min_score(task_dir: Path) -> float | None:
+    """The minimum passing score declared in task.toml [metadata], or None."""
+    raw = _read_task_toml(task_dir).get("metadata",
+                                        {}).get(schema.MIN_SCORE_METADATA_KEY)
+    if raw is None:
+        return None
+    val = (None if isinstance(raw, bool) or not isinstance(raw, (int, float))
+           else float(raw))
+    if val is None or math.isnan(val) or math.isinf(val) or val < 0.0:
+        raise RuntimeError(
+            f"{_task_label(task_dir)}: invalid [metadata.{schema.MIN_SCORE_METADATA_KEY}]: {raw!r}"
+        )
+    return val
+
+
+def _trial_min_score(
+    job_dir: Path,
+    tr: Mapping[str, Any],
+    trial_name: str,
+    default_min_score: float | None,
+) -> float:
+    if default_min_score is not None:
+        return float(default_min_score)
+    task_id = tr.get("task_id")
+    raw_path = task_id.get("path") if isinstance(task_id, Mapping) else None
+    if not isinstance(raw_path, str) or not raw_path:
+        cfg_path = job_dir / trial_name / "config.json"
+        if cfg_path.is_file():
+            try:
+                cfg = _safe_load_json(cfg_path)
+            except Exception:
+                cfg = None
+            task_cfg = cfg.get("task") if isinstance(cfg, Mapping) else None
+            raw_path = (task_cfg.get("path")
+                        if isinstance(task_cfg, Mapping) else None)
+    if isinstance(raw_path, str) and raw_path:
+        task_dir = Path(raw_path)
+        if not task_dir.is_absolute():
+            task_dir = REPO_ROOT / task_dir
+        resolved = task_min_score(task_dir)
+        if resolved is not None:
+            return resolved
+    return 1.0
+
+
 def task_kb_blackout(task_dir: Path) -> dict[str, Any] | None:
     """The blackout spec a compiled task declares in task.toml, or None.
 
     A spec with mode `none` means the full KB, so it is None too. The spec is
     re-validated: a hand-written task.toml gets the suite schema's checks.
     """
-    import tomllib
-
-    task_toml = task_dir / "task.toml"
-    if not task_toml.is_file():
-        return None
-    metadata = tomllib.loads(task_toml.read_text(encoding="utf-8")).get(
-        "metadata", {})
+    metadata = _read_task_toml(task_dir).get("metadata", {})
     raw = metadata.get(schema.KB_BLACKOUT_METADATA_KEY)
     if raw is None:
         return None
@@ -2232,9 +2279,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--min-score",
         type=float,
-        default=1.0,
+        default=None,
         help=
-        "Minimum score required across all evaluated trials to pass (default: 1.0).",
+        "Minimum score required across all evaluated trials to pass (default: per-task [metadata].min_score, else 1.0).",
     )
     parser.add_argument(
         "--stream-logs",
@@ -3466,16 +3513,24 @@ def main() -> None:
                     # Validate trial scores against min_score threshold
                     scores_passed, trial_summaries = check_job_scores(
                         job_dir, min_score=args.min_score)
+                    thresholds = {ts["min_score"] for ts in trial_summaries}
+                    single_thresh = (next(iter(thresholds)) if len(thresholds)
+                                     == 1 else args.min_score)
                     if trial_summaries:
+                        thresh_label = (f"score >= {single_thresh:.2f}"
+                                        if single_thresh is not None else
+                                        "per-task")
                         print("\n" + "=" * 80)
                         print(
-                            f"📊 Evaluation Results for '{job_name}' (threshold: score >= {args.min_score:.2f})"
+                            f"📊 Evaluation Results for '{job_name}' (threshold: {thresh_label})"
                         )
                         print("=" * 80)
                         for ts in trial_summaries:
                             badge = "✅ PASS" if ts["passed"] else "❌ FAIL"
+                            suffix = (f" (min >= {ts['min_score']:.2f})"
+                                      if len(thresholds) > 1 else "")
                             print(
-                                f"  {badge}  {ts['trial_name']}: score = {ts['score']:.2f}"
+                                f"  {badge}  {ts['trial_name']}: score = {ts['score']:.2f}{suffix}"
                             )
                             if not ts["passed"]:
                                 for line in failed_criteria(job_dir /
@@ -3484,8 +3539,10 @@ def main() -> None:
                         print("=" * 80 + "\n")
 
                     if not scores_passed:
+                        fail_label = (f"{single_thresh:.2f}" if single_thresh
+                                      is not None else "configured threshold")
                         print(
-                            f"❌ Evaluation failed: One or more trials scored below the minimum threshold ({args.min_score:.2f}).",
+                            f"❌ Evaluation failed: One or more trials scored below the minimum threshold ({fail_label}).",
                             file=sys.stderr,
                         )
                         eval_passed = False

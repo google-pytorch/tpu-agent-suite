@@ -358,6 +358,7 @@ class SuiteTest(unittest.TestCase):
                         spec["measurement"]["accuracy_gate_enabled"])
                 self.assertNotIn("ACCURACY_GATE", venv)
                 self.assertNotIn("gke_cluster", cfg["metadata"])
+                self.assertEqual(cfg["metadata"].get("min_score"), 0.01)
 
     def test_cluster_target_is_left_to_the_config(self):
         """GKE_* in a task would fight the config's; the trial gate is the
@@ -377,9 +378,9 @@ class SuiteTest(unittest.TestCase):
         from harbor.models.task.config import TaskConfig
         for task_id in TASK_IDS:
             with self.subTest(task=task_id):
-                TaskConfig.model_validate(
-                    tomllib.loads((self.root / task_id /
-                                   "task.toml").read_text("utf-8")))
+                cfg = tomllib.loads(
+                    (self.root / task_id / "task.toml").read_text("utf-8"))
+                TaskConfig.model_validate(cfg)
 
     def test_reward_counts_only_the_throughput_improvement(self):
         tests = self.root / GEMMA / "tests"

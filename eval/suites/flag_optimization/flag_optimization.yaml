@@ -65,6 +65,7 @@ evaluation:
   # flagopt.py, compute_client.py, tasks.json, baselines/ and
   # __compute_runtime__/ after the agent session ends.
   reward_aggregation: weighted_sum
+  min_score: 0.01
   verifier_compute_runtime: true
   verifier_env:
     VERIFY_WEIGHTS: checkpoint
