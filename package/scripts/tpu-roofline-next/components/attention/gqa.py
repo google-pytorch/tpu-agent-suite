@@ -16,9 +16,9 @@
 from __future__ import annotations
 
 from core.types import (CommTerm, ComponentContext, ComponentOutput,
-                        ComputeTerm, MemoryTerm, OpDescriptor,
-                        make_comm_ops_from_terms, make_fused_op, make_mxu_op,
-                        make_vpu_op)
+                        ComputeTerm, MemoryTerm, OpDescriptor, TensorRef,
+                        chain_comm_ops, make_comm_ops_from_terms,
+                        make_fused_op, make_mxu_op, make_vpu_op)
 
 COMPONENT_ID = "attention/gqa"
 DEFAULT_CATEGORY = "Attention"
@@ -399,6 +399,62 @@ def _build_gqa_op_descriptors(
         kv_fetch_tok = s_total
     kv_mult_num = 1.0 if k_eq_v else 2.0
 
+    comm_ops = make_comm_ops_from_terms(evaluated.comm_terms,
+                                        component_id=COMPONENT_ID)
+    post_flash_comms = [
+        op for op in comm_ops
+        if op.comm_axis in ("DCP", "PCP") and "Merge" in op.operator
+    ]
+    pre_flash_comms = [
+        op for op in comm_ops
+        if (op.comm_axis in ("DCP", "PCP") and op not in post_flash_comms) or (
+            op.comm_axis == "TP" and "KV Head-Dim" in op.operator)
+    ]
+    tp_comms = [
+        op for op in comm_ops
+        if op.comm_axis == "TP" and op not in pre_flash_comms
+    ]
+    has_tp_comm = bool(tp_comms)
+
+    q_in_name = chain_comm_ops(
+        pre_flash_comms,
+        start_name="attn_q",
+        mid_prefix="attn_q_cp",
+        size_bytes=t_loc * h_loc * d_h * b_act,
+        in_size_bytes=t_loc * (h_q / tp) * d_h * b_act,
+        dtype=ctx.act_dtype,
+        extra_inputs=(TensorRef("attn_kv_written",
+                                0.0,
+                                ctx.kv_dtype,
+                                tensor_class="kv_cache"), ),
+    )
+
+    ctx_out_name = "attn_ctx_partial" if post_flash_comms else "attn_ctx"
+    chain_comm_ops(
+        post_flash_comms,
+        start_name=ctx_out_name,
+        end_name="attn_ctx",
+        mid_prefix="attn_ctx_cp",
+        size_bytes=t_loc * (h_q / tp) * d_h * b_act,
+        in_size_bytes=t_loc * h_loc * d_h * b_act,
+        dtype=ctx.act_dtype,
+    )
+
+    out_proj_out_name = "attn_out_partial" if has_tp_comm else "attn_out"
+    chain_comm_ops(
+        tp_comms,
+        start_name="attn_out_partial",
+        end_name="attn_out",
+        mid_prefix="attn_out_tp",
+        size_bytes=t_loc * d_dim * b_act,
+        dtype=ctx.act_dtype,
+        end_is_residual=True,
+    )
+
+    mxu_dim = float(ctx.sym("MXU_DIM", 128.0))
+    tile_m = min(t_loc, mxu_dim) if t_loc > 0 else mxu_dim
+    flash_vmem_tile = 4.0 * tile_m * d_h * b_act + tile_m * mxu_dim * 4.0
+
     ops: list[OpDescriptor] = [
         make_mxu_op(
             ctx,
@@ -409,6 +465,13 @@ def _build_gqa_op_descriptors(
             act_bytes=t_loc * (d_dim + (h_q / tp) * d_h) * b_act,
             weight_read_bytes=d_dim * (h_q / tp) * d_h * b_w_read,
             weight_resident_bytes=d_dim * (h_q / tp) * d_h * b_w_res,
+            op_id=f"{COMPONENT_ID}::q_proj",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("attn_in_norm", t_loc * d_dim * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef("attn_q",
+                               t_loc * (h_q / tp) * d_h * b_act,
+                               ctx.act_dtype), ),
         ),
         make_mxu_op(
             ctx,
@@ -419,6 +482,12 @@ def _build_gqa_op_descriptors(
             act_bytes=t_loc * (d_dim + kv_heads_loc * d_h) * b_act,
             weight_read_bytes=d_dim * kv_heads_loc * d_h * b_w_read,
             weight_resident_bytes=d_dim * kv_heads_loc * d_h * b_w_res,
+            op_id=f"{COMPONENT_ID}::k_proj",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("attn_in_norm", t_loc * d_dim * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef("attn_k", t_loc * kv_heads_loc * d_h * b_act,
+                               ctx.act_dtype), ),
         ),
     ]
     if not k_eq_v:
@@ -432,6 +501,13 @@ def _build_gqa_op_descriptors(
                 act_bytes=t_loc * (d_dim + kv_heads_loc * d_h) * b_act,
                 weight_read_bytes=d_dim * kv_heads_loc * d_h * b_w_read,
                 weight_resident_bytes=d_dim * kv_heads_loc * d_h * b_w_res,
+                op_id=f"{COMPONENT_ID}::v_proj",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("attn_in_norm", t_loc * d_dim * b_act,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef("attn_v",
+                                   t_loc * kv_heads_loc * d_h * b_act,
+                                   ctx.act_dtype), ),
             ))
     if gated_q:
         ops.append(
@@ -445,8 +521,18 @@ def _build_gqa_op_descriptors(
                 weight_read_bytes=d_dim * (h_q / tp) * d_h * b_w_read,
                 weight_resident_bytes=d_dim * (h_q / tp) * d_h * b_w_res,
                 vmem_fusible=True,
+                op_id=f"{COMPONENT_ID}::output_gate_proj",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("attn_in_norm", t_loc * d_dim * b_act,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef("attn_gate",
+                                   t_loc * (h_q / tp) * d_h * b_act,
+                                   ctx.act_dtype), ),
             ))
 
+    kv_write_inputs = [TensorRef("attn_k", 0.0, ctx.act_dtype)]
+    if not k_eq_v:
+        kv_write_inputs.append(TensorRef("attn_v", 0.0, ctx.act_dtype))
     ops.append(
         make_vpu_op(
             ctx,
@@ -459,6 +545,13 @@ def _build_gqa_op_descriptors(
             max(0.0, b_kv_w - b_kv),
             kv_read_bytes=kv_mult_num * t_loc * kv_heads_loc * d_h *
             min(b_kv_w, b_kv),
+            op_id=f"{COMPONENT_ID}::kv_cache_write",
+            component_id=COMPONENT_ID,
+            inputs=tuple(kv_write_inputs),
+            outputs=(TensorRef("attn_kv_written",
+                               0.0,
+                               ctx.kv_dtype,
+                               tensor_class="kv_cache"), ),
         ))
 
     kv_read_total = (kv_mult_num * b_loc * kv_fetch_tok * kv_heads_loc * d_h *
@@ -507,12 +600,33 @@ def _build_gqa_op_descriptors(
         kv_read_bytes=0.0 if k_eq_v else kv_read_total * 0.5,
         role="sub",
     )
+    flash_inputs = [
+        TensorRef(q_in_name, t_loc * h_loc * d_h * b_act, ctx.act_dtype),
+    ]
+    if not pre_flash_comms:
+        flash_inputs.append(
+            TensorRef("attn_kv_written",
+                      0.0,
+                      ctx.kv_dtype,
+                      tensor_class="kv_cache"))
     ops.extend(
         make_fused_op(
             "Attn: Flash Attention QK+AV",
             [sub_qk, sub_sm, sub_av],
             kv_resident_bytes=evaluated.kv_cache_bytes,
+            op_id=f"{COMPONENT_ID}::flash_attn",
+            component_id=COMPONENT_ID,
+            inputs=tuple(flash_inputs),
+            outputs=(TensorRef(ctx_out_name, t_loc * h_loc * d_h * b_act,
+                               ctx.act_dtype), ),
+            vmem_tile_bytes=flash_vmem_tile,
         ))
+    out_inputs = [
+        TensorRef("attn_ctx",
+                  t_loc * (h_q / tp) * d_h * b_act, ctx.act_dtype),
+    ]
+    if gated_q:
+        out_inputs.append(TensorRef("attn_gate", 0.0, ctx.act_dtype))
     ops.append(
         make_mxu_op(
             ctx,
@@ -523,8 +637,17 @@ def _build_gqa_op_descriptors(
             act_bytes=t_loc * ((h_q / tp) * d_h + d_dim) * b_act,
             weight_read_bytes=(h_q / tp) * d_h * d_dim * b_w_read,
             weight_resident_bytes=(h_q / tp) * d_h * d_dim * b_w_res,
+            op_id=f"{COMPONENT_ID}::out_proj",
+            component_id=COMPONENT_ID,
+            inputs=tuple(out_inputs),
+            outputs=(TensorRef(
+                out_proj_out_name,
+                t_loc * d_dim * b_act,
+                ctx.act_dtype,
+                is_residual=(not has_tp_comm),
+            ), ),
         ))
-    ops.extend(make_comm_ops_from_terms(evaluated.comm_terms))
+    ops.extend(comm_ops)
     return ops
 
 

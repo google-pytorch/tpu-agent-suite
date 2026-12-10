@@ -706,6 +706,12 @@ def translate_to_roofline_data(
         summary["megakernel"] = {
             "per_kernel_step_time_ms":
             total_step_ms,
+            "mxu_time_ms":
+            float(raw_mk.get("mxu_time_ms", mk_comp_ms) or 0.0),
+            "vpu_time_ms":
+            float(raw_mk.get("vpu_time_ms", 0.0) or 0.0),
+            "mxu_vpu_overlap":
+            str(raw_mk.get("mxu_vpu_overlap", "parallel") or "parallel"),
             "naive": {
                 "step_time_ms":
                 naive_step_ms,

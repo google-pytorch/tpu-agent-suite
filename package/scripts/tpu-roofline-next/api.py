@@ -21,6 +21,9 @@ import os
 from typing import Any
 
 from core.aggregator import assemble_results
+from core.fusion import (FusionEvalResult, FusionPolicy, FusionValidationError,
+                         OpGraph, build_op_graph, evaluate_fusion_groups,
+                         maximal_non_barrier_groups)
 from core.registry import (inspect_component_metadata, invoke_component,
                            list_available_components, list_components_catalog)
 from core.resolver import list_presets, load_preset_file, resolve_input_spec
@@ -128,6 +131,13 @@ __all__ = [
     "list_available_components",
     "list_components_catalog",
     "inspect_component_metadata",
+    "OpGraph",
+    "FusionPolicy",
+    "FusionEvalResult",
+    "FusionValidationError",
+    "build_op_graph",
+    "evaluate_fusion_groups",
+    "maximal_non_barrier_groups",
 ]
 
 

@@ -134,6 +134,95 @@ class MegaKernelRooflineTest(unittest.TestCase):
             ("(active_parameter_bytes + batch_size * kv_cache_bytes_per_seq +"
              " io_bytes) / BW_HBM"),
         )
+        self.assertEqual(mk["mxu_vpu_overlap"], "parallel")
+        self.assertGreater(mk["mxu_time_ms"], 0.0)
+        self.assertGreater(mk["vpu_time_ms"], 0.0)
+        self.assertTrue(
+            math.isclose(
+                mk["compute_time_ms"],
+                max(mk["mxu_time_ms"], mk["vpu_time_ms"]),
+                rel_tol=1e-12,
+            ))
+
+    def test_megakernel_parallel_vs_serial_mxu_vpu_overlap(self) -> None:
+        """Checks parallel default vs explicit serial MXU/VPU overlap in compute_megakernel_roofline."""
+        from core.megakernel import compute_megakernel_roofline
+        from core.types import ComponentOutput
+
+        mod = ComponentOutput(
+            component_id="test/mod",
+            name="TestMod",
+            category="FFN",
+            regime="decode",
+            layer_count=10,
+            compute_time_ns=1500.0,
+            mxu_time_ns=1000.0,
+            vpu_time_ns=500.0,
+            memory_time_ns=200.0,
+            megakernel_memory_time_ns=100.0,
+        )
+        symbols = {"BW_HBM": 7372.8}
+        par = compute_megakernel_roofline([mod], "decode", symbols, 1.0)
+        ser = compute_megakernel_roofline(
+            [mod],
+            "decode",
+            symbols,
+            1.0,
+            mxu_vpu_overlap="serial",
+        )
+        self.assertEqual(par["mxu_vpu_overlap"], "parallel")
+        self.assertEqual(ser["mxu_vpu_overlap"], "serial")
+        self.assertTrue(
+            math.isclose(par["compute_time_ms"], 0.01, rel_tol=1e-12))
+        self.assertTrue(
+            math.isclose(ser["compute_time_ms"], 0.015, rel_tol=1e-12))
+        self.assertTrue(math.isclose(par["mxu_time_ms"], 0.01, rel_tol=1e-12))
+        self.assertTrue(math.isclose(par["vpu_time_ms"], 0.005, rel_tol=1e-12))
+        self.assertLess(par["unavoidable_memory"]["step_time_ms"],
+                        ser["unavoidable_memory"]["step_time_ms"])
+
+    def test_megakernel_vpu_dominated_and_invalid_overlap_raises(self) -> None:
+        """Checks VPU-dominated parallel overlap and ValueError on invalid mxu_vpu_overlap."""
+        from core.megakernel import compute_megakernel_roofline
+        from core.types import ComponentOutput
+
+        vpu_dom = ComponentOutput(
+            component_id="test/vpu_mod",
+            name="TestVpuMod",
+            category="Norm",
+            regime="decode",
+            layer_count=10,
+            compute_time_ns=1500.0,
+            mxu_time_ns=300.0,
+            vpu_time_ns=1200.0,
+            memory_time_ns=200.0,
+            megakernel_memory_time_ns=100.0,
+        )
+        symbols = {"BW_HBM": 7372.8}
+        par = compute_megakernel_roofline([vpu_dom], "decode", symbols, 1.0)
+        ser = compute_megakernel_roofline(
+            [vpu_dom],
+            "decode",
+            symbols,
+            1.0,
+            mxu_vpu_overlap="serial",
+        )
+        self.assertTrue(
+            math.isclose(par["compute_time_ms"], 0.012, rel_tol=1e-12))
+        self.assertTrue(
+            math.isclose(ser["compute_time_ms"], 0.015, rel_tol=1e-12))
+        self.assertEqual(par["unavoidable_memory"]["bottleneck"], "Compute")
+        self.assertLess(par["unavoidable_memory"]["step_time_ms"],
+                        ser["unavoidable_memory"]["step_time_ms"])
+
+        with self.assertRaises(ValueError):
+            compute_megakernel_roofline(
+                [vpu_dom],
+                "decode",
+                symbols,
+                1.0,
+                mxu_vpu_overlap="invalid",
+            )
 
     def test_prefill_and_training_megakernel_roofline(self) -> None:
         """Checks MegaKernel invariants across prefill and training regimes."""

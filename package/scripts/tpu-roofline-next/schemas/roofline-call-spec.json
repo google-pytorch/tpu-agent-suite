@@ -948,6 +948,145 @@
         }
       },
       "additionalProperties": true
+    },
+    "fusion_groups": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "Declarative list of custom kernel fusion groups for prefill/decode op-DAG evaluation. Ops not listed remain unfused singletons.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "ops"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Unique human-readable identifier for the fused kernel (e.g. 'rmsnorm_qkv')."
+          },
+          "ops": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "op_id": {
+                      "type": "string"
+                    },
+                    "operator": {
+                      "type": "string"
+                    },
+                    "component": {
+                      "type": "string"
+                    }
+                  },
+                  "minProperties": 1,
+                  "maxProperties": 1
+                }
+              ]
+            },
+            "description": "Member ops addressed by canonical op_id, exact operator name, or {'component': '<id>'} shorthand."
+          },
+          "layer_kinds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional list of layer_kind keys (e.g. ['moe_idx']). Null or omitted applies to every matching layer_kind."
+          },
+          "allow_comm_fusion": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Per-group override for fusing collectives with compute."
+          },
+          "mxu_vpu_overlap": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "parallel",
+              "serial",
+              null
+            ],
+            "description": "Per-group override for MXU+VPU compute overlap ('parallel' = max(T_mxu, T_vpu); 'serial' = T_mxu + T_vpu)."
+          },
+          "comment": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "fusion_policy": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Global policy for declarative fusion_groups evaluation.",
+      "additionalProperties": false,
+      "properties": {
+        "mxu_vpu_overlap": {
+          "type": "string",
+          "enum": [
+            "parallel",
+            "serial"
+          ],
+          "default": "parallel",
+          "description": "Compute overlap model inside multi-op fused kernels: 'parallel' models concurrent TPU MXU+VPU pipelines max(T_mxu, T_vpu); 'serial' sums T_mxu + T_vpu."
+        },
+        "deduplicate_shared_inputs": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true (default), ops in a fused group that read the same external activation tensor (e.g. fused QKV reading attn_in_norm) pay its HBM read once. Set to false when VMEM spills or incompatible tile layouts force independent HBM reads per consumer."
+        },
+        "deduplicate_kv_reads": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, avoids charging HBM read-back for newly written KV cache tokens fused with attention in the same kernel."
+        },
+        "allow_comm_fusion": {
+          "type": "boolean",
+          "default": false,
+          "description": "When false (default), collectives act as strict fusion barriers. When true, collectives can be fused and overlapped with compute/memory."
+        },
+        "barrier_policy": {
+          "type": "string",
+          "enum": [
+            "reject",
+            "split"
+          ],
+          "default": "reject",
+          "description": "How to handle a group crossing a barrier when allow_comm_fusion=false: 'reject' raises FusionValidationError; 'split' divides the group at barrier boundaries."
+        },
+        "vmem_usable_frac": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 1.0,
+          "default": 0.85,
+          "description": "Fraction of VMEM capacity usable for tiled kernel buffers (reserving compiler/scratchpad overhead)."
+        },
+        "enforce_vmem_feasibility": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, raises FusionValidationError if any fused group's tiled working set exceeds usable VMEM."
+        }
+      }
     }
   },
   "additionalProperties": false

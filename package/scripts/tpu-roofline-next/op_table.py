@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import api
@@ -104,14 +104,232 @@ def _chunks_of_cell(
     return out
 
 
-def _bound_by(mem_ms: float, comp_ms: float, ici_ms: float, unit: str) -> str:
+def _bound_by(
+    mem_ms: float,
+    comp_ms: float,
+    ici_ms: float,
+    unit: str,
+    *,
+    mxu_ms: float | None = None,
+    vpu_ms: float | None = None,
+) -> str:
     """Maps operator timings to canonical ``bound_by`` enum."""
     if unit == "collective" or (ici_ms > 0.0
                                 and ici_ms > max(mem_ms, comp_ms)):
         return "collective"
     if mem_ms >= comp_ms:
         return "HBM"
-    return "VPU" if unit == "vpu" else "MXU"
+    if unit == "vpu" or (mxu_ms is not None and vpu_ms is not None
+                         and vpu_ms > mxu_ms):
+        return "VPU"
+    return "MXU"
+
+
+def _reconcile_pass_shape(
+    shapes: Sequence[dict[str, Any] | None], ) -> dict[str, Any] | None:
+    """Reconciles shapes across chunk passes, adding ``by_pass`` when dims vary."""
+    if not shapes or shapes[0] is None:
+        return None
+    base_s = copy.deepcopy(shapes[0])
+    all_shapes = [s for s in shapes if s is not None]
+    if len(all_shapes) > 1:
+        varying_keys = [
+            sk for sk in base_s if len({repr(s.get(sk))
+                                        for s in all_shapes}) > 1
+        ]
+        if varying_keys:
+            base_s["by_pass"] = [{
+                sk: s[sk]
+                for sk in varying_keys
+            } for s in all_shapes]
+    return base_s
+
+
+def _format_null_shape_comment(
+    comment: str,
+    *,
+    shape: dict[str, Any] | None,
+    role: str,
+    unit: str,
+) -> str:
+    """Appends canonical null-shape rationale for ``op``/``sub`` rows when ``shape is None``."""
+    if shape is None and role in ("op", "sub") and "shape" not in comment:
+        why = ("collective: its payload is in the ici_* fields"
+               if unit == "collective" else "not built by gemm()/vpu()")
+        return "; ".join(x for x in (comment, f"shape null: {why}") if x)
+    return comment
+
+
+def _build_op_row(
+    *,
+    cell_name: str,
+    kind_key: str,
+    count_per_step: int,
+    role: str,
+    operator: str,
+    op_id: str,
+    parent: str | None,
+    unit: str,
+    floor_ms: float,
+    layer_total_ms: float,
+    mem_ms: float,
+    comp_ms: float,
+    ici_ms: float,
+    lat_ms: float,
+    bw_ms: float,
+    bound_by: str,
+    act_mib: float,
+    weight_mib: float,
+    kv_mib: float,
+    n_passes: int,
+    shape: dict[str, Any] | None,
+    comment: str,
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Constructs a canonical ``op_table`` row dictionary."""
+    row: dict[str, Any] = {
+        "regime":
+        cell_name,
+        "layer_kind":
+        kind_key,
+        "count_per_step":
+        count_per_step,
+        "role":
+        role,
+        "operator":
+        operator,
+        "op_id":
+        op_id,
+        "parent":
+        parent,
+        "unit":
+        unit,
+        "floor_ms":
+        floor_ms,
+        "floor_ms_per_pass":
+        floor_ms / float(n_passes),
+        "layer_total_ms":
+        layer_total_ms,
+        "memory_ms":
+        mem_ms,
+        "compute_ms":
+        comp_ms,
+        "ici_ms":
+        ici_ms,
+        "ici_latency_ms":
+        lat_ms,
+        "ici_bw_ms":
+        bw_ms,
+        "bound_by":
+        bound_by,
+        "act_mib":
+        act_mib,
+        "weight_mib":
+        weight_mib,
+        "kv_mib":
+        kv_mib,
+        "passes":
+        n_passes,
+        "shape":
+        shape,
+        "comment":
+        _format_null_shape_comment(comment, shape=shape, role=role, unit=unit),
+    }
+    if extra:
+        row.update(extra)
+    return row
+
+
+def _resolve_cell_defs(
+    spec_dict: dict[str, Any],
+    cells: Sequence[dict[str, Any]] | None,
+    fallback_regime: str,
+    pre_evaluated: tuple[dict[str, Any], list[tuple[ComponentOutput,
+                                                    ComponentContext]],
+                         dict[str, float | int]] | None = None,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]], int, float, list[dict[
+        str, Any]], bool]:
+    """Resolves normalized layer schedule and cell definitions shared by op_table & fusion."""
+    norm0 = (pre_evaluated[0] if pre_evaluated is not None else
+             presets.normalize_to_engine_spec(spec_dict))
+    params0 = norm0["parameters"]
+    mo0 = dict(spec_dict.get("model_overrides") or {})
+    layer_types = presets.resolve_layer_types_schedule(params0, mo0)
+    total_layers = sum(int(v["count"]) for v in layer_types.values())
+    pp_deg = max(1, int(round(float(params0.get("PP", 1)))))
+    stage_factor = 1.0 / float(pp_deg)
+
+    if cells is not None:
+        cell_defs: list[dict[str, Any]] = []
+        for c in cells:
+            c_reg = _classify_cell_regime(c, fallback_regime=fallback_regime)
+            cell_defs.append({
+                "name": str(c["name"]),
+                "regime": c_reg,
+                "tokens": int(c["tokens"]),
+                "kv_len": int(c["kv_len"]),
+                "batch": int(c["batch"]),
+                "mnbt": int(c.get("mnbt") or 0),
+            })
+        can_reuse_pre = False
+    else:
+        srv_s = dict(spec_dict.get("serving_config") or {})
+        eff_adp = max(1, int(params0.get("Attn_DP", 1)))
+        b_eng = max(1, int(round(float(params0.get("B", 1)) / float(eff_adp))))
+        s_q_val = int(params0.get("S_q", 1))
+        s_tot_val = int(params0.get("S", 4096))
+        mnbt_val = int(
+            srv_s.get("max_num_batched_tokens") or srv_s.get("mnbt") or 0)
+        cell_defs = [{
+            "name": fallback_regime,
+            "regime": fallback_regime,
+            "tokens": b_eng * s_q_val,
+            "kv_len": s_tot_val,
+            "batch": b_eng,
+            "mnbt": mnbt_val,
+        }]
+        can_reuse_pre = pre_evaluated is not None
+
+    return norm0, layer_types, total_layers, stage_factor, cell_defs, can_reuse_pre
+
+
+def _collect_pass_ops(
+    comp_outputs: Sequence[tuple[ComponentOutput, ComponentContext]],
+    layer_types: Mapping[str, dict[str, Any]],
+    *,
+    deepcopy_ops: bool = False,
+) -> tuple[dict[str, list[OpDescriptor]], list[OpDescriptor]]:
+    """Splits one pass's component OpDescriptors into per-layer-kind and per-step lists."""
+    per_kind: dict[str, list[OpDescriptor]] = {}
+    for kind_key in layer_types:
+        kind_ops: list[OpDescriptor] = []
+        for comp_out, _ in comp_outputs:
+            if comp_out.layer_count <= 0:
+                continue
+            if not _component_applies_to_kind(comp_out.component_id, kind_key):
+                continue
+            if deepcopy_ops:
+                kind_ops.extend(
+                    copy.deepcopy(o) for o in comp_out.op_descriptors
+                    if not o.is_per_step)
+            else:
+                kind_ops.extend(o for o in comp_out.op_descriptors
+                                if not o.is_per_step)
+        per_kind[kind_key] = kind_ops
+
+    step_ops: list[OpDescriptor] = []
+    for comp_out, _ in comp_outputs:
+        if (comp_out.layer_count <= 0
+                or comp_out.component_id in _EXCLUDED_LAYER_COMPONENTS):
+            continue
+        if deepcopy_ops:
+            step_ops.extend(
+                copy.deepcopy(o) for o in comp_out.op_descriptors
+                if o.is_per_step)
+        else:
+            step_ops.extend(o for o in comp_out.op_descriptors
+                            if o.is_per_step)
+    return per_kind, step_ops
 
 
 def _component_applies_to_kind(comp_id: str, kind_key: str) -> bool:
@@ -329,60 +547,33 @@ def _emit_aggregated_rows(
         kv_mib = max(
             (o.kv_resident_bytes for o in across_passes), default=0.0) / _MIB
 
-        # Reconcile shape & by_pass when dimensions vary across chunk passes
-        shape_out: dict[str, Any] | None = None
-        if base_op.shape is not None:
-            base_s = copy.deepcopy(base_op.shape)
-            all_shapes = [
-                o.shape for o in across_passes if o.shape is not None
-            ]
-            if len(all_shapes) > 1:
-                varying_keys = [
-                    sk for sk in base_s
-                    if len({repr(s.get(sk))
-                            for s in all_shapes}) > 1
-                ]
-                if varying_keys:
-                    base_s["by_pass"] = [{
-                        sk: s[sk]
-                        for sk in varying_keys
-                    } for s in all_shapes]
-            shape_out = base_s
-
-        comment = base_op.comment
-        if shape_out is None and base_op.role in ("op", "sub"):
-            if "shape" not in comment:
-                why = ("collective: its payload is in the ici_* fields"
-                       if base_op.unit == "collective" else
-                       "not built by gemm()/vpu()")
-                comment = "; ".join(x for x in (comment, f"shape null: {why}")
-                                    if x)
-
+        shape_out = _reconcile_pass_shape([o.shape for o in across_passes])
         bound = _bound_by(mem_ms, comp_ms, ici_ms, base_op.unit)
-        all_rows.append({
-            "regime": cell_name,
-            "layer_kind": kind_key,
-            "count_per_step": kind_count,
-            "role": base_op.role,
-            "operator": base_op.operator,
-            "parent": base_op.parent if base_op.role == "sub" else None,
-            "unit": base_op.unit,
-            "floor_ms": floor_ms,
-            "floor_ms_per_pass": floor_ms / float(n_passes),
-            "layer_total_ms": layer_total_ms,
-            "memory_ms": mem_ms,
-            "compute_ms": comp_ms,
-            "ici_ms": ici_ms,
-            "ici_latency_ms": lat_ms,
-            "ici_bw_ms": bw_ms,
-            "bound_by": bound,
-            "act_mib": act_mib,
-            "weight_mib": weight_mib,
-            "kv_mib": kv_mib,
-            "passes": n_passes,
-            "shape": shape_out,
-            "comment": comment,
-        })
+        all_rows.append(
+            _build_op_row(
+                cell_name=cell_name,
+                kind_key=kind_key,
+                count_per_step=kind_count,
+                role=base_op.role,
+                operator=base_op.operator,
+                op_id=base_op.op_id,
+                parent=base_op.parent if base_op.role == "sub" else None,
+                unit=base_op.unit,
+                floor_ms=floor_ms,
+                layer_total_ms=layer_total_ms,
+                mem_ms=mem_ms,
+                comp_ms=comp_ms,
+                ici_ms=ici_ms,
+                lat_ms=lat_ms,
+                bw_ms=bw_ms,
+                bound_by=bound,
+                act_mib=act_mib,
+                weight_mib=weight_mib,
+                kv_mib=kv_mib,
+                n_passes=n_passes,
+                shape=shape_out,
+                comment=base_op.comment,
+            ))
 
 
 def _build_rows_for_mode(
@@ -451,30 +642,15 @@ def _build_rows_for_mode(
                 _, comp_outputs, symbols = evaluate_pass_components(pass_spec)
             bw_hbm = float(symbols["BW_HBM"])
             vmem_cap = float(symbols["VMEM_CAPACITY_MB"]) * _MIB
-            for kind_key in layer_types:
-                kind_ops: list[OpDescriptor] = []
-                for comp_out, _ in comp_outputs:
-                    if comp_out.layer_count <= 0:
-                        continue
-                    if not _component_applies_to_kind(comp_out.component_id,
-                                                      kind_key):
-                        continue
-                    kind_ops.extend(
-                        copy.deepcopy(o) for o in comp_out.op_descriptors
-                        if not o.is_per_step)
+            pass_kind_ops, step_ops = _collect_pass_ops(comp_outputs,
+                                                        layer_types,
+                                                        deepcopy_ops=True)
+            for kind_key, kind_ops in pass_kind_ops.items():
                 if fusion_mode == "megakernel":
                     kind_ops = _apply_megakernel_op_fusion(
                         kind_ops, bw_hbm, vmem_cap)
                 per_kind_pass_ops[kind_key].append(kind_ops)
 
-            step_ops: list[OpDescriptor] = []
-            for comp_out, _ in comp_outputs:
-                if (comp_out.layer_count <= 0 or comp_out.component_id
-                        in _EXCLUDED_LAYER_COMPONENTS):
-                    continue
-                step_ops.extend(
-                    copy.deepcopy(o) for o in comp_out.op_descriptors
-                    if o.is_per_step)
             if step_ops:
                 if fusion_mode == "megakernel":
                     step_ops = _apply_megakernel_op_fusion(
@@ -553,21 +729,44 @@ def build_op_table(
     spec_dict: dict[str, Any],
     *,
     cells: Sequence[dict[str, Any]] | None = None,
-    fusion_mode: str = "unfused",
+    fusion_mode: str | None = None,
     rows_filter: Sequence[str] | None = None,
     pre_evaluated: tuple[dict[str, Any], list[tuple[ComponentOutput,
                                                     ComponentContext]],
                          dict[str, float | int]] | None = None,
+    fusion_groups: Sequence[dict[str, Any]] | None = None,
+    fusion_policy: dict[str, Any] | Any = None,
+    op_graph: Any = None,
 ) -> dict[str, Any]:
     """Builds the structured ``{provenance, layers, layer_types, regimes, rows}`` table."""
-    mode = str(fusion_mode or "unfused").strip().lower()
-    if mode not in ("unfused", "megakernel", "both"):
+    from core.fusion import (FusionPolicy, FusionValidationError,
+                             build_op_graph, evaluate_fusion_groups,
+                             maximal_non_barrier_groups)
+
+    eff_fg = (fusion_groups
+              if fusion_groups is not None else spec_dict.get("fusion_groups"))
+    eff_fp = (fusion_policy
+              if fusion_policy is not None else spec_dict.get("fusion_policy"))
+    if fusion_mode is None:
+        mode = "custom" if eff_fg is not None else "unfused"
+    else:
+        mode = str(fusion_mode).strip().lower()
+    if mode not in ("unfused", "megakernel", "both", "custom"):
         raise ValueError(
             f"Unsupported fusion_mode {fusion_mode!r}; expected 'unfused',"
-            " 'megakernel', or 'both'.")
+            " 'megakernel', 'both', or 'custom'.")
+    if mode == "custom" and eff_fg is None:
+        raise FusionValidationError(
+            "fusion_mode='custom' requires fusion_groups in the call spec or"
+            " via --fusion-groups.")
 
     fallback_regime = str(spec_dict.get("regime", "decode")).strip().lower()
     if fallback_regime == "training":
+        if mode == "custom":
+            raise FusionValidationError(
+                "Declarative fusion_groups are supported for 'prefill' and"
+                " 'decode' regimes only; 'training' op-DAGs are not yet"
+                " supported.")
         norm_tr = (pre_evaluated[0] if pre_evaluated is not None else
                    presets.normalize_to_engine_spec(spec_dict))
         lt_tr = presets.resolve_layer_types_schedule(
@@ -581,58 +780,102 @@ def build_op_table(
             "rows": [],
         }
 
-    if cells is not None:
-        cell_defs: list[dict[str, Any]] = []
-        for c in cells:
-            c_reg = _classify_cell_regime(c, fallback_regime=fallback_regime)
-            cell_defs.append({
-                "name": str(c["name"]),
-                "regime": c_reg,
-                "tokens": int(c["tokens"]),
-                "kv_len": int(c["kv_len"]),
-                "batch": int(c["batch"]),
-                "mnbt": int(c.get("mnbt") or 0),
-            })
-        cell_batch_per_engine = True
-        can_pass_pre = None
+    _, _, _, _, cell_defs, can_reuse_pre = _resolve_cell_defs(
+        spec_dict, cells, fallback_regime, pre_evaluated)
+    cell_batch_per_engine = True
+    can_pass_pre = pre_evaluated if can_reuse_pre else None
+
+    if mode == "custom":
+        og = (op_graph if op_graph is not None else build_op_graph(
+            spec_dict,
+            cells=cells,
+            pre_evaluated=can_pass_pre,
+        ))
+        eval_res = evaluate_fusion_groups(
+            og,
+            eff_fg or [],
+            policy=eff_fp,
+            validate_convexity=True,
+            build_rows=True,
+        )
+        summary_dict = eval_res.to_summary_dict()
+
+        # Price F2 megakernel lower bound on the SAME OpGraph & policy/overlap
+        # so partial custom fusion can never exceed 100% of the F1->F2 gap.
+        base_pol = (eff_fp if isinstance(eff_fp, FusionPolicy) else
+                    FusionPolicy.from_dict(eff_fp))
+        any_comm_fusion = base_pol.allow_comm_fusion or any(
+            bool(g.get("allow_comm_fusion"))
+            for g in (eff_fg or []) if isinstance(g, Mapping))
+        any_parallel = (base_pol.mxu_vpu_overlap == "parallel") or any(
+            g.get("mxu_vpu_overlap") == "parallel"
+            for g in (eff_fg or []) if isinstance(g, Mapping))
+        f2_pol = FusionPolicy(
+            mxu_vpu_overlap="parallel"
+            if any_parallel else base_pol.mxu_vpu_overlap,
+            deduplicate_shared_inputs=base_pol.deduplicate_shared_inputs,
+            deduplicate_kv_reads=base_pol.deduplicate_kv_reads,
+            allow_comm_fusion=any_comm_fusion,
+            barrier_policy=base_pol.barrier_policy,
+            vmem_usable_frac=base_pol.vmem_usable_frac,
+            enforce_vmem_feasibility=False,
+        )
+        if any_comm_fusion:
+            f2_groups: Any = {
+                cname: {
+                    lk: ([frozenset(range(len(lg.nodes)))]
+                         if len(lg.nodes) > 1 else [])
+                    for lk, lg in cg.layer_kinds.items()
+                }
+                for cname, cg in og.cells.items()
+            }
+        else:
+            f2_groups = maximal_non_barrier_groups(og)
+        f2_res = evaluate_fusion_groups(
+            og,
+            f2_groups,
+            policy=f2_pol,
+            validate_convexity=False,
+            build_rows=False,
+        )
+        for c_name, c_blk in summary_dict["by_cell"].items():
+            if c_name not in f2_res.by_cell:
+                continue
+            m_ms = float(f2_res.by_cell[c_name]["custom_fused_total_ms"])
+            c_blk["megakernel_f2_total_ms"] = m_ms
+            u_ms = float(c_blk["unfused_f1_total_ms"])
+            f_ms = float(c_blk["custom_fused_total_ms"])
+            gap = u_ms - m_ms
+            c_blk["pct_of_megakernel_gap_captured"] = (round(
+                ((u_ms - f_ms) / gap) * 100.0, 2) if gap > 1e-12 else 0.0)
+
+        rows = eval_res.rows
+        result: dict[str, Any] = {
+            "provenance": "modeled",
+            "layers": og.layers,
+            "layer_types": og.layer_types,
+            "regimes": og.regimes,
+            "rows": rows,
+            "fusion_groups_summary": summary_dict,
+        }
+        primary_mode = "unfused"
     else:
-        norm_single = (pre_evaluated[0] if pre_evaluated is not None else
-                       presets.normalize_to_engine_spec(spec_dict))
-        p_s = norm_single["parameters"]
-        srv_s = dict(spec_dict.get("serving_config") or {})
-        eff_adp = max(1, int(p_s.get("Attn_DP", 1)))
-        b_eng = max(1, int(round(float(p_s.get("B", 1)) / float(eff_adp))))
-        s_q_val = int(p_s.get("S_q", 1))
-        s_tot_val = int(p_s.get("S", 4096))
-        mnbt_val = int(
-            srv_s.get("max_num_batched_tokens") or srv_s.get("mnbt") or 0)
-        cell_defs = [{
-            "name": fallback_regime,
-            "regime": fallback_regime,
-            "tokens": b_eng * s_q_val,
-            "kv_len": s_tot_val,
-            "batch": b_eng,
-            "mnbt": mnbt_val,
-        }]
-        cell_batch_per_engine = True
-        can_pass_pre = pre_evaluated
-
-    primary_mode = "unfused" if mode in ("unfused", "both") else "megakernel"
-    total_l, layer_types, regimes_out, rows = _build_rows_for_mode(
-        spec_dict,
-        cell_defs,
-        primary_mode,
-        cell_batch_is_per_engine=cell_batch_per_engine,
-        pre_evaluated=can_pass_pre,
-    )
-
-    result: dict[str, Any] = {
-        "provenance": "modeled",
-        "layers": total_l,
-        "layer_types": layer_types,
-        "regimes": regimes_out,
-        "rows": rows,
-    }
+        primary_mode = ("unfused" if mode in ("unfused",
+                                              "both") else "megakernel")
+        total_l, layer_types, regimes_out, rows = _build_rows_for_mode(
+            spec_dict,
+            cell_defs,
+            primary_mode,
+            cell_batch_is_per_engine=cell_batch_per_engine,
+            pre_evaluated=can_pass_pre,
+        )
+        result = {
+            "provenance": "modeled",
+            "layers": total_l,
+            "layer_types": layer_types,
+            "regimes": regimes_out,
+            "rows": rows,
+        }
     if mode == "both":
         _, _, _, mk_rows = _build_rows_for_mode(
             spec_dict,

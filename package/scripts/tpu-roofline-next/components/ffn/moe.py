@@ -18,8 +18,9 @@ from __future__ import annotations
 import math
 
 from core.types import (CommTerm, ComponentContext, ComponentOutput,
-                        ComputeTerm, MemoryTerm, OpDescriptor,
-                        make_comm_ops_from_terms, make_mxu_op, make_vpu_op)
+                        ComputeTerm, MemoryTerm, OpDescriptor, TensorRef,
+                        chain_comm_ops, make_comm_ops_from_terms, make_mxu_op,
+                        make_vpu_op)
 
 COMPONENT_ID = "ffn/moe"
 DEFAULT_CATEGORY = "MoE"
@@ -456,6 +457,56 @@ def _build_moe_op_descriptors(
     fused_swiglu = bool(ctx.conventions.swiglu_fused_in_vmem)
     fused_perm = bool(ctx.conventions.moe_permute_fused_in_vmem)
 
+    comm_ops = make_comm_ops_from_terms(evaluated.comm_terms,
+                                        component_id=COMPONENT_ID)
+    ep_dispatch_comms = [
+        op for op in comm_ops if op.comm_axis == "EP" and (
+            "Dispatch" in op.operator or "Router" in op.operator)
+    ]
+    ep_combine_comms = [
+        op for op in comm_ops if op.comm_axis == "EP"
+        and "Combine" in op.operator and "Dispatch" not in op.operator
+    ]
+    tp_comms = [op for op in comm_ops if op.comm_axis in ("TP", "Expert_TP")]
+    has_tp_comm = bool(tp_comms)
+
+    prev_rtr = chain_comm_ops(
+        ep_dispatch_comms,
+        start_name="moe_router_logits",
+        mid_prefix="moe_ep_disp",
+        size_bytes=t_routed * d_dim * b_act,
+        in_size_bytes=t_attn * (e_num / tp) * 4.0,
+        dtype=ctx.act_dtype,
+        extra_inputs=(TensorRef("ffn_in_norm", t_attn * d_dim * b_act,
+                                ctx.act_dtype), ),
+    )
+
+    routed_in_name = "moe_routed_in" if not fused_perm else prev_rtr
+    routed_down_out = "moe_routed_out"
+    prev_comb = chain_comm_ops(
+        ep_combine_comms,
+        start_name=routed_down_out,
+        mid_prefix="moe_ep_comb",
+        size_bytes=t_routed * d_dim * b_act,
+        dtype=ctx.act_dtype,
+    )
+
+    shared_down_out = "moe_shared_out"
+    if has_tp_comm:
+        tp_extra = ((TensorRef(shared_down_out, t_attn * d_dim *
+                               b_act, ctx.act_dtype), ) if e_sh > 0.0 else ())
+        chain_comm_ops(
+            tp_comms,
+            start_name=prev_comb,
+            end_name="layer_out",
+            mid_prefix="moe_tp",
+            size_bytes=t_attn * d_dim * b_act,
+            in_size_bytes=t_routed * d_dim * b_act,
+            dtype=ctx.act_dtype,
+            end_is_residual=True,
+            extra_inputs=tp_extra,
+        )
+
     ops: list[OpDescriptor] = [
         make_mxu_op(
             ctx,
@@ -469,6 +520,12 @@ def _build_moe_op_descriptors(
             act_bytes=t_attn * (d_dim * b_act + (e_num / tp) * 4.0),
             weight_read_bytes=d_dim * (e_num / tp) * b_rtr_read,
             weight_resident_bytes=d_dim * (e_num / tp) * b_rtr_res,
+            op_id=f"{COMPONENT_ID}::router_gate",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("ffn_in_norm", t_attn * d_dim * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef("moe_router_logits",
+                               t_attn * (e_num / tp) * 4.0, "fp32"), ),
         ),
     ]
     if not fused_perm:
@@ -476,15 +533,22 @@ def _build_moe_op_descriptors(
                       2.0) if ctx.conventions.moe_unfused_routing_passes else
                      (2.0 * k_top))
         perm_elems = (b_global / dp) * s_act * k_top * d_dim / ep
+        perm_act_bytes = (perm_mult * (b_global / dp) * s_act * d_dim * b_act /
+                          ep)
+        perm_out_bytes = min(perm_act_bytes, t_routed_raw * d_dim * b_act)
         ops.append(
             make_vpu_op(
                 ctx,
                 "MoE: Permute & Combine",
                 elems=perm_elems,
                 flops=2.0 * perm_elems,
-                act_bytes=perm_mult * (b_global / dp) * s_act * d_dim * b_act /
-                ep,
+                act_bytes=perm_act_bytes,
                 vmem_fusible=True,
+                op_id=f"{COMPONENT_ID}::permute_combine",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef(prev_rtr, 0.0, ctx.act_dtype), ),
+                outputs=(TensorRef("moe_routed_in", perm_out_bytes,
+                                   ctx.act_dtype), ),
             ))
 
     f_exp_loc = f_exp / expert_tp
@@ -493,6 +557,12 @@ def _build_moe_op_descriptors(
     routed_up_w_res = 2.0 * (e_num / ep) * d_dim * f_exp_loc * b_rw_res
     routed_dn_w_res = 1.0 * (e_num / ep) * f_exp_loc * d_dim * b_rw_res
 
+    routed_gate_up_inputs = ((
+        TensorRef("ffn_in_norm", t_routed * d_dim * b_act, ctx.act_dtype),
+        TensorRef("moe_router_logits", 0.0, "fp32"),
+    ) if routed_in_name == "moe_router_logits" else
+                             (TensorRef(routed_in_name, t_routed * d_dim *
+                                        b_act, ctx.act_dtype), ))
     ops.append(
         make_mxu_op(
             ctx,
@@ -508,6 +578,14 @@ def _build_moe_op_descriptors(
             (d_dim + (1.0 if fused_swiglu else 2.0) * f_exp_loc) * b_act,
             weight_read_bytes=routed_up_w_read,
             weight_resident_bytes=routed_up_w_res,
+            op_id=f"{COMPONENT_ID}::routed_gate_up",
+            component_id=COMPONENT_ID,
+            inputs=routed_gate_up_inputs,
+            outputs=(TensorRef(
+                "moe_routed_act" if fused_swiglu else "moe_routed_gate_up",
+                t_routed * (1.0 if fused_swiglu else 2.0) * f_exp_loc * b_act,
+                ctx.act_dtype,
+            ), ),
         ))
     if not fused_swiglu:
         ops.append(
@@ -518,6 +596,14 @@ def _build_moe_op_descriptors(
                 flops=4.0 * t_routed * f_exp_loc,
                 act_bytes=3.0 * t_routed * f_exp_loc * b_act,
                 vmem_fusible=True,
+                op_id=f"{COMPONENT_ID}::routed_swiglu",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("moe_routed_gate_up",
+                                  2.0 * t_routed * f_exp_loc * b_act,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef("moe_routed_act",
+                                   t_routed * f_exp_loc * b_act,
+                                   ctx.act_dtype), ),
             ))
     ops.append(
         make_mxu_op(
@@ -532,6 +618,12 @@ def _build_moe_op_descriptors(
             act_bytes=t_routed * (f_exp_loc + d_dim) * b_act,
             weight_read_bytes=routed_dn_w_read,
             weight_resident_bytes=routed_dn_w_res,
+            op_id=f"{COMPONENT_ID}::routed_down",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("moe_routed_act", t_routed * f_exp_loc * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef(routed_down_out, t_routed * d_dim * b_act,
+                               ctx.act_dtype), ),
         ))
 
     if e_sh > 0.0:
@@ -548,6 +640,15 @@ def _build_moe_op_descriptors(
                 (d_dim + (1.0 if fused_swiglu else 2.0) * f_sh_loc) * b_act,
                 weight_read_bytes=2.0 * d_dim * f_sh_loc * b_w_read,
                 weight_resident_bytes=2.0 * d_dim * f_sh_loc * b_w_res,
+                op_id=f"{COMPONENT_ID}::shared_gate_up",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("ffn_in_norm", t_attn * d_dim * b_act,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef(
+                    "moe_shared_act" if fused_swiglu else "moe_shared_gate_up",
+                    t_attn * (1.0 if fused_swiglu else 2.0) * f_sh_loc * b_act,
+                    ctx.act_dtype,
+                ), ),
             ))
         if not fused_swiglu:
             ops.append(
@@ -558,6 +659,14 @@ def _build_moe_op_descriptors(
                     flops=4.0 * t_attn * f_sh_loc,
                     act_bytes=3.0 * t_attn * f_sh_loc * b_act,
                     vmem_fusible=True,
+                    op_id=f"{COMPONENT_ID}::shared_swiglu",
+                    component_id=COMPONENT_ID,
+                    inputs=(TensorRef("moe_shared_gate_up",
+                                      2.0 * t_attn * f_sh_loc * b_act,
+                                      ctx.act_dtype), ),
+                    outputs=(TensorRef("moe_shared_act",
+                                       t_attn * f_sh_loc * b_act,
+                                       ctx.act_dtype), ),
                 ))
         ops.append(
             make_mxu_op(
@@ -569,9 +678,15 @@ def _build_moe_op_descriptors(
                 act_bytes=t_attn * (f_sh_loc + d_dim) * b_act,
                 weight_read_bytes=f_sh_loc * d_dim * b_w_read,
                 weight_resident_bytes=f_sh_loc * d_dim * b_w_res,
+                op_id=f"{COMPONENT_ID}::shared_down",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("moe_shared_act", t_attn * f_sh_loc * b_act,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef(shared_down_out, t_attn * d_dim * b_act,
+                                   ctx.act_dtype), ),
             ))
 
-    ops.extend(make_comm_ops_from_terms(evaluated.comm_terms))
+    ops.extend(comm_ops)
     return ops
 
 

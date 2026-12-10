@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -142,6 +143,18 @@ class CommTerm:
     time_ns: float = 0.0
 
 
+@dataclass(frozen=True)
+class TensorRef:
+    """Logical tensor consumed or produced by an OpDescriptor."""
+
+    name: str
+    size_bytes: float
+    dtype: str = "bf16"
+    tensor_class: TensorClass = "activation"
+    is_residual: bool = False
+    tile_bytes: float | None = None
+
+
 @dataclass
 class OpDescriptor:
     """Structured per-layer operator record for op_table / DuckDB joins."""
@@ -165,6 +178,13 @@ class OpDescriptor:
     vmem_fusible: bool = False
     comment: str = ""
     is_per_step: bool = False
+    op_id: str = ""
+    component_id: str = ""
+    inputs: tuple[TensorRef, ...] = ()
+    outputs: tuple[TensorRef, ...] = ()
+    is_barrier: bool = False
+    comm_axis: str | None = None
+    vmem_tile_bytes: float = 0.0
 
 
 @dataclass
@@ -200,6 +220,8 @@ class ComponentOutput:
     unavoidable_hbm_bytes: float = 0.0
     total_comm_bytes: float = 0.0
     compute_time_ns: float = 0.0
+    mxu_time_ns: float = 0.0
+    vpu_time_ns: float = 0.0
     memory_time_ns: float = 0.0
     megakernel_memory_time_ns: float = 0.0
     tp_ep_comm_time_ns: float = 0.0
@@ -552,6 +574,13 @@ def make_mxu_op(
     vmem_fusible: bool = False,
     comment: str = "",
     is_per_step: bool = False,
+    op_id: str = "",
+    component_id: str = "",
+    inputs: tuple[TensorRef, ...] = (),
+    outputs: tuple[TensorRef, ...] = (),
+    is_barrier: bool = False,
+    comm_axis: str | None = None,
+    vmem_tile_bytes: float = 0.0,
 ) -> OpDescriptor:
     """Constructs a priced MXU ``OpDescriptor`` whose ``shape`` matches ``flops``."""
     comp_pipe = pipe or ctx.proj_compute_pipe
@@ -609,6 +638,13 @@ def make_mxu_op(
         vmem_fusible=vmem_fusible,
         comment=comment,
         is_per_step=is_per_step,
+        op_id=op_id,
+        component_id=component_id,
+        inputs=inputs,
+        outputs=outputs,
+        is_barrier=is_barrier,
+        comm_axis=comm_axis,
+        vmem_tile_bytes=float(vmem_tile_bytes),
     )
 
 
@@ -631,6 +667,13 @@ def make_vpu_op(
     vmem_fusible: bool = False,
     comment: str = "",
     is_per_step: bool = False,
+    op_id: str = "",
+    component_id: str = "",
+    inputs: tuple[TensorRef, ...] = (),
+    outputs: tuple[TensorRef, ...] = (),
+    is_barrier: bool = False,
+    comm_axis: str | None = None,
+    vmem_tile_bytes: float = 0.0,
 ) -> OpDescriptor:
     """Constructs a priced VPU / HBM elementwise ``OpDescriptor``."""
     dt_a = dtype_a or ctx.act_dtype
@@ -667,6 +710,13 @@ def make_vpu_op(
         vmem_fusible=vmem_fusible,
         comment=comment,
         is_per_step=is_per_step,
+        op_id=op_id,
+        component_id=component_id,
+        inputs=inputs,
+        outputs=outputs,
+        is_barrier=is_barrier,
+        comm_axis=comm_axis,
+        vmem_tile_bytes=float(vmem_tile_bytes),
     )
 
 
@@ -678,12 +728,19 @@ def make_fused_op(
     memory_time_ns_override: float | None = None,
     kv_resident_bytes: float = 0.0,
     comment: str = "",
+    op_id: str = "",
+    component_id: str = "",
+    inputs: tuple[TensorRef, ...] = (),
+    outputs: tuple[TensorRef, ...] = (),
+    vmem_tile_bytes: float = 0.0,
 ) -> list[OpDescriptor]:
     """Wraps ``sub_ops`` under a ``role='fused'`` parent and marks children ``role='sub'``."""
     children: list[OpDescriptor] = []
     for s in sub_ops:
         s.role = "sub"
         s.parent = operator
+        if component_id and not s.component_id:
+            s.component_id = component_id
         children.append(s)
     act_b = (float(act_bytes_override) if act_bytes_override is not None else
              max((c.act_bytes for c in children), default=0.0))
@@ -708,8 +765,76 @@ def make_fused_op(
                            else sum(c.kv_resident_bytes for c in children)),
         shape=None,
         comment=comment,
+        op_id=op_id,
+        component_id=component_id,
+        inputs=inputs,
+        outputs=outputs,
+        vmem_tile_bytes=float(vmem_tile_bytes),
     )
     return [parent_op, *children]
+
+
+def _slugify_comm_name(name: str, default: str = "comm") -> str:
+    """Converts an operator label into a stable snake_case op_id suffix."""
+    chars: list[str] = []
+    prev_us = False
+    for ch in name.lower():
+        if ch.isalnum():
+            chars.append(ch)
+            prev_us = False
+        elif not prev_us:
+            chars.append("_")
+            prev_us = True
+    return "".join(chars).strip("_") or default
+
+
+def chain_comm_ops(
+    comm_ops: Sequence[OpDescriptor],
+    *,
+    start_name: str,
+    mid_prefix: str,
+    size_bytes: float,
+    dtype: str,
+    end_name: str | None = None,
+    tensor_class: TensorClass = "activation",
+    end_is_residual: bool = False,
+    extra_inputs: Sequence[TensorRef] = (),
+    in_size_bytes: float | None = None,
+) -> str:
+    """Wires a sequential chain of collective ops with carried TensorRef sizes.
+
+    Propagates non-zero carried tensor byte sizes so partial boundary fusions
+    (e.g., ``{out_proj, tp_allreduce}`` or ``{tp_allreduce, pre_ffn_norm}``)
+    retain the external HBM transfer while singletons preserve exact unfused
+    F1 parity (0 HBM bytes on collective singletons).
+
+    Returns the final output tensor name (or ``end_name`` / ``start_name`` if
+    ``comm_ops`` is empty).
+    """
+    if not comm_ops:
+        return end_name if end_name is not None else start_name
+    prev_name = start_name
+    first_in_bytes = size_bytes if in_size_bytes is None else in_size_bytes
+    last_idx = len(comm_ops) - 1
+    for idx, cop in enumerate(comm_ops):
+        nxt_name = (end_name if (idx == last_idx and end_name is not None) else
+                    f"{mid_prefix}_{idx}")
+        in_b = first_in_bytes if idx == 0 else size_bytes
+        in_refs: list[TensorRef] = [
+            TensorRef(prev_name, in_b, dtype, tensor_class=tensor_class)
+        ]
+        if extra_inputs and idx == 0:
+            in_refs.extend(extra_inputs)
+        cop.inputs = tuple(in_refs)
+        cop.outputs = (TensorRef(
+            nxt_name,
+            size_bytes,
+            dtype,
+            tensor_class=tensor_class,
+            is_residual=(end_is_residual and idx == last_idx),
+        ), )
+        prev_name = nxt_name
+    return prev_name
 
 
 def make_comm_ops_from_terms(
@@ -717,16 +842,23 @@ def make_comm_ops_from_terms(
     *,
     name_map: dict[str, str] | None = None,
     is_per_step: bool = False,
+    component_id: str = "",
 ) -> list[OpDescriptor]:
     """Builds ``unit='collective'`` ``OpDescriptor`` records from evaluated ``CommTerm``s."""
     from core.collective import comm_time_split_ns
 
     out: list[OpDescriptor] = []
+    seen_ids: dict[str, int] = {}
     for ct in comm_terms:
         bw_ns, lat_ns = comm_time_split_ns(ct)
         if bw_ns <= 0.0 and lat_ns <= 0.0:
             continue
         op_name = (name_map or {}).get(ct.name, ct.name)
+        slug = _slugify_comm_name(op_name)
+        base_id = f"{component_id}::{slug}" if component_id else f"comm::{slug}"
+        count = seen_ids.get(base_id, 0)
+        seen_ids[base_id] = count + 1
+        op_id = base_id if count == 0 else f"{base_id}_{count + 1}"
         note_parts = [
             x for x in (
                 ct.note,
@@ -744,5 +876,9 @@ def make_comm_ops_from_terms(
                 shape=None,
                 comment="; ".join(note_parts),
                 is_per_step=is_per_step,
+                op_id=op_id,
+                component_id=component_id,
+                is_barrier=True,
+                comm_axis=ct.axis,
             ))
     return out

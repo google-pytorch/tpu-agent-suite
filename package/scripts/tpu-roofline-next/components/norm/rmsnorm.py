@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 from core.types import (ComponentContext, ComponentOutput, ComputeTerm,
-                        MemoryTerm, OpDescriptor, make_vpu_op)
+                        MemoryTerm, OpDescriptor, TensorRef, make_vpu_op)
 
 COMPONENT_ID = "norm/rmsnorm"
 DEFAULT_CATEGORY = "Normalization"
@@ -138,10 +138,36 @@ def _build_rmsnorm_op_descriptors(
     b_w_read = float(ctx.sym("bytes_weight_read", 2.0))
     b_w_res = float(ctx.sym("bytes_weight", 2.0))
 
-    labels = ([
-        "Norm: Pre-Attention RMSNorm", "Norm: Pre-FFN RMSNorm"
-    ] if n_norms == 2 else [f"Norm: RMSNorm {i + 1}" for i in range(n_norms)])
     elems = t_loc * (d_dim / tp)
+    act_one_side = elems * b_act
+    if n_norms == 2:
+        specs = [
+            (
+                "Norm: Pre-Attention RMSNorm",
+                f"{COMPONENT_ID}::pre_attn_norm",
+                TensorRef("layer_in",
+                          act_one_side,
+                          ctx.act_dtype,
+                          is_residual=True),
+                TensorRef("attn_in_norm", act_one_side, ctx.act_dtype),
+            ),
+            (
+                "Norm: Pre-FFN RMSNorm",
+                f"{COMPONENT_ID}::pre_ffn_norm",
+                TensorRef("attn_out",
+                          act_one_side,
+                          ctx.act_dtype,
+                          is_residual=True),
+                TensorRef("ffn_in_norm", act_one_side, ctx.act_dtype),
+            ),
+        ]
+    else:
+        specs = [(
+            f"Norm: RMSNorm {i + 1}",
+            f"{COMPONENT_ID}::rmsnorm_{i + 1}",
+            TensorRef(f"norm_{i + 1}_in", act_one_side, ctx.act_dtype),
+            TensorRef(f"norm_{i + 1}_out", act_one_side, ctx.act_dtype),
+        ) for i in range(n_norms)]
     return [
         make_vpu_op(
             ctx,
@@ -149,11 +175,15 @@ def _build_rmsnorm_op_descriptors(
             elems=elems,
             flops=4.0 * elems,
             pipe=ctx.vpu_pipe("fp32"),
-            act_bytes=2.0 * elems * b_act,
+            act_bytes=2.0 * act_one_side,
             weight_read_bytes=d_dim * b_w_read,
             weight_resident_bytes=d_dim * b_w_res,
             vmem_fusible=True,
-        ) for lbl in labels
+            op_id=oid,
+            component_id=COMPONENT_ID,
+            inputs=(in_ref, ),
+            outputs=(out_ref, ),
+        ) for lbl, oid, in_ref, out_ref in specs
     ]
 
 

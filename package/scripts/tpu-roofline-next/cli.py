@@ -283,10 +283,45 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--fusion-mode",
         "--fusion_mode",
         dest="fusion_mode",
-        choices=("unfused", "megakernel", "both"),
-        default="unfused",
-        help=
-        "Intra-layer activation fusion mode: unfused (F1), megakernel (F2), or both.",
+        choices=("unfused", "megakernel", "both", "custom"),
+        default=None,
+        help=("Intra-layer activation fusion mode: unfused (F1), megakernel"
+              " (F2), both, or custom (defaults to 'custom' when fusion_groups"
+              " is provided, else 'unfused')."),
+    )
+    parser.add_argument(
+        "--fusion-groups",
+        "--fusion_groups",
+        dest="fusion_groups",
+        default=None,
+        help=("JSON array (or path/@path to JSON file) of declarative custom"
+              " fusion groups [{id, ops, layer_kinds?, allow_comm_fusion?,"
+              " mxu_vpu_overlap?}]. Overrides spec['fusion_groups']."),
+    )
+    parser.add_argument(
+        "--fusion-policy",
+        "--fusion_policy",
+        dest="fusion_policy",
+        default=None,
+        help=(
+            "JSON object (or path/@path) overriding fusion_policy"
+            " {mxu_vpu_overlap: 'parallel'|'serial',"
+            " deduplicate_shared_inputs: true|false (true deduplicates shared"
+            " external reads like fused QKV; set false if VMEM spills or"
+            " incompatible tiling force independent reads),"
+            " deduplicate_kv_reads: false|true,"
+            " allow_comm_fusion: false|true, barrier_policy: 'reject'|'split',"
+            " vmem_usable_frac: 0.85, enforce_vmem_feasibility: false|true}."),
+    )
+    parser.add_argument(
+        "--export-op-graph",
+        "--export_op_graph",
+        dest="export_op_graph",
+        default=None,
+        help=(
+            "Optional path to export the MIP-ready op-DAG JSON"
+            " (OpGraph.to_mip_json()) for external fusion-boundary optimizers."
+        ),
     )
     parser.add_argument(
         "--serving-workload",
@@ -870,7 +905,10 @@ def run_cli(
     *,
     cells: Any = None,
     rows: Any = None,
-    fusion_mode: str = "unfused",
+    fusion_mode: str | None = None,
+    fusion_groups: Any = None,
+    fusion_policy: Any = None,
+    export_op_graph: str | None = None,
     serving_workload: Any = None,
     roofline_model: str = "both",
     emit_result_json: str | None = None,
@@ -889,6 +927,15 @@ def run_cli(
     for extra_key in ("candidate_id", "id", "name"):
         raw_spec.pop(extra_key, None)
 
+    parsed_fg = (_load_json_arg(fusion_groups)
+                 if fusion_groups is not None else None)
+    parsed_fp = (_load_json_arg(fusion_policy)
+                 if fusion_policy is not None else None)
+    if parsed_fg is not None:
+        raw_spec["fusion_groups"] = parsed_fg
+    if parsed_fp is not None:
+        raw_spec["fusion_policy"] = parsed_fp
+
     validated_spec = call_spec.load_and_validate_call_spec(raw_spec)
     spec_dict = dict(validated_spec)
     parsed_cells = _load_json_arg(cells) if cells is not None else None
@@ -904,17 +951,24 @@ def run_cli(
             render_md_path = os.path.join(output_dir, "roofline_report.md")
 
     written_artifacts: list[str] = []
+    pre_eval_tuple: Any = None
+    exported_og: Any = None
 
     spec_regime = str(spec_dict.get("regime") or "decode").strip().lower()
     is_serving_regime = spec_regime in ("decode", "prefill")
 
     what_if_baseline_ir: dict[str, Any] | None = None
     if parsed_cells is not None:
+        if export_op_graph:
+            exported_og = api.build_op_graph(spec_dict, cells=parsed_cells)
         roofline_data = op_table.build_op_table(
             spec_dict,
             cells=parsed_cells,
             fusion_mode=fusion_mode,
             rows_filter=parsed_rows or None,
+            fusion_groups=spec_dict.get("fusion_groups"),
+            fusion_policy=spec_dict.get("fusion_policy"),
+            op_graph=exported_og,
         )
         if parsed_workload is not None and is_serving_regime:
             roofline_data["serving_schedule"] = (
@@ -940,17 +994,27 @@ def run_cli(
                     roofline_data["what_if_scenarios"] = what_ifs
     else:
         run_res = api.evaluate_roofline_spec(spec_dict)
+        pre_eval_tuple = (run_res.engine_spec, run_res.raw_outputs,
+                          run_res.symbols)
         roofline_data = translator.translate_to_roofline_ir(run_res)
         roofline_data.setdefault("metadata",
                                  {})["roofline_engine"] = "analytic_roofline"
 
+        if export_op_graph:
+            exported_og = api.build_op_graph(
+                spec_dict,
+                cells=None,
+                pre_evaluated=pre_eval_tuple,
+            )
         op_tbl = op_table.build_op_table(
             spec_dict,
             cells=None,
             fusion_mode=fusion_mode,
             rows_filter=parsed_rows or None,
-            pre_evaluated=(run_res.engine_spec, run_res.raw_outputs,
-                           run_res.symbols),
+            pre_evaluated=pre_eval_tuple,
+            fusion_groups=spec_dict.get("fusion_groups"),
+            fusion_policy=spec_dict.get("fusion_policy"),
+            op_graph=exported_og,
         )
         roofline_data["provenance"] = op_tbl["provenance"]
         roofline_data["layers"] = op_tbl["layers"]
@@ -959,6 +1023,9 @@ def run_cli(
         roofline_data["rows"] = op_tbl["rows"]
         if "fusion_comparison" in op_tbl:
             roofline_data["fusion_comparison"] = op_tbl["fusion_comparison"]
+        if "fusion_groups_summary" in op_tbl:
+            roofline_data["fusion_groups_summary"] = op_tbl[
+                "fusion_groups_summary"]
         if "filtered_rows_summary" in op_tbl:
             roofline_data["filtered_rows_summary"] = op_tbl[
                 "filtered_rows_summary"]
@@ -989,6 +1056,14 @@ def run_cli(
             raise ValueError(
                 f"Parameter validation failed for analytic_roofline: {param_errors}"
             )
+
+    if export_op_graph and exported_og is not None:
+        og_dir = os.path.dirname(os.path.abspath(export_op_graph))
+        if og_dir:
+            os.makedirs(og_dir, exist_ok=True)
+        with open(export_op_graph, "w", encoding="utf-8") as f:
+            json.dump(exported_og.to_mip_json(), f, indent=2)
+        written_artifacts.append(os.path.abspath(export_op_graph))
 
     if output_path:
         out_dir_path = os.path.dirname(os.path.abspath(output_path))
@@ -1376,6 +1451,24 @@ def run_selftest() -> None:
         assert m1["feasible"] and m2["feasible"]
         assert m1["output_tok_s"] > 0 and m2["output_tok_s"] > 0
         assert os.path.isfile(res_json)
+        og = api.build_op_graph(spec, cells=cells)
+        mip_doc = og.to_mip_json()
+        assert mip_doc["schema_version"] == "1.0"
+        fg_res = api.evaluate_fusion_groups(
+            og,
+            [{
+                "id":
+                "dense_ffn_fused",
+                "ops": [
+                    "ffn/dense_ffn::gate_up",
+                    "ffn/dense_ffn::swiglu",
+                    "ffn/dense_ffn::down",
+                ],
+            }],
+        )
+        assert fg_res.groups, "Expected non-empty fusion groups in selftest"
+        assert fg_res.by_cell["decode"]["custom_fused_total_ms"] < (
+            fg_res.by_cell["decode"]["unfused_f1_total_ms"])
     print("selftest: OK")
 
 
@@ -1438,7 +1531,10 @@ def main(argv: list[str] | None = None) -> None:
             output_dir=out_dir,
             cells=getattr(args, "cells", None),
             rows=getattr(args, "rows", None),
-            fusion_mode=getattr(args, "fusion_mode", "unfused"),
+            fusion_mode=getattr(args, "fusion_mode", None),
+            fusion_groups=getattr(args, "fusion_groups", None),
+            fusion_policy=getattr(args, "fusion_policy", None),
+            export_op_graph=getattr(args, "export_op_graph", None),
             serving_workload=getattr(args, "serving_workload", None),
             roofline_model=getattr(args, "roofline_model", "both"),
             emit_result_json=getattr(args, "emit_result_json", None),

@@ -16,8 +16,9 @@
 from __future__ import annotations
 
 from core.types import (CommTerm, ComponentContext, ComponentOutput,
-                        ComputeTerm, MemoryTerm, OpDescriptor,
-                        make_comm_ops_from_terms, make_mxu_op, make_vpu_op)
+                        ComputeTerm, MemoryTerm, OpDescriptor, TensorRef,
+                        chain_comm_ops, make_comm_ops_from_terms, make_mxu_op,
+                        make_vpu_op)
 
 COMPONENT_ID = "attention/gdn"
 DEFAULT_CATEGORY = "Attention"
@@ -213,6 +214,23 @@ def _build_gdn_op_descriptors(
                             0.0)) if evaluated.regime == "prefill" else 0.0
     state_rw_mult = 2.0 if (evaluated.regime == "decode"
                             or kv_pref > 0.0) else 1.0
+    comm_ops = make_comm_ops_from_terms(evaluated.comm_terms,
+                                        component_id=COMPONENT_ID)
+    tp_comms = [op for op in comm_ops if op.comm_axis == "TP"]
+    has_tp_comm = bool(tp_comms)
+    out_proj_out_name = "attn_out_partial" if has_tp_comm else "attn_out"
+    chain_comm_ops(
+        tp_comms,
+        start_name="attn_out_partial",
+        end_name="attn_out",
+        mid_prefix="attn_out_tp",
+        size_bytes=t_loc * d_dim * b_act,
+        dtype=ctx.act_dtype,
+        end_is_residual=True,
+    )
+
+    state_in_name = ("gdn_conv_out"
+                     if evaluated.regime == "prefill" else "gdn_in_proj_out")
     ops: list[OpDescriptor] = [
         make_mxu_op(
             ctx,
@@ -223,9 +241,21 @@ def _build_gdn_op_descriptors(
             act_bytes=t_loc * (d_dim + in_cols) * b_act,
             weight_read_bytes=d_dim * in_cols * b_w_read,
             weight_resident_bytes=d_dim * in_cols * b_w_res,
+            op_id=f"{COMPONENT_ID}::in_proj",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("attn_in_norm", t_loc * d_dim * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef("gdn_in_proj_out", t_loc * in_cols * b_act,
+                               ctx.act_dtype), ),
         ),
     ]
     if evaluated.regime == "prefill":
+        # short_conv1d has act_bytes=0.0 in the unfused F1 model (folded into
+        # adjacent projections), so its TensorRef byte counts mirror the
+        # downstream read (out_cols) on input and upstream write (in_cols) on
+        # output. This preserves exact unfused F1 parity while ensuring partial
+        # fusions ({in_proj, short_conv1d} or {short_conv1d, state_recurrence})
+        # still pay the boundary HBM transfer to/from the unfused neighbor.
         ops.append(
             make_vpu_op(
                 ctx,
@@ -236,6 +266,12 @@ def _build_gdn_op_descriptors(
                 dtype_a=ctx.act_dtype,
                 weight_read_bytes=conv_ch * k_conv * b_w_read,
                 act_bytes=0.0,
+                op_id=f"{COMPONENT_ID}::short_conv1d",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("gdn_in_proj_out", t_loc * out_cols * b_act,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef("gdn_conv_out", t_loc * in_cols * b_act,
+                                   ctx.act_dtype), ),
             ))
     ops.extend([
         make_mxu_op(
@@ -253,6 +289,12 @@ def _build_gdn_op_descriptors(
             act_bytes=2.0 * t_loc * out_cols * b_act,
             kv_read_bytes=state_rw_mult * state_bytes,
             kv_resident_bytes=evaluated.kv_cache_bytes,
+            op_id=f"{COMPONENT_ID}::state_recurrence",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef(state_in_name, t_loc * out_cols * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef("gdn_state_out", t_loc * out_cols * b_act,
+                               ctx.act_dtype), ),
         ),
         make_mxu_op(
             ctx,
@@ -263,9 +305,19 @@ def _build_gdn_op_descriptors(
             act_bytes=t_loc * (out_cols + d_dim) * b_act,
             weight_read_bytes=out_cols * d_dim * b_w_read,
             weight_resident_bytes=out_cols * d_dim * b_w_res,
+            op_id=f"{COMPONENT_ID}::out_proj",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("gdn_state_out", t_loc * out_cols * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef(
+                out_proj_out_name,
+                t_loc * d_dim * b_act,
+                ctx.act_dtype,
+                is_residual=(not has_tp_comm),
+            ), ),
         ),
     ])
-    ops.extend(make_comm_ops_from_terms(evaluated.comm_terms))
+    ops.extend(comm_ops)
     return ops
 
 

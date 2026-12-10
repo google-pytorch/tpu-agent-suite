@@ -16,9 +16,9 @@
 from __future__ import annotations
 
 from core.types import (CommTerm, ComponentContext, ComponentOutput,
-                        ComputeTerm, MemoryTerm, OpDescriptor,
-                        make_comm_ops_from_terms, make_fused_op, make_mxu_op,
-                        make_vpu_op)
+                        ComputeTerm, MemoryTerm, OpDescriptor, TensorRef,
+                        chain_comm_ops, make_comm_ops_from_terms,
+                        make_fused_op, make_mxu_op, make_vpu_op)
 
 COMPONENT_ID = "attention/mla"
 DEFAULT_CATEGORY = "Attention"
@@ -564,7 +564,82 @@ def _build_mla_op_descriptors(
 
     absorbed = regime == "decode" and bool(
         ctx.conventions.mla_weight_absorption)
+    comm_ops = make_comm_ops_from_terms(evaluated.comm_terms,
+                                        component_id=COMPONENT_ID)
+    post_flash_tokens = ("Merge", "LSE", "Partial Output", "ReduceScatter")
+    post_flash_comms = [
+        op for op in comm_ops
+        if op.comm_axis in ("DCP", "PCP") and any(tok in op.operator
+                                                  for tok in post_flash_tokens)
+    ]
+    pre_flash_comms = [
+        op for op in comm_ops
+        if op.comm_axis in ("DCP", "PCP") and op not in post_flash_comms
+    ]
+    tp_comms = [op for op in comm_ops if op.comm_axis == "TP"]
+    has_tp_comm = bool(tp_comms)
+    has_dcp_merge = regime == "decode" and dcp > 1.0
+
+    q_nope_in_name = "mla_q_abs" if absorbed else "mla_q"
+    q_pre_dim = d_c if absorbed else (d_nope + d_rope)
+    flash_q_nope_in = chain_comm_ops(
+        pre_flash_comms,
+        start_name=q_nope_in_name,
+        mid_prefix="mla_q_cp",
+        size_bytes=t_loc * h_loc * q_pre_dim * b_act,
+        in_size_bytes=t_loc * (h_q / tp) * q_pre_dim * b_act,
+        dtype=ctx.act_dtype,
+        extra_inputs=(TensorRef("mla_kv_written",
+                                0.0,
+                                ctx.kv_dtype,
+                                tensor_class="kv_cache"), ),
+    )
+
+    av_out_name = "mla_av_out" if absorbed else "mla_ctx"
+    post_comm_out_name = (f"{av_out_name}_pre_lse"
+                          if has_dcp_merge else av_out_name)
+    flash_out_name = (f"{av_out_name}_partial"
+                      if post_flash_comms else post_comm_out_name)
+    av_dim_comm = d_c if absorbed else d_v
+    chain_comm_ops(
+        post_flash_comms,
+        start_name=flash_out_name,
+        end_name=post_comm_out_name,
+        mid_prefix="mla_av_cp",
+        size_bytes=t_loc * (h_loc if has_dcp_merge else
+                            (h_q / tp)) * av_dim_comm * b_act,
+        in_size_bytes=t_loc * h_loc * av_dim_comm * b_act,
+        dtype=ctx.act_dtype,
+    )
+
+    out_proj_out_name = "attn_out_partial" if has_tp_comm else "attn_out"
+    chain_comm_ops(
+        tp_comms,
+        start_name="attn_out_partial",
+        end_name="attn_out",
+        mid_prefix="attn_out_tp",
+        size_bytes=t_loc * d_dim * b_act,
+        dtype=ctx.act_dtype,
+        end_is_residual=True,
+    )
+
+    mxu_dim = float(ctx.sym("MXU_DIM", 128.0))
+    tile_m = min(t_loc, mxu_dim) if t_loc > 0 else mxu_dim
+    flash_vmem_tile = (4.0 * tile_m * (d_c + d_rope) * b_act +
+                       tile_m * mxu_dim * 4.0)
+
     ops: list[OpDescriptor] = []
+
+    q_outputs = ((
+        TensorRef("mla_q_nope",
+                  t_loc * (h_q / tp) * d_nope * b_act, ctx.act_dtype),
+        TensorRef("mla_q_rope",
+                  t_loc * (h_q / tp) * d_rope * b_act, ctx.act_dtype),
+    ) if absorbed else (TensorRef(
+        "mla_q",
+        t_loc * (h_q / tp) * (d_nope + d_rope) * b_act,
+        ctx.act_dtype,
+    ), ))
 
     if d_cq > 0:
         ops.append(
@@ -577,6 +652,12 @@ def _build_mla_op_descriptors(
                 act_bytes=t_loc * (d_dim + d_cq) * b_act,
                 weight_read_bytes=d_dim * d_cq * b_w_read,
                 weight_resident_bytes=d_dim * d_cq * b_w_res,
+                op_id=f"{COMPONENT_ID}::q_down_proj",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("attn_in_norm", t_loc * d_dim * b_act,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef("mla_c_q", t_loc * d_cq * b_act,
+                                   ctx.act_dtype), ),
             ))
         ops.append(
             make_mxu_op(
@@ -592,6 +673,11 @@ def _build_mla_op_descriptors(
                 weight_resident_bytes=d_cq * (h_q / tp) * (d_nope + d_rope) *
                 b_w_res,
                 vmem_fusible=True,
+                op_id=f"{COMPONENT_ID}::q_up_proj",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("mla_c_q", t_loc * d_cq * b_act,
+                                  ctx.act_dtype), ),
+                outputs=q_outputs,
             ))
     else:
         ops.append(
@@ -607,6 +693,11 @@ def _build_mla_op_descriptors(
                 b_w_read,
                 weight_resident_bytes=d_dim * (h_q / tp) * (d_nope + d_rope) *
                 b_w_res,
+                op_id=f"{COMPONENT_ID}::q_proj",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("attn_in_norm", t_loc * d_dim * b_act,
+                                  ctx.act_dtype), ),
+                outputs=q_outputs,
             ))
 
     ops.append(
@@ -619,6 +710,13 @@ def _build_mla_op_descriptors(
             act_bytes=t_loc * (d_dim + d_c + d_rope) * b_act,
             weight_read_bytes=d_dim * (d_c + d_rope) * b_w_read,
             weight_resident_bytes=d_dim * (d_c + d_rope) * b_w_res,
+            op_id=f"{COMPONENT_ID}::kv_down_proj",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("attn_in_norm", t_loc * d_dim * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef("mla_c_kv",
+                               t_loc * (d_c + d_rope) * b_act,
+                               ctx.act_dtype), ),
         ))
     ops.append(
         make_vpu_op(
@@ -630,6 +728,13 @@ def _build_mla_op_descriptors(
             dtype_b=ctx.kv_dtype,
             act_bytes=t_loc * (d_c + d_rope) * max(0.0, b_kv_w - b_kv),
             kv_read_bytes=t_loc * (d_c + d_rope) * min(b_kv_w, b_kv),
+            op_id=f"{COMPONENT_ID}::kv_cache_write",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("mla_c_kv", 0.0, ctx.act_dtype), ),
+            outputs=(TensorRef("mla_kv_written",
+                               0.0,
+                               ctx.kv_dtype,
+                               tensor_class="kv_cache"), ),
         ))
 
     if absorbed:
@@ -645,6 +750,14 @@ def _build_mla_op_descriptors(
                 weight_read_bytes=(h_q / tp) * d_nope * d_c * b_w_read,
                 weight_resident_bytes=(h_q / tp) * d_nope * d_c * b_w_res,
                 vmem_fusible=True,
+                op_id=f"{COMPONENT_ID}::q_absorb_w_uk",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("mla_q_nope",
+                                  t_loc * (h_q / tp) * d_nope * b_act,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef("mla_q_abs",
+                                   t_loc * (h_q / tp) * d_c * b_act,
+                                   ctx.act_dtype), ),
             ))
         k_nope_dim = d_c
         av_out_dim = d_c
@@ -661,6 +774,15 @@ def _build_mla_op_descriptors(
                 weight_resident_bytes=d_c * (h_q / tp) * (d_nope + d_v) *
                 b_w_res,
                 vmem_fusible=True,
+                op_id=f"{COMPONENT_ID}::kv_up_proj",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("mla_c_kv", t_loc * d_c * b_act,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef(
+                    "mla_kv_up",
+                    t_loc * (h_q / tp) * (d_nope + d_v) * b_act,
+                    ctx.act_dtype,
+                ), ),
             ))
         k_nope_dim = d_nope
         av_out_dim = d_v
@@ -729,11 +851,43 @@ def _build_mla_op_descriptors(
         act_bytes=t_loc * h_loc * av_out_dim * b_act,
         role="sub",
     )
+    if absorbed:
+        flash_inputs: list[TensorRef] = [
+            TensorRef(flash_q_nope_in, t_loc * h_loc * k_nope_dim * b_act,
+                      ctx.act_dtype),
+            TensorRef("mla_q_rope", t_loc * h_loc * d_rope * b_act,
+                      ctx.act_dtype),
+        ]
+    else:
+        flash_inputs = [
+            TensorRef(flash_q_nope_in,
+                      t_loc * h_loc * (k_nope_dim + d_rope) * b_act,
+                      ctx.act_dtype),
+            TensorRef("mla_kv_up", 0.0, ctx.act_dtype),
+        ]
+    if not pre_flash_comms:
+        flash_inputs.append(
+            TensorRef("mla_kv_written",
+                      0.0,
+                      ctx.kv_dtype,
+                      tensor_class="kv_cache"))
+    if ctx.has_sparse_mla:
+        # 0.0 bytes preserves covered_act <= unfused_act_bytes on flash_attn
+        # while wiring dsa_indexer::topk -> mla::flash_attn and eliminating
+        # topk's dsa_topk_indices write (t_loc * k_idx * 4 bytes) when fused.
+        flash_inputs.append(TensorRef("dsa_topk_indices", 0.0, "int32"))
     ops.extend(
         make_fused_op(
             "MLA: Flash Attention QK+AV",
             [sub_qk_nope, sub_qk_rope, sub_softmax, sub_av],
             kv_resident_bytes=evaluated.kv_cache_bytes,
+            op_id=f"{COMPONENT_ID}::flash_attn",
+            component_id=COMPONENT_ID,
+            inputs=tuple(flash_inputs),
+            outputs=(TensorRef(flash_out_name,
+                               t_loc * h_loc * av_out_dim * b_act,
+                               ctx.act_dtype), ),
+            vmem_tile_bytes=flash_vmem_tile,
         ))
 
     if absorbed:
@@ -749,6 +903,14 @@ def _build_mla_op_descriptors(
                 weight_read_bytes=(h_q / tp) * d_c * d_v * b_w_read,
                 weight_resident_bytes=(h_q / tp) * d_c * d_v * b_w_res,
                 vmem_fusible=True,
+                op_id=f"{COMPONENT_ID}::absorbed_v_up_proj",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("mla_av_out",
+                                  t_loc * (h_q / tp) * d_c * b_act,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef("mla_ctx",
+                                   t_loc * (h_q / tp) * d_v * b_act,
+                                   ctx.act_dtype), ),
             ))
 
     ops.append(
@@ -761,24 +923,46 @@ def _build_mla_op_descriptors(
             act_bytes=t_loc * ((h_q / tp) * d_v + d_dim) * b_act,
             weight_read_bytes=(h_q / tp) * d_v * d_dim * b_w_read,
             weight_resident_bytes=(h_q / tp) * d_v * d_dim * b_w_res,
+            op_id=f"{COMPONENT_ID}::out_proj",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("mla_ctx",
+                              t_loc * (h_q / tp) * d_v * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef(
+                out_proj_out_name,
+                t_loc * d_dim * b_act,
+                ctx.act_dtype,
+                is_residual=(not has_tp_comm),
+            ), ),
         ))
 
-    if regime == "decode" and dcp > 1.0:
+    if has_dcp_merge:
         lse_elems = t_loc * (h_q / tp) * dcp
+        lse_act_dim = d_c if absorbed else d_v
+        lse_total_act = lse_elems * lse_act_dim * b_act
+        lse_out_bytes = min(lse_total_act,
+                            t_loc * (h_q / tp) * lse_act_dim * b_act)
+        lse_in_bytes = max(0.0, lse_total_act - lse_out_bytes)
         ops.append(
             make_vpu_op(
                 ctx,
                 "DCP: LSE Merge",
                 elems=lse_elems,
-                flops=5.0 * lse_elems * (d_c if absorbed else d_v),
+                flops=5.0 * lse_elems * lse_act_dim,
                 pipe=ctx.vpu_pipe("fp32"),
                 dtype_a="fp32",
                 dtype_b="fp32",
-                act_bytes=lse_elems * (d_c if absorbed else d_v) * b_act,
+                act_bytes=lse_total_act,
                 vmem_fusible=True,
+                op_id=f"{COMPONENT_ID}::dcp_lse_merge",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef(post_comm_out_name, lse_in_bytes,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef(av_out_name, lse_out_bytes,
+                                   ctx.act_dtype), ),
             ))
 
-    ops.extend(make_comm_ops_from_terms(evaluated.comm_terms))
+    ops.extend(comm_ops)
     return ops
 
 

@@ -33,9 +33,18 @@ python3 {{script:tpu-roofline-next/cli.py}} \
   rows (`layers`, `layer_types`, `regimes`, `rows`) for DuckDB / SQL joins.
 - `--rows <op1,op2|JSON>`: Filter and aggregate `layer_total_ms` per
   `(operator, cell)` into `filtered_rows_summary` (and `rows` in result JSON).
-- `--fusion-mode {unfused,megakernel,both}`: Intra-layer activation fusion mode
-  — `unfused` (F1), `megakernel` (F2 unavoidable-memory VMEM fusion), or `both`
-  (emits per-cell `fusion_comparison.by_cell`).
+- `--fusion-mode {unfused,megakernel,both,custom}`: Intra-layer activation
+  fusion mode — `unfused` (F1), `megakernel` (F2 unavoidable-memory VMEM
+  fusion), `both` (emits per-cell `fusion_comparison.by_cell`), or `custom`
+  (evaluates declarative `fusion_groups` alongside F1/F2 baselines; see §5).
+- `--fusion-groups <JSON|@file>`: Declarative custom fusion groups array
+  (overrides/supplies `fusion_groups`; see §5).
+- `--fusion-policy <JSON|@file>`: Global fusion policy overrides
+  (`mxu_vpu_overlap`, `deduplicate_shared_inputs`, `allow_comm_fusion`,
+  `barrier_policy`, etc.; see §5).
+- `--export-op-graph <path>`: Export the pre-indexed per-layer op-DAG (nodes,
+  `tensors` hyperedges, and `edges`) to JSON for external fusion-boundary
+  optimizers (see §5).
 - `--serving-workload <JSON|@file>`: Run closed-loop serving admission gates
   (offered, slots, KV) and Little's Law queueing for
   `{isl, osl, max_num_batched_tokens, max_num_seqs, concurrency}`.
@@ -257,6 +266,49 @@ or as natural-language prose in a Markdown document:
 | `moe_unfused_routing_passes` | bool | `serving_config.moe_unfused_routing_passes` |
 | `moe_router_allgather` | bool | `serving_config.moe_router_allgather` |
 | `router_dtype` | dtype | `serving_config.router_dtype` (defaults to `"bf16"` MXU pipe) |
+
+## 5. Declarative `fusion_groups`, `fusion_policy` & MIP Op-DAG Export
+
+For `prefill` and `decode` workloads, `analytic_roofline` supports evaluating arbitrary
+hypothetical kernel fusions (e.g., `RMSNorm + QKV Proj`, `Gate+Up + SwiGLU + Down`,
+`MLA Q-Down + Q-Up + Q-Absorb`) via `fusion_groups` and `fusion_policy` in
+`roofline_call_spec.json` or via CLI flags (`--fusion-groups`, `--fusion-policy`,
+`--fusion-mode custom`, `--export-op-graph <path>`).
+
+- **`fusion_groups`**: Array of `{id, ops, layer_kinds?, allow_comm_fusion?, mxu_vpu_overlap?}`.
+  Ops may be addressed by canonical `op_id` (e.g., `"norm/rmsnorm::pre_attn_norm"`),
+  exact `operator` name, or `{"component": "<id>"}`. Unlisted ops remain unfused
+  singletons. Addressing a `role="sub"` child, duplicating an op across groups,
+  or creating a non-convex cycle raises `FusionValidationError`; crossing a
+  collective barrier (when `allow_comm_fusion=false`) raises
+  `FusionValidationError` under `barrier_policy: "reject"` (default) and splits
+  the group with a warning under `barrier_policy: "split"`.
+- **`mxu_vpu_overlap`** (`"parallel"` default, or `"serial"`):
+  - `"parallel"` models concurrent TPU MXU and VPU pipelines inside a fused kernel
+    (`max(T_mxu, T_vpu)`). This is also the default for whole-model
+    `core/megakernel.py`.
+  - `"serial"` sums `T_mxu + T_vpu` for conservative / legacy parity.
+  - Note: `fusion_policy` applies to `fusion_groups` evaluation; `summary.megakernel`
+    uses its own `mxu_vpu_overlap` default of `"parallel"`.
+- **`deduplicate_shared_inputs`** (`true` default, or `false`):
+  - When `true`, multiple ops inside the same fused group that read the same
+    external activation tensor (e.g., fused `Q/K/V Proj` reading `attn_in_norm`)
+    pay its HBM read once. This holds when a single Pallas kernel shares the
+    tiled input buffer in VMEM across horizontal projections.
+  - Set `deduplicate_shared_inputs: false` when VMEM spills, incompatible tile
+    layouts, or register-pressure constraints force each consumer to re-read the
+    shared input independently from HBM.
+- **VMEM feasibility reporting** (`vmem_feasible`, `vmem_requires_tiling`, `vmem_tiled_mib`):
+  Each fused group reports both its untiled live activation footprint and its
+  double-buffered TPU-tiled working set (`M_tile = min(tokens_loc, MXU_DIM)`)
+  against `vmem_usable_frac * VMEM_CAPACITY_MB` (default `0.85`). Set
+  `enforce_vmem_feasibility: true` to fail fast on VMEM-infeasible groups during
+  automated search.
+- **Two-stage MIP-optimizer API & `--export-op-graph`**:
+  Use `--export-op-graph <path>` (or `api.build_op_graph(spec, cells=...).to_mip_json()`)
+  to export the pre-indexed op-DAG (including both exact `tensors` hyperedges and
+  directed `edges`), and `api.evaluate_fusion_groups(op_graph, partition, policy=...)`
+  for sub-100-microsecond partition re-pricing without re-running spec resolution.
 
 ## Bundled Hardware Specifications & Citations
 

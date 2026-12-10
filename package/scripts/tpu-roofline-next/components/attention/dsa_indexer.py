@@ -16,7 +16,8 @@
 from __future__ import annotations
 
 from core.types import (CommTerm, ComponentContext, ComponentOutput,
-                        ComputeTerm, MemoryTerm, OpDescriptor, dtype_to_bytes,
+                        ComputeTerm, MemoryTerm, OpDescriptor, TensorRef,
+                        chain_comm_ops, dtype_to_bytes,
                         make_comm_ops_from_terms, make_mxu_op, make_vpu_op)
 
 COMPONENT_ID = "attention/dsa_indexer"
@@ -306,7 +307,31 @@ def _build_forward_indexer(
         s_read_val = 0.0
 
     mxu_dim = float(ctx.sym("MXU_DIM", 128.0))
+    comm_ops = make_comm_ops_from_terms(evaluated.comm_terms,
+                                        component_id=COMPONENT_ID)
+    pcp_comms = [op for op in comm_ops if op.comm_axis == "PCP"]
+    dcp_comms = [op for op in comm_ops if op.comm_axis == "DCP"]
+
     proj_dt = "fp8" if proj_pipe == "Peak_MXU_FP8" else "bf16"
+    q_in_tensor = "mla_c_q" if q_src == "D_cq" else "attn_in_norm"
+    score_bytes = 0.0 if fused_scores else t_val * s_scan_val * 2.0
+
+    qk_k_in_name = chain_comm_ops(
+        pcp_comms,
+        start_name="dsa_k_written",
+        mid_prefix="dsa_k_pcp",
+        size_bytes=t_val * d_idx * 1.0,
+        dtype="fp8",
+        tensor_class="kv_cache",
+    )
+
+    topk_in_name = chain_comm_ops(
+        dcp_comms,
+        start_name="dsa_scores",
+        mid_prefix="dsa_scores_dcp",
+        size_bytes=score_bytes,
+        dtype="bf16",
+    )
     ops: list[OpDescriptor] = [
         make_mxu_op(
             ctx,
@@ -320,6 +345,12 @@ def _build_forward_indexer(
             act_bytes=t_val * (q_dim + h_idx * d_idx) * b_act,
             weight_read_bytes=q_dim * h_idx * d_idx * proj_w_bytes,
             weight_resident_bytes=q_dim * h_idx * d_idx * proj_w_bytes,
+            op_id=f"{COMPONENT_ID}::q_proj",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef(q_in_tensor, t_val * q_dim * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef("dsa_q", t_val * h_idx * d_idx * b_act,
+                               ctx.act_dtype), ),
         ),
         make_mxu_op(
             ctx,
@@ -333,6 +364,12 @@ def _build_forward_indexer(
             act_bytes=t_val * (d_dim + d_idx) * b_act,
             weight_read_bytes=d_dim * d_idx * proj_w_bytes,
             weight_resident_bytes=d_dim * d_idx * proj_w_bytes,
+            op_id=f"{COMPONENT_ID}::k_proj",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("attn_in_norm", t_val * d_dim * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef("dsa_k", t_val * d_idx * b_act,
+                               ctx.act_dtype), ),
         ),
         make_mxu_op(
             ctx,
@@ -346,6 +383,11 @@ def _build_forward_indexer(
             act_bytes=t_val * d_dim * b_act + t_val * h_idx * 2.0,
             weight_read_bytes=d_dim * h_idx * w_proj_bytes,
             weight_resident_bytes=d_dim * h_idx * w_proj_bytes,
+            op_id=f"{COMPONENT_ID}::weights_proj",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("attn_in_norm", t_val * d_dim * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef("dsa_weights", t_val * h_idx * 2.0, "bf16"), ),
         ),
         make_vpu_op(
             ctx,
@@ -356,6 +398,13 @@ def _build_forward_indexer(
             dtype_b="fp8",
             act_bytes=t_val * d_idx * max(0.0, idx_write_bytes - 1.0),
             kv_read_bytes=t_val * d_idx * min(idx_write_bytes, 1.0),
+            op_id=f"{COMPONENT_ID}::k_cache_write",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("dsa_k", 0.0, ctx.act_dtype), ),
+            outputs=(TensorRef("dsa_k_written",
+                               0.0,
+                               "fp8",
+                               tensor_class="kv_cache"), ),
         ),
         make_mxu_op(
             ctx,
@@ -372,6 +421,13 @@ def _build_forward_indexer(
             kv_read_bytes=(b_loc * s_read_val * idx_qk_bpt /
                            cp_div_val) if s_read_val > 0 else 0.0,
             kv_resident_bytes=evaluated.kv_cache_bytes,
+            op_id=f"{COMPONENT_ID}::qk",
+            component_id=COMPONENT_ID,
+            inputs=(
+                TensorRef("dsa_q", t_val * h_idx * d_idx * 1.0, "fp8"),
+                TensorRef(qk_k_in_name, 0.0, "fp8", tensor_class="kv_cache"),
+            ),
+            outputs=(TensorRef("dsa_logits", 0.0, "bf16"), ),
         ),
         make_mxu_op(
             ctx,
@@ -384,8 +440,15 @@ def _build_forward_indexer(
             op_kind="attention",
             dtype_a="bf16",
             dtype_b="bf16",
-            act_bytes=(0.0 if fused_scores else t_val * s_scan_val * 2.0),
+            act_bytes=score_bytes,
             vmem_fusible=True,
+            op_id=f"{COMPONENT_ID}::weighted_sum",
+            component_id=COMPONENT_ID,
+            inputs=(
+                TensorRef("dsa_logits", 0.0, "bf16"),
+                TensorRef("dsa_weights", 0.0, "bf16"),
+            ),
+            outputs=(TensorRef("dsa_scores", score_bytes, "bf16"), ),
         ),
         make_vpu_op(
             ctx,
@@ -395,11 +458,15 @@ def _build_forward_indexer(
             pipe=ctx.vpu_pipe("bf16"),
             dtype_a="bf16",
             dtype_b="int32",
-            act_bytes=t_val * k_idx * 4.0 +
-            (0.0 if fused_scores else t_val * s_scan_val * 2.0),
+            act_bytes=t_val * k_idx * 4.0 + score_bytes,
+            op_id=f"{COMPONENT_ID}::topk",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef(topk_in_name, score_bytes, "bf16"), ),
+            outputs=(TensorRef("dsa_topk_indices", t_val * k_idx * 4.0,
+                               "int32"), ),
         ),
     ]
-    ops.extend(make_comm_ops_from_terms(evaluated.comm_terms))
+    ops.extend(comm_ops)
     evaluated.op_descriptors = ops
     return evaluated
 

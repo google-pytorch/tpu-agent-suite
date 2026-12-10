@@ -244,6 +244,32 @@
             "per_kernel_step_time_ms": {
               "type": "number"
             },
+            "mxu_time_ms": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Total MXU compute busy time (ms) across all active layers."
+            },
+            "vpu_time_ms": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Total VPU compute busy time (ms) across all active layers."
+            },
+            "mxu_vpu_overlap": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "parallel",
+                "serial",
+                null
+              ],
+              "description": "MXU/VPU overlap mode used for MegaKernel compute time ('parallel' = max(mxu, vpu); 'serial' = mxu + vpu)."
+            },
             "naive": {
               "$ref": "#/definitions/MegaKernelVariant"
             },

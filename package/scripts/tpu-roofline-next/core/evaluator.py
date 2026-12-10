@@ -161,6 +161,8 @@ def evaluate_component(output: ComponentOutput,
 
     mxu_flops = 0.0
     vpu_flops = 0.0
+    mxu_time_ns = 0.0
+    vpu_time_ns = 0.0
     compute_time_ns = 0.0
 
     for term in output.compute_terms:
@@ -206,8 +208,10 @@ def evaluate_component(output: ComponentOutput,
         compute_time_ns += term.time_ns
         if "VPU" in term.pipe.upper():
             vpu_flops += term.flops
+            vpu_time_ns += term.time_ns
         else:
             mxu_flops += term.flops
+            mxu_time_ns += term.time_ns
 
     total_hbm_bytes = 0.0
     unavoidable_hbm_bytes = 0.0
@@ -265,6 +269,8 @@ def evaluate_component(output: ComponentOutput,
     output.unavoidable_hbm_bytes = unavoidable_hbm_bytes
     output.total_comm_bytes = total_comm_bytes
     output.compute_time_ns = compute_time_ns
+    output.mxu_time_ns = mxu_time_ns
+    output.vpu_time_ns = vpu_time_ns
     output.memory_time_ns = memory_time_ns
     output.megakernel_memory_time_ns = megakernel_memory_time_ns
     output.tp_ep_comm_time_ns = tp_ep_comm_time_ns
@@ -359,7 +365,8 @@ def evaluate_component(output: ComponentOutput,
 
     # Fallback OpDescriptor synthesis for primitive or custom kernel components
     if not output.op_descriptors and output.regime in ("prefill", "decode"):
-        from core.types import OpDescriptor, make_comm_ops_from_terms
+        from core.types import (OpDescriptor, _slugify_comm_name,
+                                make_comm_ops_from_terms)
 
         fallback_ops: list[OpDescriptor] = []
         is_step = output.layer_count_formula.strip() == "1"
@@ -372,6 +379,11 @@ def evaluate_component(output: ComponentOutput,
                       if m.tensor_class == "weight")
             kv_b = sum(m.bytes_transferred for m in output.memory_terms
                        if m.tensor_class == "kv_cache")
+            comp_slug = _slugify_comm_name(
+                (output.instance_id or output.component_id
+                 or "custom").strip(),
+                default="custom",
+            )
             fallback_ops.append(
                 OpDescriptor(
                     operator=output.name or output.component_id,
@@ -391,9 +403,13 @@ def evaluate_component(output: ComponentOutput,
                     shape=None,
                     comment="shape null: custom or primitive component",
                     is_per_step=is_step,
+                    op_id=f"{output.component_id}::{comp_slug}",
+                    component_id=output.component_id,
                 ))
         fallback_ops.extend(
-            make_comm_ops_from_terms(output.comm_terms, is_per_step=is_step))
+            make_comm_ops_from_terms(output.comm_terms,
+                                     is_per_step=is_step,
+                                     component_id=output.component_id))
         output.op_descriptors = fallback_ops
 
     return output

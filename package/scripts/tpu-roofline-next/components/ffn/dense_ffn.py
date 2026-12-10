@@ -16,8 +16,9 @@
 from __future__ import annotations
 
 from core.types import (CommTerm, ComponentContext, ComponentOutput,
-                        ComputeTerm, MemoryTerm, OpDescriptor,
-                        make_comm_ops_from_terms, make_mxu_op, make_vpu_op)
+                        ComputeTerm, MemoryTerm, OpDescriptor, TensorRef,
+                        chain_comm_ops, make_comm_ops_from_terms, make_mxu_op,
+                        make_vpu_op)
 
 COMPONENT_ID = "ffn/dense_ffn"
 DEFAULT_CATEGORY = "FFN"
@@ -214,6 +215,11 @@ def _build_dense_ffn_op_descriptors(
     fused_act = bool(ctx.conventions.swiglu_fused_in_vmem)
     up_out_elems = t_loc * f_loc * (1.0 if fused_act else up_mat)
 
+    comm_ops = make_comm_ops_from_terms(evaluated.comm_terms,
+                                        component_id=COMPONENT_ID)
+    has_tp_comm = any(op.comm_axis == "TP" for op in comm_ops)
+    down_out_name = "ffn_out_partial" if has_tp_comm else "layer_out"
+
     ops: list[OpDescriptor] = [
         make_mxu_op(
             ctx,
@@ -225,6 +231,15 @@ def _build_dense_ffn_op_descriptors(
             act_bytes=(t_loc * d_dim + up_out_elems) * b_act,
             weight_read_bytes=up_mat * d_dim * f_loc * b_w_read,
             weight_resident_bytes=up_mat * d_dim * f_loc * b_w_res,
+            op_id=f"{COMPONENT_ID}::gate_up",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("ffn_in_norm", t_loc * d_dim * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef(
+                "ffn_act" if fused_act else "ffn_gate_up",
+                up_out_elems * b_act,
+                ctx.act_dtype,
+            ), ),
         ),
     ]
     if not fused_act:
@@ -236,6 +251,13 @@ def _build_dense_ffn_op_descriptors(
                 flops=4.0 * t_loc * f_loc,
                 act_bytes=t_loc * (up_mat + 1.0) * f_loc * b_act,
                 vmem_fusible=True,
+                op_id=f"{COMPONENT_ID}::swiglu",
+                component_id=COMPONENT_ID,
+                inputs=(TensorRef("ffn_gate_up",
+                                  t_loc * up_mat * f_loc * b_act,
+                                  ctx.act_dtype), ),
+                outputs=(TensorRef("ffn_act", t_loc * f_loc * b_act,
+                                   ctx.act_dtype), ),
             ))
     ops.append(
         make_mxu_op(
@@ -247,8 +269,28 @@ def _build_dense_ffn_op_descriptors(
             act_bytes=t_loc * (f_loc + d_dim) * b_act,
             weight_read_bytes=f_loc * d_dim * b_w_read,
             weight_resident_bytes=f_loc * d_dim * b_w_res,
+            op_id=f"{COMPONENT_ID}::down",
+            component_id=COMPONENT_ID,
+            inputs=(TensorRef("ffn_act", t_loc * f_loc * b_act,
+                              ctx.act_dtype), ),
+            outputs=(TensorRef(
+                down_out_name,
+                t_loc * d_dim * b_act,
+                ctx.act_dtype,
+                is_residual=(not has_tp_comm),
+            ), ),
         ))
-    ops.extend(make_comm_ops_from_terms(evaluated.comm_terms))
+    tp_comms = [op for op in comm_ops if op.comm_axis == "TP"]
+    chain_comm_ops(
+        tp_comms,
+        start_name="ffn_out_partial",
+        end_name="layer_out",
+        mid_prefix="ffn_out_tp",
+        size_bytes=t_loc * d_dim * b_act,
+        dtype=ctx.act_dtype,
+        end_is_residual=True,
+    )
+    ops.extend(comm_ops)
     return ops
 
 

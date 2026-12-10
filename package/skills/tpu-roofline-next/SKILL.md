@@ -48,6 +48,7 @@ scripts:
   - scripts/tpu-roofline-next/core/conventions.py
   - scripts/tpu-roofline-next/core/efficiency.py
   - scripts/tpu-roofline-next/core/evaluator.py
+  - scripts/tpu-roofline-next/core/fusion.py
   - scripts/tpu-roofline-next/core/megakernel.py
   - scripts/tpu-roofline-next/core/registry.py
   - scripts/tpu-roofline-next/core/resolver.py
@@ -110,7 +111,8 @@ Always run `python3 {{script:tpu-roofline-next/cli.py}} --selftest` first. If
 the selftest fails or `cli.py` exits non-zero, stop and report the error.
 
 Then run `cli.py` with `--spec`, `--output`, and `--render-md` (plus
-`--serving-workload`, `--cells`, `--rows`, or `--fusion-mode both` as needed):
+`--serving-workload`, `--cells`, `--rows`, `--fusion-mode {unfused,megakernel,both,custom}`,
+`--fusion-groups`, `--fusion-policy`, or `--export-op-graph <path>` as needed):
 
 ```bash
 python3 {{script:tpu-roofline-next/cli.py}} --selftest

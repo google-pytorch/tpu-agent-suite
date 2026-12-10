@@ -90,6 +90,8 @@ class RooflineCallSpec:
     metadata: dict[str, Any] = dataclasses.field(default_factory=dict)
     backend: str | None = None
     backend_options: dict[str, Any] = dataclasses.field(default_factory=dict)
+    fusion_groups: list[dict[str, Any]] | None = None
+    fusion_policy: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Converts the dataclass instance to a JSON-serializable dictionary."""
@@ -120,6 +122,10 @@ class RooflineCallSpec:
             result["training_config"] = dict(self.training_config)
         if self.metadata:
             result["metadata"] = dict(self.metadata)
+        if self.fusion_groups is not None:
+            result["fusion_groups"] = list(self.fusion_groups)
+        if self.fusion_policy is not None:
+            result["fusion_policy"] = dict(self.fusion_policy)
         return result
 
     @classmethod
@@ -147,6 +153,10 @@ class RooflineCallSpec:
             metadata=dict(data.get("metadata") or {}),
             backend=data.get("backend"),
             backend_options=dict(data.get("backend_options") or {}),
+            fusion_groups=(list(data["fusion_groups"])
+                           if data.get("fusion_groups") is not None else None),
+            fusion_policy=(dict(data["fusion_policy"])
+                           if data.get("fusion_policy") is not None else None),
         )
 
     def __getitem__(self, key: str) -> Any:
@@ -181,6 +191,8 @@ class CallSpecDict(dict):
                 "components",
                 "additional_components",
                 "backend",
+                "fusion_groups",
+                "fusion_policy",
         ):
             return None
         raise AttributeError(
