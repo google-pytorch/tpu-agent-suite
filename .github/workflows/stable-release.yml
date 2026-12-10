@@ -21,6 +21,8 @@
 # tag matching `package/package.release.json`.
 name: stable-release
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       publish_release:
@@ -36,6 +38,7 @@ permissions:
 jobs:
   check-ref:
     name: check-ref
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     env:
       REF: ${{ github.ref }}
@@ -177,3 +180,91 @@ jobs:
             echo
             for f in *.tar.gz SHA256SUMS; do echo "- \`$f\`"; done
           } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-plugin-branches-on-release:
+    name: publish-plugin-branches-on-release
+    needs: [release, publish-release]
+    if: >-
+      always() && (
+        (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v') && !github.event.release.draft && !github.event.release.prerelease) ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.draft_release && needs.publish-release.result == 'success')
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || format('v{0}', needs.release.outputs.version) }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: '3.12'
+
+      - name: Install build dependencies
+        run: pip install --quiet -r cicd-requirements.txt
+
+      - name: Compile, denylist-scan, and publish 3P plugin branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTERNAL_DENYLIST_B64: ${{ secrets.INTERNAL_DENYLIST_B64 }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          # Guard against non-semver or backport / older-line releases downgrading plugin/*.
+          # Exit code 2 means intentional skip; any other non-zero code (e.g. git ls-remote error) fails the job.
+          rc=0
+          python3 - "$version" <<'PY' || rc=$?
+          import re, subprocess, sys
+          cur_m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", sys.argv[1])
+          if not cur_m:
+              print(f"Skipping plugin/* publish: tag v{sys.argv[1]} is not X.Y.Z.")
+              sys.exit(2)
+          cur = tuple(int(x) for x in cur_m.groups())
+          out = subprocess.check_output(["git", "ls-remote", "--tags", "origin", "refs/tags/v*"], text=True)
+          for line in out.splitlines():
+              ref = line.split("\t", 1)[-1]
+              m = re.fullmatch(r"refs/tags/v(\d+)\.(\d+)\.(\d+)", ref)
+              if m and tuple(int(x) for x in m.groups()) > cur:
+                  print(f"Skipping plugin/* publish: newer stable tag {ref} exists than v{sys.argv[1]}.")
+                  sys.exit(2)
+          PY
+          if [ "$rc" -eq 2 ]; then
+            exit 0
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
+          source_commit="$(git rev-parse HEAD)"
+          for harness in claude-code codex; do
+            python3 framework/compiler.py translate package --no-overlays \
+              --harness "$harness" --output "dist/${harness}/tpu-agent-suite"
+          done
+          if [ -f google/denylist.yaml ] || [ -n "${INTERNAL_DENYLIST_B64:-}" ]; then
+            python3 .ci/check_denylist.py --paths dist/ --output-format github
+          fi
+          askpass="$(mktemp)"
+          trap 'rm -f "$askpass"' EXIT
+          # shellcheck disable=SC2016
+          printf '%s\n' \
+            '#!/bin/sh' \
+            'case "$1" in' \
+            '  *Username*) printf "%s\n" "x-access-token" ;;' \
+            '  *Password*) printf "%s\n" "$GH_TOKEN" ;;' \
+            'esac' > "$askpass"
+          chmod 700 "$askpass"
+          export GIT_ASKPASS="$askpass"
+          export GIT_TERMINAL_PROMPT=0
+          repo_url="https://github.com/${REPO}.git"
+          for harness in claude-code codex; do
+            python3 .ci/publish_plugin_branch.py \
+              --source-dir "dist/${harness}/tpu-agent-suite" \
+              --harness "$harness" \
+              --branch "plugin/${harness}" \
+              --repo-url "$repo_url" \
+              --version "$version" \
+              --source-commit "$source_commit"
+          done

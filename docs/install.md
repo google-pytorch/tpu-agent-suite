@@ -2,11 +2,11 @@
 
 This guide covers obtaining or building a TPU agent suite distribution,
 installing it into your workspace, and configuring TPU hardware compute targets.
-You can install either from a pre-compiled
-`tpu-agent-suite-<harness>-v<version>.tar.gz` release archive (`claude-code` or
-`antigravity`; see the release locations at the top of
-[`README.md`](../README.md)) or from a local `make build` in a repository clone
-(all harnesses, including `codex` and `cursor`; see
+You can install directly from the published Git plugin branches (`claude-code`
+or `codex`), from a pre-compiled `tpu-agent-suite-<harness>-v<version>.tar.gz`
+release archive (`claude-code` or `antigravity`; see the release locations at
+the top of [`README.md`](../README.md)), or from a local `make build` in a
+repository clone (all harnesses, including `codex` and `cursor`; see
 [developing.md](https://github.com/google-pytorch/tpu-agent-suite/blob/main/docs/developing.md#building-a-package)).
 
 ## Quickstart (< 5 minutes)
@@ -16,7 +16,19 @@ You can install either from a pre-compiled
 Native plugin installs work on **macOS and Linux**, require **no manual virtualenv activation**, and write **zero files into your Git repository**. Ensure [`uv`](https://docs.astral.sh/uv/) (`brew install uv` on macOS, or `curl -LsSf https://astral.sh/uv/install.sh | sh`) or Python 3.12+ (`brew install python@3.12`) is installed—even if macOS's default `/usr/bin/python3` is 3.9, the plugin automatically discovers `uv` / Homebrew Python and provisions a private Python 3.12+ host environment (`~/.tpu-agent-suite/venvs/`), then walks you through a guided `< 5 minute` TPU compute setup and hello-world TPU matmul check:
 
 ```bash
-# From a pre-compiled release archive (claude-code, antigravity, or codex):
+# Directly from published Git plugin branches (no tarball required):
+# Claude Code:
+claude plugin marketplace add google-pytorch/tpu-agent-suite#plugin/claude-code
+claude plugin install tpu-agent-suite@tpu-agent-suite-marketplace
+
+# Codex:
+codex plugin marketplace add https://github.com/google-pytorch/tpu-agent-suite.git --ref plugin/codex
+codex plugin add tpu-agent-suite@tpu-agent-suite-marketplace
+# Then enable Codex hooks, agents, and ~/.tpu-agent-suite access once:
+python3 "$(ls -dt ~/.codex/plugins/cache/tpu-agent-suite-marketplace/tpu-agent-suite/*/framework/runtime.py | head -1)" \
+  compute setup harness-config --harness codex --apply
+
+# Or from a pre-compiled release archive (claude-code or antigravity):
 tar -xzf tpu-agent-suite-<harness>-v<version>.tar.gz
 python3 tpu-agent-suite-<harness>-v<version>/framework/installer.py install-plugin
 
@@ -126,10 +138,12 @@ sets up your backend and checks its tools, credentials and target; see
 
 ### Native plugin (`install-plugin` / `make install-plugin`)
 
-- **Install or upgrade:** Run `make install-plugin` from a git checkout (or
-  `python3 <dist>/framework/installer.py install-plugin` from an extracted
-  release archive). Re-running upgrades the plugin in place while preserving
-  `~/.tpu-agent-suite/environment.json` and `runs/`.
+- **Install or upgrade:**
+  - **Git plugin branch:** Run `claude plugin marketplace update tpu-agent-suite-marketplace && claude plugin install tpu-agent-suite@tpu-agent-suite-marketplace` (or `codex plugin marketplace update tpu-agent-suite-marketplace && codex plugin add tpu-agent-suite@tpu-agent-suite-marketplace`).
+  - **Local clone or archive:** Run `make install-plugin` from a git checkout (or
+    `python3 <dist>/framework/installer.py install-plugin` from an extracted
+    release archive). Re-running upgrades the plugin in place while preserving
+    `~/.tpu-agent-suite/environment.json` and `runs/`.
 - **Uninstall:** Remove the registered plugin (`claude plugin uninstall
   tpu-agent-suite@tpu-agent-suite-marketplace`, `codex plugin remove
   tpu-agent-suite`, or delete `~/.gemini/config/plugins/tpu-agent-suite` and

@@ -2,7 +2,7 @@
 
 Autonomous TPU development and onboarding agents for Google Cloud TPUs.
 
-This repository builds and distributes **TPU agent suite packages**: declarative bundles of multi-agent skills, routing protocols, and tools that compile and install natively across major agent harnesses—including **Claude Code** and **Antigravity**, with **Codex** and **Cursor** coming soon.
+This repository builds and distributes **TPU agent suite packages**: declarative bundles of multi-agent skills, routing protocols, and tools that compile and install natively across major agent harnesses—including **Claude Code**, **Antigravity**, and **Codex**, with **Cursor** coming soon.
 
 ---
 
