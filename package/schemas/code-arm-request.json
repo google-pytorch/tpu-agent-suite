@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "code-arm-request.json",
   "title": "tpu-code-arm Request",
-  "description": "Input payload for the tpu-code-arm agent: test one `code` hypothesis on a gap by changing vllm_torchtpu code that is not a Pallas kernel, committed on the gap's branch of the campaign repo, on the given stack head. Every input is required but `stack_head.plugin`; a missing one fails validation rather than becoming a question.",
+  "description": "Input payload for the tpu-code-arm agent: test one `code` hypothesis on a gap by changing vllm_torchtpu code that is not a Pallas kernel, committed either on the gap's branch of the campaign repo (`checkout` + `repo`, legacy mode) or via `runtime.py hc candidate propose` (`hc`, Hillclimber mode). A missing input fails validation rather than becoming a question.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -11,12 +11,48 @@
     "model",
     "gap",
     "hypothesis",
-    "checkout",
     "stack_head",
     "target",
     "budget",
-    "noise_floor_pct",
-    "repo"
+    "noise_floor_pct"
+  ],
+  "oneOf": [
+    {
+      "description": "legacy tpu-code-stack mode",
+      "required": [
+        "checkout",
+        "repo"
+      ],
+      "properties": {
+        "hc": {
+          "enum": []
+        }
+      },
+      "additionalProperties": {}
+    },
+    {
+      "description": "Hillclimber (runtime.py hc) mode",
+      "required": [
+        "hc"
+      ],
+      "properties": {
+        "checkout": {
+          "enum": []
+        },
+        "repo": {
+          "enum": []
+        },
+        "stack_head": {
+          "properties": {
+            "plugin": {
+              "enum": []
+            }
+          },
+          "additionalProperties": {}
+        }
+      },
+      "additionalProperties": {}
+    }
   ],
   "properties": {
     "run_id": {
@@ -287,7 +323,51 @@
     "repo": {
       "type": "string",
       "minLength": 1,
-      "description": "The campaign repo, for `commit` delegations to tpu-code-stack."
+      "description": "The campaign repo, for `commit` delegations to tpu-code-stack (legacy mode)."
+    },
+    "hc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "parent_candidate_id",
+        "worktree"
+      ],
+      "description": "Hillclimber (`runtime.py hc`) mode: commit changes in the prepared detached worktree via `hc candidate propose` instead of delegating to `tpu-code-stack`.",
+      "properties": {
+        "parent_candidate_id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Incumbent candidate ID (the stack head / parent the worktree was prepared from)."
+        },
+        "worktree": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "path"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^wt-[1-9][0-9]*$",
+              "description": "Managed worktree ID returned by `hc candidate prepare`."
+            },
+            "path": {
+              "type": "string",
+              "pattern": "\\S",
+              "description": "Path to `<workspace>/worktrees/wt-<N>/`."
+            }
+          }
+        },
+        "hypothesis_ids": {
+          "type": "array",
+          "description": "Optional Open hypothesis IDs to link via `hc candidate propose --hypotheses`.",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
     }
   },
   "examples": [
@@ -346,6 +426,59 @@
       },
       "noise_floor_pct": 1.2,
       "repo": "./.work/GLM-5.2-FP8/hill-climb/j-58d59d77/plugin"
+    },
+    {
+      "run_id": "20260921T120000Z-abcdef012345",
+      "engine": "vllm",
+      "model": "zai-org/GLM-5.2-FP8",
+      "gap": {
+        "op": "moe_gather",
+        "layer_kind": "moe",
+        "measured_ms": 1.84,
+        "floor_ms": 0.62,
+        "diagnosis": {
+          "where": "vllm_torchtpu/layers/fused_moe.py: _gather_tokens",
+          "why": "Tokens are gathered per expert, then concatenated: two HBM copies of the routed activations.",
+          "remove": "Gather once with the sorted expert index.",
+          "class": "redundant-relayout",
+          "evidence": [
+            "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/diagnostics/g03.md"
+          ]
+        },
+        "evidence": [
+          "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-performance-optimization/j-58d59d77/candidates/3-moe-gather.md"
+        ]
+      },
+      "hypothesis": {
+        "lever": "One take_along_axis on the sorted index in _gather_tokens instead of a per-expert gather and concat.",
+        "route": "code",
+        "claim": "The concat copies 2x the routed activations; one sorted gather removes it.",
+        "expected_gain_pct": 2.1,
+        "evidence": [
+          "vllm_torchtpu/layers/fused_moe.py:212"
+        ]
+      },
+      "hc": {
+        "parent_candidate_id": 1,
+        "worktree": {
+          "id": "wt-1",
+          "path": "/workspace/worktrees/wt-1"
+        },
+        "hypothesis_ids": [
+          7
+        ]
+      },
+      "stack_head": {
+        "image": "<registry>/vllm-torchtpu@sha256:3f2a"
+      },
+      "target": {
+        "chip": "tpu7x",
+        "hardware": "tpu7x|2x2x1|8|<registry>/vllm-torchtpu@sha256:3f2a"
+      },
+      "budget": {
+        "jobs": 8
+      },
+      "noise_floor_pct": 1.2
     }
   ]
 }

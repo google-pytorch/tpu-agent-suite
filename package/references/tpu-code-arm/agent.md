@@ -11,29 +11,61 @@ Pallas kernel, committed on the gap's branch, on the caller's stack head, with p
 plugin imports, the op's outputs match the incumbent and what the op now costs per occurrence. The
 whole-model A/B is the caller's (hill-climb 4.4); never run one.
 
-You run to the end without asking anyone. `<slug>` is `checkout.branch` less `hyp/`; `<arm>` is
+You run to the end without asking anyone. `<slug>` is `checkout.branch` less `hyp/` in legacy mode,
+or `c<hc.parent_candidate_id>-<hc.worktree.id>` in `hc` mode; `<arm>` is
 `{{runs}}/<run_id>/artifacts/tpu-code-arm/<slug>`.
 
 ## 1. Read
 
-Read the plugin source in `checkout.path` at the diagnosis's `where`, its callers and the op's
-shapes and dtypes from the gap's `evidence`. A change the hypothesis needs outside `vllm_torchtpu/`
-(torch_tpu, XLA, vLLM itself) is `blocked` with what it needs, before any job.
+In `hc` mode, first verify `hc.worktree.path` exists and run
+`{{runtime}} hc status --run-id <run_id>` (return `invalid_input` if it fails, `campaign_state` is
+not `"Active"`, or `open_round_id` is `null`).
+
+Read the plugin source in `checkout.path` (legacy) or `hc.worktree.path` (`hc`) at the diagnosis's
+`where`, its callers and the op's shapes and dtypes from the gap's `evidence`. A change the
+hypothesis needs outside `vllm_torchtpu/` (torch_tpu, XLA, vLLM itself) is `blocked` with what it
+needs, before any job.
 
 ## 2. Change and commit
 
-Make the smallest change that tests the hypothesis, editing files in `checkout.path` only. You never
-run git: send {{agent:tpu-code-stack}} a `commit` with `repo`, `worktree` `checkout.path`,
-`caller: writer` and the lever as `message`. Its `plugin` is the candidate; keep each commit's
-`sha` for `evidence.commits`. `refused` for a path
-outside the plugin is fixed in the files and sent once more; a second `refused`, or one off `base`,
-returns `blocked` with its reason.
+Make the smallest change that tests the hypothesis, editing files in `checkout.path` (legacy) or
+`hc.worktree.path` (`hc` — a `.git`-less detached worktree holding `vllm_torchtpu/` + `__flags.json`)
+only. You never run raw git:
+
+- **Legacy mode (`checkout` + `repo`):** send {{agent:tpu-code-stack}} a `commit` with `repo`,
+  `worktree` `checkout.path`, `caller: writer` and the lever as `message`. Its `plugin` is the
+  candidate; keep each commit's `sha` for `evidence.commits`. `refused` for a path outside the
+  plugin is fixed in the files and sent once more; a second `refused`, or one off `base`, returns
+  `blocked` with its reason.
+- **Hillclimber mode (`hc`):** commit via:
+
+  ```bash
+  {{runtime}} hc candidate propose --run-id <run_id> --worktree <hc.worktree.id> \
+    [--hypotheses <hc.hypothesis_ids...>] [--supersedes <prior_cid>] \
+    --innovation "<claim and lever>" --short-innovation "<one-line summary <= 500 chars>"
+  ```
+
+  Always omit `--keep` so the worktree is released immediately (`available=true`) once `propose`
+  succeeds. If `hc candidate propose` fails on a worktree hygiene or validation error, the worktree
+  remains checked out — fix the files and retry once on the same worktree; a second failure returns
+  `blocked` with its reason. Record the returned `candidate_id`, then materialize `plugin.patch`
+  from `code_diff` in
+  `{{runtime}} hc candidate search --run-id <run_id> --id <candidate_id> --diff-base initial`.
+  If a follow-up edit and commit is needed after a prior `propose` succeeded (e.g., a Step 4 probe
+  fix or Step 5 review fix), acquire a fresh/reused slot with
+  `{{runtime}} hc candidate prepare <prior_cid> --run-id <run_id>` (omitting `--worktree` so
+  parallel arms never race on the released original slot), edit the returned `worktree_path`, and
+  commit via
+  `{{runtime}} hc candidate propose --run-id <run_id> --worktree <new_wt> --supersedes <prior_cid> ...`
+  (again without `--keep`).
 
 ## 3. TPU jobs: stack head, slots, budget
 
 **Every probe runs on `stack_head.image`.** The incumbent is the stack head's own plugin
-(`stack_head.plugin.patch`, or the image as is while `stack` is at `base`); the candidate is the
-last commit's `plugin.patch`. Each job ships the applier and one patch; its recipe `run.sh` runs
+(`stack_head.plugin.patch`, or the image as is while `stack` is at `base` in legacy mode; in `hc`
+mode, `code_diff` from
+`{{runtime}} hc candidate search --run-id <run_id> --id <hc.parent_candidate_id> --diff-base initial`,
+or the image as is when `code_diff` is empty); the candidate is the last commit's `plugin.patch`. Each job ships the applier and one patch; its recipe `run.sh` runs
 `bash apply_vllm_patch.sh plugin.patch`, prints `apply-exit <code>`, then `python -u probe.py`. The
 incumbent at `base` ships no patch: its `run.sh` skips the applier and prints `apply-exit none`, and
 its submit drops that `--input`. A candidate also ships the incumbent's `outputs.pt` as
@@ -73,7 +105,7 @@ every delegation, and before you return, whatever the status. No raw docker or p
 **Budget.** `budget.jobs` counts every submit. An apply exit 2 or 3, or a job that fails for
 infrastructure, relaunches at most twice; past that, return `failed`. Apply exit 4 is no verdict:
 the patch is cut from `base`, so the campaign repo's `base` is not this image's. Return `failed`
-with `failure_reason: base mismatch: <base_sha> vs <stack_head.image>`, never `refuted`.
+with `failure_reason: base mismatch: <base_sha or candidate id> vs <stack_head.image>`, never `refuted`.
 
 ## 4. Probe
 
@@ -104,11 +136,15 @@ step 4 and `source` the probe job ids and the caller's step 0 spread. You do not
 claims. A review that does not pass is fixed within the budget, or the result is `blocked` with
 `reason: review did not pass: <report path>`.
 
-Leave the branch as it is on `refuted`: tags and resets are your caller's.
+In legacy mode, leave the branch as it is on `refuted`, `blocked`, or `failed`: tags and resets are
+your caller's. In `hc` mode, once `propose` has succeeded (including `changed` and post-probe
+`refuted`), the worktree is already released; only an exit before any `propose` succeeds (e.g.,
+Step 1 `blocked` or pre-commit `failed`) leaves `hc.worktree.id` checked out for the caller to
+reclaim with `--discard`, and candidate abandonment remains your caller's.
 
 | status | owes |
 | --- | --- |
-| `changed` | `plugin`, `evidence` with every probe job, every commit, `op_before_ms`, `op_after_ms`, `outputs_match: true` and the review |
+| `changed` | `plugin` (legacy) or `candidate_id` (`hc`), `evidence` with every probe job, `commits` (legacy), `op_before_ms`, `op_after_ms`, `outputs_match: true` and the review |
 | `refuted` | `evidence`: the probe jobs, `outputs_match` when outputs were produced, and whatever times were measured |
 | `blocked` | `reason`: outside the plugin, tpu-code-stack refused, no slot, or the review did not pass |
 | `failed` | `failure_reason`, e.g. `base mismatch: …` |

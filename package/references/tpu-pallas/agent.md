@@ -121,16 +121,37 @@ and report it rather than picking one.
 
 ## TPU jobs: stack head, slots, budget
 
-**Every TPU job runs on the stack head.** Plugin changes are git commits, and you never run git:
-{{agent:tpu-code-stack}} does. The request's `checkout` is a worktree of the campaign repo on
-`checkout.branch`, the gap's branch, starting at `checkout.revision`, the stack head's commit
-(`stack_head.plugin.sha`); a `ref` of the branch whose `sha` is not `checkout.revision` at the start
-is `invalid_input`. `checkout.revision` is the incumbent. Edit files only in `checkout.path`. Each
-variant you wire into production code there is committed by a `commit` delegation (`caller:
-writer`, the lever as `message`); a lost one is edited back and committed again, since tags and
-resets are your caller's. A job ships the applier and one patch from `base`: the last commit's
-`plugin.patch`, or the patch a `ref` delegation cuts. Its recipe applies it before anything
-imports the plugin.
+**Every TPU job runs on the stack head.** Plugin changes are git commits, and you never run raw git:
+
+- **Legacy mode (`checkout` + `stack_head.plugin`):** {{agent:tpu-code-stack}} owns git. The
+  request's `checkout` is a worktree of the campaign repo on `checkout.branch`, the gap's branch,
+  starting at `checkout.revision`, the stack head's commit (`stack_head.plugin.sha`); a `ref` of
+  the branch whose `sha` is not `checkout.revision` at the start is `invalid_input`.
+  `checkout.revision` is the incumbent. Edit files only in `checkout.path`. Each variant you wire
+  into production code there is committed by a `commit` delegation (`caller: writer`, the lever as
+  `message`); a lost one is edited back and committed again, since tags and resets are your
+  caller's. A job ships the applier and one patch from `base`: the last commit's `plugin.patch`, or
+  the patch a `ref` delegation cuts.
+- **Hillclimber mode (`hc`):** Before any TPU job, verify `hc.worktree.path` exists and run
+  `{{runtime}} hc status --run-id <run_id>` (return `invalid_input` if it fails, `campaign_state`
+  is not `"Active"`, or `open_round_id` is `null`). Fetch the incumbent's `sha` and `code_diff` via
+  `{{runtime}} hc candidate search --run-id <run_id> --id <hc.parent_candidate_id> --diff-base initial`
+  (empty `code_diff` means `initial_version` — skip the applier for incumbent runs). Standalone
+  `probe.py` tuning arms run against the incumbent's patch without editing `hc.worktree.path` or
+  proposing; only variants actually wired into `vllm_torchtpu/` are proposed. On the first wired
+  commit, edit files only in `hc.worktree.path` (a `.git`-less detached worktree holding
+  `vllm_torchtpu/` + `__flags.json`) and run
+  `{{runtime}} hc candidate propose --run-id <run_id> --worktree <hc.worktree.id> [--hypotheses <hc.hypothesis_ids...>] --innovation "<claim>" --short-innovation "<summary <= 500 chars>"`
+  (omitting `--keep` so the worktree is released immediately). For any subsequent wired edit (e.g.,
+  Stage B after Stage A, an apply-check/review fix, or an `EXIT PREMATURE` continuation), acquire a
+  fresh/reused slot via `{{runtime}} hc candidate prepare <prior_cid> --run-id <run_id>` (omitting
+  `--worktree`), edit the returned `worktree_path`, and run
+  `{{runtime}} hc candidate propose --run-id <run_id> --worktree <new_wt> --supersedes <prior_cid> ...`
+  (again without `--keep`). Cut `plugin.patch` from `code_diff` in
+  `{{runtime}} hc candidate search --run-id <run_id> --id <candidate_id> --diff-base initial` and
+  return the final `candidate_id`.
+
+In either mode, the job recipe applies the patch before anything imports the plugin.
 
 ```bash
 {{runtime}} compute submit --profile <profile> --image <stack_head.image> \
@@ -610,11 +631,22 @@ Then apply the stage-B gate: A delivered, and the fusion prize above noise again
 
 ### 1. Commit and cut the patch
 
-Write the delivered variant into the checkout's `block.file`, wired the way production calls it,
-and send {{agent:tpu-code-stack}} a `commit` with `worktree` `checkout.path`, `caller: writer`
-and the lever as `message`. It refuses a change outside `vllm_torchtpu/` or off `base`; fix the
-files and send it again. Copy its `plugin.patch` to `<campaign>/final/kernel_patch.diff`; its
-`plugin` is the result's `plugin`.
+Write the delivered variant into `block.file` inside the worktree (`checkout.path` in legacy mode,
+`hc.worktree.path` in `hc` mode), wired the way production calls it:
+
+- **Legacy mode:** send {{agent:tpu-code-stack}} a `commit` with `worktree` `checkout.path`,
+  `caller: writer` and the lever as `message`. It refuses a change outside `vllm_torchtpu/` or off
+  `base`; fix the files and send it again. Copy its `plugin.patch` to
+  `<campaign>/final/kernel_patch.diff`; its `plugin` is the result's `plugin`.
+- **Hillclimber mode (`hc`):** if the delivered variant is already the latest proposed candidate,
+  reuse its `candidate_id` rather than proposing a duplicate commit; otherwise commit once using the
+  `## TPU jobs` flow above (editing `hc.worktree.path` if nothing was proposed yet, or running
+  `{{runtime}} hc candidate prepare <prior_cid> --run-id <run_id>` if an earlier variant was already
+  proposed). Write `code_diff` from `hc candidate search --id <candidate_id> --diff-base initial` to
+  `<campaign>/final/kernel_patch.diff` and return `candidate_id`. Once `propose` succeeds, the
+  worktree is already released; only an exit before any `propose` (`at_floor`, `blocked`, or
+  `failed`) leaves `hc.worktree.id` checked out for the caller to reclaim with `--discard` (never
+  wipe or `git`-reset it).
 
 ### 2. Apply check on the stack head
 
@@ -625,11 +657,11 @@ recipe runs {{script:common/vllm_patches/apply_vllm_patch.sh}} on `kernel_patch.
 - **0**: `applies_to.exit_code` 0.
 - **4**: no verdict. The patch is cut from `base`, the image's own plugin commit, so it fails only
   when the campaign repo's `base` is not this image's: return `failed` with
-  `failure_reason: base mismatch: <base_sha> vs <stack_head.image>`, whatever the probes measured.
+  `failure_reason: base mismatch: <base_sha or candidate id> vs <stack_head.image>`, whatever the probes measured.
 - **2 or 3**: infrastructure, not a verdict. Relaunch within the limit, then return `failed`.
 
-Record the image, `checkout.revision` as `stack_sha`, the code and the job id as `applies_to`, and
-save the log under `final/`.
+Record the image, `checkout.revision` (legacy) or the incumbent's `sha` from `hc candidate search`
+(`hc`) as `stack_sha`, the code and the job id as `applies_to`, and save the log under `final/`.
 
 ### 3. Promote `STRATEGY.md` into the wiki
 

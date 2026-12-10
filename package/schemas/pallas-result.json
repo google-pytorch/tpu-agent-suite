@@ -12,7 +12,6 @@
   "status_requires": {
     "patched": [
       "verdict",
-      "plugin",
       "applies_to",
       "final_report"
     ],
@@ -23,6 +22,52 @@
       "missing"
     ]
   },
+  "oneOf": [
+    {
+      "description": "patched (legacy tpu-code-stack mode)",
+      "required": [
+        "plugin"
+      ],
+      "properties": {
+        "status": {
+          "const": "patched"
+        },
+        "candidate_id": {
+          "enum": []
+        }
+      },
+      "additionalProperties": {}
+    },
+    {
+      "description": "patched (Hillclimber hc mode)",
+      "required": [
+        "candidate_id"
+      ],
+      "properties": {
+        "status": {
+          "const": "patched"
+        },
+        "plugin": {
+          "enum": []
+        }
+      },
+      "additionalProperties": {}
+    },
+    {
+      "description": "every other status",
+      "properties": {
+        "status": {
+          "enum": [
+            "at_floor",
+            "invalid_input",
+            "blocked",
+            "failed"
+          ]
+        }
+      },
+      "additionalProperties": {}
+    }
+  ],
   "properties": {
     "status": {
       "type": "string",
@@ -87,6 +132,11 @@
           "description": "`git diff base..sha` as plugin_source.py diff wrote it: the one patch the job applies, kept so the arm replays without the repo."
         }
       }
+    },
+    "candidate_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Final candidate ID returned by `runtime.py hc candidate propose` (Hillclimber `hc` mode)."
     },
     "applies_to": {
       "type": "object",
@@ -171,6 +221,22 @@
         "sha": "a7b0c3d6e9f2a5b8c1d4e7f0a3b6c9d2e5f8a1b4",
         "patch": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-pallas/rpa-g02/final/kernel_patch.diff"
       },
+      "applies_to": {
+        "image": "<registry>/vllm-torchtpu@sha256:3f2a",
+        "stack_sha": "c2d5e8f1a4b7c0d3e6f9a2b5c8d1e4f7a0b3c6d9",
+        "exit_code": 0,
+        "job_id": "j-5a6b7c8d-0000-4111-8222-333344445555"
+      },
+      "carried": [
+        "end-to-end mmlu_pro on the stacked image -> caller (tpu-serving-bench eval)"
+      ],
+      "final_report": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-pallas/rpa-g02/final/final_report.md"
+    },
+    {
+      "status": "patched",
+      "summary": "win: decode_last 1.31x, decode_first 1.18x, prefill 1.00x; applies on the stack head (hc candidate #3).",
+      "verdict": "win",
+      "candidate_id": 3,
       "applies_to": {
         "image": "<registry>/vllm-torchtpu@sha256:3f2a",
         "stack_sha": "c2d5e8f1a4b7c0d3e6f9a2b5c8d1e4f7a0b3c6d9",

@@ -67,21 +67,45 @@ class TestPallasSchemas(unittest.TestCase):
         del request["stack_head"]
         self.assertNotEqual(utils.validate_instance(request, schema), [])
 
-    def test_request_without_checkout_fails(self):
-        """The hill-climb always has the campaign repo; nothing is exported."""
+    def test_request_requires_exactly_one_mode(self):
+        """A request must pass either legacy {checkout, stack_head.plugin} or hc."""
         schema = _load(REQUEST)
-        request = dict(schema["examples"][0])
-        del request["checkout"]
-        self.assertNotEqual(utils.validate_instance(request, schema), [])
+        legacy = dict(schema["examples"][0])
+        hc = dict(schema["examples"][1])
 
-    def test_patched_without_plugin_or_applies_to_fails(self):
+        no_checkout = {k: v for k, v in legacy.items() if k != "checkout"}
+        self.assertNotEqual(utils.validate_instance(no_checkout, schema), [])
+
+        mixed = dict(legacy, hc=hc["hc"])
+        self.assertNotEqual(utils.validate_instance(mixed, schema), [])
+
+        hc_plus_checkout = dict(hc, checkout=legacy["checkout"])
+        self.assertNotEqual(utils.validate_instance(hc_plus_checkout, schema),
+                            [])
+
+        hc_plus_plugin = dict(hc, stack_head=legacy["stack_head"])
+        self.assertNotEqual(utils.validate_instance(hc_plus_plugin, schema),
+                            [])
+
+        no_plugin = dict(legacy,
+                         stack_head={"image": legacy["stack_head"]["image"]})
+        self.assertNotEqual(utils.validate_instance(no_plugin, schema), [])
+
+    def test_patched_requires_applies_to_and_one_commit_ref(self):
         schema = _load(RESULT)
-        patched = next(e for e in schema["examples"]
-                       if e["status"] == "patched")
+        legacy = next(e for e in schema["examples"]
+                      if e["status"] == "patched" and "plugin" in e)
+        hc_patched = next(e for e in schema["examples"]
+                          if e["status"] == "patched" and "candidate_id" in e)
         for field in ("plugin", "applies_to"):
-            with self.subTest(field=field):
-                payload = {k: v for k, v in patched.items() if k != field}
+            with self.subTest(mode="legacy", field=field):
+                payload = {k: v for k, v in legacy.items() if k != field}
                 self.assertNotEqual(_errors(payload, schema), [])
+        for field in ("candidate_id", "applies_to"):
+            with self.subTest(mode="hc", field=field):
+                payload = {k: v for k, v in hc_patched.items() if k != field}
+                self.assertNotEqual(_errors(payload, schema), [])
+        self.assertNotEqual(_errors(dict(legacy, candidate_id=3), schema), [])
 
     def test_a_base_mismatch_is_failed_not_a_loss(self):
         """Apply exit 4 means the ref is off the image's base: no verdict."""

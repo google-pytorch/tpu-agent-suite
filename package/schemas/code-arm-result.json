@@ -11,7 +11,6 @@
   ],
   "status_requires": {
     "changed": [
-      "plugin",
       "evidence"
     ],
     "refuted": [
@@ -26,10 +25,16 @@
   },
   "oneOf": [
     {
-      "description": "changed: outputs match, the op is faster, the review passed",
+      "description": "changed (legacy tpu-code-stack mode): outputs match, the op is faster, the review passed",
+      "required": [
+        "plugin"
+      ],
       "properties": {
         "status": {
           "const": "changed"
+        },
+        "candidate_id": {
+          "enum": []
         },
         "evidence": {
           "required": [
@@ -43,6 +48,39 @@
           "properties": {
             "outputs_match": {
               "const": true
+            }
+          },
+          "additionalProperties": {}
+        }
+      },
+      "additionalProperties": {}
+    },
+    {
+      "description": "changed (Hillclimber hc mode): outputs match, the op is faster, the review passed",
+      "required": [
+        "candidate_id"
+      ],
+      "properties": {
+        "status": {
+          "const": "changed"
+        },
+        "plugin": {
+          "enum": []
+        },
+        "evidence": {
+          "required": [
+            "probe_jobs",
+            "op_before_ms",
+            "op_after_ms",
+            "outputs_match",
+            "review"
+          ],
+          "properties": {
+            "outputs_match": {
+              "const": true
+            },
+            "commits": {
+              "enum": []
             }
           },
           "additionalProperties": {}
@@ -119,6 +157,11 @@
           "description": "`git diff base..sha` as plugin_source.py diff wrote it: the one patch the job applies, kept so the arm replays without the repo."
         }
       }
+    },
+    "candidate_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Final candidate ID returned by `runtime.py hc candidate propose` (Hillclimber `hc` mode)."
     },
     "evidence": {
       "type": "object",
@@ -218,6 +261,21 @@
         "op_after_ms": 0.0384,
         "outputs_match": true,
         "review": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/review/3-moe-gather-critical.md"
+      }
+    },
+    {
+      "status": "changed",
+      "summary": "One sorted gather in _gather_tokens: moe_gather 61.0 -> 38.4 us per occurrence, outputs bitwise equal (hc candidate #2).",
+      "candidate_id": 2,
+      "evidence": {
+        "probe_jobs": [
+          "j-6c7d8e9f-0000-4111-8222-333344445555",
+          "j-6c7d8e9f-6666-4777-8888-99990000aaaa"
+        ],
+        "op_before_ms": 0.061,
+        "op_after_ms": 0.0384,
+        "outputs_match": true,
+        "review": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/review/c1-wt-1-critical.md"
       }
     },
     {

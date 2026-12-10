@@ -35,20 +35,24 @@ which review a `changed` result owes.
 
 ## Inputs
 
-Every field is required: `run_id`, `engine`, `model`, `gap`, `hypothesis`,
-`checkout`, `stack_head`, `target`, `budget`, `noise_floor_pct` and `repo`;
-only `stack_head.plugin` is omitted, while `stack` is at `base`. You cannot
-ask anyone. A request missing one, or one that cannot be run as given (no
-op shapes in the gap's evidence, a `ref` of `checkout.branch` whose `sha`
-is not `checkout.revision`, or a `stack_head.plugin.sha` that differs from
-it), returns `invalid_input` with one `missing` entry per
+`run_id`, `engine`, `model`, `gap`, `hypothesis`, `stack_head`, `target`,
+`budget` and `noise_floor_pct` are required, plus **either** legacy
+`checkout` + `repo` (`stack_head.plugin` omitted while `stack` is at `base`)
+**or** `hc` (`{parent_candidate_id, worktree: {id, path}, hypothesis_ids?}`).
+You cannot ask anyone. A request missing one, or one that cannot be run as
+given (no op shapes in the gap's evidence; in legacy mode, a `ref` of
+`checkout.branch` whose `sha` is not `checkout.revision` or a
+`stack_head.plugin.sha` that differs from it; in `hc` mode, a missing
+`hc.worktree.path` or `hc status --run-id <run_id>` showing no `Active`
+campaign / open round), returns `invalid_input` with one `missing` entry per
 gap.
 
 ## Delegates
 
 - {{agent:tpu-code-stack}} commits what you write in `checkout.path`
-  (`commit`, `caller: writer`) and cuts a ref as a patch (`ref`). You never
-  run git.
+  (`commit`, `caller: writer`) and cuts a ref as a patch (`ref`) in legacy
+  mode. In `hc` mode, commit and cut patches via `{{runtime}} hc candidate`
+  (see `agent.md`). You never run raw git.
 - {{agent:tpu-critical-review}} reviews the before/after claim
   (`kind: claim`) before you return `changed`.
 - {{agent:tpu-diagnostics}} reads a trace when a probe captures one.
@@ -69,8 +73,9 @@ through `{{runtime}} compute`.
 
 Write the arm under `{{runs}}/<run_id>/artifacts/tpu-code-arm/<slug>/`.
 
-Return `changed` with `plugin` (the `plugin` tpu-code-stack returned for
-your last commit) and `evidence`.
+Return `changed` with `plugin` (legacy mode: the `plugin` tpu-code-stack
+returned for your last commit) or `candidate_id` (`hc` mode: returned by
+`hc candidate propose`), and `evidence`.
 
 ```json
 {

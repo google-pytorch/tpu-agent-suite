@@ -49,22 +49,77 @@ def _example(schema: dict, status: str) -> dict:
 class TestCodeArmSchemas(unittest.TestCase):
     """The code-arm pair."""
 
-    def test_request_without_checkout_fails(self):
-        """The arm edits a worktree tpu-code-stack cut; it never runs git."""
-        schema = _load(REQUEST)
-        request = copy.deepcopy(schema["examples"][0])
-        del request["checkout"]
-        self.assertNotEqual(utils.validate_instance(request, schema), [])
+    def test_examples_validate(self):
+        for rel in (REQUEST, RESULT):
+            schema = _load(rel)
+            for i, example in enumerate(schema["examples"]):
+                with self.subTest(schema=rel, example=i):
+                    self.assertEqual(_errors(example, schema), [])
 
-    def test_changed_owes_matching_outputs_and_a_review(self):
-        """Only the oneOf branch enforces these; status_requires cannot."""
+    def test_request_requires_exactly_one_mode(self):
+        """A request must pass either legacy {checkout, repo} or hc, never neither or mixed."""
+        schema = _load(REQUEST)
+        legacy = copy.deepcopy(schema["examples"][0])
+        hc = copy.deepcopy(schema["examples"][1])
+
+        # Legacy mode still permits omitting stack_head.plugin (stack at base).
+        legacy_at_base = copy.deepcopy(legacy)
+        del legacy_at_base["stack_head"]["plugin"]
+        self.assertEqual(utils.validate_instance(legacy_at_base, schema), [])
+
+        no_checkout = copy.deepcopy(legacy)
+        del no_checkout["checkout"]
+        self.assertNotEqual(utils.validate_instance(no_checkout, schema), [])
+
+        mixed = copy.deepcopy(legacy)
+        mixed["hc"] = hc["hc"]
+        self.assertNotEqual(utils.validate_instance(mixed, schema), [])
+
+        hc_plus_plugin = copy.deepcopy(hc)
+        hc_plus_plugin["stack_head"]["plugin"] = legacy["stack_head"]["plugin"]
+        self.assertNotEqual(utils.validate_instance(hc_plus_plugin, schema),
+                            [])
+
+        hc_plus_checkout = copy.deepcopy(hc)
+        hc_plus_checkout["checkout"] = legacy["checkout"]
+        self.assertNotEqual(utils.validate_instance(hc_plus_checkout, schema),
+                            [])
+
+        bad_wt = copy.deepcopy(hc)
+        bad_wt["hc"]["worktree"]["id"] = "bad-id"
+        self.assertNotEqual(utils.validate_instance(bad_wt, schema), [])
+
+    def test_changed_owes_matching_outputs_review_and_one_commit_ref(self):
+        """Only the oneOf branches enforce these; status_requires cannot."""
         schema = _load(RESULT)
-        mismatched = copy.deepcopy(_example(schema, "changed"))
-        mismatched["evidence"]["outputs_match"] = False
-        self.assertNotEqual(_errors(mismatched, schema), [])
-        unreviewed = copy.deepcopy(_example(schema, "changed"))
-        del unreviewed["evidence"]["review"]
-        self.assertNotEqual(_errors(unreviewed, schema), [])
+        legacy = copy.deepcopy(_example(schema, "changed"))
+        hc_changed = copy.deepcopy(
+            next(e for e in schema["examples"]
+                 if e["status"] == "changed" and "candidate_id" in e))
+
+        for base in (legacy, hc_changed):
+            mismatched = copy.deepcopy(base)
+            mismatched["evidence"]["outputs_match"] = False
+            self.assertNotEqual(_errors(mismatched, schema), [])
+            unreviewed = copy.deepcopy(base)
+            del unreviewed["evidence"]["review"]
+            self.assertNotEqual(_errors(unreviewed, schema), [])
+
+        neither = copy.deepcopy(hc_changed)
+        del neither["candidate_id"]
+        self.assertNotEqual(_errors(neither, schema), [])
+
+        both = copy.deepcopy(legacy)
+        both["candidate_id"] = 2
+        self.assertNotEqual(_errors(both, schema), [])
+
+        both_no_commits = copy.deepcopy(both)
+        del both_no_commits["evidence"]["commits"]
+        self.assertNotEqual(_errors(both_no_commits, schema), [])
+
+        hc_with_commits = copy.deepcopy(hc_changed)
+        hc_with_commits["evidence"]["commits"] = legacy["evidence"]["commits"]
+        self.assertNotEqual(_errors(hc_with_commits, schema), [])
 
 
 if __name__ == "__main__":

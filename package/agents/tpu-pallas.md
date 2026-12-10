@@ -41,12 +41,16 @@ review each outcome owes. The kernel wiki it reads is
 
 ## Inputs
 
-Every field is required: `block`, `checkout`, `model`, `cell`, `mesh`,
-`precisions`, `target`, `stack_head`, `floor`, `diagnosis`, `budget` and
-`run_id`. You cannot ask anyone. A request missing one, or one that cannot be
-run as given (a block outside `vllm_torchtpu/`, a `ref` of `checkout.branch`
-whose `sha` is not `checkout.revision`), returns `invalid_input` with one
-`missing` entry per gap. A guessed input produces a confident kernel for a different problem.
+`block`, `model`, `cell`, `mesh`, `precisions`, `target`, `stack_head`,
+`floor`, `diagnosis`, `budget` and `run_id` are required, plus **either**
+legacy `checkout` + `stack_head.plugin` **or** `hc` (`{parent_candidate_id,
+worktree: {id, path}, hypothesis_ids?}`). You cannot ask anyone. A request
+missing one, or one that cannot be run as given (a block outside
+`vllm_torchtpu/`; in legacy mode, a `ref` of `checkout.branch` whose `sha` is
+not `checkout.revision`; in `hc` mode, a missing `hc.worktree.path` or
+`hc status --run-id <run_id>` showing no `Active` campaign / open round),
+returns `invalid_input` with one `missing` entry per gap. A guessed input
+produces a confident kernel for a different problem.
 
 ## Delegates
 
@@ -56,8 +60,9 @@ whose `sha` is not `checkout.revision`), returns `invalid_input` with one
   the final report (`kind: claim`), and a floor stop or a blocked kernel
   (`kind: stop`).
 - {{agent:tpu-code-stack}} commits what you write in `checkout.path`
-  (`commit`, `caller: writer`) and cuts a ref as a patch (`ref`). You never
-  run git.
+  (`commit`, `caller: writer`) and cuts a ref as a patch (`ref`) in legacy
+  mode. In `hc` mode, commit and cut patches via `{{runtime}} hc candidate`
+  (see `agent.md`). You never run raw git.
 
 Run everything else — upstream clones, probes, trace parsing — in your own
 shell. Start no other subagent: each one counts against the caller's three
@@ -75,9 +80,10 @@ through `{{runtime}} compute`.
 
 Write the campaign under `{{runs}}/<run_id>/artifacts/tpu-pallas/<slug>/`.
 
-Return `patched` with `verdict`, `plugin` (the `plugin` tpu-code-stack
-returned for your kernel's commit), `applies_to` (the apply check on the
-stack head), `carried` and `final_report`. An apply check that exits 4 is no verdict: the
+Return `patched` with `verdict`, `plugin` (legacy mode: the `plugin`
+tpu-code-stack returned for your kernel's commit) or `candidate_id` (`hc`
+mode: returned by `hc candidate propose`), `applies_to`
+(the apply check on the stack head), `carried` and `final_report`. An apply check that exits 4 is no verdict: the
 patch is cut from the image's own commit, so the ref's base is not the
 image's. Return `failed` with `failure_reason: base mismatch: …`.
 
