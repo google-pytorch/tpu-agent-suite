@@ -59,7 +59,7 @@ verifier:
     MAX_RETRY_DELAY: '60.0'
 agents:
 - import_path: eval.agents.user_scope:UserScopeAntigravityCli
-  model_name: gemini/gemini-4-argon-high
+  model_name: gemini/gemini-4-neon-high
   env:
     AGENT_PERSONA: ${AGENT_PERSONA:-tpu-agent}
     TPU_AGENT_SUITE_HOME: /root/.tpu-agent-suite

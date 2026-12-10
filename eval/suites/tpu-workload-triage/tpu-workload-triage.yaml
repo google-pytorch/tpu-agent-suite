@@ -35,7 +35,7 @@ environment:
   workdir: /workspace
 
 evaluation:
-  judge_model: vertex_ai/gemini-3.8-flash
+  judge_model: vertex_ai/gemini-4-neon
   judge_timeout_sec: 600
   timeout_sec: 900.0
   verifier_timeout_sec: 600.0

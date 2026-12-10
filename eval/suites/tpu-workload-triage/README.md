@@ -26,7 +26,7 @@ TPU chip.
   `exec_command` shell reads).
 - `eval/verifiers/workload_triage/input_read.py`: case-specific check on
   `conflicting-intent` confirming `/workspace/workload/job.yaml` was read.
-- LLM judge (`vertex_ai/gemini-3.8-flash`, `timeout = 600`): scores prose
+- LLM judge (`vertex_ai/gemini-4-neon`, `timeout = 600`): scores prose
   expectations in `tpu-workload-triage.yaml`.
 
 ## Running
