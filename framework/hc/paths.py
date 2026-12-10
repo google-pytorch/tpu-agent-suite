@@ -168,6 +168,54 @@ def verify_no_symlinks(root_dir: Path,
                     f"symlink forbidden inside {label}: {current / name}")
 
 
+def _verify_contained_subpath(
+    root: Path,
+    target_path: Path,
+    label: str,
+    *,
+    allow_relative: bool,
+    allow_file: bool = False,
+    root_label: str,
+) -> Path | None:
+    """Resolve `target_path` strictly inside `root` without symlinks, or return `None` if outside."""
+    root_abs = Path(os.path.abspath(root))
+    root_resolved = root.resolve()
+    if target_path.is_absolute():
+        abs_target = Path(os.path.abspath(target_path))
+        rel = (abs_target.relative_to(root_abs)
+               if abs_target.is_relative_to(root_abs) else
+               abs_target.relative_to(root_resolved)
+               if abs_target.is_relative_to(root_resolved) else None)
+        if rel is None:
+            return None
+    elif allow_relative:
+        rel = target_path
+    else:
+        return None
+    if root.is_symlink():
+        raise constants.ValidationError(
+            f"symlink forbidden along {label}: {root}")
+    try:
+        candidate = utils.rooted(root_resolved, rel, label)
+    except utils.TpuAgentSuiteError as exc:
+        raise constants.ValidationError(str(exc)) from exc
+    rel_parts = candidate.relative_to(root_resolved).parts
+    if not rel_parts:
+        raise constants.ValidationError(
+            f"{label} ({target_path}) must resolve strictly within {root_label} ({root_resolved})"
+        )
+    cur = root_resolved
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise constants.ValidationError(
+                f"symlink forbidden along {label}: {cur}")
+    resolved = candidate.resolve()
+    if resolved.exists() and (not allow_file or resolved.is_dir()):
+        verify_no_symlinks(resolved, label)
+    return resolved
+
+
 def verify_workspace_subpath(workspace: Path,
                              target_path: Path,
                              label: str,
@@ -178,43 +226,39 @@ def verify_workspace_subpath(workspace: Path,
         raise constants.ValidationError(
             f"workspace must be an existing non-symlink directory: {workspace}"
         )
-    ws_abs = Path(os.path.abspath(workspace))
-    ws_resolved = workspace.resolve()
-    if target_path.is_absolute():
-        abs_target = Path(os.path.abspath(target_path))
-        rel = (abs_target.relative_to(ws_abs)
-               if abs_target.is_relative_to(ws_abs) else
-               abs_target.relative_to(ws_resolved)
-               if abs_target.is_relative_to(ws_resolved) else None)
-        if rel is None:
-            raise constants.ValidationError(
-                f"{label} ({target_path}) must resolve strictly within workspace ({ws_resolved})"
-            )
-    else:
-        rel = target_path
-    try:
-        candidate = utils.rooted(ws_resolved, rel, label)
-    except utils.TpuAgentSuiteError as exc:
-        raise constants.ValidationError(str(exc)) from exc
-    rel_parts = candidate.relative_to(ws_resolved).parts
-    if not rel_parts:
+    resolved_target = _verify_contained_subpath(
+        workspace,
+        target_path,
+        label,
+        allow_relative=True,
+        allow_file=allow_file,
+        root_label="workspace",
+    )
+    if resolved_target is None:
         raise constants.ValidationError(
-            f"{label} ({target_path}) must resolve strictly within workspace ({ws_resolved})"
+            f"{label} ({target_path}) must resolve strictly within workspace ({workspace.resolve()})"
         )
-    cur = ws_resolved
-    for part in rel_parts:
-        cur = cur / part
-        if cur.is_symlink():
-            raise constants.ValidationError(
-                f"symlink forbidden along {label}: {cur}")
-    resolved_target = candidate.resolve()
-    worktrees_resolved = (ws_resolved / WORKTREES_SUBDIR).resolve()
+    worktrees_resolved = (workspace.resolve() / WORKTREES_SUBDIR).resolve()
     if (resolved_target == worktrees_resolved
             or resolved_target.is_relative_to(worktrees_resolved)):
         raise constants.ValidationError(
             f"{label} ({target_path}) must not point inside {WORKTREES_SUBDIR}/"
         )
-    if resolved_target.exists() and (not allow_file
-                                     or resolved_target.is_dir()):
-        verify_no_symlinks(resolved_target, label)
     return resolved_target
+
+
+def verify_export_subpath(workspace: Path, run_id: str, target_path: Path,
+                          label: str) -> Path:
+    """Verify `target_path` is symlink-free inside `workspace` (not `worktrees/`) or `runs/<run_id>/artifacts/`."""
+    run_art_root = paths.get_run_artifacts_dir(run_id)
+    resolved = _verify_contained_subpath(
+        run_art_root,
+        target_path,
+        label,
+        allow_relative=False,
+        allow_file=False,
+        root_label="run artifacts dir",
+    )
+    if resolved is not None:
+        return resolved
+    return verify_workspace_subpath(workspace, target_path, label)

@@ -27,6 +27,7 @@ enforce the same rules the target does.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.metadata
 import importlib.util
 import json
@@ -38,6 +39,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tarfile
 from typing import Any, Mapping, Sequence
 
 Path = pathlib.Path
@@ -591,6 +593,15 @@ def _is_multihost_worker(env: Mapping[str, str]) -> bool:
     return num_hosts > 1 and worker_id != "0"
 
 
+def _pack_dir_tgz(src_dir: Path,
+                  tgz_path: Path,
+                  *,
+                  arcname: str = ".") -> None:
+    with tarfile.open(tgz_path, "w:gz", compresslevel=1) as tf:
+        if src_dir.is_dir():
+            tf.add(src_dir, arcname=arcname)
+
+
 def run_eval(workdir: Path, cli_args: Sequence[str]) -> int:
     """Run the shipped accuracy recipe, then write `summary.json` on host 0.
 
@@ -599,15 +610,43 @@ def run_eval(workdir: Path, cli_args: Sequence[str]) -> int:
     `vllm_server_cmd.txt` starts through `serve-vllm`. Otherwise a candidate
     `PYTHONPATH` or `PYTHONSTARTUP` could shadow the grader.
     """
-    args = eval_args(workdir, cli_args)
-    proc = subprocess.run(
-        ["bash", str(_launcher(workdir, "eval")), *args],
-        cwd=workdir,
-        check=False)
-    if _is_multihost_worker(os.environ):
-        return proc.returncode
-    summary = summarize(workdir, proc.returncode)
-    return 0 if summary["status"] == "ok" else (proc.returncode or 1)
+    is_worker = _is_multihost_worker(os.environ)
+    rc = 1
+    try:
+        args = eval_args(workdir, cli_args)
+        proc = subprocess.run(
+            ["bash", str(_launcher(workdir, "eval")), *args],
+            cwd=workdir,
+            check=False)
+        rc = proc.returncode
+        if is_worker:
+            return rc
+        summary = summarize(workdir, rc)
+        return 0 if summary["status"] == "ok" else (rc or 1)
+    finally:
+        if not is_worker:
+            server_log = workdir / "server.log"
+            if not server_log.exists():
+                server_log.write_text("", encoding="utf-8")
+            eval_tar = workdir / "eval_out.tar.gz"
+            if not eval_tar.is_file():
+                _pack_dir_tgz(workdir / "eval_out",
+                              eval_tar,
+                              arcname="eval_out")
+            summary_path = workdir / "summary.json"
+            if not summary_path.is_file():
+                summary_path.write_text(
+                    json.dumps(
+                        {
+                            "status": "failed",
+                            "exit_code": rc or 1,
+                            "scores": {},
+                        },
+                        indent=2,
+                        sort_keys=True,
+                    ) + "\n",
+                    encoding="utf-8",
+                )
 
 
 def _pkg_version(name: str) -> str | None:
@@ -731,105 +770,183 @@ def _reduce_forward_result(
     return cells
 
 
+def _apply_microbenchmark_patch(
+    workdir: Path,
+    engine: str,
+    env: Mapping[str, str],
+) -> int | None:
+    """Apply `candidate.patch` for microbenchmarks, returning exit code or `None` if absent."""
+    patch_file = workdir / PATCH_FILENAME
+    if not _has_nonempty_patch(patch_file):
+        return None
+    patch_sha = hashlib.sha256(patch_file.read_bytes()).hexdigest()
+    applier = workdir / "apply_vllm_patch.sh"
+    if engine == "vllm" and applier.is_file():
+        rc = subprocess.run(
+            ["bash", str(applier), PATCH_FILENAME],
+            cwd=workdir,
+            env=env,
+            check=False,
+        ).returncode
+        print(
+            f"WMB_PATCH name={PATCH_FILENAME} sha256={patch_sha} exit={rc}",
+            flush=True,
+        )
+        return rc
+    if engine == "sglang":
+        apply_patch(workdir)
+        print(
+            f"WMB_PATCH name={PATCH_FILENAME} sha256={patch_sha} exit=0",
+            flush=True,
+        )
+        return 0
+    return None
+
+
 def run_microbenchmark(workdir: Path, cli_args: Sequence[str]) -> int:
     """Run `forward_run.py` or a `.py` microbenchmark and emit canonical `summary.json`."""
+    is_worker = _is_multihost_worker(os.environ)
     ctx = _load_json_dict(workdir / CONTEXT_FILENAME, required=True)
-    flags = _load_json_dict(workdir / FLAGS_FILENAME)
-    env = _job_env(flags)
     engine = str(ctx.get("engine") or "").strip()
-
-    patch_file = workdir / PATCH_FILENAME
-    if _has_nonempty_patch(patch_file):
-        applier = workdir / "apply_vllm_patch.sh"
-        if engine == "vllm" and applier.is_file():
-            rc = subprocess.run(
-                ["bash", str(applier), PATCH_FILENAME],
-                cwd=workdir,
-                env=env,
-                check=False,
-            ).returncode
-            if rc != 0:
-                return rc
-        elif engine == "sglang":
-            apply_patch(workdir)
-
     target = str(ctx.get("microbenchmark_target") or "").strip()
-    if not target or not (workdir / target).is_file():
-        raise FileNotFoundError(
-            f"microbenchmark_target {target!r} missing in {workdir}")
-    raw_pcells = ctx.get("protocol_cells")
-    protocol_cells = ([c for c in raw_pcells if isinstance(c, Mapping)]
-                      if isinstance(raw_pcells, list) else [])
+    is_json_target = target.endswith(".json")
+    wmb_root = workdir / "wmb_out"
+    forward_dir = wmb_root / "wmb" / "forward"
+    flags: dict[str, Any] = {}
+    env: dict[str, str] = dict(os.environ)
+    effective_meta: dict[str, Any] = {
+        "runner_mode": "run-microbenchmark",
+        "engine": engine,
+        "microbenchmark_target": target,
+        "image": str(ctx.get("image") or ""),
+        "flags": flags,
+        "patch_exit": None,
+        "cmd": [],
+    }
+    if is_json_target and not is_worker:
+        forward_dir.mkdir(parents=True, exist_ok=True)
+        (wmb_root / "image.txt").write_text(f"{ctx.get('image') or ''}\n",
+                                            encoding="utf-8")
 
-    python = _resolve_python()
-    if target.endswith(".json"):
-        runner = workdir / "forward_run.py"
-        if not runner.is_file():
-            raise FileNotFoundError(f"forward_run.py missing in {workdir}")
-        parsed_cli, _ = _parse_flags(cli_args, "--repeats", "--out")
-        out_dir = Path(parsed_cli.out
-                       or "wmb_out") if parsed_cli.out else workdir / "wmb_out"
-        if not out_dir.is_absolute():
-            out_dir = workdir / out_dir
-        cmd = [python, str(runner), "--steps", str(workdir / target)]
-        if parsed_cli.repeats is None:
-            cmd += ["--repeats", str(int(ctx.get("min_replicates") or 1))]
-        if parsed_cli.out is None:
-            cmd += ["--out", str(out_dir)]
-        cmd += [str(a) for a in cli_args]
-        proc = subprocess.run(cmd, cwd=workdir, env=env, check=False)
-        if _is_multihost_worker(os.environ):
-            return proc.returncode
-        res_doc = _load_json_dict(out_dir / "result.json")
-        cells = _reduce_forward_result(res_doc, protocol_cells)
-        env_doc = _collect_environment(ctx, env, res_doc.get("effective_env"))
-        ok = proc.returncode == 0 and bool(cells)
-        summary: dict[str, Any] = {
-            "status": "ok" if ok else "failed",
-            "exit_code": proc.returncode,
-            "environment": env_doc,
-            "cells": cells,
-        }
-    else:
-        cmd = [python, str(workdir / target), *[str(a) for a in cli_args]]
-        proc = subprocess.run(cmd, cwd=workdir, env=env, check=False)
-        if _is_multihost_worker(os.environ):
-            return proc.returncode
-        raw_summary = _load_json_dict(workdir / "summary.json")
-        raw_cells = raw_summary.get("cells")
-        if isinstance(raw_cells, list):
-            cells = raw_cells
-        elif "replicates" in raw_summary:
-            base_cell: dict[str, Any] = {
-                "cell_index": 0,
-                "status": "ok",
-                "replicates": raw_summary["replicates"],
-            }
-            if len(protocol_cells) == 1:
-                for k in ("prefill", "decode", "concurrency"):
-                    if isinstance(protocol_cells[0].get(k), int):
-                        base_cell[k] = protocol_cells[0][k]
-            cells = [base_cell]
+    exit_code = 1
+    try:
+        flags = _load_json_dict(workdir / FLAGS_FILENAME)
+        effective_meta["flags"] = flags
+        env = _job_env(flags)
+        patch_rc = _apply_microbenchmark_patch(workdir, engine, env)
+        effective_meta["patch_exit"] = patch_rc
+        if patch_rc not in (None, 0):
+            exit_code = patch_rc
+            return patch_rc
+
+        if not target or not (workdir / target).is_file():
+            raise FileNotFoundError(
+                f"microbenchmark_target {target!r} missing in {workdir}")
+        raw_pcells = ctx.get("protocol_cells")
+        protocol_cells = ([c for c in raw_pcells if isinstance(c, Mapping)]
+                          if isinstance(raw_pcells, list) else [])
+
+        python = _resolve_python()
+        if is_json_target:
+            runner = workdir / "forward_run.py"
+            if not runner.is_file():
+                raise FileNotFoundError(f"forward_run.py missing in {workdir}")
+            parsed_cli, _ = _parse_flags(cli_args, "--repeats", "--out")
+            if parsed_cli.out is not None:
+                raise ValueError(
+                    "--out is managed by target_runner and cannot be overridden"
+                )
+            cmd = [python, str(runner), "--steps", str(workdir / target)]
+            if parsed_cli.repeats is None:
+                cmd += [
+                    "--repeats",
+                    str(int(ctx.get("min_replicates") or 1)),
+                ]
+            cmd += ["--out", str(forward_dir)]
+            cmd += [str(a) for a in cli_args]
+            effective_meta["cmd"] = cmd
+            proc = subprocess.run(cmd, cwd=workdir, env=env, check=False)
+            exit_code = proc.returncode
+            if is_worker:
+                return proc.returncode
+            res_doc = _load_json_dict(forward_dir / "result.json")
+            cells = _reduce_forward_result(res_doc, protocol_cells)
+            env_doc = _collect_environment(ctx, env,
+                                           res_doc.get("effective_env"))
+            ok = proc.returncode == 0 and bool(cells)
         else:
-            cells = []
-        env_doc = _collect_environment(ctx, env)
-        if isinstance(raw_summary.get("environment"), Mapping):
-            env_doc.update({
-                str(k): v
-                for k, v in raw_summary["environment"].items() if v is not None
-            })
-        ok = (proc.returncode == 0 and raw_summary.get("status", "ok") == "ok"
-              and bool(cells))
+            cmd = [
+                python,
+                str(workdir / target),
+                *[str(a) for a in cli_args],
+            ]
+            effective_meta["cmd"] = cmd
+            proc = subprocess.run(cmd, cwd=workdir, env=env, check=False)
+            exit_code = proc.returncode
+            if is_worker:
+                return proc.returncode
+            raw_summary = _load_json_dict(workdir / "summary.json")
+            raw_cells = raw_summary.get("cells")
+            if isinstance(raw_cells, list):
+                cells = raw_cells
+            elif "replicates" in raw_summary:
+                base_cell: dict[str, Any] = {
+                    "cell_index": 0,
+                    "status": "ok",
+                    "replicates": raw_summary["replicates"],
+                }
+                if len(protocol_cells) == 1:
+                    for k in ("prefill", "decode", "concurrency"):
+                        if isinstance(protocol_cells[0].get(k), int):
+                            base_cell[k] = protocol_cells[0][k]
+                cells = [base_cell]
+            else:
+                cells = []
+            env_doc = _collect_environment(ctx, env)
+            if isinstance(raw_summary.get("environment"), Mapping):
+                env_doc.update({
+                    str(k): v
+                    for k, v in raw_summary["environment"].items()
+                    if v is not None
+                })
+            ok = (proc.returncode == 0
+                  and raw_summary.get("status", "ok") == "ok" and bool(cells))
+
         summary = {
             "status": "ok" if ok else "failed",
             "exit_code": proc.returncode,
             "environment": env_doc,
             "cells": cells,
         }
-
-    (workdir / "summary.json").write_text(
-        json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return 0 if summary["status"] == "ok" else (proc.returncode or 1)
+        (workdir / "summary.json").write_text(
+            json.dumps(summary, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8")
+        return 0 if summary["status"] == "ok" else (proc.returncode or 1)
+    finally:
+        if not is_worker:
+            if is_json_target:
+                wmb_root.mkdir(parents=True, exist_ok=True)
+                (wmb_root / "effective_args.json").write_text(
+                    json.dumps(effective_meta, indent=2, sort_keys=True) +
+                    "\n",
+                    encoding="utf-8",
+                )
+                _pack_dir_tgz(wmb_root, workdir / "wmb_out.tgz")
+            summary_path = workdir / "summary.json"
+            if not summary_path.is_file():
+                summary_path.write_text(
+                    json.dumps(
+                        {
+                            "status": "failed",
+                            "exit_code": exit_code or 1,
+                            "environment": _collect_environment(ctx, env),
+                            "cells": [],
+                        },
+                        indent=2,
+                        sort_keys=True,
+                    ) + "\n",
+                    encoding="utf-8",
+                )
 
 
 _COMMANDS = ("serve-vllm", "serve-sglang", "eval-vllm", "run-microbenchmark")

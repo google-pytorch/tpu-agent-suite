@@ -1061,6 +1061,49 @@ def _action_job(driver: ComputeDriver, args: argparse.Namespace) -> int:
     elif job_action == "artifacts":
         record = jobs.JobRecord.load(args.job_id)
         out_dir = args.out_dir
+        # Sealed jobs seal into protected storage only when `--out-dir` is omitted
+        # (never shadowing into `runs/<run_id>/artifacts/<job_id>/`).
+        if record is not None and record.is_sealed and out_dir is None:
+            retrieved = jobs.seal_artifacts(driver, record, None)
+            reloaded = jobs.JobRecord.load(args.job_id) or record
+            sealed_dir = reloaded.directory / jobs.SEALED_ARTIFACTS_DIRNAME
+            is_sealed = bool(reloaded.extra.get("artifacts_sealed"))
+            missing = (_missing_declared_outputs(reloaded, sealed_dir)
+                       if is_sealed else [])
+            declared = reloaded.extra.get("outputs") or []
+            rel_artifacts = [
+                p.relative_to(sealed_dir).as_posix() for p in retrieved
+                if p.is_relative_to(sealed_dir)
+            ]
+            landed = ({
+                spec["remote"]: spec["remote"]
+                for spec in declared if spec["remote"] not in missing
+            } if is_sealed else {})
+            if as_json:
+                print(
+                    json.dumps({
+                        "job_id": args.job_id,
+                        "out_dir": None,
+                        "sealed": is_sealed,
+                        "artifacts": rel_artifacts,
+                        "outputs": landed,
+                        "missing_outputs": missing,
+                    }))
+            elif not is_sealed:
+                print(
+                    f"Job {args.job_id} is not terminal/sealed yet "
+                    f"(status={reloaded.status})",
+                    file=sys.stderr)
+            else:
+                print(
+                    f"Sealed {len(rel_artifacts)} artifacts for {args.job_id}")
+                if missing:
+                    print(
+                        f"Job {args.job_id} declared {len(missing)} output(s) "
+                        f"it never produced: {', '.join(missing)}",
+                        file=sys.stderr)
+            return 1 if (not is_sealed or missing) else 0
+
         if out_dir is None:
             # The job's own run first: artifacts belong where the job was
             # launched from, whichever session is fetching them.

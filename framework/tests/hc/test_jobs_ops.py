@@ -455,7 +455,7 @@ class TestJobsOps(LocalHcJobsTestCase):
                 return subprocess.CompletedProcess(["rt"], 1, "", err)
 
             with mock.patch.object(jobs_ops,
-                                   "_run_runtime_compute",
+                                   "run_runtime_compute",
                                    side_effect=fake_compute):
                 settled = jobs_ops.settle_campaign_jobs(
                     conn,

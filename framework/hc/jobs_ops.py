@@ -58,7 +58,7 @@ def _resolve_protected_script(
     return resolved
 
 
-def _run_runtime_compute(
+def run_runtime_compute(
     *,
     workspace: Path,
     run_id: str,
@@ -753,7 +753,7 @@ def _settle_single_job(
     trial = str(jrow["trial"]) if jrow["trial"] is not None else None
 
     st_doc = _parse_compute_json(
-        _run_runtime_compute(
+        run_runtime_compute(
             workspace=workspace,
             run_id=run_id,
             profile=profile,
@@ -770,7 +770,7 @@ def _settle_single_job(
         sealed_rec.start_time if sealed_rec is not None else None)
 
     if backend_status != "COMPLETED":
-        _run_runtime_compute(
+        run_runtime_compute(
             workspace=workspace,
             run_id=run_id,
             profile=profile,
@@ -800,7 +800,7 @@ def _settle_single_job(
         )
         return
 
-    art_proc = _run_runtime_compute(
+    art_proc = run_runtime_compute(
         workspace=workspace,
         run_id=run_id,
         profile=profile,
@@ -964,7 +964,7 @@ def _cancel_live_job(
         return sweep_runner.cancel_sweep_wrapper(sweep_dir)
     if compute_jobs.JobRecord.load(job_id) is None:
         return None
-    c_proc = _run_runtime_compute(
+    c_proc = run_runtime_compute(
         workspace=workspace,
         run_id=run_id,
         profile=profile,
@@ -1043,6 +1043,7 @@ def _submit_single_runtime_job(
     job_name: str,
     inputs: Sequence[str],
     script_args: Sequence[str],
+    outputs: Sequence[str] = ("summary.json", ),
     topology: str | None = None,
 ) -> str:
     """Dispatch one job via `runtime.py compute submit` into `sealed_jobs/`."""
@@ -1055,10 +1056,10 @@ def _submit_single_runtime_job(
         str(recipe_path),
         "--name",
         job_name,
-        "--output",
-        "summary.json",
-        "--json",
     ])
+    for out_name in outputs:
+        subargs.extend(["--output", out_name])
+    subargs.append("--json")
     for inp in inputs:
         subargs.extend(["--input", inp])
     if script_args:
@@ -1066,7 +1067,7 @@ def _submit_single_runtime_job(
         subargs.extend(script_args)
 
     payload = _parse_compute_json(
-        _run_runtime_compute(
+        run_runtime_compute(
             workspace=workspace,
             run_id=run_id,
             profile=str(protocol_row["compute_profile"]),
@@ -1105,6 +1106,7 @@ def _stage_and_submit_single_job(
     runner_mode: str,
     job_name: str,
     companion_rels: Sequence[tuple[str, str]],
+    outputs: Sequence[str] = ("summary.json", ),
     extra_context: Mapping[str, Any] | None = None,
     include_client_flags: bool = False,
     topology_label: str,
@@ -1149,6 +1151,7 @@ def _stage_and_submit_single_job(
             job_name=job_name,
             inputs=inputs,
             script_args=script_args,
+            outputs=outputs,
             topology=topo,
         )
 
@@ -1478,6 +1481,9 @@ def submit_microbenchmark(
         }),
     } for c in protocol_cells]
 
+    job_outputs = (("summary.json",
+                    "wmb_out.tgz") if target_path.suffix == ".json" else
+                   ("summary.json", ))
     job_id = _stage_and_submit_single_job(
         conn,
         workspace=workspace,
@@ -1491,6 +1497,7 @@ def submit_microbenchmark(
         runner_mode="run-microbenchmark",
         job_name=_unique_job_name("hc-micro", candidate_id),
         companion_rels=companion_rels,
+        outputs=job_outputs,
         extra_context={
             "image": str(protocol_row["exec_image"]),
             "microbenchmark_target": target_path.name,
@@ -1760,6 +1767,7 @@ def submit_accuracy(
             ("serve_vllm.sh", "serve_vllm.sh"),
             ("apply_vllm_patch.sh", "apply_vllm_patch.sh"),
         ],
+        outputs=("summary.json", "eval_out.tar.gz", "server.log"),
         include_client_flags=False,
         topology_label="accuracy submit",
     )
@@ -1796,15 +1804,13 @@ def _find_sweep_runtime_job(campaign_id: int,
     return False, None
 
 
-def get_job_logs(
+def resolve_campaign_job_target(
     conn: Any,
     *,
     run_id: str,
-    workspace: Path,
-    package: str | None = None,
     job_id: str,
 ) -> dict[str, Any]:
-    """Implement `runtime.py hc job logs <job_id>`."""
+    """Resolve `job_id` within `run_id`'s campaign as `single`, `sweep`, `sweep_child`, or `imported`."""
     job_id = str(job_id).strip()
     if not job_id:
         raise constants.ValidationError("job_id must not be empty")
@@ -1821,32 +1827,67 @@ def get_job_logs(
     ).fetchone()
     if jrow is not None:
         if sweep_runner.is_sweep_job_id(job_id):
-            log_path = (paths.get_campaign_sweeps_dir(campaign_id) / job_id /
-                        sweep_runner.WRAPPER_LOG_FILE)
-            logs = (log_path.read_text(encoding="utf-8", errors="replace")
-                    if log_path.is_file() else "")
-            return {"job_id": job_id, "logs": logs}
-        profile = str(jrow["compute_profile"])
-    else:
-        try:
-            compute_jobs.validate_job_id(job_id)
-        except utils.TpuAgentSuiteError as exc:
-            raise constants.ValidationError(str(exc)) from exc
-        owned, child_profile = _find_sweep_runtime_job(campaign_id, job_id)
-        if not owned:
-            raise constants.NotFoundError(
-                f"job {job_id!r} not found in campaign {campaign_id}")
-        if child_profile:
-            profile = child_profile
+            kind = "sweep"
+        elif job_id.startswith("imported_"):
+            kind = "imported"
         else:
-            protocol_row, _ = campaign_ops.load_protocol_and_cells(
-                conn, int(campaign["protocol"]))
-            profile = str(protocol_row["compute_profile"])
+            kind = "single"
+        return {
+            "job_id": job_id,
+            "campaign": campaign,
+            "campaign_id": campaign_id,
+            "kind": kind,
+            "profile": str(jrow["compute_profile"]),
+            "status": str(jrow["status"]),
+        }
 
-    proc = _run_runtime_compute(
+    try:
+        compute_jobs.validate_job_id(job_id)
+    except utils.TpuAgentSuiteError as exc:
+        raise constants.ValidationError(str(exc)) from exc
+    owned, child_profile = _find_sweep_runtime_job(campaign_id, job_id)
+    if not owned:
+        raise constants.NotFoundError(
+            f"job {job_id!r} not found in campaign {campaign_id}")
+    if child_profile:
+        profile = child_profile
+    else:
+        protocol_row, _ = campaign_ops.load_protocol_and_cells(
+            conn, int(campaign["protocol"]))
+        profile = str(protocol_row["compute_profile"])
+    return {
+        "job_id": job_id,
+        "campaign": campaign,
+        "campaign_id": campaign_id,
+        "kind": "sweep_child",
+        "profile": profile,
+        "status": None,
+    }
+
+
+def get_job_logs(
+    conn: Any,
+    *,
+    run_id: str,
+    workspace: Path,
+    package: str | None = None,
+    job_id: str,
+) -> dict[str, Any]:
+    """Implement `runtime.py hc job logs <job_id>`."""
+    target = resolve_campaign_job_target(conn, run_id=run_id, job_id=job_id)
+    job_id = target["job_id"]
+    campaign_id = int(target["campaign_id"])
+    if target["kind"] == "sweep":
+        log_path = (paths.get_campaign_sweeps_dir(campaign_id) / job_id /
+                    sweep_runner.WRAPPER_LOG_FILE)
+        logs = (log_path.read_text(encoding="utf-8", errors="replace")
+                if log_path.is_file() else "")
+        return {"job_id": job_id, "logs": logs}
+
+    proc = run_runtime_compute(
         workspace=workspace,
         run_id=run_id,
-        profile=profile,
+        profile=target["profile"],
         package=package,
         subargs=["job", "logs", "--job-id", job_id, "--json"],
     )

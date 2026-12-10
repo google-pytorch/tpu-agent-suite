@@ -27,21 +27,26 @@ from typing import Any, NoReturn, Sequence
 
 from framework import paths as base_paths
 from framework import utils
-from framework.hc import (campaign_ops, candidate_ops, constants, db,
-                          hypothesis_ops, jobs_ops, paths, review_ops,
-                          round_ops, search_ops, status_ops, telemetry)
+from framework.hc import (artifacts_ops, campaign_ops, candidate_ops,
+                          constants, db, hypothesis_ops, jobs_ops, paths,
+                          review_ops, round_ops, search_ops, status_ops,
+                          telemetry)
 from framework.hooks import events
 
 Path = pathlib.Path
 
 
-def parse_positive_int(raw: str) -> int:
-    """Parse a positive integer CLI identifier, raising `ValidationError` on bad input."""
+def parse_positive_int(raw: str, *, label: str = "ID") -> int:
+    """Parse a positive integer CLI argument, raising `ValidationError` on bad input."""
     stripped = str(raw).strip()
     if not (stripped.isascii() and stripped.isdecimal()) or int(stripped) <= 0:
         raise constants.ValidationError(
-            f"expected positive integer ID, got {raw!r}")
+            f"expected positive integer {label}, got {raw!r}")
     return int(stripped)
+
+
+def _parse_max_bytes(raw: str) -> int:
+    return parse_positive_int(raw, label="byte count")
 
 
 class HcArgumentParser(argparse.ArgumentParser):
@@ -568,6 +573,42 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
     p_job_logs.add_argument(
         "job_id",
         help="Tracked job ID, sweep ID, or sweep-spawned runtime job ID",
+    )
+
+    p_job_art = _add_cmd(
+        job_sub,
+        "artifacts",
+        artifacts_ops.get_job_artifacts,
+        "List, read, or export artifacts for a tracked job or sweep",
+    )
+    p_job_art.add_argument(
+        "job_id",
+        help=("Tracked job ID, sweep ID, sweep-spawned runtime job ID, or "
+              "imported baseline ID (imported_e2e_* / imported_acc_*)"),
+    )
+    art_mode = p_job_art.add_mutually_exclusive_group(required=False)
+    art_mode.add_argument(
+        "--file",
+        dest="file_spec",
+        default=None,
+        help="Read one relative text/JSON file",
+    )
+    art_mode.add_argument(
+        "--export",
+        dest="export_dir",
+        type=Path,
+        default=None,
+        help=(
+            "Export a copy into a symlink-free workspace or run-artifacts dir"
+        ),
+    )
+    p_job_art.add_argument(
+        "--max-bytes",
+        type=_parse_max_bytes,
+        default=artifacts_ops.DEFAULT_MAX_BYTES,
+        help=(f"Maximum bytes returned for --file "
+              f"(default: {artifacts_ops.DEFAULT_MAX_BYTES}, "
+              f"max: {artifacts_ops.MAX_ALLOWED_BYTES})"),
     )
 
     p_job_search = _add_cmd(

@@ -258,7 +258,8 @@ def rooted(root: Path, value: str | Path, label: str) -> Path:
 
 def compute_digest(path: Path) -> str:
     """Compute the SHA-256 hexadecimal digest of a file's contents."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def digest_text(text: str) -> str:

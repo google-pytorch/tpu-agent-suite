@@ -21,7 +21,7 @@ Agent sandboxes deny direct read/write access to `~/.tpu-agent-suite/campaigns/`
 | `hypothesis_ops.py` | Hypothesis registration (`hypothesis add`) and immutable refutation (`hypothesis refute`). |
 | `candidate_ops.py` | Candidate working-tree preparation (`candidate prepare`), immutable commit proposal (`candidate propose`), supersession, and abandonment (`candidate abandon`). |
 | `review_ops.py` | Qualitative candidate and hypothesis reviews (`review add`) with harness-inferred reviewer identity. |
-| `jobs_ops.py`, `sweep_runner.py` | Protected job submission (`microbenchmark submit`, `e2e-benchmark submit`, `accuracy submit`), detached `serving_sweep.py` wrapper orchestration, lazy job settlement, and `job logs`. |
+| `jobs_ops.py`, `sweep_runner.py`, `artifacts_ops.py` | Protected job submission (`microbenchmark submit`, `e2e-benchmark submit`, `accuracy submit`), detached `serving_sweep.py` wrapper orchestration, lazy job settlement (sealing directly into `sealed_jobs/` without shadowing into `runs/`), `job logs`, and read-only `job artifacts`. |
 | `metrics.py` | Sealed benchmark and accuracy `summary.json` parsing, environment consistency checks, and trial-scoped raw-replicate measurement pooling. |
 | `decisions.py` | Multi-cell weighted geometric mean benchmark verdicts (`Win`, `Viable`, `Neutral`, `Loss`, `Invalid`), per-cell regression guardrails, and accuracy gate evaluation. |
 | `candidate_state.py` | On-the-fly strict-precedence `CandidateState` (`Promoted` down to `Untested`) and `prior_decisions_count` computation relative to a reference baseline. |
@@ -125,6 +125,7 @@ Every `{{runtime}} hc` call in compiled prompts automatically receives `--packag
 | `e2e-benchmark submit --candidate <id> [--trial <str>] [--out-dir <dir>]` | Spawn a detached `serving_sweep.py` E2E sweep under `protocol` with live mirror status in `<workspace>/`. |
 | `accuracy submit --candidate <id>` | Dispatch a protected accuracy evaluation (`Unanchored` `initial_version`, or an `Active` round candidate with a settled E2E `Win`). |
 | `job logs <job_id>` | Fetch logs for a tracked `Jobs` row, `sweep_*` wrapper, or sweep-spawned child serving job. |
+| `job artifacts <job_id> [--file <relpath> \| --export <dir>] [--max-bytes <N>]` | List, stream bounded text/JSON files, or export copies of sealed job or sweep artifacts (`summary.json`, `eval_out.tar.gz`, `server.log`, `wmb_out.tgz`, sweep `bench/` files) without shadowing into `runs/`. |
 | `job search [--id <id>] [--candidate <id>] [--trial <str>] [--kind <k>] [--status <s>]` | JSONL search over tracked benchmark and accuracy jobs. |
 
 ---

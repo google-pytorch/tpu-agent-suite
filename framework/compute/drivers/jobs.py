@@ -44,6 +44,8 @@ from typing import Any, Callable
 
 from framework import jsonio, paths, utils
 
+from . import errors
+
 Path = pathlib.Path
 
 # Where `hc.py` points the compute commands it runs, so their jobs are
@@ -465,26 +467,30 @@ def _reject_symlinks(job_dir: Path, job_id: str) -> None:
 
 
 def seal_artifacts(driver: Any, record: JobRecord,
-                   dest_dir: Path) -> list[Path]:
-    """Fetch a sealed job's outputs write-once, then copy them to `dest_dir`.
+                   dest_dir: Path | None) -> list[Path]:
+    """Fetch a sealed job's outputs write-once, optionally copying to `dest_dir`.
 
     The one place artifact sealing happens, wrapped around any backend's
     `fetch_artifacts`. The first call after the job is terminal -- by the
     backend's own account, `driver.get_status`, never the record's -- fetches
     the outputs and the log into `<job_dir>/sealed/`, records their SHA-256
     digests under `extra["sealed_artifacts"]`, and sets
-    `extra["artifacts_sealed"]`. From then on nothing is fetched again, and
-    every call copies from that directory into `dest_dir`, which is normally
-    the run's artifacts directory the agent can read. Before the job is
-    terminal the outputs are fetched straight to `dest_dir` and nothing is
-    recorded, so a partial file cannot be sealed; the backend's own
-    terminal status is what gates it, so a forged `status` in a record
-    cannot either. A symlink anywhere in the job directory refuses the seal:
-    the copy would dereference it, and a workload (or anyone who could write
-    there) must not be able to seal `campaign.db` under an output's name.
+    `extra["artifacts_sealed"]`. From then on nothing is fetched again: when
+    `dest_dir` is provided every call copies from that directory into
+    `dest_dir`; when `dest_dir` is `None` (the default for sealed jobs when
+    `--out-dir` is omitted), outputs stay sealed without writing an extra
+    mutable copy into `runs/<run_id>/artifacts/`.
+    Before the job is terminal the outputs are fetched straight to `dest_dir`
+    (or skipped when `dest_dir` is `None`) and nothing is recorded, so a
+    partial file cannot be sealed; the backend's own terminal status is what
+    gates it, so a forged `status` in a record cannot either. A symlink
+    anywhere in the job directory refuses the seal: the copy would dereference
+    it, and a workload (or anyone who could write there) must not be able to
+    seal `campaign.db` under an output's name.
     """
-    dest_dir = Path(dest_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    if dest_dir is not None:
+        dest_dir = Path(dest_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
     sealed_dir = record.directory / SEALED_ARTIFACTS_DIRNAME
     if not record.extra.get("artifacts_sealed"):
         lock_path = record.directory / SEAL_LOCK_FILENAME
@@ -503,7 +509,16 @@ def seal_artifacts(driver: Any, record: JobRecord,
                     if sealed_dir.exists():
                         shutil.rmtree(sealed_dir)
                     sealed_dir.mkdir(parents=True, exist_ok=True)
-                    driver.fetch_artifacts(record.job_id, sealed_dir)
+                    deferred_err: errors.NotConfigured | None = None
+                    try:
+                        driver.fetch_artifacts(record.job_id, sealed_dir)
+                    except errors.NotConfigured as exc:
+                        cur = JobRecord.load(record.job_id) or record
+                        if (exc.error_code == "STAGING_NOT_CONFIGURED"
+                                and cur.extra.get("outputs_in_log")):
+                            deferred_err = exc
+                        else:
+                            raise
                     try:
                         _reject_symlinks(record.directory, record.job_id)
                     except utils.TpuAgentSuiteError:
@@ -532,12 +547,21 @@ def seal_artifacts(driver: Any, record: JobRecord,
                     }
                     record.extra["artifacts_sealed"] = True
                     record.save()
+                    if deferred_err is not None:
+                        raise deferred_err
         if fetch_unsealed:
+            if dest_dir is None:
+                return []
             return driver.fetch_artifacts(record.job_id, dest_dir)
-    return _copy_tree(sealed_dir, dest_dir)
+    if dest_dir is None:
+        return ([
+            p for p in sorted(sealed_dir.rglob("*"))
+            if p.is_file() and not p.is_symlink()
+        ] if sealed_dir.is_dir() else [])
+    return copy_tree(sealed_dir, dest_dir)
 
 
-def _copy_tree(source: Path, dest: Path) -> list[Path]:
+def copy_tree(source: Path, dest: Path) -> list[Path]:
     """Copy every file under `source` into `dest`, returning the copies.
 
     Intra-tree hardlinks within `source` are recreated as hardlinks within
@@ -554,6 +578,11 @@ def _copy_tree(source: Path, dest: Path) -> list[Path]:
             continue
         target = dest / item.relative_to(source)
         if not same:
+            cur = dest
+            for part in item.relative_to(source).parts[:-1]:
+                cur = cur / part
+                if cur.is_symlink() or (cur.exists() and not cur.is_dir()):
+                    cur.unlink()
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.is_dir() and not target.is_symlink():
                 shutil.rmtree(target)

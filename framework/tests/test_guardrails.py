@@ -273,6 +273,9 @@ class TestGuardrails(_GuardrailsTestBase):
             (f"python3 {rt} hc hypothesis search", "allow"),
             (f"python3 {rt} hc candidate search --id 1", "allow"),
             (f"python3 {rt} hc --package {self.PKG} job logs 1", "allow"),
+            (f"python3 {rt} hc --package {self.PKG} job artifacts 1", "allow"),
+            (f"python3 {rt} hc --package {self.PKG} job artifacts 1 --file summary.json",
+             "allow"),
         ):
             self.assertEqual(self._pre(rid, "shell", {"command": cmd}),
                              want,

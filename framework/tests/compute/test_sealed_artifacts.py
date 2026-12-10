@@ -18,6 +18,7 @@ from __future__ import annotations
 import concurrent.futures
 import hashlib
 import io
+import json
 import os
 import pathlib
 import shutil
@@ -207,24 +208,32 @@ class TestSealedJobs(unittest.TestCase):
                               workspace=None,
                               json=True)
 
-        def fetch() -> int:
-            with redirect_stdout(io.StringIO()):
-                return compute_cli._action_job(drv, args)
+        def fetch() -> tuple[int, dict]:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = compute_cli._action_job(drv, args)
+            return rc, json.loads(buf.getvalue())
 
-        # Still running (this process is alive): fetched, not sealed.
-        fetch()
+        # Still running (this process is alive): unsealed, exits 1, empty outputs, no shadow copy.
+        rc, doc = fetch()
+        self.assertEqual(rc, 1)
+        self.assertFalse(doc["sealed"])
+        self.assertEqual(doc["outputs"], {})
         self.assertFalse(
             jobs.JobRecord.load(job_id).extra.get("artifacts_sealed"))
         self.assertFalse(sealed_dir.exists())
+        self.assertFalse(served.exists())
 
-        # Finished: the complete output seals, log included, and is served,
-        # without reverting the terminal status `get_status` settled on disk.
+        # Finished: seals into protected storage without shadowing into runs/<run_id>/artifacts/.
         final = b'{"status": "ok", "latency_ms": 9.5}\n'
         (record.directory / "summary.json").write_bytes(final)
         (record.directory / "output.log").write_text("all done\n")
         (record.directory / "exit_code.txt").write_text("0\n")
         with mock.patch.object(jobs, "process_is_alive", return_value=False):
-            self.assertEqual(fetch(), 0)
+            rc, doc = fetch()
+            self.assertEqual(rc, 0)
+            self.assertTrue(doc["sealed"])
+            self.assertEqual(doc["outputs"], {"summary.json": "summary.json"})
         after = jobs.JobRecord.load(job_id)
         assert after is not None
         self.assertEqual((after.status, after.exit_code), ("COMPLETED", 0))
@@ -234,17 +243,16 @@ class TestSealedJobs(unittest.TestCase):
         self.assertEqual((sealed_dir / "summary.json").read_bytes(), final)
         self.assertEqual((sealed_dir / f"{job_id}.log").read_text(),
                          "all done\n")
-        self.assertEqual((served / "summary.json").read_bytes(), final)
+        self.assertFalse(served.exists())
 
-        # Never collected again: tampering with the source or the served
-        # copy changes nothing, and the driver is not asked.
+        # Never collected again: tampering with the source changes nothing,
+        # and explicit `--out-dir` copies from sealed/ without calling the driver.
         (record.directory / "summary.json").write_bytes(b'{"status":"fake"}')
-        (served / "summary.json").write_bytes(b"hacked")
         args.out_dir = str(self.home_dir / "custom_out")
         with mock.patch.object(drv,
                                "fetch_artifacts",
                                side_effect=AssertionError("must not refetch")):
-            self.assertEqual(fetch(), 0)
+            self.assertEqual(fetch()[0], 0)
         self.assertEqual(
             (self.home_dir / "custom_out" / "summary.json").read_bytes(),
             final)
@@ -513,10 +521,107 @@ class TestSealedJobs(unittest.TestCase):
         (colliding_dir / "nested").mkdir(parents=True, exist_ok=True)
         (colliding_dir / "nested" / "old.txt").write_bytes(b"stale")
 
-        copied = jobs._copy_tree(src, dest)
-        self.assertEqual(copied, [dest / "summary.json"])
+        (src / "sub" / "nested.json").parent.mkdir(parents=True, exist_ok=True)
+        (src / "sub" / "nested.json").write_bytes(b'{"n": 1}')
+        (dest / "sub").write_bytes(b"file colliding with parent dir")
+        copied = jobs.copy_tree(src, dest)
+        self.assertEqual(copied,
+                         [dest / "sub" / "nested.json", dest / "summary.json"])
         self.assertTrue((dest / "summary.json").is_file())
         self.assertEqual((dest / "summary.json").read_bytes(), b'{"ok": true}')
+        self.assertEqual((dest / "sub" / "nested.json").read_bytes(),
+                         b'{"n": 1}')
+
+    def test_partial_seal_on_staging_not_configured_respects_outputs_in_log(
+            self) -> None:
+        """Lost large pod-log outputs still seal landed small outputs; GCS-staged ones stay unsealed."""
+        from framework.compute.drivers import errors
+
+        declared = [{"remote": "summary.json"}, {"remote": "wmb_out.tgz"}]
+        payload = b'{"status": "ok"}\n'
+
+        # 1. `outputs_in_log` set: pod already exited without GCS; partial seal + re-raise.
+        log_jid = "job-20261110070000-990081"
+        log_rec = self._create_sealed(
+            log_jid,
+            backend="gke_job",
+            status="COMPLETED",
+            extra={
+                "outputs": declared,
+                "outputs_in_log": "no_bucket"
+            },
+        )
+
+        class _PartialLogDriver:
+
+            def get_status(self, _jid):
+                return log_rec
+
+            def fetch_artifacts(self, _jid, dest):
+                (Path(dest) / "summary.json").write_bytes(payload)
+                raise errors.NotConfigured(
+                    "outputs too large for pod log",
+                    "STAGING_NOT_CONFIGURED",
+                    ["staging_bucket"],
+                )
+
+            def fetch_logs(self, _jid):
+                return "pod log\n"
+
+        with self.assertRaises(errors.NotConfigured) as ctx:
+            jobs.seal_artifacts(_PartialLogDriver(), log_rec, None)
+        self.assertEqual(ctx.exception.error_code, "STAGING_NOT_CONFIGURED")
+        reloaded = jobs.JobRecord.load(log_jid)
+        assert reloaded is not None
+        self.assertTrue(reloaded.extra.get("artifacts_sealed"))
+        self.assertEqual(reloaded.extra.get("sealed_artifacts"),
+                         {"summary.json": _sha256_bytes(payload)})
+
+        # 2. `outputs_in_log` unset: bucket merely cleared locally; must NOT seal so retry works.
+        gcs_jid = "job-20261110070000-990082"
+        gcs_rec = self._create_sealed(
+            gcs_jid,
+            backend="gke_job",
+            status="COMPLETED",
+            extra={"outputs": declared},
+        )
+        attempts = 0
+
+        class _RecoverableGcsDriver:
+
+            def get_status(self, _jid):
+                return gcs_rec
+
+            def fetch_artifacts(self, _jid, dest):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise errors.NotConfigured(
+                        "staging_bucket unset",
+                        "STAGING_NOT_CONFIGURED",
+                        ["staging_bucket"],
+                    )
+                (Path(dest) / "summary.json").write_bytes(payload)
+                (Path(dest) / "wmb_out.tgz").write_bytes(b"tgz")
+                return [
+                    Path(dest) / "summary.json",
+                    Path(dest) / "wmb_out.tgz"
+                ]
+
+            def fetch_logs(self, _jid):
+                return "pod log\n"
+
+        drv = _RecoverableGcsDriver()
+        with self.assertRaises(errors.NotConfigured):
+            jobs.seal_artifacts(drv, gcs_rec, None)
+        self.assertFalse(
+            jobs.JobRecord.load(gcs_jid).extra.get("artifacts_sealed"))
+        jobs.seal_artifacts(drv, jobs.JobRecord.load(gcs_jid), None)
+        after = jobs.JobRecord.load(gcs_jid)
+        assert after is not None
+        self.assertTrue(after.extra.get("artifacts_sealed"))
+        self.assertEqual(set(after.extra["sealed_artifacts"]),
+                         {"summary.json", "wmb_out.tgz"})
 
 
 if __name__ == "__main__":

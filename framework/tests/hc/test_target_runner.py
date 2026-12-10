@@ -15,12 +15,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -350,6 +353,87 @@ class TestTargetRunner(unittest.TestCase):
             [980.0, 980.0],
         )
         self.assertEqual(summary["environment"]["image_digest"], "sha256:cafe")
+        tgz = self.workdir / "wmb_out.tgz"
+        self.assertTrue(tgz.is_file())
+        with tarfile.open(tgz, "r:gz") as tf:
+            names = {
+                m.name.lstrip("./")
+                for m in tf.getmembers() if m.isfile()
+            }
+        self.assertIn("image.txt", names)
+        self.assertIn("effective_args.json", names)
+        self.assertIn("wmb/forward/result.json", names)
+
+        # Passing `--out` on a `.json` target is rejected, and `finally` still emits fallback outputs.
+        bad_out = self.workdir / "bad_out"
+        bad_out.mkdir()
+        for fname in ("plan.steps.json", "forward_run.py",
+                      "__hc_context.json"):
+            shutil.copy2(self.workdir / fname, bad_out / fname)
+        with self.assertRaisesRegex(ValueError, "--out"):
+            target_runner.run_microbenchmark(bad_out, ["--out", "wmb_out"])
+        self.assertTrue((bad_out / "summary.json").is_file())
+        self.assertTrue((bad_out / "wmb_out.tgz").is_file())
+
+        # Malformed `__flags.json` also emits fallback outputs via `finally`.
+        bad_flags = self.workdir / "bad_flags"
+        bad_flags.mkdir()
+        for fname in ("plan.steps.json", "forward_run.py",
+                      "__hc_context.json"):
+            shutil.copy2(self.workdir / fname, bad_flags / fname)
+        (bad_flags / "__flags.json").write_text("{not json", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            target_runner.run_microbenchmark(bad_flags, [])
+        self.assertTrue((bad_flags / "summary.json").is_file())
+        self.assertTrue((bad_flags / "wmb_out.tgz").is_file())
+
+    def test_microbenchmark_and_eval_early_exit_emit_declared_outputs(
+            self) -> None:
+        # Microbenchmark patch exit 4 still writes summary.json, wmb_out.tgz, and WMB_PATCH.
+        mb = self.workdir / "mb_fail"
+        mb.mkdir()
+        (mb / "plan.steps.json").write_text("{}", encoding="utf-8")
+        (mb / "forward_run.py").write_text("raise SystemExit(0)\n",
+                                           encoding="utf-8")
+        (mb / "candidate.patch").write_text("--- a/x\n+++ b/x\n",
+                                            encoding="utf-8")
+        (mb / "apply_vllm_patch.sh").write_text("#!/bin/bash\nexit 4\n",
+                                                encoding="utf-8")
+        (mb / "__hc_context.json").write_text(
+            json.dumps({
+                "runner_mode": "run-microbenchmark",
+                "engine": "vllm",
+                "image": "img@sha256:beef",
+                "microbenchmark_target": "plan.steps.json",
+                "min_replicates": 1,
+            }),
+            encoding="utf-8",
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = target_runner.run_microbenchmark(mb, [])
+        self.assertEqual(rc, 4)
+        self.assertIn("WMB_PATCH name=candidate.patch", out.getvalue())
+        self.assertIn("exit=4", out.getvalue())
+        self.assertTrue((mb / "summary.json").is_file())
+        self.assertTrue((mb / "wmb_out.tgz").is_file())
+
+        # Eval early failure before eval_recipe.sh still emits server.log, eval_out.tar.gz, summary.json.
+        ev = self.workdir / "ev_fail"
+        ev.mkdir()
+        (ev / "__hc_context.json").write_text(
+            json.dumps({
+                "engine": "vllm",
+                "target_model": "org/model",
+                "eval_recipe_args": "BAD_KEY=1",
+            }),
+            encoding="utf-8",
+        )
+        with self.assertRaises(ValueError):
+            target_runner.run_eval(ev, [])
+        self.assertTrue((ev / "server.log").is_file())
+        self.assertTrue((ev / "eval_out.tar.gz").is_file())
+        self.assertTrue((ev / "summary.json").is_file())
 
     def test_eval_cmd_qwen_json_glm_kv_and_seed_rules(self) -> None:
         fake_bin = self.workdir / "bin"
