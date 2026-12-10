@@ -418,10 +418,11 @@ def generate_test_sh(
             export VERTEXAI_PROJECT="${VERTEXAI_PROJECT:-tpu-nexus-767207}"
             export CLOUD_ML_REGION="${CLOUD_ML_REGION:-global}"
             export LITELLM_NUM_RETRIES="${LITELLM_NUM_RETRIES:-8}"
-            export LITELLM_RETRY_AFTER="${LITELLM_RETRY_AFTER:-3}"
+            export LITELLM_RETRY_AFTER="${LITELLM_RETRY_AFTER:-10}"
             export DEFAULT_MAX_RETRIES="${DEFAULT_MAX_RETRIES:-10}"
             export INITIAL_RETRY_DELAY="${INITIAL_RETRY_DELAY:-2.0}"
             export MAX_RETRY_DELAY="${MAX_RETRY_DELAY:-60.0}"
+            export REWARDKIT_MAX_CONCURRENT_LLM="${REWARDKIT_MAX_CONCURRENT_LLM:-1}"
         """)
     ]
 
@@ -441,14 +442,14 @@ def generate_test_sh(
         cleandoc("""
             # Phase 2: RewardKit execution with transient retry handling
             MAX_RETRIES=5
-            RETRY_DELAY=3
+            RETRY_DELAY="${VERIFIER_INITIAL_RETRY_DELAY:-15}"
             EXIT_CODE=0
 
             for ((i=1; i<=MAX_RETRIES; i++)); do
               if command -v rewardkit >/dev/null 2>&1; then
-                rewardkit "${TESTS_DIR}" --workspace "${WORKSPACE_DIR}" --output "${LOGS_DIR}/verifier/reward.json" --max-concurrent-llm 2 && EXIT_CODE=0 && break || EXIT_CODE=$?
+                rewardkit "${TESTS_DIR}" --workspace "${WORKSPACE_DIR}" --output "${LOGS_DIR}/verifier/reward.json" --max-concurrent-llm "${REWARDKIT_MAX_CONCURRENT_LLM}" && EXIT_CODE=0 && break || EXIT_CODE=$?
               else
-                uvx --with google-auth --from harbor-rewardkit rewardkit "${TESTS_DIR}" --workspace "${WORKSPACE_DIR}" --output "${LOGS_DIR}/verifier/reward.json" --max-concurrent-llm 2 && EXIT_CODE=0 && break || EXIT_CODE=$?
+                uvx --with google-auth --from harbor-rewardkit rewardkit "${TESTS_DIR}" --workspace "${WORKSPACE_DIR}" --output "${LOGS_DIR}/verifier/reward.json" --max-concurrent-llm "${REWARDKIT_MAX_CONCURRENT_LLM}" && EXIT_CODE=0 && break || EXIT_CODE=$?
               fi
               if [ "$i" -lt "$MAX_RETRIES" ]; then
                 echo "[test.sh] Verifier transient error ($EXIT_CODE). Retrying in ${RETRY_DELAY}s ($i/$MAX_RETRIES)..."

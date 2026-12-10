@@ -44,22 +44,30 @@ elif [ -f "/logs/agent/trajectory.json" ] && [ ! -f "/logs/trajectory.json" ]; t
   cp /logs/agent/trajectory.json /logs/trajectory.json 2>/dev/null || true
 fi
 
-if ! command -v uvx &> /dev/null; then
+if ! command -v rewardkit >/dev/null 2>&1 && ! command -v uvx >/dev/null 2>&1; then
   echo "[*] Installing uv for verifier..."
   curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="/usr/local/bin" sh > /dev/null 2>&1 || true
   export PATH="/usr/local/bin:$HOME/.cargo/bin:$PATH"
 fi
 
-export DEFAULT_MAX_RETRIES=10
-export INITIAL_RETRY_DELAY=2.0
-export MAX_RETRY_DELAY=60.0
+export LITELLM_NUM_RETRIES="${LITELLM_NUM_RETRIES:-8}"
+export LITELLM_RETRY_AFTER="${LITELLM_RETRY_AFTER:-10}"
+export DEFAULT_MAX_RETRIES="${DEFAULT_MAX_RETRIES:-10}"
+export INITIAL_RETRY_DELAY="${INITIAL_RETRY_DELAY:-2.0}"
+export MAX_RETRY_DELAY="${MAX_RETRY_DELAY:-60.0}"
+export REWARDKIT_MAX_CONCURRENT_LLM="${REWARDKIT_MAX_CONCURRENT_LLM:-1}"
 
 MAX_VERIFIER_ATTEMPTS=5
-RETRY_DELAY=5
+RETRY_DELAY="${VERIFIER_INITIAL_RETRY_DELAY:-15}"
+EXIT_CODE=0
 
-for attempt in $(seq 1 "$MAX_VERIFIER_ATTEMPTS"); do
+for ((attempt = 1; attempt <= MAX_VERIFIER_ATTEMPTS; attempt++)); do
   echo "[*] Running verifier (attempt $attempt/$MAX_VERIFIER_ATTEMPTS)..."
-  uvx --with google-auth --from "harbor-rewardkit>=0.2.2" rewardkit /tests --workspace /workspace --max-concurrent-llm 2 && EXIT_CODE=0 && break || EXIT_CODE=$?
+  if command -v rewardkit >/dev/null 2>&1; then
+    rewardkit /tests --workspace /workspace --max-concurrent-llm "${REWARDKIT_MAX_CONCURRENT_LLM}" && EXIT_CODE=0 && break || EXIT_CODE=$?
+  else
+    uvx --with google-auth --from "harbor-rewardkit>=0.2.2" rewardkit /tests --workspace /workspace --max-concurrent-llm "${REWARDKIT_MAX_CONCURRENT_LLM}" && EXIT_CODE=0 && break || EXIT_CODE=$?
+  fi
   if [ "$attempt" -lt "$MAX_VERIFIER_ATTEMPTS" ]; then
     echo "[!] Verifier encountered an error (exit code $EXIT_CODE), waiting ${RETRY_DELAY}s before retrying..."
     sleep "$RETRY_DELAY"

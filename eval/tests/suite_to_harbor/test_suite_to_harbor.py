@@ -585,6 +585,64 @@ evaluation:
             self.assertEqual(3, result.returncode)
             self.assertEqual(5, len((bin_dir / "runs").read_text().split()))
 
+    def test_generate_test_sh_throttles_llm_concurrency_and_backoff(
+            self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            bin_dir = pathlib.Path(tmp_dir)
+            (bin_dir / "rewardkit").write_text(
+                f"#!/bin/sh\necho \"$*\" >> {bin_dir / 'args'}\nexit 1\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "rewardkit").chmod(0o755)
+            (bin_dir / "sleep").write_text(
+                f"#!/bin/sh\necho \"$1\" >> {bin_dir / 'sleeps'}\nexit 0\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "sleep").chmod(0o755)
+            test_sh = bin_dir / "test.sh"
+            test_sh.write_text(template_generators.generate_test_sh(),
+                               encoding="utf-8")
+            logs_dir = bin_dir / "logs"
+            ws_dir = bin_dir / "ws"
+            ws_dir.mkdir()
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("REWARDKIT_MAX_CONCURRENT_LLM",
+                             "VERIFIER_INITIAL_RETRY_DELAY")
+            }
+            env.update({
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "LOGS_DIR": str(logs_dir),
+                "WORKSPACE_DIR": str(ws_dir),
+            })
+            result = subprocess.run(["bash", str(test_sh)],
+                                    env=env,
+                                    capture_output=True,
+                                    check=False)
+            self.assertEqual(1, result.returncode)
+            self.assertEqual(
+                ["15", "30", "60", "120"],
+                (bin_dir / "sleeps").read_text(encoding="utf-8").split(),
+            )
+            args_lines = (bin_dir /
+                          "args").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(5, len(args_lines))
+            self.assertTrue(
+                all("--max-concurrent-llm 1" in line for line in args_lines))
+
+            close_gaps_sh = (Path(__file__).resolve().parents[3] / "eval" /
+                             "datasets" / "nightly-close-gaps" /
+                             "close-gaps-gemma-4-31b-it" / "tests" / "test.sh")
+            self.assertEqual(
+                subprocess.run(["bash", "-n", str(close_gaps_sh)],
+                               check=False).returncode,
+                0,
+            )
+            cg_text = close_gaps_sh.read_text(encoding="utf-8")
+            self.assertIn('REWARDKIT_MAX_CONCURRENT_LLM:-1', cg_text)
+            self.assertIn('VERIFIER_INITIAL_RETRY_DELAY:-15', cg_text)
+
     def test_resolve_path_with_gcs_uri(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             cache_root = Path(tmp_dir)
