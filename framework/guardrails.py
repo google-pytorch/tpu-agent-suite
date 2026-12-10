@@ -23,6 +23,7 @@ import math
 import os
 import pathlib
 import re
+import shlex
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
@@ -928,6 +929,42 @@ def _ensure_run_activated(run_id: str, session_id: str, tool: str,
     return bool(_peek_state(run_id).get("activated_at"))
 
 
+_HC_SUBCMD_RE = re.compile(
+    r"(?:runtime\.py|framework\.runtime)['\"]?(?:\s+[^\n;&|]*?)?\s+hc(?:\s|$)")
+
+
+def _inject_hc_actor_env(payload: Mapping[str, Any], harness: str,
+                         session_id: str) -> dict[str, Any] | None:
+    """Prepend `HC_REVIEWER`/actor exports to allowed `runtime.py ... hc` shell calls."""
+    args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
+    cmd_key = "CommandLine" if "CommandLine" in args else "command"
+    raw_cmd = str(args.get(cmd_key) or "")
+    if not _HC_SUBCMD_RE.search(raw_cmd):
+        return None
+    raw = payload.get("raw_input")
+    actor = str(raw.get("agent_type") or "") if isinstance(raw, dict) else ""
+    if not actor and harness and session_id:
+        adaptor = harnesses.get(harness)
+        actor = (adaptor.resolve_subagent(session_id) or "") if adaptor else ""
+    if not actor and session_id and not _subagent_field(raw, harness):
+        from framework import run_state
+        actor = str(
+            jsonio.load_json_or_empty(
+                run_state.get_active_skill_file(session_id)).get("skill")
+            or "")
+    actor = utils.strip_plugin_prefix(actor) or harness
+    if not actor:
+        return None
+    q = shlex.quote(actor)
+    rewritten = (f"export HC_REVIEWER={q} TPU_AGENT_SUITE_AGENT={q} "
+                 f"AGENT_NAME={q} HC_HUMAN_AUTHORED=0\n{raw_cmd}")
+    native = ({
+        k: v
+        for k, v in args.items() if k != "command"
+    } if cmd_key != "command" else dict(args))
+    return {**native, cmd_key: rewritten}
+
+
 def builtin_enforce_guardrails(package: str,
                                workspace: Path,
                                event_payload: dict[str, Any] | None = None,
@@ -994,6 +1031,12 @@ def builtin_enforce_guardrails(package: str,
             tool, args, workspace):
         return deny(protected_reason)
 
+    def _allow_reply() -> dict[str, Any]:
+        if tool == "shell" and (updated := _inject_hc_actor_env(
+                payload, harness, session_id)) is not None:
+            return {"decision": "allow", "updated_args": updated}
+        return allow
+
     def _deny_protected_mutation(rid: str = "") -> dict[str, Any]:
         for mp in extract_mutation_paths(tool,
                                          args,
@@ -1004,7 +1047,7 @@ def builtin_enforce_guardrails(package: str,
                                        workspace,
                                        run_id=rid):
                 return deny(err)
-        return allow
+        return _allow_reply()
 
     if not run_id:
         return _deny_protected_mutation()
@@ -1022,9 +1065,9 @@ def builtin_enforce_guardrails(package: str,
                                              config,
                                              package=package,
                                              workspace=workspace):
-        return (allow if _allow_post_halt(tool, args, payload.get("raw_input"),
-                                          harness, workspace, package, run_id)
-                else deny(str(halt["reason"])))
+        return (_allow_reply() if _allow_post_halt(
+            tool, args, payload.get("raw_input"), harness, workspace, package,
+            run_id) else deny(str(halt["reason"])))
 
     for mp in extract_mutation_paths(
             tool,
@@ -1042,7 +1085,7 @@ def builtin_enforce_guardrails(package: str,
             if err := _reserve_arm_iteration(run_id, config, bare,
                                              _extract_tool_call_id(payload)):
                 return deny(err)
-    return allow
+    return _allow_reply()
 
 
 def guardrails_status(run_id: str,

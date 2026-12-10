@@ -295,11 +295,23 @@ class TestPurgeData(helpers.RuntimeTestCase):
             package="test-pkg@1.0.0",
         )
         self.assertTrue(run_root.is_dir())
+        camp_db = paths.get_campaigns_root() / "campaign.db"
+        camp_db.parent.mkdir(parents=True, exist_ok=True)
+        camp_db.write_text("db", encoding="utf-8")
+        pkg = paths.get_package_storage_root("test-pkg",
+                                             "1.0.0") / "build.json"
+        pkg.parent.mkdir(parents=True, exist_ok=True)
+        pkg.write_text("{}", encoding="utf-8")
+        env_file = paths.get_tpu_agent_suite_home() / "environment.json"
+        env_file.write_text("{}", encoding="utf-8")
 
         with contextlib.redirect_stdout(io.StringIO()):
             run_state.purge_data(force=True)
 
         self.assertFalse(paths.get_runs_root().is_dir())
+        self.assertFalse(paths.get_campaigns_root().exists())
+        self.assertTrue(pkg.is_file())
+        self.assertTrue(env_file.is_file())
         self.assertIsNone(run_state.resolve_session_run_id("conv-purge"))
         self.assertIsNone(
             antigravity_hooks.resolve_session_hook_context(

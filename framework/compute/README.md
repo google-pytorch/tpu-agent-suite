@@ -560,10 +560,12 @@ Query or control asynchronous jobs submitted via `submit`:
 # NOT_OWN_JOB, since on a shared cluster it is another run's or a person's.
 {{runtime}} compute job cancel --job-id <id>
 
-# Cancel every job the run left active, except those submitted with
-# `--serve`. The package's `session-end-reap` hook (builtin `reap-jobs`, on
-# SessionEnd) runs this for the session's run when the session is over; this
-# is the manual form. Reaped and skipped ids are both reported.
+# Cancel every job the run left active, except standalone jobs submitted with
+# `--serve` (detached `hc` sweep wrappers and the servers they own are always
+# terminated, regardless of `--include-serving`). The package's
+# `session-end-reap` hook (builtin `reap-jobs`, on SessionEnd) runs this for
+# the session's run when the session is over; this is the manual form. Reaped
+# and skipped ids are both reported.
 {{runtime}} compute job reap [--run-id <run_id>]
 
 # Clear the run completely, serving jobs included. A serving job the reaper

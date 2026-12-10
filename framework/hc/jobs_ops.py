@@ -556,6 +556,7 @@ def _finish_benchmark_settlement(
     settled_job_ids: list[str],
     affected_trials: list[tuple[str, int, str]],
     extra_telem: Mapping[str, Any] | None = None,
+    failure_status: str = constants.JobStatus.FAILED.value,
 ) -> None:
     protocol_id = int(protocol_row["id"])
     parsed_cache: dict[str, metrics.ParsedBenchmarkJob] = {}
@@ -611,8 +612,8 @@ def _finish_benchmark_settlement(
                     trial=trial,
                     cache=parsed_cache,
                 )
-        to_status = (constants.JobStatus.SUCCEEDED.value if parsed_jobs
-                     is not None else constants.JobStatus.FAILED.value)
+        to_status = (constants.JobStatus.SUCCEEDED.value
+                     if parsed_jobs is not None else failure_status)
         db.exec_query(conn,
                       "update_job_status",
                       status=to_status,
@@ -683,8 +684,12 @@ def _settle_sweep_job(
     spec = jsonio.load_json_or_empty(sweep_dir /
                                      sweep_runner.WRAPPER_SPEC_FILE)
 
-    def _finish(clean_exit: bool, runtime_ids: list[str],
-                elapsed_s: float | None) -> None:
+    def _finish(
+        clean_exit: bool,
+        runtime_ids: list[str],
+        elapsed_s: float | None,
+        failure_status: str = constants.JobStatus.FAILED.value,
+    ) -> None:
         _finish_benchmark_settlement(
             conn,
             campaign_id=campaign_id,
@@ -701,6 +706,7 @@ def _settle_sweep_job(
             settled_job_ids=settled_job_ids,
             affected_trials=affected_trials,
             extra_telem={"runtime_job_ids": runtime_ids},
+            failure_status=failure_status,
         )
 
     if done_path.is_file():
@@ -720,16 +726,19 @@ def _settle_sweep_job(
                 or fresh["status"] != constants.JobStatus.DISPATCHED.value):
             return
         if done_path.is_file():
-            clean_exit, runtime_ids, elapsed_s = _read_sweep_done(
-                done_path, meta)
-        else:
-            clean_exit = False
-            bench_dir = Path(spec.get("bench_dir") or (sweep_dir / "bench"))
+            _finish(*_read_sweep_done(done_path, meta))
+            return
+        bench_dir = Path(spec.get("bench_dir") or (sweep_dir / "bench"))
+        cancelled = sweep_runner.is_sweep_cancelled(sweep_dir)
+        if not cancelled:
             sweep_runner.run_inference_cleanup(spec, bench_dir)
-            runtime_ids = list(
-                sweep_runner.collect_inference_runtime_jobs(bench_dir))
-            elapsed_s = _parse_iso_elapsed_s(meta.get("started_at"))
-        _finish(clean_exit, runtime_ids, elapsed_s)
+        _finish(
+            False,
+            list(sweep_runner.collect_inference_runtime_jobs(bench_dir)),
+            _parse_iso_elapsed_s(meta.get("started_at")),
+            failure_status=(constants.JobStatus.CANCELLED.value if cancelled
+                            else constants.JobStatus.FAILED.value),
+        )
 
 
 def _settle_single_job(

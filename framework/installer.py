@@ -40,7 +40,8 @@ _PACKAGE_ROOT = str(pathlib.Path(__file__).resolve().parents[1])
 if _PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, _PACKAGE_ROOT)
 
-from framework import harnesses, jsonio, paths, plugin_env, utils  # noqa: E402
+from framework import (  # noqa: E402  # isort: skip
+    harnesses, jsonio, paths, plugin_env, run_state, utils)
 
 Path = pathlib.Path
 
@@ -1030,8 +1031,7 @@ def install(
         check_ledger_schema(previous_ownership, resolved_scope, dest_path)
 
     if purge_data:
-        if any(p.is_dir()
-               for p in (paths.get_runs_root(), paths.get_sessions_root())):
+        if any(p.is_dir() for p in run_state.purge_data_roots()):
             if non_interactive and not force:
                 raise TpuAgentSuiteError(
                     "refusing to purge run data in non-interactive mode without --force"
@@ -1039,9 +1039,10 @@ def install(
             if not non_interactive:
                 print(
                     "\nWARNING: --purge-data will PERMANENTLY DESTROY all past runs, "
-                    "experiment artifacts and session records in "
-                    f"{paths.RUNS_HOME_SPELLING}/ and"
-                    f" {paths.TPU_AGENT_SUITE_HOME_SPELLING}/{paths.SESSIONS_DIRNAME}/.\n",
+                    "experiment artifacts, campaign state, and session records in "
+                    f"{paths.RUNS_HOME_SPELLING}/, "
+                    f"{paths.TPU_AGENT_SUITE_HOME_SPELLING}/{paths.SESSIONS_DIRNAME}/, "
+                    f"and {paths.CAMPAIGNS_HOME_SPELLING}/.\n",
                     file=sys.stderr,
                 )
                 if not _confirmed(
@@ -1061,8 +1062,8 @@ def install(
         check_host(distribution)
 
     if purge_data:
-        # Session records name runs, so they go with them.
-        for central in (paths.get_runs_root(), paths.get_sessions_root()):
+        # Session records and campaign state name runs, so they go with them.
+        for central in run_state.purge_data_roots():
             if central.is_dir():
                 shutil.rmtree(central, ignore_errors=True)
 

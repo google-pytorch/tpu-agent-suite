@@ -1526,12 +1526,13 @@ def _action_job_reap(args: argparse.Namespace, resolve: DriverResolver) -> int:
 
     driver_for = _job_drivers(args, resolve, run_id)
     include_serving = getattr(args, "include_serving", False)
-    # Read before the reap: afterwards these records are terminal either way.
-    serving = [] if include_serving else jobs.serving_jobs(run_id)
     reaped, failed = jobs.reap_jobs(
         run_id,
         lambda job_id: driver_for(jobs.JobRecord.load(job_id)),
         include_serving=include_serving)
+    # Read after the reap so sweep-owned servers just cancelled aren't reported
+    # as still running.
+    serving = [] if include_serving else jobs.serving_jobs(run_id)
     if getattr(args, "json", False):
         print(
             json.dumps({

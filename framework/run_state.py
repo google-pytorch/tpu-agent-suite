@@ -225,21 +225,33 @@ def get_active_skill_file(session_id: str) -> Path:
             f"{_safe_path_component(session_id)}.active-skill.json")
 
 
+def purge_data_roots() -> tuple[Path, ...]:
+    """Central store directories cleared by `purge-data`.
+
+    Includes runs, session records, and the protected campaigns store
+    (`campaign.db`, `campaigns/<id>/`, `sealed_jobs/`, logs, and per-run
+    pointers/guardrails under `campaigns/runs/`). Installed packages and
+    compute configuration (`environment.json`, `ownership.json`) are kept.
+    """
+    return (
+        paths.get_runs_root(),
+        paths.get_sessions_root(),
+        paths.get_campaigns_root(),
+    )
+
+
 def purge_data(force: bool = False) -> None:
-    """Purge central run history, session records, and sealed run guardrails."""
-    targets = [
-        p for p in (paths.get_runs_root(), paths.get_sessions_root(),
-                    paths.get_sealed_guardrails_root()) if p.is_dir()
-    ]
+    """Purge central run history, session records, and protected campaign data."""
+    targets = [p for p in purge_data_roots() if p.is_dir()]
     if not targets:
         return
     if not force:
         listing = "\n".join(f"  {p}" for p in targets)
         try:
             choice = input(
-                "Are you sure you want to permanently delete all run data, artifacts, "
-                f"and session records in:\n{listing}\n[y/N]: ").strip().lower(
-                )
+                "Are you sure you want to permanently delete all run data, "
+                "artifacts, campaign state, and session records in:\n"
+                f"{listing}\n[y/N]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             choice = "n"
         if choice not in ("y", "yes"):
@@ -247,7 +259,8 @@ def purge_data(force: bool = False) -> None:
             return
     for target in targets:
         shutil.rmtree(target, ignore_errors=True)
-    print("Purged all run data, artifacts, and session records.")
+    print(
+        "Purged all run data, artifacts, campaign state, and session records.")
 
 
 def session_for_run(run_id: str) -> str:

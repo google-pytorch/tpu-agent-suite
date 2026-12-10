@@ -15,6 +15,10 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
+import json
 import os
 import pathlib
 import shutil
@@ -336,6 +340,174 @@ class TestSpawn(_LeaseTestCase):
             proc.wait.side_effect = subprocess.TimeoutExpired("reap", 2.0)
             self.assertEqual(lease.spawn_reap(RUN, self.tmp, "pkg@1"), [])
             proc.kill.assert_not_called()
+
+    def test_reap_jobs_orphans_and_spawn_reap_cover_hc_sweeps(self):
+        """Detached `hc` sweeps are killed before child jobs and reaped when orphaned."""
+        from framework.hc import sweep_runner
+
+        def _make_sweep(run_id: str, sweep_id: str):
+            sw_dir = paths.get_campaigns_root() / "1/sweeps" / sweep_id
+            sw_dir.mkdir(parents=True, exist_ok=True)
+            proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
+            self.addCleanup(lambda p=proc: (p.kill(), p.wait())
+                            if p.poll() is None else None)
+            base = {
+                "sweep_job_id": sweep_id,
+                "campaign_id": 1,
+                "run_id": run_id
+            }
+            jsonio.write_json(
+                sw_dir / sweep_runner.WRAPPER_META_FILE, {
+                    **base,
+                    "pid": proc.pid,
+                    "pid_start_token": jobs.process_started(proc.pid),
+                })
+            jsonio.write_json(sw_dir / sweep_runner.WRAPPER_SPEC_FILE, {
+                **base,
+                "bench_dir": str(sw_dir / "bench"),
+            })
+            return sw_dir, proc
+
+        # 1. `reap_jobs` cancels sweep before batch jobs and is idempotent.
+        sw1, p1 = _make_sweep(RUN, "sweep_20261209000001_111111")
+        self._live("job-after-sweep")
+        order: list[str] = []
+        real_cancel = sweep_runner.cancel_sweep_wrapper
+        self.resolve.return_value.cancel.side_effect = (
+            lambda j: (order.append(f"job:{j}"), jobs.JobRecord.load(j).mark(
+                "CANCELLED")))
+        with patch.object(
+                sweep_runner,
+                "cancel_sweep_wrapper",
+                side_effect=lambda d:
+            (order.append(f"sweep:{d.name}"), real_cancel(d))[1]):
+            self.assertEqual(
+                jobs.reap_jobs(RUN, lambda j: self.resolve(job_id=j)),
+                ([sw1.name, "job-after-sweep"], {}))
+            self.assertEqual(order,
+                             [f"sweep:{sw1.name}", "job:job-after-sweep"])
+            self.assertEqual(
+                jobs.reap_jobs(RUN, lambda j: self.resolve(job_id=j)),
+                ([], {}))
+        p1.wait(timeout=5)
+        self.assertTrue(sweep_runner.is_sweep_cancelled(sw1))
+        with patch.object(sweep_runner, "run_inference_cleanup") as mock_clean:
+            self.assertEqual(sweep_runner.cancel_sweep_wrapper(sw1),
+                             "Cancelled")
+            mock_clean.assert_not_called()
+
+        # 2. Orphaned run, `watch()`, and `spawn_reap` with only an active sweep.
+        self._claim(_gone(), run_id=OTHER_RUN)
+        sw2, p2 = _make_sweep(OTHER_RUN, "sweep_20261209000002_222222")
+        self.assertEqual(lease.reap_orphaned_jobs(self.resolve), ({
+            OTHER_RUN: [sw2.name]
+        }, {}))
+        p2.wait(timeout=5)
+
+        self._claim(_gone(), run_id=RUN)
+        sw_w, pw = _make_sweep(RUN, "sweep_20261209000005_555555")
+        now = [0.0]
+        self.assertEqual(
+            lease.watch(
+                RUN,
+                self.resolve,
+                grace=60,
+                poll=15,
+                retry=120,
+                sleep=lambda s: now.__setitem__(0, now[0] + s),
+                clock=lambda: now[0],
+            ),
+            ([sw_w.name], {}),
+        )
+        self.assertGreaterEqual(now[0], 60)
+        pw.wait(timeout=5)
+
+        sw3, p3 = _make_sweep(RUN, "sweep_20261209000003_333333")
+        with patch.object(lease, "subprocess") as msub:
+            msub.TimeoutExpired = subprocess.TimeoutExpired
+            msub.Popen.return_value.wait.side_effect = lambda timeout: sweep_runner.cancel_sweep_wrapper(
+                sw3)
+            self.assertEqual(lease.spawn_reap(RUN, self.tmp, "pkg@1"),
+                             [sw3.name])
+            msub.Popen.assert_called_once()
+        p3.wait(timeout=5)
+
+        # 3. Sweep errors never block batch reaping; live empty-run_id sweep is skipped.
+        self._live("job-despite-sweep-error")
+        with patch.object(sweep_runner,
+                          "reap_run_sweeps",
+                          side_effect=OSError("boom")), \
+             patch.object(sweep_runner,
+                          "list_active_sweeps",
+                          side_effect=OSError("boom")):
+            self.assertEqual(lease._active_sweeps(RUN), [])
+            self.assertEqual(
+                jobs.reap_jobs(RUN, lambda j: self.resolve(job_id=j)),
+                (["job-despite-sweep-error"], {
+                    "hc_sweeps": "boom"
+                }))
+        _make_sweep("", "sweep_20261209000004_444444")
+        self.assertEqual(sweep_runner.list_active_sweeps(), [])
+
+        # 4. Uncancelled owned server blocks `wrapper_cancelled.json`; workspace is forwarded;
+        #    plain `job reap` excludes cancelled sweep servers from `skipped_serving`.
+        sw_srv = self._live("srv-owned-live", serve=True)
+        self._live("srv-standalone", serve=True)
+        sw4, p4 = _make_sweep(RUN, "sweep_20261209000006_666666")
+        ws_dir = self.tmp / "ws-sweep"
+        ws_dir.mkdir()
+        jsonio.write_json(sw4 / "bench" / "sweep_status.json", {
+            "servers": [{
+                "label": "s0",
+                "job_id": sw_srv.job_id,
+                "owned": True
+            }]
+        })
+        with patch.object(sweep_runner,
+                          "run_inference_cleanup",
+                          return_value=True):
+            self.assertEqual(sweep_runner.cancel_sweep_wrapper(sw4), "Unknown")
+            self.assertFalse(sweep_runner.is_sweep_cancelled(sw4))
+        p4.wait(timeout=5)
+        with patch.object(sweep_runner,
+                          "verify_host_sweep_script",
+                          return_value=self.tmp / "serving_sweep.py"), \
+             patch.object(sweep_runner.subprocess,
+                          "run",
+                          return_value=subprocess.CompletedProcess([], 0)) as mrun:
+            self.assertTrue(
+                sweep_runner.run_inference_cleanup(
+                    {
+                        "campaign_id": 1,
+                        "run_id": RUN,
+                        "workspace": str(ws_dir),
+                    }, sw4 / "bench"))
+            self.assertEqual(mrun.call_args.kwargs["cwd"], str(ws_dir))
+            self.assertIn("--workspace", mrun.call_args.args[0])
+            self.assertIn(str(ws_dir), mrun.call_args.args[0])
+
+        from framework.compute import cli as compute_cli
+
+        def _fake_reap_sweeps(rid: str):
+            sw_srv.mark("CANCELLED")
+            return [sw4.name], {}
+
+        out_buf = io.StringIO()
+        ns = argparse.Namespace(run_id=RUN,
+                                workspace=ws_dir,
+                                package="pkg@1",
+                                profile=None,
+                                include_serving=False,
+                                orphaned=False,
+                                watch=False,
+                                json=True)
+        with patch.object(jobs,
+                          "_reap_hc_sweeps",
+                          side_effect=_fake_reap_sweeps), \
+             contextlib.redirect_stdout(out_buf):
+            compute_cli._action_job_reap(ns, self.resolve)
+        reap_doc = json.loads(out_buf.getvalue())
+        self.assertEqual(reap_doc["skipped_serving"], ["srv-standalone"])
 
 
 if __name__ == "__main__":

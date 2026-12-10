@@ -864,11 +864,31 @@ class TestRun(SweepCase):
                     "released": True
                 }]
             }))
+        # Failed cancel keeps the slot and leaves `released` unset so retries run.
+        fail_res = serving_sweep.cleanup(
+            dead,
+            lambda *a, **_kw: (1, {
+                "error": "denied"
+            }) if a[:2] == ("job", "cancel") else (0, {}),
+            None,
+        )
+        self.assertEqual(
+            (fail_res["status"], fail_res["failed"]),
+            ("error", {
+                "gemma-s9-7": "denied"
+            }),
+        )
+        self.assertFalse(self.slots_free())
         fake = FakeCompute()
         result = serving_sweep.cleanup(dead, fake, None)
-        self.assertEqual((result["cancelled"], fake.cancelled),
-                         (["gemma-s9-7"], ["gemma-s9-7"]))
+        self.assertEqual(
+            (result["status"], result["cancelled"], fake.cancelled),
+            ("ok", ["gemma-s9-7"], ["gemma-s9-7"]))
         self.assertTrue(self.slots_free())
+        saved = json.loads((dead / "sweep_status.json").read_text())
+        self.assertTrue(
+            next(s for s in saved["servers"]
+                 if s["label"] == "s9")["released"])
 
     def test_many_shapes_on_many_servers_each_run_exactly_once(self):
         self.make_slots(6)
@@ -1432,6 +1452,19 @@ class TestCompute(unittest.TestCase):
             self.assertEqual(
                 compute.submit_job("--recipe", "r.sh", name="g",
                                    profile=None)[0], "g-x")
+        with tempfile.TemporaryDirectory() as tmp:
+            rt = pathlib.Path(tmp) / "rt"
+            rt.write_text('#!/bin/sh\nprintf \'{"argv": "%s"}\\n\' "$*"\n',
+                          encoding="utf-8")
+            rt.chmod(0o755)
+            compute = serving_sweep.Compute(str(rt),
+                                            "pkg",
+                                            "run-1",
+                                            pathlib.Path(tmp) / "calls",
+                                            workspace="/ws/a")
+            rc, body = compute("job", "cancel", "--job-id", "j-1")
+            self.assertEqual(rc, 0)
+            self.assertIn("--workspace /ws/a", body["argv"])
         with tempfile.TemporaryDirectory() as tmp:
             compute = serving_sweep.Compute("/nonexistent/rt", None, None,
                                             pathlib.Path(tmp) / "calls")

@@ -235,6 +235,18 @@ def _batch_jobs(run_id: str | None = None) -> list[jobs.JobRecord]:
     ]
 
 
+def _active_sweeps(run_id: str | None = None) -> list[tuple[str, str, Path]]:
+    """Detached `hc` sweep wrappers still alive or awaiting cleanup."""
+    if not paths.get_campaigns_root().is_dir():
+        return []
+    try:
+        from framework.hc import sweep_runner
+
+        return sweep_runner.list_active_sweeps(run_id=run_id)
+    except Exception:  # noqa: BLE001 - never block regular batch job reaping
+        return []
+
+
 def _reap(run_id: str, owner: dict[str, Any], resolve: Resolver) -> Reaped:
     return jobs.reap_jobs(
         run_id, lambda job_id: resolve(workspace=Path(owner["workspace"]),
@@ -245,7 +257,7 @@ def _reap(run_id: str, owner: dict[str, Any], resolve: Resolver) -> Reaped:
 
 def reap_orphaned_jobs(
         resolve: Resolver) -> tuple[dict[str, list[str]], dict[str, str]]:
-    """Reap the batch jobs of every orphaned run.
+    """Reap the batch jobs and detached sweeps of every orphaned run.
 
     Returns the reaped ids per run, and the ids whose cancel failed with the
     reason. A run whose sweeps fail SWEEP_ATTEMPTS times in a row is given up
@@ -253,7 +265,11 @@ def reap_orphaned_jobs(
     """
     reaped: dict[str, list[str]] = {}
     failed: dict[str, str] = {}
-    for run_id in sorted({r.run_id for r in _batch_jobs() if r.run_id}):
+    candidate_runs = ({r.run_id
+                       for r in _batch_jobs() if r.run_id}
+                      | {rid
+                         for rid, _, _ in _active_sweeps() if rid})
+    for run_id in sorted(candidate_runs):
         try:
             if not is_orphaned(run_id):
                 continue
@@ -315,13 +331,14 @@ def spawn_reap(
     *,
     wait_seconds: float = 2.0,
 ) -> list[str]:
-    """Reap `run_id`'s batch jobs detached, waiting up to `wait_seconds`.
+    """Reap `run_id`'s batch jobs and detached sweeps, waiting up to `wait_seconds`.
 
     Fast cancels finish synchronously before the caller exits; slow cancels
     keep running in their own session past tight harness SessionEnd caps.
     """
     pending = [r.job_id for r in _batch_jobs(run_id)]
-    if not pending:
+    pending_sweeps = _active_sweeps(run_id)
+    if not pending and not pending_sweeps:
         return []
     proc = _spawn(_path(run_id, "session-end-reap.log"), "compute",
                   "job", "reap", "--package", package, "--workspace",
@@ -330,10 +347,16 @@ def spawn_reap(
         proc.wait(timeout=wait_seconds)
     except subprocess.TimeoutExpired:
         return []
-    return [
+    cancelled = [
         jid for jid in pending if (rec := jobs.JobRecord.load(jid)) is not None
         and rec.status == "CANCELLED"
     ]
+    if pending_sweeps:
+        from framework.hc import sweep_runner
+
+        cancelled.extend(sweep_id for _, sweep_id, sweep_dir in pending_sweeps
+                         if sweep_runner.is_sweep_cancelled(sweep_dir))
+    return cancelled
 
 
 def watch(
@@ -345,11 +368,12 @@ def watch(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> Reaped:
-    """Reap a run's batch jobs once its owner has been gone for `grace`.
+    """Reap a run's batch jobs and detached sweeps once its owner is gone for `grace`.
 
     Cancels that fail are retried, backing off, for up to `retry`. Returns
     nothing when another watcher has the run, or the run is unleased, deleted
-    or has no batch jobs left to guard; the next `submit` starts a watcher.
+    or has no batch jobs or detached sweeps left to guard; the next `submit`
+    or sweep launch starts a watcher.
     """
     run_root = paths.get_run_root(run_id)
     if not run_root.is_dir() or _watcher_alive(run_id):
@@ -358,7 +382,8 @@ def watch(
     jsonio.write_json(run_root / WATCHER_FILE, me)
     try:
         lost_at: float | None = None
-        while run_root.is_dir() and _batch_jobs(run_id):
+        while run_root.is_dir() and (_batch_jobs(run_id)
+                                     or _active_sweeps(run_id)):
             owner = read_owner(run_id)
             if not owner.get("workspace"):
                 return [], {}

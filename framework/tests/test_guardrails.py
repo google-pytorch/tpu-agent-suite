@@ -21,6 +21,7 @@ import json
 import os
 import pathlib
 import shlex
+import sys
 import tempfile
 import unittest
 from typing import Any
@@ -706,6 +707,131 @@ class TestGuardrails(_GuardrailsTestBase):
         guardrails.enforce_compute_launch(run_id,
                                           kind="submit",
                                           target=str(camp_script))
+
+    def _dispatch_pre(self, harness: str, raw: dict[str,
+                                                    Any]) -> dict[str, Any]:
+        from framework.hooks import dispatch
+
+        res, code = dispatch.dispatch_hook(
+            harness=harness,
+            package=self.PKG,
+            hook_name="enforce-guardrails",
+            event="PreToolUse",
+            builtin="enforce-guardrails",
+            workspace=self.ws,
+            raw_input_text=json.dumps(raw),
+        )
+        self.assertEqual(code, 0)
+        return res
+
+    def test_pretool_injects_hc_actor_identity_across_harnesses(self):
+        """`PreToolUse` exports actor env vars on `runtime.py hc` shell calls."""
+        import subprocess
+
+        from framework import harnesses
+
+        rt = str(compute.config.RUNTIME)
+        hc_cmd = f"python3 {rt} hc review add --candidate 1 --approval Pass"
+
+        def _cc(cmd: str, **kw: Any) -> dict[str, Any]:
+            ti = {"command": cmd, **kw.pop("tool_input", {})}
+            return self._dispatch_pre(
+                "claude-code", {
+                    "tool_name": "Bash",
+                    "tool_input": ti,
+                    "session_id": kw.pop("session_id", "s-cc"),
+                    **kw,
+                })["hookSpecificOutput"]
+
+        # Claude Code subagent + real bash check of telemetry & review_ops.
+        res_cc = _cc(hc_cmd,
+                     tool_input={"description": "rev"},
+                     agent_type="tpu-agent-suite:tpu-critical-review")
+        self.assertEqual(res_cc["updatedInput"]["description"], "rev")
+        want_cc = (
+            "export HC_REVIEWER=tpu-critical-review "
+            "TPU_AGENT_SUITE_AGENT=tpu-critical-review "
+            f"AGENT_NAME=tpu-critical-review HC_HUMAN_AUTHORED=0\n{hc_cmd}")
+        self.assertEqual(res_cc["updatedInput"]["command"], want_cc)
+        probe = want_cc.replace(
+            hc_cmd,
+            f"{shlex.quote(sys.executable)} -c 'import json; from framework.hc import review_ops, telemetry; "
+            "print(json.dumps([telemetry.resolve_actor(), *review_ops.resolve_reviewer_identity()]))'",
+        )
+        out = subprocess.check_output(["bash", "-c", probe],
+                                      cwd=Path(__file__).resolve().parents[2],
+                                      text=True)
+        self.assertEqual(json.loads(out),
+                         ["tpu-critical-review", "tpu-critical-review", False])
+
+        # Antigravity brain descriptor (`overwrite.CommandLine`, no synthetic `command`).
+        cid = "sub-cid-hc-actor"
+        desc = (self.home / ".gemini" /
+                harnesses.get("antigravity").brain_dir /
+                "brain/p/.system_generated/subagents" / f"{cid}.json")
+        desc.parent.mkdir(parents=True)
+        jsonio.write_json(desc,
+                          {"subagentDescriptor": {
+                              "typeName": "tpu-code-arm"
+                          }})
+        agy = self._dispatch_pre(
+            "antigravity", {
+                "conversationId": cid,
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": f"cd {self.ws} && {hc_cmd}",
+                        "WaitMsBeforeAsync": 5000
+                    },
+                },
+            })["overwrite"]
+        self.assertEqual(agy["WaitMsBeforeAsync"], 5000)
+        self.assertNotIn("command", agy)
+        self.assertTrue(
+            agy["CommandLine"].startswith("export HC_REVIEWER=tpu-code-arm "))
+
+        # Root active_skill fallback, nameless-subagent harness fallback, `-m`, non-hc, guarded & post-halt.
+        jsonio.write_json(run_state.get_active_skill_file("s-root"),
+                          {"skill": "tpu-agent"})
+        self.assertIn(
+            "HC_REVIEWER=tpu-agent",
+            _cc(f"python3 {rt} hc status",
+                session_id="s-root")["updatedInput"]["command"])
+        self.assertIn(
+            "HC_REVIEWER=claude-code",
+            _cc(f"python3 {rt} hc status",
+                session_id="s-root",
+                agent_id="sub-nameless")["updatedInput"]["command"])
+        self.assertTrue(
+            _cc("python3 -m framework.runtime hc status",
+                agent_type="tpu-code-arm")["updatedInput"]
+            ["command"].startswith("export HC_REVIEWER=tpu-code-arm "))
+        for non_hc in ("pytest -q", f"python3 {rt} compute job list",
+                       f"python3 {rt} compute job list && ls framework/hc/"):
+            self.assertNotIn("updatedInput",
+                             _cc(non_hc, agent_type="tpu-critical-review"))
+
+        # Active non-halted guarded run reaches final allow + post-halt allow.
+        rid = self._start(max_wall_clock_seconds="60")
+        run_state.record_session_run("s-guarded", rid, package=self.PKG)
+        jsonio.write_json(run_state.get_active_skill_file("s-guarded"),
+                          {"skill": "tpu-agent"})
+        with mock.patch.object(guardrails,
+                               "run_elapsed_seconds",
+                               return_value=1.0):
+            active = _cc(f"python3 {rt} hc status",
+                         session_id="s-guarded",
+                         agent_type="tpu-code-arm")
+        self.assertEqual(active["permissionDecision"], "allow")
+        self.assertIn("HC_REVIEWER=tpu-code-arm",
+                      active["updatedInput"]["command"])
+        with mock.patch.object(guardrails, "run_elapsed_seconds", return_value=120.0), \
+             mock.patch.object(jobs, "reap_jobs", return_value=([], {})):
+            halt = _cc(f"python3 {rt} hc campaign close",
+                       session_id="s-guarded",
+                       agent_type="tpu-agent")
+        self.assertEqual(halt["permissionDecision"], "allow")
+        self.assertIn("HC_REVIEWER=tpu-agent", halt["updatedInput"]["command"])
 
 
 if __name__ == "__main__":

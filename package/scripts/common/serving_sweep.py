@@ -460,13 +460,17 @@ class Compute:
     its name in `job list` when that line names none.
     """
 
-    def __init__(self, runtime: str, package: str | None, run_id: str | None,
-                 calls_dir: Path):
+    def __init__(self,
+                 runtime: str,
+                 package: str | None,
+                 run_id: str | None,
+                 calls_dir: Path,
+                 workspace: str | None = None):
         self.runtime = runtime
         # A quoted --runtime "python3 ~/..." reaches us with its ~ unexpanded.
         self.base = [os.path.expanduser(t)
                      for t in shlex.split(runtime)] + ["compute"]
-        self.package, self.run_id = package, run_id
+        self.package, self.run_id, self.workspace = package, run_id, workspace
         self.calls_dir = calls_dir
         self._n = 0
         self._lock = threading.Lock()
@@ -477,6 +481,8 @@ class Compute:
                  timeout: float | None = None,
                  tail: list[str] | None = None) -> tuple[int, dict[str, Any]]:
         argv = self.base + list(args) + ["--json"]
+        if self.workspace:
+            argv += ["--workspace", self.workspace]
         if self.package:
             argv += ["--package", self.package]
         if self.run_id:
@@ -1689,13 +1695,14 @@ def cleanup(out: Path, compute: Callable[..., tuple[int, dict[str, Any]]],
     every server it started, its job and its slot. Servers it was handed are
     never touched.
     """
-    status = json.loads(
-        (out / "sweep_status.json").read_text(encoding="utf-8"))
+    status_path = out / "sweep_status.json"
+    status = json.loads(status_path.read_text(encoding="utf-8"))
     slots = slots or (Path(status["slots"]) if status.get("slots") else None)
-    done = []
+    done, failed, changed = [], {}, False
     for server in status.get("servers", []):
         if not server.get("owned") or server.get("released"):
             continue
+        label = server.get("job_id") or server.get("label")
         if server.get("job_id"):
             # A kept server's log was never fetched; keep it before it goes.
             log = out / "servers" / f"{server.get('label')}.log"
@@ -1709,16 +1716,29 @@ def cleanup(out: Path, compute: Callable[..., tuple[int, dict[str, Any]]],
             if rc == 0 and body.get("logs"):
                 log.parent.mkdir(parents=True, exist_ok=True)
                 write_atomic(log, body["logs"])
-            compute("job",
-                    "cancel",
-                    "--job-id",
-                    server["job_id"],
-                    profile=server.get("profile"),
-                    timeout=300)
+            crc, cbody = compute("job",
+                                 "cancel",
+                                 "--job-id",
+                                 server["job_id"],
+                                 profile=server.get("profile"),
+                                 timeout=300)
+            if crc != 0:
+                failed[str(label)] = str(cbody.get("error") or f"exit {crc}")
+                continue
         if slots is not None and server.get("resource"):
             tpu_slots.release(slots, server["resource"], server.get("holder"))
-        done.append(server.get("job_id") or server.get("label"))
-    return {"status": "ok", "cancelled": done}
+        server["released"] = True
+        changed = True
+        done.append(label)
+    if changed:
+        write_json(status_path, status)
+    res: dict[str, Any] = {
+        "status": "error" if failed else "ok",
+        "cancelled": done,
+    }
+    if failed:
+        res["failed"] = failed
+    return res
 
 
 # ------------------------------------------------------------------ cli
@@ -1743,6 +1763,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                               help="the command that invokes the runtime")
     compute_args.add_argument("--package", default=None)
     compute_args.add_argument("--run-id", default=None)
+    compute_args.add_argument("--workspace", default=None)
     compute_args.add_argument(
         "--slots",
         default=None,
@@ -1907,8 +1928,11 @@ def main(argv: list[str] | None = None) -> int:
 
     out = Path(args.out_dir)
     if args.command == "cleanup":
-        compute = Compute(args.runtime, args.package, args.run_id,
-                          out / "calls")
+        compute = Compute(args.runtime,
+                          args.package,
+                          args.run_id,
+                          out / "calls",
+                          workspace=args.workspace)
         try:
             result = cleanup(out, compute,
                              Path(args.slots) if args.slots else None)
@@ -1945,8 +1969,11 @@ def main(argv: list[str] | None = None) -> int:
     result: dict[str, Any]
     try:
         plan = load_plan(args)
-        compute = Compute(args.runtime, args.package, args.run_id,
-                          out / "calls")
+        compute = Compute(args.runtime,
+                          args.package,
+                          args.run_id,
+                          out / "calls",
+                          workspace=args.workspace)
         shown = tpu_slots.read_config(args.runtime, args.package, args.run_id)
         sweep = Sweep(args, plan, compute,
                       shown.get("profiles") or {}, shown.get("active_profile"))

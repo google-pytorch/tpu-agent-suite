@@ -709,6 +709,39 @@ class TestJobsOps(LocalHcJobsTestCase):
                 release.set()
                 self.assertEqual(sorted(f1.result() + f2.result()), [sw_id])
         self.assertEqual(cleanups, 1)
+        with db.open_db() as conn:
+            dead_status = db.exec_query(conn,
+                                        "get_campaign_job",
+                                        job_id=sw_id,
+                                        campaign_id=1).fetchone()["status"]
+        self.assertEqual(dead_status, "Failed")
+
+        # A sweep already cancelled by reaping settles as Cancelled without re-running cleanup.
+        sw2 = "sweep_20261118000005_eeeeee"
+        sw2_dir = paths.get_campaign_sweeps_dir(1) / sw2
+        sw2_dir.mkdir(parents=True)
+        jsonio.write_json(sw2_dir / sweep_runner.WRAPPER_CANCELLED_FILE,
+                          {"sweep_job_id": sw2})
+        with db.open_db() as conn:
+            with db.transaction(conn):
+                conn.execute(
+                    "INSERT INTO Jobs (job_id, candidate, protocol, trial, kind, status) "
+                    "VALUES (?, 1, 1, 't_reaped', 'E2E_Benchmark', 'Dispatched')",
+                    (sw2, ))
+            jrow = dict(
+                db.exec_query(conn,
+                              "get_campaign_job",
+                              job_id=sw2,
+                              campaign_id=1).fetchone())
+        with mock.patch.object(sweep_runner, "run_inference_cleanup") as clean:
+            self.assertEqual(poll_dead(), [sw2])
+        with db.open_db() as conn:
+            status = db.exec_query(conn,
+                                   "get_campaign_job",
+                                   job_id=sw2,
+                                   campaign_id=1).fetchone()["status"]
+        self.assertEqual(status, "Cancelled")
+        clean.assert_not_called()
 
     def test_stage_target_inputs_wires_eval_args(self) -> None:
         base_eval = '--model_args \'{"enable_thinking": false, "num_concurrent": 512}\''

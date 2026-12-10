@@ -779,6 +779,25 @@ class TestInstaller(_TranslatedInstallerTestCase):
             }},
         )
 
+    def test_purge_data_clears_campaigns_during_install(self):
+        """`install(..., purge_data=True)` guards and removes `campaigns/` alongside runs."""
+        workspace = self._workspace("workspace_purge_campaigns")
+        campaigns = paths.get_campaigns_root()
+        (campaigns / "sealed_jobs" / "j-1").mkdir(parents=True)
+        (campaigns / "campaign.db").write_text("db", encoding="utf-8")
+        (campaigns / "sealed_jobs" / "j-1" / "job.json").write_text(
+            "{}", encoding="utf-8")
+
+        with self.assertRaisesRegex(utils.TpuAgentSuiteError,
+                                    "without --force"):
+            self._install(workspace, purge_data=True)
+        self.assertTrue(campaigns.is_dir())
+
+        self._install(workspace, purge_data=True, force=True)
+        self.assertFalse(campaigns.exists())
+        self.assertTrue(
+            (workspace / ".tpu-agent-suite" / "ownership.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

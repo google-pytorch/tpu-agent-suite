@@ -616,6 +616,18 @@ def serving_jobs(run_id: str) -> list[str]:
     ]
 
 
+def _reap_hc_sweeps(run_id: str) -> tuple[list[str], dict[str, str]]:
+    """Best-effort reap of detached `hc` sweep wrappers owned by `run_id`."""
+    if not paths.get_campaigns_root().is_dir():
+        return [], {}
+    try:
+        from framework.hc import sweep_runner
+
+        return sweep_runner.reap_run_sweeps(run_id)
+    except Exception as exc:  # noqa: BLE001 - never block regular job reaping
+        return [], {"hc_sweeps": str(exc)}
+
+
 def reap_jobs(
     run_id: str,
     driver_resolver: Callable[[str], Any],
@@ -623,21 +635,26 @@ def reap_jobs(
 ) -> tuple[list[str], dict[str, str]]:
     """Cancel every job of `run_id` that is not already over.
 
+    Detached `hc` sweep wrappers and the servers they own are terminated and
+    cleaned up first (regardless of `include_serving`) so they cannot launch
+    subsequent child jobs while existing jobs are being reaped.
+
     Each job is cancelled by its own backend's driver, resolved from its job
     id (the record names its backend and profile), so the driver decides
     what cancelling means there
     (process group, Kubernetes Job) and what the record ends
-    up saying. Returns the ids that ended CANCELLED and, separately, the ids
-    whose cancel raised with the reason: a job the reaper could not stop is
-    the one thing the caller must not be left to assume is gone.
+    up saying. Returns the reaped ids (cancelled compute jobs and sweep
+    wrappers) and, separately, the ids whose cancel raised with the reason:
+    a job the reaper could not stop is the one thing the caller must not be
+    left to assume is gone.
 
-    Serving jobs outlive the session that started them, so the run-end hook
-    leaves them alone. `include_serving` is for a caller that means it -- an
-    explicit `job reap` is a decision to clear the run, and a serving job it
-    refused to stop would hold TPU chips with nothing left to point at it.
+    Standalone serving jobs outlive the session that started them, so the
+    run-end hook leaves them alone. `include_serving` is for a caller that
+    means it -- an explicit `job reap` is a decision to clear the run, and a
+    serving job it refused to stop would hold TPU chips with nothing left to
+    point at it.
     """
-    reaped: list[str] = []
-    failed: dict[str, str] = {}
+    reaped, failed = _reap_hc_sweeps(run_id)
     for record in list_jobs(run_id=run_id):
         if record.status in TERMINAL_STATUSES:
             continue
