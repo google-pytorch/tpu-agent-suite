@@ -772,16 +772,54 @@ class TestRun(SweepCase):
                 self.assertEqual(done, want)
 
     def test_a_backend_that_cannot_serve_side_by_side_is_refused(self):
-        self.make_slots(2)
+        profiles = {"vm": {"backend": "gce_tpu_vm", "params": {}}}
+
+        def turned_away():
+            sweep = self.sweep(self.plan(),
+                               FakeCompute(),
+                               leader=(),
+                               profiles=profiles,
+                               active="vm")
+            with self.assertRaises(ValueError) as refused:
+                sweep.run()
+            return str(refused.exception)
+
+        # No parallel.json yet: refused before creating one, saying how to
+        # measure instead.
+        said = turned_away()
+        self.assertIn("one after another", said)
+        self.assertIn("found: gce_tpu_vm", said)
+        self.assertFalse(self.slots.exists())
+        # Even with the VM slot held, refusal stays ValueError (not Refused)
+        # and leaves the holder intact.
+        tpu_slots.open_slots(self.slots, profiles)
+        holder = "tpu-serving-bench:onboard-serve-1:baseline"
+        tpu_slots.claim(self.slots, holder)
+        self.assertEqual(turned_away(), said)
+        self.assertEqual(
+            json.loads(self.slots.read_text(
+                encoding="utf-8"))["resources"]["vm"]["job"], holder)
+
+    def test_a_leader_on_another_backend_is_refused_beside_a_gke_job_profile(
+            self):
+        """The session can run servers side by side; this leader's profile cannot."""
+        profiles = {
+            "gke": gke(),
+            "vm": {
+                "backend": "gce_tpu_vm",
+                "params": {}
+            }
+        }
+        self.make_slots(2, profiles)
         sweep = self.sweep(self.plan(),
                            FakeCompute(),
-                           leader=(),
-                           profiles={"gke": {
-                               "backend": "gce_tpu_vm"
-                           }})
-        with self.assertRaises(ValueError) as refused:
+                           profiles=profiles,
+                           active="vm")
+        with self.assertRaises(ValueError) as refused, \
+                contextlib.redirect_stderr(io.StringIO()):
             sweep.run()
-        # It says how the sweep is measured instead.
+        self.assertIn("server leader is on profile 'vm'",
+                      str(refused.exception))
         self.assertIn("one after another", str(refused.exception))
         self.assertTrue(self.slots_free())
 
@@ -928,6 +966,50 @@ class TestHardware(SweepCase):
         _, merged = self.run_on(fake, "gke-v6e", leader=())
         self.assertEqual(merged["status"], "ok")
         self.assertEqual(self.kinds(fake), {V7X})
+
+    def test_a_free_slot_on_another_backend_is_never_the_sweeps(self):
+        """The session books slots for every profile; a sweep runs on gke_job."""
+        profiles = {
+            # Two stateful slots of a key that, with no image, sorts before
+            # the gke_job one: the most-available kind, were it the sweep's
+            # to take.
+            "a-pod": {
+                "backend": "gke_pod",
+                "params": {}
+            },
+            "a-vm": {
+                "backend": "gce_tpu_vm",
+                "params": {}
+            },
+            "gke": {
+                **gke(),
+                "params": {
+                    **gke()["params"],
+                    "slots": 2,
+                },
+            },
+        }
+        tpu_slots.open_slots(self.slots,
+                             profiles,
+                             inspect=lambda _: {
+                                 "accelerator": "tpu7x",
+                                 "topology": "2x2x1",
+                                 "chips": 4,
+                             })
+        fake = FakeCompute(delay=0.01)
+        sweep = self.sweep(self.plan(), fake, leader=(), profiles=profiles)
+        merged = self.run_quietly(sweep)
+        self.assertEqual(merged["status"], "ok")
+        self.assertEqual(
+            [fake.records[k]["profile"] for k in fake.servers_started()],
+            ["gke", "gke"])
+        self.assertEqual({s["hardware"] for s in merged["shards"]}, {V7X})
+        # With its two gke_job slots held, a third server is refused rather
+        # than put on the other backend's free ones.
+        for holder in ("x:1", "x:2"):
+            tpu_slots.claim(self.slots, holder, profile="gke")
+        with self.assertRaises(tpu_slots.Refused):
+            sweep.claim("serving-sweep:gemma:s9", None, None)
 
     def test_shapes_measured_on_two_kinds_are_not_one_sweep(self):
         self.make_slots(2, self.PROFILES)

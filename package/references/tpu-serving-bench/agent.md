@@ -61,8 +61,9 @@ With `shapes`, keep only those `isl:osl` pairs in `--isl-osl`; a listed shape th
 `hardware` is the request's. Without one, run the first arm's sweep without `--hardware`: it writes
 the session's `parallel.json` if there is none and keeps every server on one kind, which its merged
 summary names in `shards[].hardware`. Every later arm passes that key, and the result returns it.
-Claim nothing to find the key. When `parallel.json` already lists more than one hardware key
-(`python3 {{script:common/tpu_slots.py}} show`), return `invalid_input` naming
+Claim nothing to find the key. When `parallel.json` already lists more than one non-null
+hardware key on `<backend>` (the `backend` printed by `compute preflight --json` above:
+`python3 {{script:common/tpu_slots.py}} show --backend <backend>`), return `invalid_input` naming
 them, since the caller must pick one. The session's slots are the ones its compute profiles declare, never measured: the
 first sweep writes `parallel.json` from them when there is none. A Job waiting in its Kueue queue is waiting, not `blocked`; no slot of the
 key in any profile is `blocked`.
@@ -88,7 +89,7 @@ Follow {{reference:common/inference-serving-benchmark.md}} "A sweep on several s
 arm; the sweep books every slot and starts every server, and you claim nothing yourself.
 
 Arms run side by side only when the request names `hardware` and that key has a free slot for
-every arm's servers (`tpu_slots.py show`). Otherwise run them one at a time, each through steps 2
+every arm's servers (`tpu_slots.py show --backend <backend>`). Otherwise run them one at a time, each through steps 2
 to 7 (sweep, wait, check, capture, release) before the next starts: without `hardware`, the first
 arm's sweep finds the key every later arm passes; with too few slots, and with `profile` on, an
 arm's kept servers hold its slot until its own step 7.
@@ -178,12 +179,13 @@ arm's kept servers hold its slot until its own step 7.
 
 Per arm, one server left running:
 
-1. **Slot**, holder `tpu-serving-bench:<label>:<arm>`:
+1. **Slot**, holder `tpu-serving-bench:<label>:<arm>`, with `<backend>` the
+   `backend` printed by `compute preflight --json` above:
 
    ```bash
    python3 {{script:common/tpu_slots.py}} claim \
      --holder tpu-serving-bench:<label>:<arm> --hardware <hardware> \
-     --runtime "{{runtime}}" --package {{package_tag}}
+     --backend <backend> --runtime "{{runtime}}" --package {{package_tag}}
    ```
 
 2. **Submit** with the profile the claim printed. With `plugin` or `patches`, write

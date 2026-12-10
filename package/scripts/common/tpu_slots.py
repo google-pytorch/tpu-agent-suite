@@ -22,18 +22,19 @@ from, so two agents of one session never start servers on the same chips:
 
     {"parallel": 3,
      "resources": {
-       "v6e-gke-1": {"profile": "v6e-gke",
+       "v6e-gke-1": {"profile": "v6e-gke", "backend": "gke_job",
                      "hardware": "tpu-v6e-slice|2x4|8|<image>",
                      "job": "sweep:gemma:s2", ...},
        "v6e-gke-2": {"profile": "v6e-gke", ..., "job": null, ...}}}
 
-Each slot names the compute profile that reaches it and its `hardware`:
-accelerator, topology, chips per job and image, joined by `|`. Servers whose
-numbers are compared must share that key, not a profile: two profiles on the
-same kind of TPU and image are one kind of server.
+Each slot names the compute profile that reaches it, that profile's backend,
+and its `hardware`: accelerator, topology, chips per job and image, joined by
+`|`. Servers whose numbers are compared must share that key, not a profile:
+two profiles on the same kind of TPU and image are one kind of server.
 
-A `gce_tpu_vm` profile is one VM, so one slot. A `gke_job` profile has the
-slots it declares in its `slots` param, one if it names none.
+A single-target stateful profile (`gce_tpu_vm`, `gke_pod`, `local`) is one slot.
+A scheduled job profile (`gke_job` or another container-scheduled backend) has
+the slots it declares in its `slots` param, one if it names none.
 
 `parallel` is the session's slot count, kept for yeet-vllm-bench, which
 reads it.
@@ -45,6 +46,8 @@ an existing file is left as it is.
 The first server of a set should go where the most servers like it can
 follow: `claim --most-available` takes a slot of the hardware key with the
 most free slots, and `claim --hardware KEY` a slot of that key only.
+`claim --backend B` takes only a slot on a profile of that backend, so work
+that runs on one backend never books another's slot.
 
 The file is read under a shared lock and changed only under an exclusive one,
 and replaced whole, so concurrent claims from threads or processes neither
@@ -52,10 +55,10 @@ double-book a slot nor leave a half-written file.
 
     tpu_slots.py claim    --holder H \\
         [--resource NAME | --profile P | --hardware KEY | --most-available] \\
-        [--runtime "<runtime>" --package P]
+        [--backend B ...] [--runtime "<runtime>" --package P]
     tpu_slots.py set-job  --resource NAME --holder H --job-id J
     tpu_slots.py release  --resource NAME [--holder H]
-    tpu_slots.py show
+    tpu_slots.py show     [--backend B ...]
 
 `--run-id R` is optional everywhere: without it the run is the one the
 session-start hook recorded for the workspace.
@@ -70,6 +73,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import functools
 import json
 import math
 import os
@@ -80,7 +84,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Callable, Iterator, NamedTuple
+from typing import Any, Callable, Collection, Iterator, NamedTuple
 
 Path = pathlib.Path
 
@@ -89,11 +93,11 @@ EXIT_ERROR = 1
 EXIT_NEEDS_INPUT = 2
 EXIT_REFUSED = 3
 
-# Backends with room to book: a TPU VM is one server, a gke_job (or extension)
-# profile as many as its `slots` param declares. `local` is this host, which
-# compute's own lock already serializes; a `gke_pod` is one pod, already
-# running, that no other agent starts servers on.
-SLOT_BACKENDS: tuple[str, ...] = ("gce_tpu_vm", "gke_job")
+# Stateful single-target backends get one slot per profile so concurrent
+# servers never collide on the same host, VM or pod. Scheduled backends
+# (`gke_job` or extensions) take as many slots as their `slots` param declares.
+SINGLE_SLOT_BACKENDS: tuple[str, ...] = ("gce_tpu_vm", "gke_pod", "local")
+SLOT_BACKENDS: tuple[str, ...] = (*SINGLE_SLOT_BACKENDS, "gke_job")
 HARDWARE_RESOLVERS: dict[str, Callable[[dict[str, Any], dict[str, Any] | None],
                                        tuple[Any, Any, Any, Any]]] = {}
 CLAIM_FIELDS = ("job", "job_id", "run_id", "since")
@@ -278,8 +282,8 @@ def plan_slots(
 ) -> tuple[dict[str, dict], dict[str, dict]]:
     """The slots the profiles declare, by name, and how each was counted.
 
-    `inspect` names a TPU VM's hardware, which its profile does not; a
-    gke_job profile names its own and is never inspected.
+    `inspect` names a stateful target's hardware; a gke_job profile is never
+    inspected, since its key comes from its params alone.
     """
     slots: dict[str, dict] = {}
     sized: dict[str, dict] = {}
@@ -287,16 +291,31 @@ def plan_slots(
         backend = (profile or {}).get("backend")
         if backend not in SLOT_BACKENDS:
             continue
-        if backend == "gce_tpu_vm":
+        if backend in SINGLE_SLOT_BACKENDS:
             key = hardware_key(profile, inspect(name) or {})
-            slots[name] = {"profile": name, "hardware": key}
-            sized[name] = {"hardware": key, "slots": 1, "by": "one VM"}
+            slots[name] = {
+                "profile": name,
+                "backend": backend,
+                "hardware": key,
+            }
+            sized[name] = {
+                "hardware": key,
+                "slots": 1,
+                "by": "single target",
+            }
             continue
-        key = hardware_key(profile)
-        declared = ((profile or {}).get("params") or {}).get("slots")
+        params = (profile or {}).get("params") or {}
+        key = hardware_key(profile, None)
+        if key is None and backend != "gke_job":
+            key = hardware_key(profile, inspect(name) or {})
+        declared = params.get("slots")
         count = int(declared or 1)
         for i in range(1, count + 1):
-            slots[f"{name}-{i}"] = {"profile": name, "hardware": key}
+            slots[f"{name}-{i}"] = {
+                "profile": name,
+                "backend": backend,
+                "hardware": key,
+            }
         sized[name] = {
             "hardware": key,
             "slots": count,
@@ -340,8 +359,8 @@ def open_slots(
     """Write the session's slots, the ones the profiles declare, once.
 
     An existing file is left as it is: slots are set at the start of the
-    session. `parallel` is the slot count. With no gce_tpu_vm or gke_job
-    profile it writes nothing and asks which TPU to use. Returns the file,
+    session. `parallel` is the slot count. With no compute profile it writes
+    nothing and asks which TPU to use. Returns the file,
     the slots it added, how each profile was counted and the free servers per
     hardware key.
     """
@@ -380,25 +399,94 @@ def open_slots(
     }
 
 
+def fill_missing_hardware(path: Path,
+                          profiles: Callable[[], dict[str, Any]],
+                          inspect: Callable[[str], dict[str, Any] | None],
+                          backends: Collection[str] | None = None,
+                          profile: str | None = None,
+                          resource: str | None = None) -> None:
+    """Fill `hardware: null` on existing slots matching the claim filters.
+
+    Slots created without `inspect` (for example, by a sweep that only uses
+    `gke_job` slots) leave stateful profiles with `hardware: null`; a later
+    `claim --runtime` lazily inspects only matching profiles without touching
+    slot names, counts or claims.
+    """
+    allowed = None if backends is None else frozenset(backends)
+    # gke_job never needs inspect, so skip locking when nothing else is allowed.
+    if allowed is not None and not (allowed - {"gke_job"}):
+        return
+
+    def needs_inspect(name: str, entry: dict[str, Any]) -> bool:
+        slot_profile = entry.get("profile")
+        backend = entry.get("backend")
+        return (
+            # Only backfill slots whose hardware key is still unknown (null).
+            entry.get("hardware") is None
+            # Need a profile name to look up in profiles() and inspect.
+            and bool(slot_profile)
+            # gke_job derives hardware from static params alone; never inspect.
+            and backend != "gke_job"
+            # Stay within --backend so we don't probe unrelated backends.
+            and (allowed is None or backend in allowed)
+            # Stay within --profile when the caller targeted a specific profile.
+            and profile in (None, slot_profile)
+            # Stay within --resource when the caller targeted a single slot.
+            and resource in (None, name))
+
+    with locked_state(path, exclusive=False) as held:
+        resources = (held["state"] or {}).get("resources") or {}
+        missing = {
+            e["profile"]
+            for name, e in resources.items() if needs_inspect(name, e)
+        }
+    if not missing:
+        return
+    loaded = profiles()
+    _, sized = plan_slots({n: loaded[n]
+                           for n in missing if n in loaded}, inspect)
+    resolved = {
+        n: s["hardware"]
+        for n, s in sized.items() if s.get("hardware")
+    }
+    if not resolved:
+        return
+    with locked_state(path) as held:
+        if held["state"] is None:
+            return
+        state = _copy(held["state"])
+        for entry in (state.get("resources") or {}).values():
+            if (entry.get("hardware") is None
+                    and entry.get("profile") in resolved):
+                entry["hardware"] = resolved[entry["profile"]]
+        held["state"] = state
+
+
 def claim(path: Path,
           holder: str,
           resource: str | None = None,
           run_id: str | None = None,
           profile: str | None = None,
           hardware: str | None = None,
-          most_available: bool = False) -> dict:
+          most_available: bool = False,
+          backends: Collection[str] | None = None) -> dict:
     """Take `resource`, or a free slot, for `holder`.
 
-    `profile` and `hardware` limit which slots fit. `most_available` takes a
+    `profile`, `hardware` and `backends` limit which slots fit. `most_available` takes a
     slot of the hardware key with room for the most servers, on the profile with the most of that room, so
     the servers that follow it find room of the same kind. A slot `holder`
     already has is returned again rather than refused, so a retried claim is
     harmless.
     """
+    allowed = None if backends is None else frozenset(backends)
+
+    def on_backend(entry: dict[str, Any]) -> bool:
+        return allowed is None or entry.get("backend") in allowed
 
     def fits(entry: dict[str, Any]) -> bool:
         return (profile in (None, entry.get("profile"))
-                and hardware in (None, entry.get("hardware")))
+                and hardware in (None, entry.get("hardware"))
+                and on_backend(entry))
 
     with locked_state(path) as held:
         if held["state"] is None:
@@ -411,9 +499,11 @@ def claim(path: Path,
             n for n, e in sorted(resources.items())
             if e.get("job") == holder and fits(e)
         ]
-        wanted = " ".join(f"{k} {v!r}" for k, v in (("profile", profile),
-                                                    ("hardware", hardware))
-                          if v)
+        allowed_backend = (None if allowed is None else (
+            "/".join(sorted(allowed)) if allowed else "<none>"))
+        limits = (("profile", profile), ("hardware", hardware),
+                  ("backend", allowed_backend))
+        wanted = " ".join(f"{k} {v!r}" for k, v in limits if v)
         free = free_slots(state, fits)
         if resource is None and mine:
             name = mine[0]
@@ -462,12 +552,17 @@ def claim(path: Path,
             name,
             "profile":
             entry["profile"],
+            "backend":
+            entry.get("backend"),
             "hardware":
             key,
             # Servers of the same kind that could still start beside it.
             "free_like_this":
-            len(free_slots(state, lambda e: e.get("hardware") == key))
-            if key else 0,
+            len(
+                free_slots(
+                    state,
+                    lambda e: e.get("hardware") == key and on_backend(e),
+                )) if key else 0,
         }
 
 
@@ -496,11 +591,19 @@ def release(path: Path, resource: str, holder: str | None = None) -> dict:
     return {"status": "ok", "resource": resource, "released": released}
 
 
-def show(path: Path) -> dict:
+def show(path: Path, backends: Collection[str] | None = None) -> dict:
     with locked_state(path, exclusive=False) as held:
         state = held["state"]
     if state is None:
         raise NeedsInput(f"no slots at {path}: claim with --runtime first")
+    if backends is not None:
+        allowed = frozenset(backends)
+        resources = {
+            n: e
+            for n, e in (state.get("resources") or {}).items()
+            if e.get("backend") in allowed
+        }
+        state = {**state, "parallel": len(resources), "resources": resources}
     return {"status": "ok", "path": str(path), "session": state}
 
 
@@ -564,6 +667,48 @@ def read_inspect(runtime: str, package: str | None,
     return inspect
 
 
+def prepare_slots(path: Path,
+                  runtime: str,
+                  package: str | None,
+                  run_id: str | None,
+                  backends: Collection[str] | None = None,
+                  profile: str | None = None,
+                  resource: str | None = None) -> None:
+    """What `claim --runtime` sets up before it claims.
+
+    Writes parallel.json from the compute profiles when the session has none
+    (inspecting only profiles matching the claim's filters), or fills missing
+    hardware on matching slots of an existing file.
+    """
+    allowed = None if backends is None else frozenset(backends)
+    inspect = read_inspect(runtime, package, run_id)
+
+    @functools.cache
+    def profiles() -> dict[str, Any]:
+        return read_profiles(runtime, package, run_id)
+
+    target_profile: str | None = None
+    if resource is not None and not path.exists():
+        planned, _ = plan_slots(profiles())
+        target_profile = (planned.get(resource) or {}).get("profile")
+
+    def scoped_inspect(name: str) -> dict[str, Any] | None:
+        prof = profiles().get(name) or {}
+        if allowed is not None and prof.get("backend") not in allowed:
+            return None
+        if profile is not None and name != profile:
+            return None
+        if resource is not None and name != target_profile:
+            return None
+        return inspect(name)
+
+    if not path.exists():
+        out = open_slots(path, profiles(), scoped_inspect)
+        if out["added"]:
+            return
+    fill_missing_hardware(path, profiles, inspect, backends, profile, resource)
+
+
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
@@ -585,6 +730,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     c.add_argument("--hardware",
                    default=None,
                    help="only a slot of this accelerator|topology|image key")
+    c.add_argument("--backend",
+                   action="append",
+                   default=None,
+                   help="only a slot on a profile of this compute backend; "
+                   "repeat it to allow several")
     c.add_argument("--runtime",
                    default=None,
                    help="the command that invokes the runtime; with no "
@@ -597,7 +747,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     r = sub.add_parser("release", parents=[common])
     r.add_argument("--resource", required=True)
     r.add_argument("--holder", default=None)
-    sub.add_parser("show", parents=[common])
+    s = sub.add_parser("show", parents=[common])
+    s.add_argument("--backend",
+                   action="append",
+                   default=None,
+                   help="only slots on profiles of this compute backend; "
+                   "repeat it to allow several")
     return p.parse_args(argv)
 
 
@@ -607,19 +762,28 @@ def main(argv: list[str] | None = None) -> int:
     try:
         path = state_path(args.run_id, args.state)
         if args.command == "claim":
-            if args.runtime and not path.exists():
-                open_slots(
-                    path, read_profiles(args.runtime, args.package,
-                                        args.run_id),
-                    read_inspect(args.runtime, args.package, args.run_id))
-            result = claim(path, args.holder, args.resource, args.run_id,
-                           args.profile, args.hardware, args.most_available)
+            if args.runtime:
+                prepare_slots(path,
+                              args.runtime,
+                              args.package,
+                              args.run_id,
+                              backends=args.backend,
+                              profile=args.profile,
+                              resource=args.resource)
+            result = claim(path,
+                           args.holder,
+                           resource=args.resource,
+                           run_id=args.run_id,
+                           profile=args.profile,
+                           hardware=args.hardware,
+                           most_available=args.most_available,
+                           backends=args.backend)
         elif args.command == "set-job":
             result = set_job(path, args.resource, args.holder, args.job_id)
         elif args.command == "release":
             result = release(path, args.resource, args.holder)
         else:
-            result = show(path)
+            result = show(path, backends=args.backend)
     except NeedsInput as exc:
         print(json.dumps({"status": "needs_input", "error": str(exc)}))
         return EXIT_NEEDS_INPUT

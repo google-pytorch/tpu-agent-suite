@@ -440,18 +440,21 @@ How the sweep works:
     the leader's kind, even when another kind -- a v6e cluster next to a v7x
     one -- has free slots, and every follower runs the leader's image. The
     merge refuses shapes measured on more than one kind. So put the leader on
-    the kind with the most free slots (`claim --most-available`), where its
-    followers will find room. To compare kinds of TPU, run one sweep per kind
-    and compare the summaries; never merge them.
+    the kind with the most free slots
+    (`claim --most-available --backend gke_job`), where its followers will
+    find room. To compare kinds of TPU, run one sweep per kind and compare the
+    summaries; never merge them.
 -   **Each server loads the weights.** With `hf_cache_pvc`, every server reads
     one shared copy. Without it, each new pod downloads the model again into
     its own `/dev/shm`; stage a `gs://` copy once and serve that instead
     (onboarding's Step 0.2b does this with `stage_checkpoint.py`).
 
 1.  **The slots** come from the session's compute profiles: one per TPU VM,
-    and a `gke_job` profile's `slots` param (default 1), set once at the
-    start of the session: `serving_sweep.py run` writes the session's
-    `parallel.json` when there is none yet. Servers side by side need a
+    running pod or local host, and a `gke_job` (or other scheduled)
+    profile's `slots` param (default 1), set once at the start of the
+    session: `serving_sweep.py run` writes the session's `parallel.json`
+    when there is none yet. The sweep takes only scheduled parallel slots,
+    whatever else the session lists. Servers side by side need a
     profile that declares more than one slot; the user sets it before the
     session with `{{runtime}} config set slots=<N> --profile <p>
     --package {{package_tag}}`.

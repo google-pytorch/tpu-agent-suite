@@ -116,17 +116,43 @@ class TestOpenSlots(SlotCase):
         out = self.open(
             {
                 "vm": PROFILES["v6e-a"],
+                "pod": {
+                    "backend": "gke_pod",
+                    "params": {
+                        "pod": "dev-pod"
+                    }
+                },
                 "one": _gke(),
                 "two": _gke("tpu-v6e-slice", "2x4", chips=8, slots=2),
                 "here": PROFILES["here"],
             },
             seen=seen)
-        # A VM is one slot, a gke_job profile one unless it declares more,
-        # local none; zero free chips change nothing, and only the VM is
-        # inspected (for its hardware, which its profile does not name).
-        self.assertEqual(sorted(self.state()["resources"]),
-                         ["one-1", "two-1", "two-2", "vm"])
-        self.assertEqual((out["parallel"], inspected), (4, ["vm"]))
+        # Single-target stateful profiles (VM, pod, local) are one slot each;
+        # gke_job is one unless it declares more. Zero free chips change
+        # nothing, and only stateful profiles are inspected.
+        resources = self.state()["resources"]
+        self.assertEqual(sorted(resources),
+                         ["here", "one-1", "pod", "two-1", "two-2", "vm"])
+        self.assertEqual((out["parallel"], inspected),
+                         (6, ["here", "pod", "vm"]))
+        self.assertEqual(
+            {n: out["sized"][n]["by"]
+             for n in ("here", "pod", "vm")}, {
+                 "here": "single target",
+                 "pod": "single target",
+                 "vm": "single target"
+             })
+        self.assertEqual({
+            n: e["backend"]
+            for n, e in resources.items()
+        }, {
+            "here": "local",
+            "one-1": "gke_job",
+            "pod": "gke_pod",
+            "two-1": "gke_job",
+            "two-2": "gke_job",
+            "vm": "gce_tpu_vm",
+        })
 
     def test_slots_are_set_once_and_kept(self):
         self.open({"v6e-a": PROFILES["v6e-a"]})
@@ -134,11 +160,25 @@ class TestOpenSlots(SlotCase):
         before = self.state()
         out = self.open({**PROFILES, "gke": _gke(slots=3)})
         self.assertEqual((out["added"], self.state()), ([], before))
-        # No TPU profile: ask, and write no file a later claim would trust.
+        # No supported TPU profile: ask, and write no file a later claim would
+        # trust. A profile with an unknown or missing backend is skipped.
         self.path.unlink()
-        with self.assertRaises(tpu_slots.NeedsInput):
-            self.open({"here": PROFILES["here"]})
-        self.assertFalse(self.path.exists())
+        for none in ({}, {
+                "draft": {
+                    "params": {
+                        "slots": 2
+                    }
+                }
+        }, {
+                "other": {
+                    "backend": "unsupported_backend",
+                    "params": {}
+                }
+        }):
+            with self.subTest(profiles=none):
+                with self.assertRaises(tpu_slots.NeedsInput):
+                    self.open(none)
+                self.assertFalse(self.path.exists())
 
     def test_a_hardware_key_is_accelerator_topology_chips_and_image(self):
         no_chips = _gke()
@@ -202,6 +242,8 @@ class TestOpenSlots(SlotCase):
         self.assertEqual(out["parallel"], 2)
         self.assertEqual(self.state()["resources"]["ext-1"]["hardware"],
                          f"tpu7x|2x2|4|{IMAGE}")
+        self.assertEqual(self.state()["resources"]["ext-1"]["backend"],
+                         "ext_batch")
 
 
 class TestClaim(SlotCase):
@@ -217,12 +259,14 @@ class TestClaim(SlotCase):
             tpu_slots.claim(self.path, "sweep:c", resource=first["resource"])
         with self.assertRaises(tpu_slots.NeedsInput):
             tpu_slots.claim(self.path, "sweep:c", resource="nope")
-        # gke-1 and v6e-a are held: only v6e-b fits the profile asked for.
+        # gke-1 and here are held: claim v6e-b by profile, then v6e-a.
         self.assertEqual(
             tpu_slots.claim(self.path, "sweep:c", profile="v6e-b")["resource"],
             "v6e-b")
+        self.assertEqual(
+            tpu_slots.claim(self.path, "sweep:d")["resource"], "v6e-a")
         with self.assertRaises(tpu_slots.Refused):
-            tpu_slots.claim(self.path, "sweep:d")
+            tpu_slots.claim(self.path, "sweep:e")
         with self.assertRaises(tpu_slots.NeedsInput):
             tpu_slots.claim(pathlib.Path(self.tmp.name) / "none.json", "x")
 
@@ -256,6 +300,79 @@ class TestClaim(SlotCase):
         self.open({"gke": {"backend": "gke_job", "params": {"slots": 2}}})
         with self.assertRaises(tpu_slots.Refused):
             tpu_slots.claim(self.path, "leader", most_available=True)
+
+    def test_a_backend_filter_leaves_other_backends_slots_alone(self):
+
+        def v7x_seen(_):
+            return {
+                "accelerator": "tpu7x",
+                "topology": "2x2x1",
+                "chips": 4,
+            }
+
+        self.open(
+            {
+                "a-pod": {
+                    "backend": "gke_pod",
+                    "params": {}
+                },
+                "gke": _gke(),
+            },
+            seen=v7x_seen)
+        only_gke = ("gke_job", )
+        # Unfiltered, the pod wins the tie: its key, with no image, sorts first.
+        first = tpu_slots.claim(self.path, "any", most_available=True)
+        self.assertEqual((first["profile"], first["backend"]),
+                         ("a-pod", "gke_pod"))
+        tpu_slots.release(self.path, first["resource"])
+        got = tpu_slots.claim(self.path,
+                              "sweep:s1",
+                              most_available=True,
+                              backends=only_gke)
+        self.assertEqual((got["profile"], got["backend"]), ("gke", "gke_job"))
+        # The other backend's slot is free, and still not this claim's.
+        for how in ({}, {"resource": "a-pod"}, {"profile": "a-pod"}):
+            with self.subTest(how=how):
+                with self.assertRaises(tpu_slots.Refused) as refused:
+                    tpu_slots.claim(self.path,
+                                    "sweep:s2",
+                                    backends=only_gke,
+                                    **how)
+                self.assertIn("backend 'gke_job'", str(refused.exception))
+        # An empty backend filter fails closed.
+        with self.assertRaises(tpu_slots.Refused) as empty_refused:
+            tpu_slots.claim(self.path, "sweep:empty", backends=())
+        self.assertIn("backend '<none>'", str(empty_refused.exception))
+        # A slot missing `backend` fails closed under an explicit backend
+        # filter, while an unfiltered claim still takes it.
+        state = self.state()
+        for entry in state["resources"].values():
+            del entry["backend"]
+        self.path.write_text(json.dumps(state), encoding="utf-8")
+        with self.assertRaises(tpu_slots.Refused):
+            tpu_slots.claim(self.path, "sweep:s2", backends=only_gke)
+        self.assertEqual(
+            tpu_slots.claim(self.path, "sweep:s2")["resource"], "a-pod")
+        # `free_like_this` counts only free slots on allowed backends, even
+        # when another backend shares the same hardware key.
+        self.path.unlink()
+        self.open(
+            {
+                "a-pod": {
+                    "backend": "gke_pod",
+                    "params": {
+                        "image": IMAGE
+                    }
+                },
+                "gke": _gke(),
+            },
+            seen=v7x_seen)
+        filtered = tpu_slots.claim(self.path, "sweep:s1", backends=only_gke)
+        self.assertEqual((filtered["profile"], filtered["free_like_this"]),
+                         ("gke", 0))
+        tpu_slots.release(self.path, filtered["resource"])
+        unfiltered = tpu_slots.claim(self.path, "any:s1", profile="gke")
+        self.assertEqual(unfiltered["free_like_this"], 1)
 
     def test_concurrent_claims_never_share_a_slot(self):
         self.open({**PROFILES, "gke": _gke(slots=4)})
@@ -314,6 +431,129 @@ class TestCli(SlotCase):
         with unittest.mock.patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(tpu_slots.main(argv), tpu_slots.EXIT_REFUSED)
 
+    def test_backend_narrows_a_claim_and_repeats_to_allow_several(self):
+        self.open({"vm": PROFILES["v6e-a"], "gke": _gke()})
+
+        def claim(holder, *backends):
+            argv = ["claim", "--holder", holder, "--state", str(self.path)]
+            for backend in backends:
+                argv += ["--backend", backend]
+            with unittest.mock.patch("sys.stdout", new=io.StringIO()) as out:
+                code = tpu_slots.main(argv)
+            return code, json.loads(out.getvalue()).get("resource")
+
+        self.assertEqual(claim("a", "gke_job"), (tpu_slots.EXIT_OK, "gke-1"))
+        # The VM's slot is free, but it is not a gke_job one.
+        self.assertEqual(claim("b", "gke_job"), (tpu_slots.EXIT_REFUSED, None))
+        self.assertEqual(claim("b", "gke_job", "gce_tpu_vm"),
+                         (tpu_slots.EXIT_OK, "vm"))
+
+    def test_claim_with_runtime_fills_missing_hardware_lazily(self):
+        """An initial claim skips unrelated stateful inspect; later claims backfill."""
+        profiles = {
+            "gke": _gke(),
+            "vm": PROFILES["v6e-a"],
+            "pod": {
+                "backend": "gke_pod",
+                "params": {}
+            },
+        }
+        inspected: list[str] = []
+
+        def inspect(name):
+            inspected.append(name)
+            return {"accelerator": "v6e", "topology": "2x2", "chips": 4}
+
+        def run_claim(holder, *extra):
+            argv = [
+                "claim", "--holder", holder, *extra, "--runtime", "rt",
+                "--state",
+                str(self.path)
+            ]
+            with unittest.mock.patch("sys.stdout", new=io.StringIO()) as out:
+                rc = tpu_slots.main(argv)
+            return rc, json.loads(out.getvalue())
+
+        read_profiles = unittest.mock.Mock(return_value=profiles)
+        with (
+                unittest.mock.patch.object(tpu_slots, "read_profiles",
+                                           read_profiles),
+                unittest.mock.patch.object(tpu_slots,
+                                           "read_inspect",
+                                           return_value=inspect),
+        ):
+            # Initial --backend gke_job claim creates parallel.json without
+            # inspecting stateful profiles; repeated/targeted gke claims skip
+            # both read_profiles and inspect.
+            rc, got = run_claim("s1", "--backend", "gke_job")
+            self.assertEqual((rc, got["resource"], inspected),
+                             (tpu_slots.EXIT_OK, "gke-1", []))
+            self.assertEqual(read_profiles.call_count, 1)
+            self.assertIsNone(self.state()["resources"]["vm"]["hardware"])
+            self.assertIsNone(self.state()["resources"]["pod"]["hardware"])
+
+            for flags in (("--backend", "gke_job"), ("--profile", "gke"),
+                          ("--resource", "gke-1")):
+                self.assertEqual(run_claim("s1", *flags)[0], tpu_slots.EXIT_OK)
+            self.assertEqual((read_profiles.call_count, inspected), (1, []))
+
+            # Claiming gce_tpu_vm lazily inspects only "vm" (not "pod"),
+            # preserving existing claims, and does not re-inspect on repeat.
+            rc, got = run_claim("vm1", "--backend", "gce_tpu_vm",
+                                "--most-available")
+            self.assertEqual((rc, got["resource"], got["hardware"], inspected),
+                             (tpu_slots.EXIT_OK, "vm", "v6e|2x2|4|-", ["vm"]))
+            self.assertIsNone(self.state()["resources"]["pod"]["hardware"])
+            self.assertEqual(self.state()["resources"]["gke-1"]["job"], "s1")
+            self.assertEqual(self.state()["parallel"], 3)
+
+            self.assertEqual(
+                run_claim("vm1", "--backend", "gce_tpu_vm")[0],
+                tpu_slots.EXIT_OK)
+            self.assertEqual(inspected, ["vm"])
+
+    def test_show_filters_by_backend_without_changing_state(self):
+        self.open({
+            "vm": PROFILES["v6e-a"],
+            "pod": {
+                "backend": "gke_pod",
+                "params": {}
+            },
+            "gke": _gke(),
+        })
+        before = self.state()
+
+        def run_show(*backends):
+            argv = ["show", "--state", str(self.path)]
+            for backend in backends:
+                argv += ["--backend", backend]
+            with unittest.mock.patch("sys.stdout", new=io.StringIO()) as out:
+                code = tpu_slots.main(argv)
+            return code, json.loads(out.getvalue())["session"]
+
+        code, all_slots = run_show()
+        self.assertEqual(
+            (code, all_slots["parallel"], sorted(all_slots["resources"])),
+            (tpu_slots.EXIT_OK, 3, ["gke-1", "pod", "vm"]))
+        code, only_gke = run_show("gke_job")
+        self.assertEqual(
+            (code, only_gke["parallel"], sorted(only_gke["resources"])),
+            (tpu_slots.EXIT_OK, 1, ["gke-1"]))
+        code, multi = run_show("gke_job", "gke_pod")
+        self.assertEqual((code, multi["parallel"], sorted(multi["resources"])),
+                         (tpu_slots.EXIT_OK, 2, ["gke-1", "pod"]))
+        self.assertEqual(self.state(), before)
+        # Missing `backend` fails closed under --backend, while unfiltered show
+        # still lists the slot.
+        state = self.state()
+        del state["resources"]["gke-1"]["backend"]
+        self.path.write_text(json.dumps(state), encoding="utf-8")
+        code, only_gke = run_show("gke_job")
+        self.assertEqual((code, only_gke["parallel"], only_gke["resources"]),
+                         (tpu_slots.EXIT_OK, 0, {}))
+        code, all_slots = run_show()
+        self.assertIn("gke-1", all_slots["resources"])
+
     def test_the_run_defaults_to_the_workspaces_active_run(self):
         """Agents pass no --run-id, so none is copied by hand."""
         root = pathlib.Path(self.tmp.name)
@@ -330,7 +570,8 @@ class TestCli(SlotCase):
                 unittest.mock.patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(tpu_slots.main(["show"]), tpu_slots.EXIT_OK)
         show.assert_called_once_with(
-            root / "runs" / "20260101T000000Z-0123456789ab" / "parallel.json")
+            root / "runs" / "20260101T000000Z-0123456789ab" / "parallel.json",
+            backends=None)
 
 
 if __name__ == "__main__":

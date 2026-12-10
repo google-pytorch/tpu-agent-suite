@@ -81,14 +81,15 @@ next.
     put this deployment on the kind with the most room for servers like it.
     The session's slots are the ones its compute profiles declare (step 1
     of "A sweep on several servers" in
-    `{{reference:common/inference-serving-benchmark.md}}`). Take the slot
-    with the most free slots of its kind beside it; with no `parallel.json`
-    yet, the claim writes it from the profiles:
+    `{{reference:common/inference-serving-benchmark.md}}`). Take the `gke_job`
+    slot with the most free slots of its kind beside it (the session lists
+    slots for its other profiles too, and the sweep runs on none of them);
+    with no `parallel.json` yet, the claim writes it from the profiles:
 
     ```bash
     python3 {{script:common/tpu_slots.py}} claim \
       --holder tpu-model-onboarding:<deployment name> --most-available \
-      --runtime "{{runtime}}" --package {{package_tag}}
+      --backend gke_job --runtime "{{runtime}}" --package {{package_tag}}
     ```
 
     It prints the `resource`, its `profile`, its `hardware` key and
@@ -101,11 +102,11 @@ next.
     ```
 
     Say in your result which TPU you picked and why. A `needs_input` is your
-    caller's to answer: return it with the `error`. On `refused` (no slot of
-    a known kind is free), go on with the configured profile and one server;
-    Step 5b then measures the shapes one after another in one client. Skip
-    this step for one shape, verification mode, or another backend: Step 5b
-    measures those with one client, one shape after another.
+    caller's to answer: return it with the `error`. On `refused` (no `gke_job`
+    slot of a known kind is free), go on with the configured profile and one
+    server; Step 5b then measures the shapes one after another in one client.
+    Skip this step for one shape, verification mode, or another backend: Step
+    5b measures those with one client, one shape after another.
 -   [ ] **Step 0.2: Pre-flight Compatibility Check**:
     **Execution order between Step 0.2 and Step 0.2b depends on `model`:**
 

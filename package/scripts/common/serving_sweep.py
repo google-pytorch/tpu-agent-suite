@@ -811,6 +811,18 @@ class Sweep:
 
     def plan_servers(self) -> None:
         """The leaders, then a follower per slot, up to one server per shape."""
+        # Fail fast before creating parallel.json or claiming slots if no
+        # profile supports parallel sweeps.
+        found = sorted({b for b in self.backends.values() if b})
+        if found and not set(found) & set(PARALLEL_BACKENDS):
+            raise ValueError(
+                f"no compute profile of this session is on "
+                f"{', '.join(PARALLEL_BACKENDS)} (found: {', '.join(found)}): "
+                "servers run side by side only there. "
+                "Measure the sweep on one server instead: run "
+                "serving_benchmark.py once with every shape in its "
+                "--isl-osl, beside the server or through a port forward; "
+                "it runs them one after another.")
         if not self.args.no_slots:
             self.slots_path = tpu_slots.state_path(self.args.run_id,
                                                    self.args.slots)
@@ -898,23 +910,27 @@ class Sweep:
             return tpu_slots.claim(self.slots_path,
                                    holder,
                                    run_id=self.args.run_id,
-                                   hardware=kind)
+                                   hardware=kind,
+                                   backends=PARALLEL_BACKENDS)
         if same_profile:
             return tpu_slots.claim(self.slots_path,
                                    holder,
                                    run_id=self.args.run_id,
-                                   profile=same_profile)
+                                   profile=same_profile,
+                                   backends=PARALLEL_BACKENDS)
         try:
             return tpu_slots.claim(self.slots_path,
                                    holder,
                                    run_id=self.args.run_id,
-                                   most_available=True)
+                                   most_available=True,
+                                   backends=PARALLEL_BACKENDS)
         except tpu_slots.Refused:
             # No slot names its kind: take any, and keep the rest on its
             # profile.
             return tpu_slots.claim(self.slots_path,
                                    holder,
-                                   run_id=self.args.run_id)
+                                   run_id=self.args.run_id,
+                                   backends=PARALLEL_BACKENDS)
 
     def wait(self,
              job_id: str,
