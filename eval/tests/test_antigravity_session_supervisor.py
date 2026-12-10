@@ -336,6 +336,31 @@ class TestAntigravitySessionSupervisorUsage(unittest.TestCase):
                          encoding="utf-8")
         self.assertIn("[Depth 0 | tpu-model-onboarding]", traj_text)
 
+    def test_task_agent_persona_none_clears_agent_persona(self) -> None:
+        _write_db(self.conv_dir / f"{_ROOT_ID}.db", [(1000, 200, 50, 0)])
+        for idx, raw_none in enumerate(("none", "None", "NONE", " none ")):
+            with self.subTest(raw_none=raw_none):
+                args_log = self.root / f"args_none_{idx}.log"
+                _, env = self._make_cli(
+                    f'echo "$*" >> "{args_log}"\n'
+                    f'printf \'{{"event":"session_start","session_id":"{_ROOT_ID}"}}\\n\'\n'
+                    f'printf \'{{"event":"result","session_id":"{_ROOT_ID}","result":{{"conversation_id":"{_ROOT_ID}","status":"DONE","usage":{{"input_tokens":1000,"output_tokens":200,"thinking_tokens":50,"cache_read_tokens":0,"total_tokens":1200}}}}}}\\n\''
+                )
+                env["AGENT_PERSONA"] = "tpu-agent"
+                env["TASK_AGENT_PERSONA"] = raw_none
+                done = subprocess.run(
+                    ["bash", str(_SUPERVISOR), "--prompt=task"],
+                    cwd=self.workspace,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(done.returncode, 0, done.stderr)
+                args_text = args_log.read_text(encoding="utf-8")
+                self.assertNotIn("--agent", args_text)
+
 
 def _summary_row(
     conversation_id: str,

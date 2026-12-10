@@ -74,10 +74,20 @@ done
 
 # Run the session as the package persona, as the agy supervisor does, so both
 # harnesses route through the same specialists. A task may override this with
-# TASK_AGENT_PERSONA on packaged arms (where AGENT_PERSONA is set).
+# TASK_AGENT_PERSONA on packaged arms (where AGENT_PERSONA is set); setting
+# TASK_AGENT_PERSONA="none" runs the root session on the main thread so
+# main-thread skills (e.g. close-gaps) are available.
 EFFECTIVE_PERSONA="${AGENT_PERSONA:-}"
 if [ -n "$EFFECTIVE_PERSONA" ] && [ -n "${TASK_AGENT_PERSONA:-}" ]; then
-  EFFECTIVE_PERSONA="$TASK_AGENT_PERSONA"
+  _TRIMMED_TASK_PERSONA="${TASK_AGENT_PERSONA#"${TASK_AGENT_PERSONA%%[![:space:]]*}"}"
+  _TRIMMED_TASK_PERSONA="${_TRIMMED_TASK_PERSONA%"${_TRIMMED_TASK_PERSONA##*[![:space:]]}"}"
+  if [ -n "$_TRIMMED_TASK_PERSONA" ]; then
+    if [ "${_TRIMMED_TASK_PERSONA,,}" = "none" ]; then
+      EFFECTIVE_PERSONA=""
+    else
+      EFFECTIVE_PERSONA="$_TRIMMED_TASK_PERSONA"
+    fi
+  fi
 fi
 CLI_ARGS=("$@")
 if [ -n "$EFFECTIVE_PERSONA" ] && [[ ! " ${CLI_ARGS[*]} " =~ " --agent " ]]; then

@@ -96,7 +96,15 @@ done
 
 EFFECTIVE_PERSONA="${AGENT_PERSONA:-}"
 if [ -n "$EFFECTIVE_PERSONA" ] && [ -n "${TASK_AGENT_PERSONA:-}" ]; then
-  EFFECTIVE_PERSONA="$TASK_AGENT_PERSONA"
+  _TRIMMED_TASK_PERSONA="${TASK_AGENT_PERSONA#"${TASK_AGENT_PERSONA%%[![:space:]]*}"}"
+  _TRIMMED_TASK_PERSONA="${_TRIMMED_TASK_PERSONA%"${_TRIMMED_TASK_PERSONA##*[![:space:]]}"}"
+  if [ -n "$_TRIMMED_TASK_PERSONA" ]; then
+    if [ "${_TRIMMED_TASK_PERSONA,,}" = "none" ]; then
+      EFFECTIVE_PERSONA=""
+    else
+      EFFECTIVE_PERSONA="$_TRIMMED_TASK_PERSONA"
+    fi
+  fi
 fi
 CLI_ARGS+=("--input-format" "stream-json")
 if [ -n "$EFFECTIVE_PERSONA" ] && [[ ! " ${CLI_ARGS[*]} " =~ " --agent " ]]; then

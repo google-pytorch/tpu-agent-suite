@@ -291,6 +291,85 @@ class ClaudeSessionSupervisorTest(unittest.TestCase):
             "[Depth 0 | tpu-model-onboarding] saved",
         )
 
+    def test_task_agent_persona_none_clears_agent_persona(self):
+        saved = self.projects / _slug(self.workspace) / f"{_SESSION}.jsonl"
+        for raw_none in ("none", "None", "NONE", " none "):
+            with self.subTest(raw_none=raw_none):
+                self.args_log.unlink(missing_ok=True)
+                self._run(
+                    ["--print"],
+                    self.workspace,
+                    AGENT_PERSONA="tpu-agent",
+                    TASK_AGENT_PERSONA=raw_none,
+                    FAKE_SESSION=_SESSION,
+                    FAKE_SAVE=str(saved),
+                )
+                args_text = self.args_log.read_text(encoding="utf-8")
+                self.assertNotIn("--agent", args_text)
+                record = json.loads(
+                    saved.read_text(encoding="utf-8").splitlines()[0])
+                self.assertEqual(
+                    record["message"]["content"][0]["text"],
+                    "[Depth 0] saved",
+                )
+
+
+class ClaudeSessionSupervisorPersonaTest(unittest.TestCase):
+    """Verifies TASK_AGENT_PERSONA normalization even when jq is absent."""
+
+    def test_task_agent_persona_case_and_whitespace_normalization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake = root / "claude-real"
+            args_log = root / "args.log"
+            fake.write_text(
+                f'#!/usr/bin/env bash\necho "$*" >> "{args_log}"\n',
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            empty_bin = root / "empty-bin"
+            empty_bin.mkdir()
+            for name in ("bash", "env"):
+                resolved = shutil.which(name)
+                if resolved:
+                    (empty_bin / name).symlink_to(resolved)
+
+            def run_with(agent_persona: str, task_persona: str | None) -> str:
+                args_log.unlink(missing_ok=True)
+                env = {
+                    "PATH": str(empty_bin),
+                    "HOME": str(root / "home"),
+                    "CLAUDE_REAL_BIN": str(fake),
+                    "AGENT_PERSONA": agent_persona,
+                }
+                if task_persona is not None:
+                    env["TASK_AGENT_PERSONA"] = task_persona
+                done = subprocess.run(
+                    [
+                        shutil.which("bash") or "bash",
+                        str(_SUPERVISOR), "--print"
+                    ],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return args_log.read_text(encoding="utf-8").strip()
+
+            for raw_none in ("none", "None", "NONE", " none "):
+                with self.subTest(raw_none=raw_none):
+                    self.assertNotIn("--agent",
+                                     run_with("tpu-agent", raw_none))
+            self.assertIn(
+                "--agent tpu-model-onboarding",
+                run_with("tpu-agent", "  tpu-model-onboarding  "),
+            )
+            self.assertIn("--agent tpu-agent", run_with("tpu-agent", "   "))
+            self.assertEqual(run_with("", "None"), "--print")
+
 
 if __name__ == "__main__":
     unittest.main()
