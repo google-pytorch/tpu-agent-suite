@@ -271,6 +271,7 @@ class TestGuardrails(_GuardrailsTestBase):
             (f"python3 {rt} hc --package {self.PKG} status", "allow"),
             (f"python3 {rt} hc campaign close", "allow"),
             (f"python3 {rt} hc campaign block", "allow"),
+            (f"python3 {rt} hc campaign get-protocol", "allow"),
             (f"python3 {rt} hc hypothesis search", "allow"),
             (f"python3 {rt} hc candidate search --id 1", "allow"),
             (f"python3 {rt} hc --package {self.PKG} job logs 1", "allow"),

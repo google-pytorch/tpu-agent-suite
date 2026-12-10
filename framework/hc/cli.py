@@ -154,6 +154,19 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
                          type=Path,
                          help="Microbenchmark Protocol Config JSON")
 
+    p_get_proto = _add_cmd(
+        camp_sub,
+        "get-protocol",
+        campaign_ops.get_campaign_protocol,
+        "Return the sealed main (or microbenchmark) protocol JSON",
+    )
+    p_get_proto.add_argument(
+        "--microbenchmark",
+        action="store_true",
+        default=False,
+        help="Return the microbenchmark protocol instead of the main protocol",
+    )
+
     p_set_base = _add_cmd(
         camp_sub,
         "set-baseline",

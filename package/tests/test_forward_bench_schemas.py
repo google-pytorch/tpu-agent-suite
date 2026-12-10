@@ -86,18 +86,35 @@ class TestForwardBenchSchemas(unittest.TestCase):
         self.assertNotEqual(utils.validate_instance(request, schema), [])
 
     def test_an_arm_takes_a_plugin_ref_or_registry_patches_not_both(self):
-        """`plugin` for the hill-climb's repo, `patches` for a caller without."""
+        """`plugin`, `patches`, or `candidate_id` — never any two together."""
         schema = _load(REQUEST)
         request = schema["examples"][1]
         arm = next(a for a in request["arms"] if "plugin" in a)
-        registry = {k: v for k, v in arm.items() if k != "plugin"}
-        registry["patches"] = ["scripts/common/vllm_patches/gpt_oss_mxfp4.py"]
-        for ok in (arm, registry):
+        base = {k: v for k, v in arm.items() if k != "plugin"}
+        registry = dict(
+            base, patches=["scripts/common/vllm_patches/gpt_oss_mxfp4.py"])
+        cand = dict(base, candidate_id=7)
+        for ok in (arm, registry, cand):
             self.assertEqual(
                 utils.validate_instance(dict(request, arms=[ok]), schema), [])
-        both = dict(arm, patches=registry["patches"])
+        for bad in (dict(arm, patches=registry["patches"]),
+                    dict(base, candidate_id=0), dict(arm, candidate_id=7),
+                    dict(registry, candidate_id=7)):
+            self.assertNotEqual(
+                utils.validate_instance(dict(request, arms=[bad]), schema), [])
+        res_schema = _load(RESULT)
+        measured = next(e for e in res_schema["examples"]
+                        if e["status"] == "measured")
+        res_base = {
+            k: v
+            for k, v in measured["arms"][0].items() if k != "plugin"
+        }
+        res_cand = dict(res_base, candidate_id=7)
+        self.assertEqual(_errors(dict(measured, arms=[res_cand]), res_schema),
+                         [])
         self.assertNotEqual(
-            utils.validate_instance(dict(request, arms=[both]), schema), [])
+            _errors(dict(measured, arms=[dict(res_cand, patches=["p.patch"])]),
+                    res_schema), [])
 
     def test_a_short_plugin_sha_padded_with_zeros_is_refused(self):
         """A hill-climb session padded `2efe916` to 40 characters with zeros; that names no commit."""

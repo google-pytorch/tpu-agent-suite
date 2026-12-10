@@ -21,7 +21,7 @@ import pathlib
 import shutil
 import sqlite3
 import uuid
-from typing import Any
+from typing import Any, Sequence
 
 from framework import items, jsonio
 from framework import paths as base_paths
@@ -241,6 +241,108 @@ def bind_telemetry(
         telem.campaign_id = campaign_id
         open_rnd = get_open_round(conn, campaign_id)
         telem.round_id = int(open_rnd["id"]) if open_rnd is not None else None
+
+
+_PROTOCOL_CELL_KEYS = (
+    "topology",
+    "weight",
+    "prefill",
+    "decode",
+    "concurrency",
+    "sequence_length",
+    "global_batch_size",
+    "per_device_batch_size",
+)
+
+
+def serialize_protocol(
+    protocol_row: sqlite3.Row,
+    protocol_cells: Sequence[sqlite3.Row],
+) -> dict[str, Any]:
+    """Serialize a `Protocols` row + cells in `hc-protocol.json` schema shape."""
+    gate = None
+    if int(protocol_row["has_accuracy_gate"]):
+        gate = {
+            "metric": protocol_row["accuracy_gate_metric"],
+            "comparator": protocol_row["accuracy_gate_comparator"],
+            "threshold": float(protocol_row["accuracy_gate_threshold"]),
+            "is_relative": bool(protocol_row["accuracy_gate_is_relative"]),
+            "relative_to": protocol_row["accuracy_gate_relative_to"],
+        }
+    return {
+        "workload_kind":
+        protocol_row["workload_kind"],
+        "primary_metric":
+        protocol_row["primary_metric"],
+        "compute_profile":
+        protocol_row["compute_profile"],
+        "primary_metric_unit":
+        protocol_row["primary_metric_unit"],
+        "primary_metric_direction":
+        protocol_row["primary_metric_direction"],
+        "primary_metric_statistic":
+        protocol_row["primary_metric_statistic"],
+        "measurement_cells": [{
+            k: float(cell[k]) if k == "weight" else cell[k]
+            for k in _PROTOCOL_CELL_KEYS
+        } for cell in protocol_cells],
+        "min_replicates":
+        int(protocol_row["min_replicates"]),
+        "min_win_percentage":
+        float(protocol_row["min_win_percentage"]),
+        "max_cell_regression_percentage":
+        protocol_row["max_cell_regression_percentage"],
+        "noise_floor_percentage":
+        float(protocol_row["noise_floor_percentage"]),
+        "max_rounds":
+        protocol_row["max_rounds"],
+        "max_barren_rounds":
+        protocol_row["max_barren_rounds"],
+        "target_improvement_percent":
+        protocol_row["target_improvement_percent"],
+        "accuracy_gate":
+        gate,
+        "execution_spec": {
+            "image": protocol_row["exec_image"],
+            "microbenchmark_target":
+            protocol_row["exec_microbenchmark_target"],
+            "base_server_args": protocol_row["exec_base_server_args"],
+            "base_client_args": protocol_row["exec_base_client_args"],
+            "base_eval_args": protocol_row["exec_base_eval_args"],
+            "eval_recipe_args": protocol_row["exec_eval_recipe_args"],
+        },
+    }
+
+
+def get_campaign_protocol(
+    conn: sqlite3.Connection,
+    *,
+    run_id: str,
+    microbenchmark: bool = False,
+    telem: telemetry.TelemetryBuffer,
+) -> dict[str, Any]:
+    """Implement `runtime.py hc campaign get-protocol [--microbenchmark]`."""
+    started = not conn.in_transaction
+    if started:
+        conn.execute("BEGIN DEFERRED")
+    try:
+        campaign = get_campaign_for_run(conn, run_id, allow_closed=True)
+        campaign_id = int(campaign["id"])
+        bind_telemetry(conn, telem, campaign_id)
+        if microbenchmark:
+            raw_pid = campaign["microbenchmark_protocol"]
+            if raw_pid is None:
+                raise constants.NotFoundError(
+                    f"campaign {campaign_id} has no microbenchmark protocol")
+            protocol_id = int(raw_pid)
+        else:
+            protocol_id = int(campaign["protocol"])
+        protocol_row, protocol_cells = load_protocol_and_cells(
+            conn, protocol_id)
+        return serialize_protocol(protocol_row, protocol_cells)
+    finally:
+        if started and conn.in_transaction:
+            conn.execute("ROLLBACK")
 
 
 def load_protocol_and_cells(

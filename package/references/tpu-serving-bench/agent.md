@@ -4,6 +4,9 @@ scripts:
 - scripts/common/serving_sweep.py
 - scripts/common/tpu_slots.py
 - scripts/common/vllm_patches/apply_vllm_patch.sh
+- scripts/tpu-sharding/deployment.py
+- scripts/tpu-sharding/hc_flags_adapter.py
+- scripts/tpu-sharding/stack_recipe.py
 - scripts/tpu-sharding/report.py
 - scripts/tpu-model-onboarding/health_probe.py
 - scripts/tpu-model-onboarding/verify_inference.py
@@ -82,6 +85,46 @@ An arm with `server_args` gets its own copy, `<out>/<arm>/launch.sh`: the recipe
 appended to its `exec bash serve_vllm.sh` line, and nothing else changed. Write
 `<out>/<arm>/launch.diff` against the shared recipe, and give that arm's sweep the copy as
 `--recipe`. Every other arm runs the shared recipe as it is.
+
+### Hillclimber campaign arms (`candidate_id`)
+
+When any arm specifies `candidate_id` (instead of `plugin`, `patches`, or loose `server_args`):
+
+1. Check `{{runtime}} hc status --run-id <run_id>` before submitting any job; if `campaign_state`
+   is not `"Active"` or `"Unanchored"`, return `blocked` with that state. Then fetch the sealed
+   protocol once:
+
+   ```bash
+   {{runtime}} hc campaign get-protocol --run-id <run_id> > <out>/protocol.json
+   ```
+
+2. Resolve each `candidate_id` arm once:
+
+   ```bash
+   {{runtime}} hc candidate search --run-id <run_id> --id <cid> --diff-base initial \
+     > <out>/<arm>/candidate_<cid>.json
+   ```
+
+3. If `code_diff` is non-empty, write it to `<out>/<arm>/candidate_<cid>.patch` and ship it as the
+   arm's `--patch` (on `bench`), through `serve` step 2's `vllm_patches.txt` + `--input` +
+   `apply_vllm_patch.sh` flow (on `serve`), or by prefixing `apply_vllm_patch.sh` (on `eval`).
+4. Materialize a transient `<out>/<arm>/launch_vllm.sh` (and `deployments.json`) from `flags`
+   without persisting a second authoritative stack recipe:
+
+   ```bash
+   python3 {{script:tpu-sharding/hc_flags_adapter.py}} to-deployment \
+     --candidate-json <out>/<arm>/candidate_<cid>.json \
+     --protocol-json <out>/protocol.json \
+     [--base-launch-recipe <launch recipe>] \
+     --model <model> --port <port> --out-dir <out>/<arm>
+   ```
+
+   Use `<out>/<arm>/launch_vllm.sh` as that arm's `--recipe` for `bench` / `serve` (multi-arm
+   sweeps, mid-round `serve`/`stop`, and `--keep-servers` profile captures). For `eval`, merge any
+   candidate `flags.env` exports and `flags.server_args` into `vllm_server_cmd` (or render from
+   `<out>/<arm>/launch_vllm.sh`) alongside prefixing `apply_vllm_patch.sh` for `code_diff`. Echo
+   `candidate_id` on each returned arm, server handle, and replay record. Legacy `plugin` and
+   `patches` arms continue to run unchanged.
 
 ### bench
 
@@ -168,11 +211,13 @@ arm's kept servers hold its slot until its own step 7.
    the throughput `verdict` (`win` or `loss` beyond the noise, else `tie`), each `cell` named as in
    `cells` (`1024:1024:32` is `isl1024_osl1024_c32`).
 9. **Write** `<out>/<arm>/bench_request.json` per arm ({{schema:bench-request.json}}: route
-   `sweep`, the client args, the first server, `patches` as `[plugin.patch]`, the arm's `patches`,
-   or none, `hardware`, `sweep`, `results_json`), `<out>/REPORT.md` (one table per shape: cells x
-   arms, deltas, servers per arm, each arm's plugin ref and sha or patches, its `server_args` and its patch outcome,
-   hardware), and `<out>/serving_bench_request.json`: the request with `hardware` and `plan`
-   filled, each arm's `plugin` or `patches` as sent. It must validate as a request: sent back, it
+   `sweep`, the client args, the first server, `launch_recipe` as the arm's `launch_vllm.sh` when
+   materialized, `patches` as `[plugin.patch]`, `[candidate_<cid>.patch]` when non-empty, the arm's
+   `patches`, or none, `hardware`, `sweep`, `results_json`), `<out>/REPORT.md` (one table per shape:
+   cells x arms, deltas, servers per arm, each arm's plugin ref and sha, `patches`, or
+   `candidate_id`, its `server_args` and its patch outcome, hardware), and
+   `<out>/serving_bench_request.json`: the request with `hardware` and `plan` filled, each arm's
+   `plugin`, `patches`, or `candidate_id` as sent. It must validate as a request: sent back, it
    reruns the identical bench.
 
 ### serve
@@ -188,7 +233,8 @@ Per arm, one server left running:
      --backend <backend> --runtime "{{runtime}}" --package {{package_tag}}
    ```
 
-2. **Submit** with the profile the claim printed. With `plugin` or `patches`, write
+2. **Submit** with the profile the claim printed. With `plugin`, `patches`, or `candidate_id`
+   (non-empty `code_diff`), write
    `<out>/<arm>/vllm_patches.txt`, one patch file name per line in order, and ship it, each patch
    and the applier:
 

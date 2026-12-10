@@ -105,6 +105,7 @@ Every `{{runtime}} hc` call in compiled prompts automatically receives `--packag
 | :--- | :--- |
 | `campaign open <campaign.json> <protocol.json> --code-dir <dir> [--initial-flags <flags.json>] [--microbenchmark-protocol <micro.json>]` | Open a new `Unanchored` campaign, seal scripts, and initialize `git/` from `--code-dir` without mutating local checkouts. |
 | `campaign set-microbenchmark-protocol <micro.json>` | Set or replace the microbenchmark protocol before any `Microbenchmark` job runs. |
+| `campaign get-protocol [--microbenchmark]` | Return the sealed main E2E (or `--microbenchmark`) protocol in `hc-protocol.json` schema shape. |
 | `campaign set-baseline <candidate_id> [--summary <summary.json>] [--accuracy-score <float> \| --accuracy-summary <summary.json>]` | Verify settled (or imported) `initial_version` E2E + Accuracy runs, anchor `entry_baseline` / `current_baseline` (and relative `accuracy_gate.relative_to`), and activate the campaign. |
 | `campaign block <reason>` / `campaign unblock` | Pause a campaign pending human intervention, or resume a `Blocked` campaign. |
 | `campaign close [--abort]` | Cancel `Dispatched` jobs and close the active campaign (`Manual` or `Aborted`). |

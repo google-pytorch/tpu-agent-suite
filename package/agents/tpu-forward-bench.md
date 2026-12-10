@@ -93,7 +93,8 @@ Write everything under
 Return `measured` with `engine`, `arms`, `cost_model`, `replay`, `report`,
 `plan`, `image`, `hardware` and `coverage_pct`. With an adapter you wrote (adapter:
 model-specific, else generic, else written per 'When no adapter fits'), add
-`adapter: {path, reviewed: false}`. Each arm echoes its `plugin` or `patches`.
+`adapter: {path, reviewed: false}`. Each arm echoes its `plugin`, `patches`, or
+`candidate_id`.
 An arm whose patch does not apply (applier exit 4) is in `arms` with verdict
 `base_mismatch`, never `loss`: the patch does not fit this image. The request
 is still `measured`, unless that arm is the baseline: then it is `failed`.

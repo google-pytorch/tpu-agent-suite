@@ -791,8 +791,9 @@ def is_readonly_runtime_command(command: str,
         return not pos or pos[0] == "show"
     if sub == "hc":
         return bool(pos) and (
-            pos[0] == "status" or (len(pos) >= 2 and pos[0] == "campaign"
-                                   and pos[1] in ("close", "block")) or
+            pos[0] == "status" or
+            (len(pos) >= 2 and pos[0] == "campaign"
+             and pos[1] in ("close", "block", "get-protocol")) or
             (len(pos) >= 2 and pos[0] in _HC_READONLY_SEARCH_DOMAINS
              and pos[1] == "search") or (len(pos) >= 2 and pos[0] == "job"
                                          and pos[1] in ("logs", "artifacts")))

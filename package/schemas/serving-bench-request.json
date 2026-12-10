@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "tpu-serving-bench Request",
-  "description": "Input payload for the tpu-serving-bench agent: start, measure or stop inference servers of one model on pinned images, each with an optional vllm_torchtpu change: a campaign-repo ref or registry patches. `bench` measures each arm with one serving sweep and compares it with the baseline arm; `serve` starts one server per arm, verifies it and leaves it running; `eval` scores mmlu_pro on the stack arm, against a recorded baseline or the baseline arm, under the benchmark's server command, and applies the fixed 1.5pp gate; `stop` cancels servers it started. The agent writes a bench request back as serving_bench_request.json with `hardware` and `plan` filled, so a later stage can re-send that file to rerun the identical measurement.",
+  "description": "Input payload for the tpu-serving-bench agent: start, measure or stop inference servers of one model on pinned images, each with an optional vllm_torchtpu change: a campaign-repo ref, registry patches, or a Hillclimber `candidate_id`. `bench` measures each arm with one serving sweep and compares it with the baseline arm; `serve` starts one server per arm, verifies it and leaves it running; `eval` scores mmlu_pro on the stack arm, against a recorded baseline or the baseline arm, under the benchmark's server command, and applies the fixed 1.5pp gate; `stop` cancels servers it started. The agent writes a bench request back as serving_bench_request.json with `hardware` and `plan` filled, so a later stage can re-send that file to rerun the identical measurement.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -117,7 +117,7 @@
     },
     "arms": {
       "type": "array",
-      "description": "bench, serve and eval: the servers to run, one image and optional plugin ref or patches each. A bench marks exactly one `baseline: true`; the others are compared with it. An eval has the baseline and the stack, or the stack alone when its config has no baseline.",
+      "description": "bench, serve and eval: the servers to run, one image and optional plugin ref, patches, or Hillclimber `candidate_id` each. A bench marks exactly one `baseline: true`; the others are compared with it. An eval has the baseline and the stack, or the stack alone when its config has no baseline.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -126,16 +126,11 @@
           "image"
         ],
         "oneOf": [
-          {
-            "description": "`plugin`, `patches`, or neither."
-          },
-          {
-            "required": [
-              "plugin",
-              "patches"
-            ],
-            "description": "Both: matches here too, so it is rejected."
-          }
+          { "description": "Zero or one of `plugin`, `patches`, or `candidate_id` (and `candidate_id` without `server_args`)." },
+          { "required": ["plugin", "patches"] },
+          { "required": ["plugin", "candidate_id"] },
+          { "required": ["patches", "candidate_id"] },
+          { "required": ["candidate_id", "server_args"] }
         ],
         "properties": {
           "label": {
@@ -192,11 +187,16 @@
           },
           "patches": {
             "type": "array",
-            "description": "vllm_patches registry files (.patch or .py), in apply order, for a caller with no campaign repo, e.g. the patches a verified deployment's recipe applied. Never with `plugin`.",
+            "description": "vllm_patches registry files (.patch or .py), in apply order, for a caller with no campaign repo, e.g. the patches a verified deployment's recipe applied. Never with `plugin` or `candidate_id`.",
             "items": {
               "type": "string",
               "minLength": 1
             }
+          },
+          "candidate_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Hillclimber campaign candidate ID (`runtime hc candidate search --run-id <run_id> --id <cid> --diff-base initial`). Mutually exclusive with `plugin`, `patches`, and `server_args`."
           },
           "server_args": {
             "type": "array",
@@ -204,7 +204,7 @@
               "type": "string",
               "minLength": 1
             },
-            "description": "Extra `vllm serve` flags for this arm's servers only, appended to the launch recipe's serve line (e.g. `--speculative-config`, a parallelism or quantization change). Arms without it run the recipe unchanged."
+            "description": "Extra `vllm serve` flags for this arm's servers only, appended to the launch recipe's serve line (e.g. `--speculative-config`, a parallelism or quantization change). Arms without it run the recipe unchanged. Never with `candidate_id`."
           }
         }
       }
@@ -372,16 +372,10 @@
           "port"
         ],
         "oneOf": [
-          {
-            "description": "`plugin`, `patches`, or neither."
-          },
-          {
-            "required": [
-              "plugin",
-              "patches"
-            ],
-            "description": "Both: matches here too, so it is rejected."
-          }
+          { "description": "Zero or one of `plugin`, `patches`, or `candidate_id`." },
+          { "required": ["plugin", "patches"] },
+          { "required": ["plugin", "candidate_id"] },
+          { "required": ["patches", "candidate_id"] }
         ],
         "description": "A server this agent started.",
         "properties": {
@@ -460,6 +454,11 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          "candidate_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Hillclimber campaign candidate ID it serves; mutually exclusive with `plugin` and `patches`."
           },
           "deployments_json": {
             "type": "string",

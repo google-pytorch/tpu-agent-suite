@@ -80,16 +80,10 @@
           "overrides"
         ],
         "oneOf": [
-          {
-            "description": "`plugin`, `patches`, or neither."
-          },
-          {
-            "required": [
-              "plugin",
-              "patches"
-            ],
-            "description": "Both: matches here too, so it is rejected."
-          }
+          { "description": "Zero or one of `plugin`, `patches`, or `candidate_id`." },
+          { "required": ["plugin", "patches"] },
+          { "required": ["plugin", "candidate_id"] },
+          { "required": ["patches", "candidate_id"] }
         ],
         "properties": {
           "label": {
@@ -141,11 +135,16 @@
           },
           "patches": {
             "type": "array",
-            "description": "vllm_patches registry files (.patch or .py), in apply order, for a caller with no campaign repo, e.g. tpu-model-onboarding's `ready_to_bench` hand-back. Never with `plugin`.",
+            "description": "vllm_patches registry files (.patch or .py), in apply order, for a caller with no campaign repo, e.g. tpu-model-onboarding's `ready_to_bench` hand-back. Never with `plugin` or `candidate_id`.",
             "items": {
               "type": "string",
               "minLength": 1
             }
+          },
+          "candidate_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Hillclimber campaign candidate ID. Mutually exclusive with `plugin` and `patches`."
           },
           "overrides": {
             "type": "array",

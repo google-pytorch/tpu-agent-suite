@@ -88,16 +88,10 @@
           "patch"
         ],
         "oneOf": [
-          {
-            "description": "`plugin`, `patches`, or neither."
-          },
-          {
-            "required": [
-              "plugin",
-              "patches"
-            ],
-            "description": "Both: matches here too, so it is rejected."
-          }
+          { "description": "Zero or one of `plugin`, `patches`, or `candidate_id`." },
+          { "required": ["plugin", "patches"] },
+          { "required": ["plugin", "candidate_id"] },
+          { "required": ["patches", "candidate_id"] }
         ],
         "properties": {
           "label": {
@@ -167,6 +161,11 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          "candidate_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The request arm's Hillclimber `candidate_id`, echoed; absent when it had none."
           },
           "t_mix": {
             "type": "object",

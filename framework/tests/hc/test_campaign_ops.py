@@ -26,7 +26,8 @@ from unittest import mock
 
 from framework import items, jsonio
 from framework import paths as base_paths
-from framework.hc import campaign_ops, cli, constants, db, git_ops, paths
+from framework.hc import (campaign_ops, cli, constants, db, git_ops, paths,
+                          schemas)
 from framework.tests.hc import _helpers
 
 Path = pathlib.Path
@@ -125,10 +126,33 @@ class TestCampaignLifecycleCli(_helpers.HcCliTestCase):
         self.assertEqual(
             self._run_hc("candidate", "abandon", "²", "bad id")[0], 1)
 
+        rc, out = self._run_hc("campaign", "get-protocol")
+        self.assertEqual(rc, 0)
+        proto_out = json.loads(out)
+        schemas.validate_protocol_config(proto_out, is_microbenchmark=False)
+        self.assertEqual(
+            proto_out["execution_spec"]["base_server_args"],
+            jsonio.load_json(
+                self.proto_json)["execution_spec"]["base_server_args"],
+        )
+        rc_no_micro, _ = self._run_hc("campaign", "get-protocol",
+                                      "--microbenchmark")
+        self.assertEqual(rc_no_micro, 1)
+        self.assertIn("NOT_FOUND", self._last_stderr)
+
         for _ in range(2):
             self.assertEqual(
                 self._run_hc("campaign", "set-microbenchmark-protocol",
                              str(self.micro_json))[0], 0)
+        rc_m, out_m = self._run_hc("campaign", "get-protocol",
+                                   "--microbenchmark")
+        self.assertEqual(rc_m, 0)
+        micro_out = json.loads(out_m)
+        schemas.validate_protocol_config(micro_out, is_microbenchmark=True)
+        self.assertEqual(
+            micro_out["execution_spec"]["microbenchmark_target"],
+            "microbenchmark_p3/micro_plan.steps.json",
+        )
         self.assertTrue((scripts_dir / "forward_run.py").is_file())
         self.assertTrue((scripts_dir / "microbenchmark_p3" /
                          "micro_plan.steps.json").is_file())
@@ -145,6 +169,7 @@ class TestCampaignLifecycleCli(_helpers.HcCliTestCase):
             self._run_hc("campaign", "block", "  waiting on quota  ")[0], 0)
         self.assertEqual(self._run_hc("campaign", "unblock")[0], 0)
         self.assertEqual(self._run_hc("campaign", "close", "--abort")[0], 0)
+        self.assertEqual(self._run_hc("campaign", "get-protocol")[0], 0)
 
         with db.open_db() as conn:
             camp = conn.execute(

@@ -173,8 +173,31 @@ this engine's procedure.
    `loss` when significantly slower or a guardrail regressed, otherwise `tie`.
 8. **Report and replay.** Write `<out>/REPORT.md` (below) and `<out>/forward_bench_request.json`:
    the request with `plan` set to the baseline plan's path, each override arm's `plan`, and
-   `hardware`, each arm's `plugin` or `patches` as sent. Sent back as a request, it reruns the
-   identical test.
+   `hardware`, each arm's `plugin`, `patches`, or `candidate_id` as sent. Sent back as a request, it
+   reruns the identical test.
+
+### Hillclimber campaign arms (`candidate_id`)
+
+When any arm specifies `candidate_id` (instead of `plugin` or `patches`):
+
+1. Check `{{runtime}} hc status --run-id <run_id>` before submitting any job; if `campaign_state`
+   is not `"Active"` or `"Unanchored"`, return `blocked` with that state.
+2. Resolve each `candidate_id` arm once:
+
+   ```bash
+   {{runtime}} hc candidate search --run-id <run_id> --id <cid> --diff-base initial \
+     > <out>/<arm>/candidate_<cid>.json
+   ```
+
+   Write any non-empty `code_diff` to `<out>/<arm>/candidate_<cid>.patch` (passed as `--patch` to
+   `forward-cmd`). When `flags_diff` is non-empty, pass changed `env` entries as
+   `--override env.<K>=<V>` and map changed tunable `server_args` entries (relative to `initial`,
+   not unchanged baseline flags already encoded in `plan`) to their `points --override <key>=<val>`
+   equivalents (`tp`, `dp`, `pp`, `dcp`, `pcp`, `ep`, `block_size`, `mnbt`, `mns`, `max_model_len`,
+   `prefix_caching`, `spec_tokens`; return `blocked` if a candidate changes a `server_args` flag
+   `points` cannot represent). Run the ordinary `forward-cmd` + `{{runtime}} compute submit` steps
+   above, and echo `candidate_id` on each result arm and in the replay record. Legacy `plugin` and
+   `patches` arms continue to run unchanged.
 
 ### When no adapter fits
 

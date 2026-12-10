@@ -148,18 +148,51 @@ class TestServingBenchSchemas(unittest.TestCase):
                                         [])
 
     def test_an_arm_takes_a_plugin_ref_or_registry_patches_not_both(self):
-        """`plugin` for the hill-climb's repo, `patches` for a caller without."""
-        schema = _load(REQUEST)
+        """`plugin`, `patches`, or `candidate_id` — never any two (nor `candidate_id` + `server_args`)."""
+        schema, res_schema = _load(REQUEST), _load(RESULT)
         request = _example(schema, "bench")
         arm = next(a for a in request["arms"] if "plugin" in a)
-        registry = {k: v for k, v in arm.items() if k != "plugin"}
-        registry["patches"] = ["scripts/common/vllm_patches/gpt_oss_mxfp4.py"]
-        for ok in (arm, registry):
+        base = {k: v for k, v in arm.items() if k != "plugin"}
+        registry = dict(
+            base, patches=["scripts/common/vllm_patches/gpt_oss_mxfp4.py"])
+        cand = dict(base, candidate_id=7)
+        for ok in (arm, registry, cand):
             self.assertEqual(
                 utils.validate_instance(dict(request, arms=[ok]), schema), [])
-        both = dict(arm, patches=registry["patches"])
+        for bad in (dict(arm, patches=registry["patches"]),
+                    dict(base, candidate_id=0), dict(arm, candidate_id=7),
+                    dict(registry, candidate_id=7),
+                    dict(cand, server_args=["--enable-expert-parallel"])):
+            self.assertNotEqual(
+                utils.validate_instance(dict(request, arms=[bad]), schema), [])
+        # Result arms and `servers[]` enforce the same exclusivity.
+        measured = next(e for e in res_schema["examples"]
+                        if e["status"] == "measured")
+        res_base = {
+            k: v
+            for k, v in measured["arms"][0].items() if k != "plugin"
+        }
+        res_cand = dict(res_base, candidate_id=7)
+        self.assertEqual(_errors(dict(measured, arms=[res_cand]), res_schema),
+                         [])
         self.assertNotEqual(
-            utils.validate_instance(dict(request, arms=[both]), schema), [])
+            _errors(dict(measured, arms=[dict(res_cand, patches=["p.patch"])]),
+                    res_schema), [])
+        stop_req = _example(schema, "stop")
+        srv = dict(stop_req["servers"][0], candidate_id=7)
+        self.assertEqual(
+            utils.validate_instance(dict(stop_req, servers=[srv]), schema), [])
+        self.assertNotEqual(
+            utils.validate_instance(
+                dict(stop_req, servers=[dict(srv, patches=["p.patch"])]),
+                schema), [])
+        served = next(e for e in res_schema["examples"]
+                      if e["status"] == "served")
+        self.assertNotEqual(
+            _errors(
+                dict(served,
+                     servers=[dict(served["servers"][0], candidate_id=7)]),
+                res_schema), [])
 
     def test_replay_record_is_a_request(self):
         """serving_bench_request.json re-sends as is, with its plan."""
