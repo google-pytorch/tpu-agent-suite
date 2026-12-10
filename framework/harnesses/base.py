@@ -595,7 +595,7 @@ class HarnessTranscripts:
                 entrypoint: str) -> resolvers.SessionBundle:
         """The root and subagent transcripts of `session_id`.
 
-        Cut at the most recent activation of the `entrypoint` skill.
+        Cut at the first activation of the `entrypoint` skill.
         Read-only; reports what it could not find in the bundle's `missing`
         rather than raising, except when the session itself is not found.
         """

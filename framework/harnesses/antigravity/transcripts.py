@@ -15,7 +15,7 @@
 
 A conversation's brain directory under ~/.gemini holds its transcript and a
 descriptor for each subagent it spawned, which is how the tree is walked. The
-cut is the most recent read of the entrypoint's skill document. Ships with the
+cut is the first read of the entrypoint's skill document. Ships with the
 runtime.
 """
 
@@ -72,27 +72,32 @@ def _transcript(brain_dir: Path) -> tuple[Path, str]:
     return full, "missing"
 
 
+# File-read tools that can load a skill document, and the argument naming the
+# path. Newer Antigravity versions log `read_file`; older ones `view_file`.
+_READ_TOOLS = {"view_file": "AbsolutePath", "read_file": "Path"}
+
+
 def _cut(records: list[dict[str, Any]], entrypoint: str) -> resolvers.Cut:
-    """Find the step index of the most recent entrypoint skill activation.
+    """Find the step index of the first entrypoint skill activation.
 
     Antigravity has no skill tool, so activation shows up as a file read
     of the skill document -- the same heuristic the repo's eval checks use.
+    The first read wins: agents re-read the skill mid-session, and cutting
+    there would drop the work before it.
     """
     needle = f"skills/{entrypoint}/SKILL.md"
-    cut_step: int | None = None
     for record in records:
         for call in record.get("tool_calls") or []:
-            if call.get("name") != "view_file":
+            path_arg = _READ_TOOLS.get(str(call.get("name") or ""))
+            if path_arg is None:
                 continue
-            target = str((call.get("args") or {}).get("AbsolutePath") or "")
+            target = str((call.get("args") or {}).get(path_arg) or "")
             if needle in target:
-                cut_step = int(record.get("step_index") or 0)
-    if cut_step is None:
-        return resolvers.Cut(detected=False, basis="none")
-    return resolvers.Cut(detected=True,
-                         basis="skill-file-read",
-                         key=cut_step,
-                         mode="step_index")
+                return resolvers.Cut(detected=True,
+                                     basis="skill-file-read",
+                                     key=int(record.get("step_index") or 0),
+                                     mode="step_index")
+    return resolvers.Cut(detected=False, basis="none")
 
 
 @dataclasses.dataclass(frozen=True)

@@ -15,7 +15,7 @@
 """On-demand export of a session's trajectory to a bucket or Harbor hub.
 
 Collects the entrypoint agent's transcript plus every subagent transcript
-beneath it, scoped to the most recent entrypoint activation, and uploads them
+beneath it, scoped to the first entrypoint activation, and uploads them
 as one gzipped tar alongside an uncompressed manifest, to a user-owned GCS
 bucket or a Harbor hub.
 """

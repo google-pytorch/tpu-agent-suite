@@ -14,7 +14,7 @@
 """Claude Code: how a session's transcripts are exported.
 
 The root transcript is found by session id under the projects directory, and
-subagent transcripts beside it. The cut is the most recent Skill call or slash
+subagent transcripts beside it. The cut is the first Skill call or slash
 command activating the entrypoint. Ships with the runtime.
 """
 
@@ -78,27 +78,27 @@ def _slash_command(record: dict[str, Any]) -> str:
 
 
 def _cut(records: list[dict[str, Any]], entrypoint: str) -> resolvers.Cut:
-    """Find the most recent activation of the entrypoint skill.
+    """Find the first activation of the entrypoint skill.
 
     An activation is either a Skill tool call the model made or a slash
     command the user typed; both are exact records, so the cut is exact.
     The name is matched whole, so `/tpu-agent-export-trajectory` is not
-    an activation of `tpu-agent`.
+    an activation of `tpu-agent`. The first activation wins: agents re-read
+    the skill mid-session, and cutting there would drop the work before it.
     """
-    cut_index = -1
-    basis = "none"
     for index, record in enumerate(records):
         if _slash_command(record) == entrypoint:
-            cut_index, basis = index, "slash-command"
-            continue
+            return resolvers.Cut(detected=True,
+                                 basis="slash-command",
+                                 key=index)
         for block in _tool_uses(record):
             if block.get("name") != "Skill":
                 continue
             if (block.get("input") or {}).get("skill") == entrypoint:
-                cut_index, basis = index, "skill-tool-use"
-    if cut_index < 0:
-        return resolvers.Cut(detected=False, basis="none")
-    return resolvers.Cut(detected=True, basis=basis, key=cut_index)
+                return resolvers.Cut(detected=True,
+                                     basis="skill-tool-use",
+                                     key=index)
+    return resolvers.Cut(detected=False, basis="none")
 
 
 def _subagent_dir(root_transcript: Path, session_id: str) -> Path:

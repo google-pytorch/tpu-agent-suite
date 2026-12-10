@@ -15,7 +15,7 @@
 
 The root rollout is found by session id under `$CODEX_HOME/sessions`, and
 subagent rollouts by the parent thread in their `session_meta` header. The cut
-is the most recent expanded `<skill>` block or read of the entrypoint's skill
+is the first expanded `<skill>` block or read of the entrypoint's skill
 document; the session and turn headers before it are kept. Ships with the
 runtime.
 """
@@ -63,7 +63,11 @@ def _slash_command(payload: dict[str, Any], entrypoint: str) -> bool:
 
 
 def _cut(records: list[dict[str, Any]], entrypoint: str) -> resolvers.Cut:
-    """Find the most recent activation of `entrypoint` in a Codex rollout."""
+    """Find the first activation of `entrypoint` in a Codex rollout.
+
+    The first activation wins: agents re-read the skill mid-session, and
+    cutting there would drop the work before it.
+    """
     needle = f"skills/{entrypoint}/SKILL.md"
     cut_index = -1
     basis = "none"
@@ -82,6 +86,8 @@ def _cut(records: list[dict[str, Any]], entrypoint: str) -> resolvers.Cut:
                 payload.get("arguments") or payload.get("input") or "")
             if needle in call_text:
                 cut_index, basis = index, "skill-file-read"
+        if cut_index >= 0:
+            break
     if cut_index < 0:
         return resolvers.Cut(detected=False, basis="none")
     meta_idx = next((i for i in range(cut_index)

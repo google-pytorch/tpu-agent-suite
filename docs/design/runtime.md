@@ -197,9 +197,9 @@ did, and what came back. When something goes wrong, the user can save it for
 later diagnosis with one command, which a skill runs for them.
 
 - **What it collects.** The transcript from the point the package's skill was
-  last started, the transcript of every agent beneath it, the run's artifacts
-  up to a size limit, and a manifest describing the environment. Work the user
-  did earlier in the same session is left out.
+  first started in the session, the transcript of every agent beneath it, the
+  run's artifacts up to a size limit, and a manifest describing the
+  environment. Work the user did earlier in the same session is left out.
 - **Where it goes.** To the destination the user chose: a storage bucket
   they own, or Harbor. Sharing is off until the user turns it on; the skill
   asks the first time they export and saves the answer with

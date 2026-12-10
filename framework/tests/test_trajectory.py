@@ -177,8 +177,9 @@ class ClaudeCodeResolverTest(HomeIsolatedTestCase):
             self) -> None:
         """Block-list content is read for text; an echoed transcript is not.
 
-        The latest activation wins across shapes, and the export skill shares
-        the prefix but must not move the cut.
+        The first activation wins across shapes, so a later re-read does not
+        move the cut, and the export skill shares the prefix but must not
+        count as an activation.
         """
         tag = "<command-name>/tpu-agent</command-name>"
         as_text = {
@@ -209,13 +210,13 @@ class ClaudeCodeResolverTest(HomeIsolatedTestCase):
         self.assertEqual((bundle.cut.basis, bundle.cut.key),
                          ("slash-command", 0))
         self._build([
-            _skill_activation(), as_text,
-            _slash_command("tpu-agent-export-trajectory", "--all")
+            _slash_command("tpu-agent-export-trajectory", "--all"),
+            _skill_activation(), as_text
         ], {})
         bundle = trajectory.resolve_session("claude-code", self.SESSION,
                                             "tpu-agent")
         self.assertEqual((bundle.cut.basis, bundle.cut.key),
-                         ("slash-command", 1))
+                         ("skill-tool-use", 1))
         self._build([as_tool_result], {})
         bundle = trajectory.resolve_session("claude-code", self.SESSION,
                                             "tpu-agent")
@@ -342,6 +343,26 @@ class AntigravityResolverTest(AntigravityTestCase):
                          root="other-google-harness")
         with self.assertRaises(TpuAgentSuiteError):
             trajectory.resolve_session("antigravity", self.ROOT, "tpu-agent")
+
+    def test_first_skill_read_wins_including_read_file(self) -> None:
+        """Newer `read_file` reads count, and a later re-read keeps the cut."""
+        self._transcript(self.ROOT, [
+            {
+                "step_index":
+                3,
+                "tool_calls": [{
+                    "name": "read_file",
+                    "args": {
+                        "Path": "/w/.agents/skills/tpu-agent/SKILL.md"
+                    },
+                }],
+            },
+            _skill_file_read(40),
+        ])
+        bundle = trajectory.resolve_session("antigravity", self.ROOT,
+                                            "tpu-agent")
+        self.assertEqual((bundle.cut.basis, bundle.cut.key),
+                         ("skill-file-read", 3))
 
     def test_token_usage_aggregates_post_cut_root_and_children(self) -> None:
         """Pre-cut root tokens are excluded; post-cut root and child tokens are keyed per model."""
@@ -598,9 +619,9 @@ class CodexResolverTest(HomeIsolatedTestCase):
             },
         }
 
-    def test_cut_ignores_injected_preamble_and_tracks_latest_activation(
+    def test_cut_ignores_injected_preamble_and_keeps_first_activation(
             self) -> None:
-        """Developer/AGENTS.md headers are ignored; the latest activation wins."""
+        """Developer/AGENTS.md headers are ignored; a later re-read keeps the cut."""
         records = [
             {
                 "type": "turn_context",
@@ -645,7 +666,7 @@ class CodexResolverTest(HomeIsolatedTestCase):
         self._rollout(self.SESSION, records)
         bundle = trajectory.resolve_session("codex", self.SESSION, "tpu-agent")
         self.assertEqual((bundle.cut.basis, bundle.cut.key),
-                         ("skill-file-read", 6))
+                         ("slash-command", 5))
         self.assertEqual(bundle.cut.header_indices, (0, 4))
 
     def test_excludes_pre_cut_and_includes_nested_subagents(self) -> None:

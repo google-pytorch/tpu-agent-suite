@@ -190,10 +190,10 @@ The note is optional; `/tpu-agent-export-trajectory` on its own works too.
 
 ### What is collected
 
-Everything from the point `tpu-agent` was last activated onwards: its own
-transcript, every subagent transcript beneath it at any depth, and any artifact
-under 10 MB. Work you did earlier in the same session, before `tpu-agent` was
-invoked, is **not** included.
+Everything from the point `tpu-agent` was first activated in the session
+onwards: its own transcript, every subagent transcript beneath it at any depth,
+and any artifact under 10 MB. Work you did earlier in the same session, before
+`tpu-agent` was invoked, is **not** included.
 
 Alongside it goes a manifest recording your note, the harness and its
 version, the models used, your host OS, and your `environment.json`.
