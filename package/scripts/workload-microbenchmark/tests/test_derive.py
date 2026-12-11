@@ -26,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
 sys.path.insert(0, SCRIPTS)
 
+from core import report  # noqa: E402
 from core import cells, derive, jobdata, jobdata_agentx, project  # noqa: E402
 from core.deploy import Deploy, apply_overrides  # noqa: E402
 
@@ -260,6 +261,108 @@ class GlmReference(unittest.TestCase):
                 self.snap, "GLM-5.2-FP8",
                 {"env.TPU_STREAMIDX_CHUNK_TOKENS": "128"})["decidable_at"],
             "L1")
+
+    def _with_header(self, cfg):
+        return {
+            "_header": {
+                "generated_by": "test",
+                "generated_at": "2026-01-01",
+                "harness_commit": "abc1234",
+                "snapshot": "snap.json",
+            },
+            **cfg,
+        }
+
+    def test_report_bars_and_worked_example_with_server_metrics(self):
+        cfg = self._with_header(derive.derive(self.snap, "GLM-5.2-FP8"))
+        bars = report.bars(cfg, self.snap, "GLM-5.2-FP8")
+        expect0 = bars["cases"][0]["expect"]
+        self.assertIn("cells.recompute.model_over_server", expect0)
+        self.assertIn("closure_G0.ratio", expect0)
+        dcp1_cases = [
+            c for c in bars["cases"] if c.get("overrides") == {
+                "dcp": "1"
+            }
+        ]
+        self.assertEqual(len(dcp1_cases), 1)
+        self.assertEqual(dcp1_cases[0]["expect"]["feasibility.feasible"],
+                         {"eq": False})
+        self.assertIn("feasibility.kv.min_dcp_for_recorded_peak",
+                      dcp1_cases[0]["expect"])
+        for case in bars["cases"]:
+            c_case = derive.derive(self.snap, "GLM-5.2-FP8",
+                                   case.get("overrides", {}))
+            self.assertEqual(report.check(c_case, case["expect"]), [])
+        example_md = report.worked_example(cfg, self.snap)
+        self.assertIn(f"{self.snap['server']['profiling_duration_s']:.0f} s.",
+                      example_md)
+        self.assertIn("(ratio ", example_md)
+        self.assertNotIn("N/A (not recorded)", example_md)
+
+        # Recorded KV peak that exceeds every TP divisor still emits the dcp=1 refusal bar.
+        snap_over = {
+            **self.snap,
+            "server": {
+                **self.snap["server"],
+                "kv_usage": {
+                    "max": 99.0
+                },
+            },
+        }
+        cfg_over = self._with_header(derive.derive(snap_over, "GLM-5.2-FP8"))
+        self.assertIsNone(
+            cfg_over["feasibility"]["kv"]["min_dcp_for_recorded_peak"])
+        bars_over = report.bars(cfg_over, snap_over, "GLM-5.2-FP8")
+        dcp1_over = [
+            c for c in bars_over["cases"] if c.get("overrides") == {
+                "dcp": "1"
+            }
+        ]
+        self.assertEqual(len(dcp1_over), 1)
+        self.assertEqual(dcp1_over[0]["expect"],
+                         {"feasibility.feasible": {
+                             "eq": False
+                         }})
+
+    def test_missing_server_metrics_skips_replay_bar_and_formats_worked_example(
+            self):
+        cases = (
+            ({}, False),
+            ({
+                "prompt_tokens_computed": 0.0,
+                "profiling_duration_s": None,
+                "iterations": 1000,
+                "itl_s": {
+                    "p50": 0.01
+                },
+            }, True),
+        )
+        for srv, has_closure in cases:
+            with self.subTest(server=srv):
+                snap_no_srv = {**self.snap, "server": srv}
+                cfg = self._with_header(
+                    derive.derive(snap_no_srv, "GLM-5.2-FP8"))
+                self.assertIsNone(
+                    cfg["cells"]["recompute"]["model_over_server"])
+                self.assertEqual(
+                    cfg.get("closure_G0") is not None, has_closure)
+                self.assertIsNone((cfg.get("closure_G0") or {}).get("ratio"))
+                bars = report.bars(cfg, snap_no_srv, "GLM-5.2-FP8")
+                expect0 = bars["cases"][0]["expect"]
+                self.assertNotIn("cells.recompute.model_over_server", expect0)
+                self.assertNotIn("closure_G0.ratio", expect0)
+                self.assertFalse(
+                    any(
+                        c.get("overrides") == {"dcp": "1"}
+                        for c in bars["cases"]))
+                for case in bars["cases"]:
+                    c_case = derive.derive(snap_no_srv, "GLM-5.2-FP8",
+                                           case.get("overrides", {}))
+                    self.assertEqual(report.check(c_case, case["expect"]), [])
+                self.assertIn("recompute:", report.summary(cfg))
+                example_md = report.worked_example(cfg, snap_no_srv)
+                self.assertIn("N/A (not recorded)", example_md)
+                self.assertNotIn("ratio None", example_md)
 
 
 class RecipeEval(unittest.TestCase):

@@ -38,6 +38,8 @@ def make_manifest(default_role, **overrides):
         "independent_reference": True,
         "modules": ["layers.0.mixer"],
     }
+    if default_role == "candidate":
+        manifest["evidence"] = {"torch_tpu_imported": True}
     manifest.update(overrides)
     return manifest
 
@@ -378,6 +380,51 @@ class CompareParityTest(parameterized.TestCase):
                                     ref_overrides={"role": "candidate"})
         with self.assertRaisesRegex(compare_parity.CaptureError,
                                     "expected role 'reference'"):
+            self.run_compare(ref, cand)
+
+    @parameterized.named_parameters(
+        ("cpu", "cpu"),
+        ("cpu_index", "cpu:0"),
+        ("meta", "meta"),
+        ("mps", "mps"),
+        ("cuda", "cuda"),
+        ("empty", ""),
+        ("non_string_bool", True),
+    )
+    def test_disallowed_candidate_device_is_rejected(self, device):
+        logits = confident_logits()
+        ref, cand = self.write_pair(logits,
+                                    logits.clone(),
+                                    cand_overrides={"device": device})
+        with self.assertRaisesRegex(compare_parity.CaptureError,
+                                    "allowed accelerator"):
+            self.run_compare(ref, cand)
+
+    def test_tpu_indexed_candidate_device_passes(self):
+        logits = confident_logits()
+        ref, cand = self.write_pair(logits,
+                                    logits.clone(),
+                                    cand_overrides={"device": "tpu:0"})
+        report = self.run_compare(ref, cand)
+        self.assertEqual(report["verdict"], compare_parity.PASS)
+
+    @parameterized.named_parameters(
+        ("false", {
+            "torch_tpu_imported": False
+        }),
+        ("missing_key", {}),
+        ("missing_evidence", None),
+    )
+    def test_tpu_candidate_without_torch_tpu_evidence_is_rejected(
+            self, evidence):
+        logits = confident_logits()
+        ref, cand = self.write_pair(logits,
+                                    logits.clone(),
+                                    cand_overrides={
+                                        "device": "tpu",
+                                        "evidence": evidence,
+                                    })
+        with self.assertRaisesRegex(compare_parity.CaptureError, "torch_tpu"):
             self.run_compare(ref, cand)
 
     def test_missing_tensor_is_rejected(self):

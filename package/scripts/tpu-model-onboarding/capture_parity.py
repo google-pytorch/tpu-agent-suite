@@ -81,6 +81,10 @@ CUDA_ONLY_PACKAGES = (
 REFERENCE = "reference"
 CANDIDATE = "candidate"
 
+# Target accelerator devices allowed for candidate parity captures.
+# Keep in sync with compare_parity.ALLOWED_CANDIDATE_DEVICES (standalone scripts).
+ALLOWED_CANDIDATE_DEVICES = frozenset({"tpu"})
+
 # The one model source implemented here. Others register their own kind.
 HF_PRETRAINED = "hf_pretrained"
 
@@ -363,6 +367,20 @@ def check_reference_host() -> None:
             "CUDA is visible to this process, so the reference could load a "
             "CUDA kernel instead of the model's plain-PyTorch path. Re-run "
             "with CUDA_VISIBLE_DEVICES= set to empty.")
+
+
+def check_candidate_device(device: torch.device) -> None:
+    """Refuses to capture a candidate on a device outside ALLOWED_CANDIDATE_DEVICES.
+
+  Raises:
+    CaptureError: If the candidate device is not an allowed target accelerator.
+  """
+    if device.type not in ALLOWED_CANDIDATE_DEVICES:
+        allowed = ", ".join(repr(d) for d in sorted(ALLOWED_CANDIDATE_DEVICES))
+        raise CaptureError(
+            f"candidate capture must run on an allowed accelerator ({allowed}), "
+            f"not {device.type!r}; comparing against {device.type!r} cannot "
+            "verify target-accelerator execution.")
 
 
 def resolve_source(probe: dict[str, Any]) -> dict[str, Any]:
@@ -700,6 +718,10 @@ def build_manifest(
     tensors_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Assembles the manifest written beside the tensors."""
+    # Defense-in-depth for direct library callers; CLI runs also fail fast in
+    # run_capture_mode() before loading weights.
+    if role == CANDIDATE:
+        check_candidate_device(device)
     manifest: dict[str, Any] = {
         "role":
         role,
@@ -891,6 +913,7 @@ def run_capture_mode(args: argparse.Namespace) -> int:
                   "will be reported as UNVERIFIED")
             patch_module = load_patch_module(args.patches)
     else:
+        check_candidate_device(device)
         if not args.patches:
             print("WARNING: candidate has no --patches; it will run whatever "
                   "the stock library does on this device")

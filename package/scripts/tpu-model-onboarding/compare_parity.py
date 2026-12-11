@@ -78,6 +78,10 @@ PASS = "PASS"
 FAIL = "FAIL"
 UNVERIFIED = "UNVERIFIED"
 
+# Target accelerator devices allowed for candidate parity captures.
+# Keep in sync with capture_parity.ALLOWED_CANDIDATE_DEVICES (standalone scripts).
+ALLOWED_CANDIDATE_DEVICES = frozenset({"tpu"})
+
 
 class CaptureError(Exception):
     """Raised when the two captures cannot be meaningfully compared."""
@@ -116,7 +120,8 @@ def check_comparable(ref: dict[str, Any], cand: dict[str, Any]) -> None:
     cand: Candidate manifest.
 
   Raises:
-    CaptureError: If the roles, inputs, model or hooked modules disagree.
+    CaptureError: If the roles, candidate accelerator device/evidence, inputs,
+      model, or hooked modules are invalid or disagree.
   """
     if ref.get("role") != "reference":
         raise CaptureError(
@@ -124,6 +129,23 @@ def check_comparable(ref: dict[str, Any], cand: dict[str, Any]) -> None:
     if cand.get("role") != "candidate":
         raise CaptureError(
             f"expected role 'candidate', got {cand.get('role')!r}")
+
+    raw_device = cand.get("device")
+    cand_device_type = (raw_device.strip().lower().split(":", 1)[0]
+                        if isinstance(raw_device, str) else "")
+    if cand_device_type not in ALLOWED_CANDIDATE_DEVICES:
+        allowed = ", ".join(repr(d) for d in sorted(ALLOWED_CANDIDATE_DEVICES))
+        raise CaptureError(
+            f"candidate capture ran on {raw_device!r}, not an allowed "
+            f"accelerator ({allowed}); cannot verify target-accelerator "
+            "execution")
+    cand_evidence = cand.get("evidence")
+    if cand_device_type == "tpu" and not (
+            isinstance(cand_evidence, dict)
+            and cand_evidence.get("torch_tpu_imported") is True):
+        raise CaptureError(
+            "candidate capture declares device 'tpu' without evidence that "
+            "torch_tpu was imported")
 
     # Different inputs make every downstream number meaningless, so this is a
     # hard stop rather than a warning.

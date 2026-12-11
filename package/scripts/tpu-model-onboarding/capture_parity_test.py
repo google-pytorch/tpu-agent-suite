@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -350,12 +352,19 @@ class ManifestTest(parameterized.TestCase):
 
     def test_manifest_digest_matches_probe(self):
         probe = make_probe_dict()
+        tpu = mock.MagicMock(spec=torch.device, type="tpu")
         manifest = capture_parity.build_manifest(capture_parity.CANDIDATE,
-                                                 probe, self.cpu,
-                                                 torch.bfloat16, False,
-                                                 make_model())
+                                                 probe, tpu, torch.bfloat16,
+                                                 False, make_model())
         self.assertEqual(manifest["probe_sha256"],
                          capture_parity.probe_digest(probe))
+
+    def test_candidate_manifest_rejects_cpu_device(self):
+        with self.assertRaisesRegex(capture_parity.CaptureError,
+                                    "allowed accelerator"):
+            capture_parity.build_manifest(capture_parity.CANDIDATE,
+                                          make_probe_dict(), self.cpu,
+                                          torch.bfloat16, False, make_model())
 
 
 class HostGuardTest(parameterized.TestCase):
@@ -368,6 +377,24 @@ class HostGuardTest(parameterized.TestCase):
     def test_reference_accepts_a_cpu_only_host(self):
         with mock.patch.object(torch.cuda, "is_available", return_value=False):
             capture_parity.check_reference_host()  # does not raise
+
+    @parameterized.named_parameters(
+        ("cpu", "cpu"),
+        ("meta", "meta"),
+        ("mps", "mps"),
+        ("cuda", "cuda"),
+    )
+    def test_candidate_refuses_disallowed_device(self, dev_type):
+        with self.assertRaisesRegex(capture_parity.CaptureError,
+                                    "allowed accelerator"):
+            capture_parity.check_candidate_device(
+                mock.MagicMock(spec=torch.device, type=dev_type))
+
+    def test_candidate_accepts_allowed_device(self):
+        self.assertEqual(capture_parity.ALLOWED_CANDIDATE_DEVICES,
+                         compare_parity.ALLOWED_CANDIDATE_DEVICES)
+        capture_parity.check_candidate_device(
+            mock.MagicMock(spec=torch.device, type="tpu"))
 
 
 class PatchModuleTest(parameterized.TestCase):
@@ -418,9 +445,35 @@ class EndToEndTest(parameterized.TestCase):
             "--device", "cpu", "--dtype", "float32"
         ]
         adapter = capture_parity.get_adapter("hf_pretrained")
-        with mock.patch.object(adapter, "load", return_value=model):
+        # CI has no TPU hardware: simulate an accelerator capture for candidate
+        # while keeping real device guard enforcement in dedicated guard tests.
+        cand_guard = (mock.patch.object(capture_parity,
+                                        "check_candidate_device")
+                      if role == "candidate" else contextlib.nullcontext())
+        with mock.patch.object(adapter, "load",
+                               return_value=model), cand_guard:
             code = capture_parity.main(argv + (extra or []))
+        if code == 0 and role == "candidate":
+            manifest_path = f"{out}.json"
+            with open(manifest_path, encoding="utf-8") as f:
+                manifest = json.load(f)
+            manifest["device"] = "tpu"
+            manifest.setdefault("evidence", {})["torch_tpu_imported"] = True
+            with open(manifest_path, "w", encoding="utf-8") as f:
+                json.dump(manifest, f)
         return code, out
+
+    def test_candidate_main_rejects_cpu_device(self):
+        out = os.path.join(self.tmp, "candidate_cpu")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = capture_parity.main([
+                "--role", "candidate", "--probe", self.probe_path, "--out",
+                out, "--device", "cpu", "--dtype", "float32"
+            ])
+        self.assertEqual(code, 2)
+        self.assertIn("allowed accelerator", stderr.getvalue())
+        self.assertFalse(os.path.exists(f"{out}.json"))
 
     def test_matching_runs_compare_as_pass(self):
         model = make_model()

@@ -54,10 +54,11 @@ def bars(cfg: dict, snap: dict, model_dir: str) -> dict:
         }
         for p in exact if _get(cfg, p) is not None
     }
-    expect["cells.recompute.model_over_server"] = {
-        "between": [1 - REPLAY_GATE, 1 + REPLAY_GATE]
-    }
-    if cfg.get("closure_G0"):
+    if _get(cfg, "cells.recompute.model_over_server") is not None:
+        expect["cells.recompute.model_over_server"] = {
+            "between": [1 - REPLAY_GATE, 1 + REPLAY_GATE]
+        }
+    if _get(cfg, "closure_G0.ratio") is not None:
         expect["closure_G0.ratio"] = {
             "between": [1 - CLOSURE_GATE, 1 + CLOSURE_GATE]
         }
@@ -82,11 +83,17 @@ def bars(cfg: dict, snap: dict, model_dir: str) -> dict:
             }
         })
     if d["dcp"] > 1:
-        mn = cfg["feasibility"]["kv"].get("min_dcp_for_recorded_peak")
-        exp = {"feasibility.feasible": {"eq": mn is not None and mn <= 1}}
-        if mn:
-            exp["feasibility.kv.min_dcp_for_recorded_peak"] = {"eq": mn}
-        cases.append({"overrides": {"dcp": "1"}, "expect": exp})
+        kv_fe = cfg["feasibility"]["kv"]
+        if "peak_tokens_in_flight" in kv_fe:
+            mn = kv_fe.get("min_dcp_for_recorded_peak")
+            exp: dict[str, Any] = {
+                "feasibility.feasible": {
+                    "eq": mn is not None and mn <= 1
+                }
+            }
+            if mn:
+                exp["feasibility.kv.min_dcp_for_recorded_peak"] = {"eq": mn}
+            cases.append({"overrides": {"dcp": "1"}, "expect": exp})
     return {
         "_what":
         "selftest bars: `cli.py selftest` re-derives from the snapshot and checks",
@@ -442,8 +449,10 @@ def env_block(env: list[dict], source_image: str | None) -> str:
 
 def worked_example(cfg: dict, snap: dict, tw: dict | None = None) -> str:
     d, f, c = cfg["deploy"], cfg["facts"], cfg["cells"]
-    rec, s = snap["recipe"], snap["server"]
+    rec, s = snap["recipe"], snap.get("server") or {}
     pr = cfg["per_rank"]
+    dur = s.get("profiling_duration_s")
+    dur_str = f"{dur:.0f} s" if dur is not None else "N/A (not recorded)"
     lines = [
         f"# Worked example: {cfg['model_dir']} from `{cfg['job_id']}`",
         "",
@@ -460,7 +469,7 @@ def worked_example(cfg: dict, snap: dict, tw: dict | None = None) -> str:
         f"{d['spec_tokens']}, prefix caching {d['prefix_caching']}.",
         f"- Checkpoint config: `{cfg['source']['checkpoint_config']}`.",
         f"- Measured window: {c['requests_measured']} requests from {c['conversations']} "
-        f"conversations, {s.get('profiling_duration_s', 0):.0f} s.",
+        f"conversations, {dur_str}.",
         "",
         "## 2. Model facts",
         f"- {f['layers']} layers; kinds {f['layer_kinds']}.",
@@ -475,12 +484,16 @@ def worked_example(cfg: dict, snap: dict, tw: dict | None = None) -> str:
     ]
     lines += [f"- `{k}`: {v}" for k, v in pr.items()]
     rc = c["recompute"]
+    srv_tokens = rc.get("computed_tokens_server")
+    ratio = rc.get("model_over_server")
+    srv_str = (f"{srv_tokens:,.0f} (ratio {ratio})" if srv_tokens is not None
+               and ratio is not None else "N/A (not recorded)")
     lines += [
         "",
         "## 4. Workload -> cells",
         f"- Cache block {rc['cache_block_tokens']} tokens; drafter block drop "
         f"{rc['eagle_drop']}. Computed tokens: model {rc['computed_tokens_model']:,} vs server "
-        f"{rc['computed_tokens_server']:,.0f} (ratio {rc['model_over_server']}).",
+        f"{srv_str}.",
         f"- Computed per request p5/p50/p90 {rc['computed_per_request_p05_p50_p90']} vs new "
         f"content p50 {rc['new_per_request_p50']}.",
         f"- Counts: {c['counts']}.",
@@ -502,10 +515,14 @@ def worked_example(cfg: dict, snap: dict, tw: dict | None = None) -> str:
     ]
     if cfg.get("closure_G0"):
         g = cfg["closure_G0"]
+        measured_str = (f"{g['measured_s']} s (ratio {g['ratio']})"
+                        if g.get("measured_s") is not None
+                        and g.get("ratio") is not None else
+                        "N/A (not recorded)")
         lines += [
             f"- G0: {c['counts']['N_A_prefill_chunks']} x {g['t_A_s']} s + "
             f"{c['counts']['N_B_decode_steps']} x {g['t_B_s']} s = {g['predicted_s']} s vs "
-            f"measured {g['measured_s']} s (ratio {g['ratio']}); prefill share "
+            f"measured {measured_str}; prefill share "
             f"{g['prefill_share']}."
         ]
     lines += [

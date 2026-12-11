@@ -101,6 +101,13 @@ user in those words. Never present it as a pass.
 
 Candidate, on the accelerator, with the patches:
 
+Never pass `--device cpu` for the candidate capture: `capture_parity.py` and
+`compare_parity.py` only allow `tpu` candidates because CPU-vs-CPU comparisons
+cannot verify accelerator execution. If TPU allocation times out, stop and
+return the calling workflow's timeout or infrastructure status (`needs_input`
+in onboarding, `failed` in `tpu-unwiring`) rather than running candidate parity
+on CPU.
+
 ```bash
 {{runtime}} compute run --code {{script:tpu-model-onboarding/capture_parity.py}} \
   --input <parity_work>/probe.json:probe.json \
@@ -140,7 +147,7 @@ size.
 
 Exit code 0 is `PASS`, 1 is `FAIL` or `UNVERIFIED`, 2 means the two captures
 could not be meaningfully compared at all (different inputs, different model,
-different hooked modules).
+different hooked modules, or a disallowed candidate device).
 
 ## Reading the result
 
