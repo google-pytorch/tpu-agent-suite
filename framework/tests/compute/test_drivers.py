@@ -958,6 +958,88 @@ class TestRemoteShellDrivers(ScriptMixin, unittest.TestCase):
                          "=== worker 1 (exit 2) ===\ncrash on m-a\n")
         self.assertIn("m-a", mock_run.call_args.args[0])
 
+    @patch("subprocess.run")
+    def test_cloud_tpu_api_fallback_ssh_scp_and_multihost(self, mock_run):
+        """Verify Cloud TPU API VMs fall back to `tpus tpu-vm` for ssh/scp."""
+        tpu_desc = json.dumps(
+            dict(state="READY",
+                 acceleratorType="v6e-16",
+                 networkEndpoints=[
+                     dict(ipAddress="10.0.0.1"),
+                     dict(ipAddress="10.0.0.2"),
+                 ]))
+        drv = GceTpuVmDriver(tpu_name="my-v6e",
+                             zone="z",
+                             project="p",
+                             internal_ip=True)
+        mock_run.side_effect = [
+            completed(returncode=1, stderr="was not found"),  # gce ssh
+            completed(returncode=1, stderr="not found"),  # mig list
+            completed(tpu_desc),  # tpu-vm describe
+            completed("w0\n"),  # worker 0 ssh
+            completed("w1\n"),  # worker 1 ssh
+        ]
+        res = drv._sh("hostname")
+        self.assertEqual(res.returncode, 0)
+        self.assertTrue(drv._cloud_tpu)
+        self.assertEqual(drv._worker_count, 2)
+        ssh_cmds = [
+            c.args[0] for c in mock_run.call_args_list
+            if c.args[0][:5] == ["gcloud", "compute", "tpus", "tpu-vm", "ssh"]
+        ]
+        self.assertEqual(len(ssh_cmds), 2)
+        self.assertEqual(
+            {
+                next(a for a in cmd if a.startswith("--worker="))
+                for cmd in ssh_cmds
+            },
+            {"--worker=0", "--worker=1"},
+        )
+        self.assertTrue(all("--internal-ip" in cmd for cmd in ssh_cmds))
+        self.assertTrue(
+            all("TPU_NUM_HOSTS=2" in " ".join(cmd)
+                and "10.0.0.1,10.0.0.2" in " ".join(cmd) for cmd in ssh_cmds))
+        iap_drv = GceTpuVmDriver(tpu_name="my-v6e",
+                                 zone="z",
+                                 project="p",
+                                 tunnel_through_iap=True)
+        iap_drv._cloud_tpu_info = {}
+        self.assertEqual(iap_drv._net_flags(), [])
+
+        mock_run.reset_mock()
+        mock_run.side_effect = None
+        mock_run.return_value = completed()
+        drv._copy_in(Path("/tmp/a"), "/tmp/b")
+        scp_cmds = [
+            c.args[0] for c in mock_run.call_args_list
+            if c.args[0][:5] == ["gcloud", "compute", "tpus", "tpu-vm", "scp"]
+        ]
+        self.assertEqual(len(scp_cmds), 2)
+        self.assertEqual(
+            {
+                next(a for a in cmd if a.startswith("--worker="))
+                for cmd in scp_cmds
+            },
+            {"--worker=0", "--worker=1"},
+        )
+        self.assertTrue(all("--internal-ip" in cmd for cmd in scp_cmds))
+
+        # Multi-host Cloud TPU submit / get_status / fetch_logs lifecycle.
+        mock_run.reset_mock()
+        mock_run.side_effect = None
+        mock_run.return_value = completed()
+        job_id = drv.submit(self._script("echo hi\n", suffix=".sh"))
+        mock_run.side_effect = lambda cmd, **_kw: completed(
+            "@1 FAILED 2\n" if "--worker=1" in cmd else "@0 COMPLETED 0\n")
+        st = drv.get_status(job_id)
+        self.assertEqual((st.status, st.exit_code, st.error),
+                         ("FAILED", 2, "worker 1 exited 2"))
+        mock_run.side_effect = None
+        mock_run.return_value = completed("crash on worker 1\n")
+        self.assertEqual(drv.fetch_logs(job_id),
+                         "=== worker 1 (exit 2) ===\ncrash on worker 1\n")
+        self.assertIn("--worker=1", mock_run.call_args.args[0])
+
 
 def _free_port() -> int:
     """A loopback port nothing is bound to, for a forward to bind or miss."""

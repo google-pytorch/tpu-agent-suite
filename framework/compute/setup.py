@@ -364,6 +364,7 @@ def plan_setup(*,
                profile: str | None = None,
                backend: str | None = None,
                fields: list[str] | None = None,
+               answers: dict[str, Any] | None = None,
                package: str | None = None,
                workspace: Path | str | None = None,
                run_id: str | None = None) -> dict[str, Any]:
@@ -435,14 +436,26 @@ def plan_setup(*,
         for n in names
     }
     # --fields asks again for values verify rejected, so they are shown as
-    # `current` but neither suggested nor kept from the probes.
+    # `current` but neither suggested nor kept from the probes. Explicit
+    # `--answers` are overlaid on top so dependent probes still see them.
     known = {
         k: v
         for k, v in {
             **params,
-            **current, "backend": backend
+            **current,
+            "backend": backend,
         }.items() if not _blank(v) and k not in (fields or ())
     }
+    for k, v in (answers or {}).items():
+        if not _blank(v):
+            known[k] = v
+    tpu_name_changed = bool(answers and not _blank(answers.get("tpu_name"))
+                            and _blank(answers.get("zone"))
+                            and not _blank(current.get("tpu_name"))
+                            and str(answers["tpu_name"]).strip() != str(
+                                current["tpu_name"]).strip())
+    if tpu_name_changed:
+        known.pop("zone", None)
     found, warnings = probes.suggest(names, known, list_drivers())
     bundle_root = paths.find_bundle_root(__file__)
     central_pkgs = (paths.get_tpu_agent_suite_home() /
@@ -475,11 +488,14 @@ def plan_setup(*,
             "and then re-run `compute setup plan` with the same `--profile` "
             "and `--backend`.")
     else:
-        result["note"] = ("Ask the user every question, optional ones too "
-                          "(they can be left blank). Never fill in an answer "
-                          "that has no suggestion, or run commands to find "
-                          "one. With neither a suggestion nor choices, ask in "
-                          "free text; never invent options.")
+        result["note"] = (
+            "Ask the user every question, optional ones too "
+            "(they can be left blank). Do not ask "
+            "`on_demand_fields` up front; they are only set when "
+            "a workflow needs them. Never fill in an answer "
+            "that has no suggestion, or run commands to find "
+            "one. With neither a suggestion nor choices, ask in "
+            "free text; never invent options.")
     result["questions"] = []
     for n in names:
         q = _question(n, questions)
@@ -488,7 +504,11 @@ def plan_setup(*,
             q["asked_if"] = sf.conditional[n]
         if not _blank(current.get(n)):
             q["current"] = current[n]
-        if "current" in q and not fields:
+        if answers and not _blank(answers.get(n)):
+            suggestion = (answers[n], "answers")
+        elif n == "zone" and tpu_name_changed and n in found:
+            suggestion = found[n]
+        elif "current" in q and not fields:
             suggestion = (current[n], "profile")
         elif n in found:
             suggestion = found[n]
@@ -504,6 +524,8 @@ def plan_setup(*,
         elif suggestion:
             q["suggested"], q["suggested_from"] = suggestion
         result["questions"].append(q)
+    if sf and sf.on_demand and not fields:
+        result["on_demand_fields"] = dict(sf.on_demand)
     return result
 
 

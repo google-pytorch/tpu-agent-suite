@@ -19,7 +19,7 @@ The framework ships with 4 built-in compute drivers:
 | Backend | Description | Required Parameters (`environment.json` / CLI) | Optional Parameters |
 | :--- | :--- | :--- | :--- |
 | `local` | Direct execution on the local host machine. | None | `python_interpreter` (`--interpreter`, default `sys.executable`) |
-| `gce_tpu_vm` | Remote Compute Engine TPU VM(s) via `gcloud compute ssh/scp` (see [Multi-host execution](#multi-host-execution-on-gce_tpu_vm)). | `tpu_name` (`--tpu-name`), `zone` (`--zone`), `project` (`--project`) | `python_interpreter` (`--interpreter`, default `python3`), `tunnel_through_iap` (`--tunnel-through-iap`), `internal_ip` (`--internal-ip`) |
+| `gce_tpu_vm` | Remote Compute Engine or Cloud TPU API VM(s) via `gcloud compute ssh/scp` or `gcloud compute tpus tpu-vm ssh/scp` (see [Multi-host execution](#multi-host-execution-on-gce_tpu_vm)). | `tpu_name` (`--tpu-name`), `zone` (`--zone`), `project` (`--project`) | `python_interpreter` (`--interpreter`, default `python3`), `tunnel_through_iap` (`--tunnel-through-iap`, GCE instances only), `internal_ip` (`--internal-ip`) |
 | `gke_pod` | Exec into an existing Kubernetes pod on GKE via `kubectl exec`. | `pod` (`--pod`) | `namespace` (`--namespace`, default `"default"`), `container` (`--container`), `kube_context` (`--kube-context`), `python_interpreter` (`--interpreter`, default `python3`) |
 | `gke_job` | Dispatch a TPU Job onto GKE via `kubectl`, optionally scheduled via Kueue (see [Multi-host execution](#multi-host-execution-on-gke_job)). | `image` (`--image`), `tpu_accelerator` (`--tpu-accelerator`), `tpu_topology` (`--tpu-topology`) | Cluster, Kueue, staging, cache, and placement settings — see [`gke_job` optional parameters](#gke_job-optional-parameters) |
 
@@ -32,7 +32,7 @@ The framework ships with 4 built-in compute drivers:
 
 ### Multi-host execution on `gce_tpu_vm`
 
-- **MIG or comma-separated hosts**: Set `tpu_name` (`--tpu-name`) to a Compute Engine Managed Instance Group (MIG) name (instances resolved and ordered by ICI `agent-worker-number`) or comma-separated VM names in worker order (e.g. `my-tpu-0,my-tpu-1`); `run`, `submit`, `status`, `cancel`, and `preflight` fan out across every host in parallel.
+- **MIG, Cloud TPU API slice, or comma-separated hosts**: Set `tpu_name` (`--tpu-name`) to a Compute Engine Managed Instance Group (MIG) name (instances resolved and ordered by ICI `agent-worker-number`), a Cloud TPU API VM name (auto-detected via `gcloud compute tpus tpu-vm describe` when not found as a GCE instance/MIG, fanning out across `--worker=0..N-1`), or comma-separated VM names in worker order (e.g. `my-tpu-0,my-tpu-1`); `run`, `submit`, `status`, `cancel`, and `preflight` fan out across every host in parallel.
 - **Worker environment**: Each host has `TPU_NUM_HOSTS`, `TPU_WORKER_ID` / `TPU_NODE_ID` (`0` is the leader), `TPU_CHIPS_PER_HOST`, `TPU_HEAD_HOST`, and `TPU_WORKER_HOSTNAMES` exported automatically.
 - **Leader-only reads**: `inspect` (scaled by host count), `artifacts`, and `port-forward` read worker `0` (the leader); `logs` reads worker `0`, or the first failed worker on failure.
 
@@ -194,12 +194,17 @@ distribution's `requirements-tpu.txt` (see `docs/install.md`). On `gke_job`
 check as a smoke-test Job instead: the one check that the nodes can pull
 `image` and that it holds the right software.
 
-`compute setup plan [--profile NAME] [--backend X] [--fields a,b]` works out
+`compute setup plan [--profile NAME] [--backend X] [--fields a,b] [--answers JSON]` works out
 what a profile needs and suggests a value for each: with no backend, just the
 backend (and the existing profiles); otherwise the backend's `SETUP_FIELDS`, or
 just `--fields` (expanded with any companion fields returned by
 `ComputeDriver.expand_setup_fields`, e.g. adding upload-auth fields alongside
-`staging_bucket`). When a backend's host prerequisites are missing (such as
+`staging_bucket`). Optional `--answers` seeds dependent probes with values the
+user already named (e.g. `{"tpu_name": "my-vm"}` resolves its `zone` even in
+large shared projects) and overrides stored `current` values in suggestions.
+When a backend defines on-demand fields (and `--fields` is omitted), plan also
+returns `on_demand_fields` so the agent knows which optional fields exist
+without asking them up front. When a backend's host prerequisites are missing (such as
 `kubectl`, `gke-gcloud-auth-plugin`, or an active `kube_context` for GKE), plan
 returns `prerequisites_missing` so the agent stops and guides the user before
 asking them to hand-fill cluster settings. Each comes as a question with its
@@ -207,7 +212,8 @@ current value and a suggestion found by
 read-only probes (`probes.py`: `gcloud`, `kubectl`, and the host's TPU devices), each limited to `PROBE_TIMEOUT_SEC` and run in parallel. A
 probe that finds nothing leaves its questions without a suggestion, and one
 that finds several values with none clearly meant (TPU VMs in a shared
-project, the user's own first, at most `MAX_CHOICES`) lists them as the
+project, the user's own first, at most `MAX_CHOICES`, with a truncation
+warning in `probe_warnings` when more VMs exist) lists them as the
 question's `choices` instead, each TPU VM as `{"tpu_name", "zone"}` since a
 name is unique only within a zone (`zone` is suggested only if every VM is
 in it); a

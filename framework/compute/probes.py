@@ -33,8 +33,7 @@ from typing import Any, Callable
 from .drivers import base, probe, registry
 from .drivers.base import ACCELERATOR_LABEL, TOPOLOGY_LABEL, TPU_RESOURCE
 
-# Seconds each probe may take (global GCE `instances list` across all zones can
-# take ~20s on large shared projects).
+# Seconds each probe may take.
 PROBE_TIMEOUT_SEC = 30
 
 # The probes that can tell which backend to use (see `_backend`).
@@ -104,25 +103,34 @@ def _tpu_nodes(out: str) -> dict[str, str]:
     return {"tpu_accelerator": accelerator, "tpu_topology": topology}
 
 
-def _tpu_vm(out: str) -> dict[str, Any]:
-    """The TPU VM meant: the only one, else the only one named for $USER.
+def _tpu_vm(out: str, tpu_name: str | None = None) -> dict[str, Any]:
+    """The TPU VM meant: exact `tpu_name` match, the only one, or $USER's only one.
 
-    In a shared project the first VM listed is likely someone else's, so
-    with no clear pick the VMs are offered as `tpu_name` choices, $USER's
-    first, each naming its zone too: a name is unique only within a zone.
-    The zone is suggested only if every VM listed, offered or not, is in it.
+    In a shared project with no clear pick, VMs are offered as `tpu_name`
+    choices, $USER's first, each naming its zone too: a name is unique only
+    within a zone. The zone is suggested only if every VM listed, offered or
+    not, is in it.
     """
     vms = [
         vm for vm in _pairs(out)
         if not vm[0].startswith(("gke-", "gk3-", "t1v-n-"))
     ]
+    if not vms:
+        return {}
+    if tpu_name:
+        target = tpu_name.strip()
+        matches = [vm for vm in vms if vm[0] == target]
+        if len(matches) == 1:
+            return {"tpu_name": matches[0][0], "zone": matches[0][1]}
+        if len(matches) > 1:
+            return {"zone": [z for _, z in matches]}
+        return {}
+
     user = os.environ.get("USER")
     mine = [vm for vm in vms if user and user in vm[0]]
     for pick in (vms, mine):
         if len(pick) == 1:
             return {"tpu_name": pick[0][0], "zone": pick[0][1]}
-    if not vms:
-        return {}
     listed = (mine + [vm for vm in vms if vm not in mine])[:MAX_CHOICES]
     found: dict[str, Any] = {
         "tpu_name": [{
@@ -130,6 +138,12 @@ def _tpu_vm(out: str) -> dict[str, Any]:
             "zone": zone
         } for name, zone in listed]
     }
+    if len(vms) > MAX_CHOICES:
+        found["_truncated_warning"] = (
+            f"Showing {len(listed)} of {len(vms)} READY TPU VMs; if the user "
+            "named another VM, do not assume it is missing — re-run `compute "
+            "setup plan` with `--answers '{\"tpu_name\":\"<name>\"}'` to "
+            "resolve its zone.")
     zones = {zone for _, zone in vms}
     if len(zones) == 1:
         found["zone"] = zones.pop()
@@ -242,7 +256,8 @@ def _probes(
     to list TPU VMs in the chosen project or queues in the chosen namespace.
     """
     project = [f"--project={known['project']}"] if known.get("project") else []
-    zone = [f"--zones={known['zone']}"] if known.get("zone") else []
+    tpu_zone = [f"--zone={known['zone']}"
+                ] if known.get("zone") else ["--zone=-"]
     namespace = ["-n", known["namespace"]] if known.get("namespace") else []
     # Last, so `_source` still names the subcommand.
     kube = base.kubectl_prefix(known.get("kubeconfig"),
@@ -261,10 +276,15 @@ def _probes(
                          "project": out
                      } if out not in ("", "(unset)") else {}),
         "tpu_vms": ([
-            "gcloud", "compute", "instances", "list",
-            "--filter=status=RUNNING AND machineType ~ '/(ct[0-9]|tpu[0-9])'",
-            "--format=value(name,zone.basename())"
-        ] + project + zone, ("tpu_name", "zone"), _tpu_vm),
+            "gcloud",
+            "compute",
+            "tpus",
+            "tpu-vm",
+            "list",
+            "--filter=state=READY",
+            "--format=value(name.basename(),name.segment(3))",
+        ] + project + tpu_zone, ("tpu_name", "zone"),
+                    lambda out: _tpu_vm(out, known.get("tpu_name"))),
         "namespace": ([
             "kubectl", "config", "view", "--minify", "-o",
             "jsonpath={..namespace}"
@@ -293,8 +313,25 @@ def _probes(
     return probes
 
 
-def _backend(found: dict[str, dict[str, Any]], vms: str,
-             backends: list[str]) -> tuple[str, str] | None:
+def _gce_instances_cmd(known: dict[str, Any]) -> list[str]:
+    project = [f"--project={known['project']}"] if known.get("project") else []
+    zones = [f"--zones={known['zone']}"] if known.get("zone") else []
+    return [
+        "gcloud",
+        "compute",
+        "instances",
+        "list",
+        "--filter=status=RUNNING AND machineType ~ '/(ct[0-9]|tpu[0-9])'",
+        "--format=value(name,zone.basename())",
+    ] + project + zones
+
+
+def _backend(
+    found: dict[str, dict[str, Any]],
+    vms: str,
+    backends: list[str],
+    tpu_vm_source: str = "gcloud compute tpus tpu-vm list",
+) -> tuple[str, str] | None:
     """The backend the probes point to, in the order the design doc gives."""
     accel, vfio = probe.list_devices()
     if (accel or vfio) and "local" in backends:
@@ -307,7 +344,7 @@ def _backend(found: dict[str, dict[str, Any]], vms: str,
         ("gke_job", found.get("tpu_nodes"),
          "TPU nodes in the kubectl context"),
         ("gke_pod", found.get("tpu_pods"), "running pods that request TPUs"),
-        ("gce_tpu_vm", vms, "gcloud compute instances list"),
+        ("gce_tpu_vm", vms, tpu_vm_source),
     ):
         if hit and backend in backends:
             return backend, source
@@ -338,6 +375,17 @@ def suggest(
         with concurrent.futures.ThreadPoolExecutor(len(probes)) as pool:
             runs = dict(
                 zip(probes, pool.map(_run, (p[0] for p in probes.values()))))
+    if "tpu_vms" in runs and runs["tpu_vms"][1] is None:
+        tpu_out = runs["tpu_vms"][0]
+        named_miss = bool(
+            known.get("tpu_name") and not probes["tpu_vms"][2](tpu_out))
+        if not tpu_out or named_miss:
+            gce_cmd = _gce_instances_cmd(known)
+            gce_out, gce_why = _run(gce_cmd)
+            if gce_out or gce_why:
+                runs["tpu_vms"] = (gce_out, gce_why)
+                probes["tpu_vms"] = (gce_cmd, probes["tpu_vms"][1],
+                                     probes["tpu_vms"][2])
     found: dict[str, dict[str, Any]] = {}
     result: dict[str, tuple[Any, str]] = {}
     for name, (out, _) in runs.items():
@@ -350,7 +398,10 @@ def suggest(
                 result.setdefault(field, (value, _source(cmd)))
     if "backend" in needed:
         vms = runs.get("tpu_vms", ("", None))[0]
-        if (choice := _backend(found, vms, backends)) is not None:
+        tpu_vm_source = (_source(probes["tpu_vms"][0]) if "tpu_vms" in probes
+                         else "gcloud compute tpus tpu-vm list")
+        if (choice := _backend(found, vms, backends,
+                               tpu_vm_source)) is not None:
             result["backend"] = choice
     warnings = {why for _, why in runs.values() if why}
     # With a backend chosen, no TPU node means the cluster has none yet, not
@@ -358,4 +409,8 @@ def suggest(
     if ("tpu_nodes" in runs and not found["tpu_nodes"]
             and ("backend" not in needed) and runs["tpu_nodes"][1] is None):
         warnings.add(NO_TPU_NODES_WARNING)
+    if ("tpu_vms" in found
+            and (trunc := found["tpu_vms"].get("_truncated_warning"))
+            and ("backend" not in needed)):
+        warnings.add(trunc)
     return result, sorted(warnings)

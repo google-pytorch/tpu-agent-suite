@@ -479,18 +479,24 @@ def _setup_message(package: str | None, lead: str, profile: str | None) -> str:
             "yourself: the backend's name, or `default` for the first one.")
     return _setup_note(
         f"{lead} Before any TPU work:\n"
-        f"1. Run `{plan}`. If it lists `prerequisites_missing`, stop before "
+        f"1. Run `{plan}` (pass `--answers '<json>'` for values the user "
+        "already named, such as `tpu_name`, so probes resolve dependent "
+        "fields like `zone`). If it lists `prerequisites_missing`, stop before "
         "step 2, show each fix (if the user already pasted a `gcloud "
         "container clusters get-credentials ...` command, you may run it "
         "directly; otherwise ask them to install missing tools or run "
         "`get-credentials`), and re-run with the same `--profile` and "
         f"`--backend` (`{replan}`) once ready. Show any `probe_warnings`. If "
         "the only question is `backend`, ask the user which backend to use, "
-        "even though it has a suggestion; never choose it yourself (if they "
-        "already named a GKE cluster or `get-credentials` command, confirm "
-        "`gke_job` — or `gke_pod` if they named a pod — and run their "
-        "`get-credentials` command if supplied, or ask them to run it before "
-        f"replanning). Once they answer, run `{replan}` for its questions."
+        "even though it has a suggestion; never choose it yourself — except "
+        "when the user's message already unambiguously names a backend or "
+        "remote target (e.g., naming a remote TPU VM on a non-TPU host -> "
+        "`gce_tpu_vm`), in which case pass `--backend <backend>` (and "
+        "`--answers`) directly to `setup plan`. If they already named a GKE "
+        "cluster or `get-credentials` command, confirm `gke_job` — or "
+        "`gke_pod` if they named a pod — and run their `get-credentials` "
+        "command if supplied, or ask them to run it before replanning. Once "
+        f"they answer, run `{replan}` for its questions."
         f"{name}\n"
         "2. Ask the user every returned question, optional ones too, in one "
         "round, with "
@@ -1651,6 +1657,8 @@ def handle_compute_cli(
                                       profile=args.profile,
                                       backend=args.backend,
                                       fields=args.fields,
+                                      answers=(setup.read_answers(args.answers)
+                                               if args.answers else None),
                                       run_id=_resolve_run_id(args))
         elif args.setup_action == "verify":
             result = setup.verify_setup(

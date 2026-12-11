@@ -339,6 +339,11 @@ def register_compute_parser(sub: Any) -> None:
         default=[],
         help="Comma-separated fields to ask about, instead of the backend's "
         "setup fields")
+    p_setup_plan.add_argument(
+        "--answers",
+        default=None,
+        help="Optional JSON object of already-known {field: value} answers "
+        "to seed probes (e.g. tpu_name -> zone)")
     p_setup_apply = setup_sub.add_parser(
         "apply",
         parents=[setup_common],

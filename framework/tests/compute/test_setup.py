@@ -486,7 +486,7 @@ class TestComputeSetupApplyAndConfig(unittest.TestCase):
             "kubectl get nodes": "tpu7x 2x2x1\ntpu7x 2x2x1\ntpu-v6e-slice 2x4",
             "kubectl get localqueues": "lq other",
             "gcloud config get-value": "other-proj",
-            "gcloud compute instances": "vm1 us-west4-a",
+            "gcloud compute tpus": "vm1 us-west4-a",
             "kubectl config current-context": "gke_my-proj_us-central1_c1",
         }
         ran = []
@@ -577,16 +577,47 @@ class TestComputeSetupApplyAndConfig(unittest.TestCase):
         _, _, qs = plan("--profile", "tv", "--backend", "gce_tpu_vm")
         self.assertEqual(qs["tpu_name"]["suggested"], "vm1")
         self.assertNotIn("suggested", qs["project"])
-        outputs[
-            "gcloud compute instances"] = "vm1 us-west4-a\nme-vm us-east5-a"
+        outputs["gcloud compute tpus"] = "vm1 us-west4-a\nme-vm us-east5-a"
         with patch.dict(os.environ, {"USER": "nobody"}):
             _, res, qs = plan("--profile", "tv", "--backend", "gce_tpu_vm")
         self.assertEqual([c["tpu_name"] for c in qs["tpu_name"]["choices"]],
                          ["vm1", "me-vm"])
         self.assertNotIn("suggested", qs["zone"])
+        # Passing --answers seeds probes so a named TPU VM resolves its zone,
+        # and surfaces on_demand_fields for the backend.
+        _, res_ans, qs_ans = plan("--profile", "tv", "--backend",
+                                  "gce_tpu_vm", "--answers",
+                                  json.dumps({"tpu_name": "me-vm"}))
+        self.assertEqual(qs_ans["tpu_name"]["suggested"], "me-vm")
+        self.assertEqual(qs_ans["tpu_name"]["suggested_from"], "answers")
+        self.assertEqual(qs_ans["zone"]["suggested"], "us-east5-a")
+        self.assertIn("on_demand_fields", res_ans)
         self.assertIn("free text", res["note"])
-        # After a backend change, the values apply would keep are current.
+        # After a backend change, the values apply would keep are current;
+        # explicit --answers overrides current (and drops stale zone when
+        # tpu_name changes, even with --fields).
         self.apply("vm", {**_GCE_ANSWERS, "python_interpreter": "/py"})
+        _, _, qs_override = plan("--profile", "vm", "--backend", "gce_tpu_vm",
+                                 "--answers", json.dumps({"tpu_name": "vm1"}))
+        self.assertEqual(qs_override["tpu_name"]["current"],
+                         _GCE_ANSWERS["tpu_name"])
+        self.assertEqual(qs_override["tpu_name"]["suggested"], "vm1")
+        self.assertEqual(qs_override["tpu_name"]["suggested_from"], "answers")
+        self.assertEqual(qs_override["zone"]["suggested"], "us-west4-a")
+        _, _, qs_fields_ans = plan("--profile", "vm", "--fields",
+                                   "tpu_name,zone", "--answers",
+                                   json.dumps({"tpu_name": "vm1"}))
+        self.assertEqual(qs_fields_ans["zone"]["suggested"], "us-west4-a")
+        # Mixed project: named GCE VM not in tpu-vm list falls back to instances list.
+        outputs["gcloud compute instances"] = "gce-vm us-central1-a"
+        _, _, qs_mixed = plan("--profile", "tv", "--backend", "gce_tpu_vm",
+                              "--answers", json.dumps({"tpu_name": "gce-vm"}))
+        self.assertEqual(qs_mixed["zone"]["suggested"], "us-central1-a")
+        # Empty tpu-vm list falls back to GCE instances list.
+        outputs["gcloud compute tpus"] = ""
+        _, _, qs_gce = plan("--profile", "tv", "--backend", "gce_tpu_vm")
+        self.assertEqual(qs_gce["tpu_name"]["suggested"], "gce-vm")
+        self.assertEqual(qs_gce["zone"]["suggested"], "us-central1-a")
         _, _, qs = plan("--profile", "vm", "--backend", "gke_pod")
         self.assertEqual(
             [qs[f].get("current") for f in ("python_interpreter", "pod")],
@@ -602,15 +633,32 @@ class TestComputeSetupApplyAndConfig(unittest.TestCase):
             found = compute.probes._tpu_vm(f"{many}\nann-a z9\nann-b z9")
         self.assertEqual([c["tpu_name"] for c in found["tpu_name"][:3]],
                          ["ann-a", "ann-b", "vm0"])
+        # Known tpu_name resolves its zone even when outside MAX_CHOICES.
+        exact = compute.probes._tpu_vm(
+            f"{many}\ntarget-vm southamerica-west1-a",
+            tpu_name="target-vm",
+        )
+        self.assertEqual(exact, {
+            "tpu_name": "target-vm",
+            "zone": "southamerica-west1-a",
+        })
         self.assertEqual(len(found["tpu_name"]), compute.probes.MAX_CHOICES)
+        self.assertIn("_truncated_warning", found)
         self.assertNotIn("zone", found)
         self.assertEqual(compute.probes._tpu_vm(""), {})
         self.assertEqual(compute.probes._tpu_vm("a z\nb z")["zone"], "z")
         cut = "\n".join(f"vm{i} z" for i in range(20)) + "\nlast elsewhere"
         self.assertNotIn("zone", compute.probes._tpu_vm(cut))
-        # The same name in two zones stays two distinct choices.
+        # The same name in two zones stays two distinct choices; when tpu_name
+        # is fixed, candidate zones are returned under "zone".
         self.assertEqual(
             len(compute.probes._tpu_vm("dup za\ndup zb")["tpu_name"]), 2)
+        dup_named = compute.probes._tpu_vm("dup za\ndup zb\nother zc",
+                                           tpu_name="dup")
+        self.assertEqual(dup_named, {"zone": ["za", "zb"]})
+        # Explicit tpu_name with no match returns {} instead of unrelated VMs.
+        self.assertEqual(
+            compute.probes._tpu_vm("other zc", tpu_name="missing"), {})
         # Several VMs still point to gce_tpu_vm as the backend.
         self.assertEqual(
             compute.probes._backend({}, "a z\nb y", ["gce_tpu_vm"])[0],

@@ -131,6 +131,57 @@ class TestPreflight(unittest.TestCase):
         self.assertIn("gcloud auth login", checks["gcloud:account"].fix)
         self.assertNotIn("tpu_vm", checks)
 
+    def test_cloud_tpu_vm_preflight_fallback(self):
+        """Cloud TPU API VMs fall back to `tpus tpu-vm describe` in preflight."""
+        pub_ep = [
+            dict(ipAddress="10.0.0.2",
+                 accessConfig=dict(externalIp="34.1.2.3"))
+        ]
+        priv_ep = [dict(ipAddress="10.0.0.2")]
+        not_gce = {
+            **self.ACCOUNT,
+            "instances describe": (1, ""),
+            "list-instances": (1, ""),
+        }
+        for state, eps, want in (
+            ("READY", pub_ep, (True, "ok")),
+            ("READY", priv_ep, (True, "warn")),
+            ("STOPPED", pub_ep, (False, "fail")),
+        ):
+            payload = json.dumps(
+                dict(state=state,
+                     acceleratorType="v6e-8",
+                     networkEndpoints=eps))
+            report, checks, _ = self._run(self._gce(), {
+                **not_gce,
+                "tpus tpu-vm describe": (0, payload),
+            })
+            self.assertEqual((report.reachable, report.status), want)
+            if state == "STOPPED":
+                self.assertIn("tpus tpu-vm start vm", checks["tpu_vm"].fix)
+            else:
+                self.assertEqual(checks["tpu_vm"].detail, "READY (v6e-8)")
+                self.assertEqual("tpu_vm:network" in checks, eps is priv_ep)
+
+        # Re-running preflight on a driver that already resolved _cloud_tpu
+        # refreshes live state via tpu-vm describe (skipping GCE describe),
+        # and warns if tunnel_through_iap is set.
+        drv = GceTpuVmDriver("vm", "us-east5-b", "p", tunnel_through_iap=True)
+        drv._cloud_tpu_info = dict(state="STOPPED",
+                                   acceleratorType="v6e-8",
+                                   networkEndpoints=pub_ep)
+        ready = json.dumps(
+            dict(state="READY",
+                 acceleratorType="v6e-8",
+                 networkEndpoints=pub_ep))
+        report, checks, calls = self._run(drv, {
+            **self.ACCOUNT, "tpus tpu-vm describe": (0, ready)
+        })
+        self.assertEqual((report.reachable, report.status), (True, "warn"))
+        self.assertEqual(checks["tpu_vm"].detail, "READY (v6e-8)")
+        self.assertIn("tunnel-through-iap", checks["tpu_vm:network"].detail)
+        self.assertFalse(any("instances describe" in c for c in calls))
+
     def test_gke_pod(self):
         cluster = {
             "current-context": (0, "ctx"),

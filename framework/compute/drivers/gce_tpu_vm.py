@@ -95,7 +95,7 @@ def _worker_rank(item: dict[str, Any], fallback: int) -> tuple[int, str]:
 
 @registry.register_driver("gce_tpu_vm")
 class GceTpuVmDriver(shell.RemoteShellDriver):
-    """Driver executing on Compute Engine TPU VM(s) or MIGs over `gcloud compute`."""
+    """Driver executing on GCE or Cloud TPU API VM(s)/MIGs over `gcloud compute`."""
 
     target_description = "GCE TPU VM"
     required_tools = ("gcloud", )
@@ -124,7 +124,8 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
         super().__init__(python_interpreter=python_interpreter)
         hosts = tuple(h.strip() for h in str(tpu_name).split(",") if h.strip())
         self.hosts = hosts or (tpu_name, )
-        self._mig_checked = len(self.hosts) > 1
+        self._target_checked = len(self.hosts) > 1
+        self._cloud_tpu_info: dict[str, Any] | None = None
         self.tpu_name = ",".join(self.hosts)
         self.zone = zone
         self.project = project
@@ -175,11 +176,8 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
                         default=None,
                         help="Tunnel SSH/SCP through Cloud IAP")
 
-    def _resolve_mig_if_needed(self) -> bool:
+    def _resolve_mig(self) -> bool:
         """If single `tpu_name` names a MIG, populate `self.hosts` sorted by ICI rank."""
-        if self._mig_checked or len(self.hosts) > 1:
-            return False
-        self._mig_checked = True
         proc = base.probe_run([
             "gcloud", "compute", "instance-groups", "managed",
             "list-instances", self.hosts[0], f"--zone={self.zone}",
@@ -216,41 +214,91 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
         self.hosts = tuple(names)
         return True
 
-    def _retry_mig(
+    def _resolve_cloud_tpu(self) -> bool:
+        """If single `tpu_name` is a Cloud TPU API VM, switch to `tpus tpu-vm`."""
+        proc = base.probe_run([
+            "gcloud", "compute", "tpus", "tpu-vm", "describe", self.hosts[0],
+            f"--zone={self.zone}", f"--project={self.project}",
+            "--format=json(state,acceleratorType,networkEndpoints)"
+        ],
+                              timeout=30)
+        if proc.returncode != 0:
+            return False
+        try:
+            info = json.loads(proc.stdout or "{}")
+        except ValueError:
+            info = {}
+        self._cloud_tpu_info = info if isinstance(info, dict) else {}
+        return True
+
+    def _resolve_target_if_needed(self) -> bool:
+        """Resolve a single `tpu_name` as a MIG or Cloud TPU API VM once."""
+        if self._target_checked or len(self.hosts) > 1:
+            return False
+        self._target_checked = True
+        return self._resolve_mig() or self._resolve_cloud_tpu()
+
+    @property
+    def _cloud_tpu(self) -> bool:
+        return self._cloud_tpu_info is not None
+
+    @property
+    def _worker_count(self) -> int:
+        if self._cloud_tpu_info is not None:
+            eps = self._cloud_tpu_info.get("networkEndpoints")
+            return len(eps) if isinstance(eps, list) and eps else 1
+        return len(self.hosts)
+
+    def _retry_resolve(
         self, fn: Callable[[], subprocess.CompletedProcess]
     ) -> subprocess.CompletedProcess:
         res = fn()
-        if (res.returncode != 0 and not self._mig_checked
-                and any(m in (res.stderr or "").lower()
-                        for m in _NOT_FOUND_MARKERS)
-                and self._resolve_mig_if_needed()):
+        if (res.returncode != 0 and any(m in (res.stderr or "").lower()
+                                        for m in _NOT_FOUND_MARKERS)
+                and self._resolve_target_if_needed()):
             return fn()
         return res
 
     def _net_flags(self) -> list[str]:
-        if self.tunnel_through_iap:
+        if self.tunnel_through_iap and not self._cloud_tpu:
             return ["--tunnel-through-iap"]
         return ["--internal-ip"] if self.internal_ip else []
 
     def _gcloud_base(self,
                      subcmd: str = "ssh",
-                     host: str | None = None) -> list[str]:
+                     host: str | None = None,
+                     *,
+                     worker: int | None = None) -> list[str]:
         """Build a `gcloud compute` command addressing `host` (default leader)."""
-        nouns = ("instances",
-                 "describe") if subcmd == "describe" else (subcmd, )
+        if self._cloud_tpu:
+            nouns = ("tpus", "tpu-vm", subcmd)
+        else:
+            nouns = ("instances",
+                     "describe") if subcmd == "describe" else (subcmd, )
         cmd = [
             "gcloud", "compute", *nouns, host or self.hosts[0],
             f"--zone={self.zone}", f"--project={self.project}"
         ]
         if subcmd == "ssh":
+            if self._cloud_tpu:
+                cmd.append(f"--worker={worker or 0}")
             cmd.extend((*_SSH_MULTIPLEX_FLAGS, *self._net_flags()))
         return cmd
 
     def _worker_env(self, idx: int) -> str:
-        n = len(self.hosts)
+        n = self._worker_count
         if n <= 1:
             return ""
-        hosts_csv = ",".join(self.hosts)
+        if self._cloud_tpu:
+            eps = (self._cloud_tpu_info or {}).get("networkEndpoints") or []
+            ips = [
+                str(ep.get("ipAddress")).strip() for ep in eps
+                if isinstance(ep, dict) and ep.get("ipAddress")
+            ]
+            hosts_csv = ",".join(ips) if len(ips) == n else ",".join(
+                self.hosts)
+        else:
+            hosts_csv = ",".join(self.hosts)
         meta = "http://metadata.google.internal/computeMetadata/v1/instance"
         return (
             f"_w=$(curl -sf -m 1 -H Metadata-Flavor:Google {meta}/attributes/agent-worker-number || true); "
@@ -270,27 +318,33 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
             f"[ -n \"$_chips\" ] && export TPU_CHIPS_PER_HOST=\"${{TPU_CHIPS_PER_HOST:-$_chips}}\"; "
         )
 
+    def _worker_targets(self) -> list[tuple[int, str]]:
+        if self._cloud_tpu:
+            return [(i, self.hosts[0]) for i in range(self._worker_count)]
+        return list(enumerate(self.hosts))
+
     def _parallel(
         self, fn: Callable[[int, str], subprocess.CompletedProcess]
     ) -> subprocess.CompletedProcess:
-        if len(self.hosts) == 1:
-            return self._retry_mig(lambda: fn(0, self.hosts[0]) if len(
-                self.hosts) == 1 else self._parallel(fn))
+        if not self._cloud_tpu and len(self.hosts) == 1:
+            return self._retry_resolve(lambda: fn(0, self.hosts[
+                0]) if self._worker_count == 1 else self._parallel(fn))
+        targets = self._worker_targets()
+        if len(targets) == 1:
+            return fn(targets[0][0], targets[0][1])
         with concurrent.futures.ThreadPoolExecutor(
-                max_workers=len(self.hosts)) as pool:
-            procs = list(
-                pool.map(lambda item: fn(item[0], item[1]),
-                         enumerate(self.hosts)))
+                max_workers=len(targets)) as pool:
+            procs = list(pool.map(lambda item: fn(item[0], item[1]), targets))
         code = next((p.returncode for p in procs if p.returncode != 0), 0)
         unreachable = _STATUS_UNREACHABLE.get()
         parts: list[str] = []
-        for i, p in enumerate(procs):
+        for (i, host), p in zip(targets, procs):
             s = (p.stdout or "").rstrip("\n")
             if s:
                 parts.append(s)
             elif unreachable is not None and p.returncode != 0:
                 parts.append(f"@{i} UNKNOWN")
-                unreachable.append(self.hosts[i])
+                unreachable.append(f"{host}[{i}]" if self._cloud_tpu else host)
         out = "\n".join(parts)
         err = "\n".join(
             s.rstrip("\n") for p in procs
@@ -317,7 +371,7 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
                  script: str,
                  timeout: int | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
-            self._gcloud_base("ssh", host) +
+            self._gcloud_base("ssh", host, worker=idx) +
             [f"--command={self._worker_env(idx)}{script}"],
             capture_output=True,
             text=True,
@@ -336,36 +390,41 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
                    worker: int | None = None) -> subprocess.CompletedProcess:
 
         def _run() -> subprocess.CompletedProcess:
-            idx = worker if worker is not None and 0 <= worker < len(
-                self.hosts) else 0
-            return self._ssh_one(idx, self.hosts[idx], script, timeout)
+            idx = (worker if worker is not None
+                   and 0 <= worker < self._worker_count else 0)
+            host = self.hosts[0] if self._cloud_tpu else self.hosts[idx]
+            return self._ssh_one(idx, host, script, timeout)
 
-        return self._retry_mig(_run)
+        return self._retry_resolve(_run)
 
     def _env_preamble(self) -> str:
-        return ":" if len(self.hosts) > 1 else ""
+        return ":" if self._worker_count > 1 else ""
 
     def _copy_in(self, src: Path, dest: str) -> subprocess.CompletedProcess:
-        return self._parallel(
-            lambda _idx, host: self._scp(str(src), f"{host}:{dest}"))
+        return self._parallel(lambda idx, host: self._scp(
+            str(src), f"{host}:{dest}", worker=idx))
 
     def _copy_out(self, src: str, dest: Path) -> subprocess.CompletedProcess:
-        return self._retry_mig(lambda: self._scp(
+        return self._retry_resolve(lambda: self._scp(
             f"{self.hosts[0]}:{src}/*", str(dest), recurse=True))
 
     def _copy_out_file(self, src: str,
                        dest: Path) -> subprocess.CompletedProcess:
-        return self._retry_mig(
+        return self._retry_resolve(
             lambda: self._scp(f"{self.hosts[0]}:{src}", str(dest)))
 
     def _scp(self,
              source: str,
              destination: str,
-             recurse: bool = False) -> subprocess.CompletedProcess:
+             recurse: bool = False,
+             worker: int = 0) -> subprocess.CompletedProcess:
+        nouns = ("tpus", "tpu-vm", "scp") if self._cloud_tpu else ("scp", )
         cmd = [
-            "gcloud", "compute", "scp", *(["--recurse"] if recurse else []),
+            "gcloud", "compute", *nouns, *(["--recurse"] if recurse else []),
             source, destination, f"--zone={self.zone}",
-            f"--project={self.project}", *self._net_flags()
+            f"--project={self.project}",
+            *([f"--worker={worker}"] if self._cloud_tpu else []),
+            *self._net_flags()
         ]
         return subprocess.run(cmd, capture_output=True, text=True, timeout=120)
 
@@ -377,16 +436,16 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
     ) -> tuple[list[str], str]:
         """Tunnel to the leader GCE TPU VM over SSH."""
         del job_id
-        if not self._mig_checked and len(self.hosts) == 1:
+        if not self._target_checked and len(self.hosts) == 1:
             chk = base.probe_run(
                 self._gcloud_base("describe", self.hosts[0]) +
                 ["--format=value(status)"],
                 timeout=15,
             )
             if chk.returncode != 0:
-                self._resolve_mig_if_needed()
+                self._resolve_target_if_needed()
             else:
-                self._mig_checked = True
+                self._target_checked = True
         cmd = self._gcloud_base("ssh", self.hosts[0]) + [
             "--", "-N", f"-L{local_port}:localhost:{remote_port}"
         ]
@@ -405,11 +464,56 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
         return (f"{noun} '{self.tpu_name}' (zone {self.zone}, project "
                 f"{self.project})")
 
+    def _preflight_cloud_tpu(self, checks: list[base.PreflightCheck]) -> bool:
+        """Validate a Cloud TPU API node resolved from `tpus tpu-vm describe`."""
+        info = self._cloud_tpu_info or {}
+        state = str(info.get("state") or "?")
+        accel = str(info.get("acceleratorType") or "?")
+        host = self.hosts[0]
+        if state != "READY":
+            fix = (f"gcloud compute tpus tpu-vm start {host} "
+                   f"--zone={self.zone} --project={self.project}"
+                   if state == "STOPPED" else "Wait for it to reach READY")
+            return base.fail(checks, "tpu_vm", f"status is {state} ({accel})",
+                             fix)
+        n = self._worker_count
+        summary = f"{n}/{n} READY ({accel})" if n > 1 else f"READY ({accel})"
+        checks.append(base.PreflightCheck("tpu_vm", "ok", summary))
+        endpoints = info.get("networkEndpoints")
+        if self.tunnel_through_iap:
+            checks.append(
+                base.PreflightCheck(
+                    "tpu_vm:network", "warn",
+                    "Cloud TPU API VMs do not support --tunnel-through-iap",
+                    "Set tunnel_through_iap=false (and internal_ip=true if "
+                    "connecting from inside GCP)"))
+        if (isinstance(endpoints, list) and endpoints and not self.internal_ip
+                and not any(
+                    isinstance(ep, dict)
+                    and isinstance(ep.get("accessConfig"), dict)
+                    and ep["accessConfig"].get("externalIp")
+                    for ep in endpoints)):
+            checks.append(
+                base.PreflightCheck(
+                    "tpu_vm:network", "warn",
+                    f"Cloud TPU VM '{host}' has no external IP",
+                    "Set internal_ip=true"))
+        return True
+
     def _preflight_target(self, checks: list[base.PreflightCheck]) -> bool:
-        """An active gcloud account, and every GCE host in RUNNING state."""
+        """An active gcloud account, and every GCE/Cloud TPU host ready."""
         checks.append(base.gcloud_account_check())
         if checks[-1].status == "fail":
             return False
+        if self._cloud_tpu:
+            if not self._resolve_cloud_tpu():
+                return base.fail(
+                    checks, "tpu_vm",
+                    f"could not describe Cloud TPU VM '{self.hosts[0]}'",
+                    "Check tpu_name, zone and project against "
+                    f"`gcloud compute tpus tpu-vm list --zone={self.zone} "
+                    f"--project={self.project}`")
+            return self._preflight_cloud_tpu(checks)
 
         def _desc(host: str) -> subprocess.CompletedProcess[str]:
             return base.probe_run(
@@ -419,8 +523,10 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
             )
 
         procs = [_desc(self.hosts[0])] if len(self.hosts) == 1 else []
-        if procs and procs[0].returncode != 0 and self._resolve_mig_if_needed(
-        ):
+        if procs and procs[
+                0].returncode != 0 and self._resolve_target_if_needed():
+            if self._cloud_tpu:
+                return self._preflight_cloud_tpu(checks)
             procs = []
         if not procs:
             with concurrent.futures.ThreadPoolExecutor(
@@ -436,6 +542,8 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
                     f"{base.probe_error(proc)}",
                     "Check tpu_name, zone and project against "
                     f"`gcloud compute instances list --zones={self.zone} "
+                    f"--project={self.project}` or "
+                    f"`gcloud compute tpus tpu-vm list --zone={self.zone} "
                     f"--project={self.project}`")
             try:
                 info = json.loads(proc.stdout or "{}")
@@ -485,7 +593,7 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
     def inspect(self) -> base.HardwareProfile:
         """Probe live TPU hardware and scale capacity across multi-host slices."""
         prof = self._remote_profile()
-        n = len(self.hosts)
+        n = self._worker_count
         if n <= 1 or prof.chips <= 0 or "job_hosts" in prof.details:
             return prof
         per_host, total = prof.chips, prof.chips * n

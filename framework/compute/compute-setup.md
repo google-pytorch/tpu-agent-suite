@@ -27,10 +27,13 @@ values.
 
 1. Run `{{runtime}} compute --package {{package_tag}} setup plan --json`. Add `--profile <name>` to
    set up a profile other than the one this run uses (a new name creates
-   it), and pass the same `--profile <name>` to every later step. The
+   it), pass `--answers '<json>'` for any values the user already named
+   (e.g. `tpu_name` so probes resolve its `zone` even in large shared
+   projects), and pass the same `--profile <name>` to every later step. The
    result has `questions`, each with a `prompt`, whether it is
    `required`, any `choices`, the `current` value, and a `suggested` answer
-   with where it came from (`suggested_from`). When a probe found several
+   with where it came from (`suggested_from`), plus `on_demand_fields` for
+   optional fields that are only asked when needed rather than up front. When a probe found several
    values and none is clearly meant (say, TPU VMs in a shared project), the
    question has no suggestion but lists them as `choices`. A choice can be
    an object naming several fields (a TPU VM's `tpu_name` and its `zone`):
@@ -53,7 +56,13 @@ values.
    - With no backend chosen yet, the only question is `backend`, and
      `profiles` lists the profiles that already exist. Ask the user which
      backend to use, as in step 2, even though it has a suggestion; never
-     choose it yourself. If the user already named a GKE cluster or pasted a
+     choose it yourself. Exception: if the user's message already unambiguously
+     names a backend or remote target (for example, naming a TPU VM to reach
+     remotely when this host has no local TPU devices → `gce_tpu_vm`, or
+     explicitly naming a backend ID), pass `--backend <backend>` (and
+     `--answers '{"tpu_name":"<name>"}'` if they named a TPU VM) directly to
+     `setup plan` instead of asking them to confirm the backend first. If the
+     user already named a GKE cluster or pasted a
      `gcloud container clusters get-credentials ...` command in their prompt,
      confirm the backend (`gke_job`, or `gke_pod` if they named a pod) — and
      run their supplied `get-credentials` command directly once confirmed (or
