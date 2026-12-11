@@ -1,0 +1,116 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# baseline.yaml, with the agent in a pod on a GKE Harbor cluster rather than
+# local docker: the control arm for agent-suite-remote.yaml. A test keeps the
+# two identical apart from job_name, the timeouts and environment.
+
+job_name: torchtpu-codex-baseline-remote
+n_attempts: 1
+agent_setup_timeout_multiplier: 5.0
+timeout_multiplier: 3.0
+n_concurrent_trials: 6
+environment:
+  type: gke
+  force_build: false
+  kwargs:
+    cluster_name: ${HARBOR_CLUSTER}
+    region: ${HARBOR_LOCATION}
+    project_id: ${HARBOR_PROJECT}
+    namespace: ${HARBOR_NAMESPACE:-default}
+    registry_location: ${HARBOR_REGISTRY_LOCATION:-us}
+    registry_name: ${HARBOR_REGISTRY}
+  mounts:
+  - type: bind
+    source: ${HOST_ADC}
+    target: /root/.config/gcloud/application_default_credentials.json
+    read_only: true
+  - type: bind
+    source: ${EVAL_KUBECONFIG}
+    target: /root/.kube/config
+    read_only: true
+verifier:
+  env:
+    VERTEXAI_PROJECT: ${VERTEXAI_PROJECT}
+    VERTEXAI_LOCATION: ${VERTEXAI_LOCATION:-global}
+    DEFAULT_MAX_RETRIES: '10'
+    INITIAL_RETRY_DELAY: '2.0'
+    MAX_RETRY_DELAY: '60.0'
+agents:
+- name: codex
+  model_name: openai/gpt-5.5
+  # The Codex CLI release every trial installs: pinned in .ci/pins.conf,
+  # which run.py exports.
+  kwargs:
+    version: ${CODEX_VERSION}
+  env:
+    # Pinned, not relocated: every task.toml collects artifacts from
+    # /root/.tpu-agent-suite/runs, and nothing sets HOME, so the home has
+    # to resolve there or the harness collects an empty directory and
+    # says nothing. It must stay equal to ~ for this container's user:
+    # compiled hook commands hardcode the ~/.tpu-agent-suite spelling and
+    # do not honour this variable, so a value that disagrees with ~
+    # breaks them.
+    TPU_AGENT_SUITE_HOME: /root/.tpu-agent-suite
+    # Unused here: a control arm installs nothing. Kept so this config stays
+    # identical to its agent-suite twin, which a test checks.
+    # TODO: drop this line and exempt PACKAGE_MANIFEST from the twin check in
+    # eval/tests/test_utils.py: a baseline belongs to neither the release
+    # nor the experimental arm, so it should name no package.
+    PACKAGE_MANIFEST: ${PACKAGE_MANIFEST:-package.release.json}
+    # --- Unified Compute Backend Configuration ---
+    COMPUTE_BACKEND: ${COMPUTE_BACKEND:-gke_job}
+    TASK_DOCKER: ${TASK_DOCKER}
+    GKE_TPU_ACCELERATOR: ${GKE_TPU_ACCELERATOR:-tpu-v6e-slice}
+    GKE_TPU_TOPOLOGY: ${GKE_TPU_TOPOLOGY:-2x4}
+    GKE_CLUSTER: ${GKE_CLUSTER}
+    GKE_LOCATION: ${GKE_LOCATION}
+    GKE_PROJECT: ${GKE_PROJECT}
+    # Optional Kueue settings for shared/queued GKE clusters (leave unset for direct Jobs).
+    GKE_NAMESPACE: ${GKE_NAMESPACE:-}
+    GKE_QUEUE: ${GKE_QUEUE:-}
+    GKE_PRIORITY: ${GKE_PRIORITY:-}
+    GKE_DECLARED_DURATION_MINUTES: ${GKE_DECLARED_DURATION_MINUTES:-}
+    GKE_AUTH_ACCOUNT: ${GKE_AUTH_ACCOUNT:-adc}
+    # GCS staging for outputs over 1 MiB, such as a kernel run's profile
+    # trace: without a bucket the pod can write to, tpu-kernel-development
+    # stops at needs_input on gke_job. The TPU pod reaches it with
+    # GKE_POD_SERVICE_ACCOUNT's Workload Identity token: a Kubernetes service
+    # account in GKE_NAMESPACE (not a Google service account) whose principal
+    # has object access on the bucket. The task container's own credentials
+    # (HOST_ADC) upload and download, so they need object access too.
+    GKE_STAGING_BUCKET: ${GKE_STAGING_BUCKET:-}
+    GKE_POD_SERVICE_ACCOUNT: ${GKE_POD_SERVICE_ACCOUNT:-}
+    # A gs:// folder for torch_tpu's compile cache, shared by every Job; unset, each pod compiles.
+    GKE_COMPILE_CACHE_URL: ${GKE_COMPILE_CACHE_URL:-}
+    KUBECONFIG: /root/.kube/config
+    CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: /root/.config/gcloud/application_default_credentials.json
+
+    # --- Agent & LLM Credentials ---
+    OPENAI_API_KEY: ${OPENAI_API_KEY}
+    GOOGLE_APPLICATION_CREDENTIALS: /root/.config/gcloud/application_default_credentials.json
+    GOOGLE_CLOUD_QUOTA_PROJECT: ${VERTEXAI_PROJECT}
+    VERTEXAI_PROJECT: ${VERTEXAI_PROJECT}
+    VERTEXAI_LOCATION: ${VERTEXAI_LOCATION:-global}
+    # tpu-knowledge-base makes its own Claude calls on Vertex.
+    ANTHROPIC_VERTEX_PROJECT_ID: ${VERTEXAI_PROJECT}
+    CLOUD_ML_REGION: ${VERTEXAI_LOCATION:-global}
+    # Hugging Face, for the onboarding datasets; unset unless exported.
+    HF_TOKEN: ${HF_TOKEN:-}
+    HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
+    HF_MODEL_URL: ${HF_MODEL_URL:-https://huggingface.co/Qwen/Qwen3-0.6B}
+    # Recorded in the trial lock, so an uploaded result names the commit it
+    # came from; run.py resolves it, empty when it cannot read git. No branch:
+    # a branch name can name the product to the baseline agent.
+    EVAL_GIT_COMMIT: ${EVAL_GIT_COMMIT:-}

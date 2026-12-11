@@ -29,6 +29,10 @@ It reads Harbor's ATIF trajectory, which holds each delegation and its result:
 - Antigravity: an `invoke_subagent` call naming each agent in
   `Subagents[].TypeName`, or in a top-level `TypeName` from agy 1.4.7, which
   sends the arguments flat. A failed result has `extra.status` ERROR.
+- Codex: a `spawn_agent` (`collaborationspawn_agent`,
+  `multi_agent_v1__spawn_agent`) call whose `agent_type` names the agent. A
+  failed result has `extra.status` or bundled `tool_call_details.<id>.status`
+  equal to `error` or `failed` (matched case-insensitively).
 
 A `Role` is free text, not an agent type, so it never counts. A delegation
 with no recorded result (the run ended while the subagent worked) counts,
@@ -75,12 +79,16 @@ def suite_agents() -> set[str]:
 
 def agent_types(tool: str, args: dict[str, Any]) -> list[str]:
     """The agent types one tool call starts; empty if it is no delegation."""
+    if not isinstance(args, dict):
+        return []
     if tool in ("Agent", "Task"):
         named = [args.get("subagent_type")]
     elif tool == "invoke_subagent":
         named = [sub.get("TypeName") for sub in args.get("Subagents") or []]
         if not named:
             named = [args.get("TypeName")]
+    elif tool.endswith("spawn_agent"):
+        named = [args.get("agent_type")]
     else:
         return []
     return [n for n in named if isinstance(n, str) and n]
@@ -93,15 +101,25 @@ def delegations(trajectory: dict[str, Any]) -> list[tuple[str, bool]]:
         observation = step.get("observation") or {}
         results = {
             r["source_call_id"]: r
-            for r in observation["results"]
-        } if observation else {}
+            for r in (observation.get("results") or [])
+            if isinstance(r, dict) and r.get("source_call_id")
+        } if isinstance(observation, dict) else {}
+        step_extra = step.get("extra") or {}
+        tool_details = (step_extra.get("tool_call_details") if isinstance(
+            step_extra, dict) else None) or {}
         for call in step.get("tool_calls") or []:
-            result = results.get(call["tool_call_id"]) or {}
+            call_id = call.get("tool_call_id")
+            result = results.get(call_id) or {}
             extra = result.get("extra") or {}
-            failed = (extra.get("tool_result_is_error") is True
-                      or extra.get("status") in _FAILED_STATUSES)
+            detail = (tool_details.get(call_id) if isinstance(
+                tool_details, dict) else None) or {}
+            failed = (
+                extra.get("tool_result_is_error") is True
+                or str(extra.get("status") or "").upper() in _FAILED_STATUSES
+                or str(detail.get("status") or "").upper() in _FAILED_STATUSES)
             found += [(name, failed) for name in agent_types(
-                call["function_name"], call["arguments"])]
+                call.get("function_name") or "",
+                call.get("arguments") or {})]
     return found
 
 

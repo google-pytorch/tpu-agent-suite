@@ -30,7 +30,7 @@ A config names the **system under test (SUT)** and nothing else: which agent har
 
 ### System-Under-Test (SUT) Matrix
 
-Each primary harness directory (`<harness>` = `claude-code` or `agy`) provides the same four SUT configs:
+Each primary harness directory (`<harness>` = `claude-code`, `agy`, or `codex`) provides the same four SUT configs (`codex/*` requires `OPENAI_API_KEY`):
 
 | SUT (`--config <harness>/...`) | Installed Package | Agent Container Host | Default TPU Cluster |
 | :--- | :--- | :--- | :--- |

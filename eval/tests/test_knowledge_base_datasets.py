@@ -133,6 +133,40 @@ class DatasetExpectationsTest(unittest.TestCase):
             "https://arxiv.org/abs/2309.06180",
         }
         self.assertEqual(smoke.check(looked_up, smoke.EXPECT), (True, []))
+        structured_refs = {
+            "answer":
+            "Block size moves fragmentation, not the pool.",
+            "reference": [{
+                "title":
+                "vLLM CacheConfig",
+                "url":
+                "https://github.com/vllm-project/vllm/blob/main/vllm/config/cache.py",
+            }],
+        }
+        self.assertEqual(smoke.check(structured_refs, smoke.EXPECT),
+                         (True, []))
+        bare_dict_ref = {
+            "answer": "Block size moves fragmentation, not the pool.",
+            "reference": {
+                "title":
+                "vLLM CacheConfig",
+                "url":
+                "https://github.com/vllm-project/vllm/blob/main/vllm/config/cache.py",
+            },
+        }
+        self.assertEqual(smoke.check(bare_dict_ref, smoke.EXPECT), (True, []))
+        no_ref_expect = {"contains": [["fragmentation"]]}
+        for empty_ref in ({}, [{}], [None], {"url": ""}, [{"url": "  "}]):
+            with self.subTest(empty_ref=empty_ref):
+                ok, why = smoke.check(
+                    {
+                        "answer": "Block size moves fragmentation.",
+                        "reference": empty_ref,
+                    },
+                    no_ref_expect,
+                )
+                self.assertFalse(ok)
+                self.assertIn("nothing cited", why)
         ok, why = smoke.check(sourceless, smoke.EXPECT)
         self.assertFalse(ok)
         self.assertIn("never cites vllm/config/cache.py", why)

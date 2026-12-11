@@ -34,6 +34,8 @@ CONTROL_ARMS = {
     "agy/baseline-remote.yaml",
     "claude-code/baseline.yaml",
     "claude-code/baseline-remote.yaml",
+    "codex/baseline.yaml",
+    "codex/baseline-remote.yaml",
 }
 
 EXPERIMENTAL_MANIFEST = "package.experimental.json"
@@ -59,7 +61,7 @@ class TestIsControlArm(unittest.TestCase):
         self.assertFalse(is_control_arm("baseline/agent-suite.yaml"))
 
     def test_each_pair_matches_apart_from_job_name(self) -> None:
-        for harness in ("claude-code", "agy"):
+        for harness in ("claude-code", "agy", "codex"):
             configs = {
                 name:
                 yaml.safe_load(

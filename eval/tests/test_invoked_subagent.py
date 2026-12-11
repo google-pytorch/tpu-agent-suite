@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The nightly invoked_subagent check, on Claude Code and Antigravity runs.
+"""The nightly invoked_subagent check, on Claude Code, Antigravity, and Codex runs.
 
 Offline: rewardkit is stubbed, and each case points the check at a
 trajectory on disk. The suite's agent names come, as in a trial, from the
@@ -263,6 +263,43 @@ def _antigravity_step(type_name, *, role="Onboarding", status="DONE"):
     }
 
 
+def _codex_step(agent_type,
+                *,
+                tool="spawn_agent",
+                status=None,
+                include_web_search_empty_obs=False):
+    tool_calls = [{
+        "tool_call_id": "call_1",
+        "function_name": tool,
+        "arguments": {
+            "agent_type": agent_type,
+            "message": "Look up v6e KV cache block size."
+        }
+    }]
+    results = [{
+        "source_call_id": "call_1",
+        "content": "{\"agent_id\": \"a1\"}"
+    }]
+    if include_web_search_empty_obs:
+        tool_calls.append({
+            "tool_call_id": "",
+            "function_name": "web_search_call",
+            "arguments": {
+                "action_type": "open_page"
+            }
+        })
+        results.append({})
+    step = {
+        "tool_calls": tool_calls,
+        "observation": {
+            "results": results
+        },
+    }
+    if status is not None:
+        step["extra"] = {"tool_call_details": {"call_1": {"status": status}}}
+    return step
+
+
 class InvokedSubagentTest(unittest.TestCase):
 
     def setUp(self):
@@ -340,6 +377,30 @@ class InvokedSubagentTest(unittest.TestCase):
             self._passes(_antigravity_step("tpu-model-onboarding",
                                            status="ERROR"),
                          harness="antigravity"))
+
+    # Codex
+
+    def test_codex_spawn_agent_to_suite_agent(self):
+        for tool in ("spawn_agent", "collaborationspawn_agent",
+                     "multi_agent_v1__spawn_agent"):
+            with self.subTest(tool=tool):
+                self.assertTrue(
+                    self._passes(_codex_step("tpu-knowledge-base", tool=tool),
+                                 harness="codex"))
+
+    def test_codex_generic_agent_type_does_not_count(self):
+        self.assertFalse(self._passes(_codex_step("default"), harness="codex"))
+
+    def test_codex_failed_spawn_agent_does_not_count(self):
+        self.assertFalse(
+            self._passes(_codex_step("tpu-knowledge-base", status="failed"),
+                         harness="codex"))
+
+    def test_codex_observation_without_source_call_id_is_tolerated(self):
+        self.assertTrue(
+            self._passes(_codex_step("tpu-knowledge-base",
+                                     include_web_search_empty_obs=True),
+                         harness="codex"))
 
     # Neither
 

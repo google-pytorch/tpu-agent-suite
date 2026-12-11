@@ -50,6 +50,21 @@ def spoken(text: str, group: list[str]) -> bool:
     return any(re.sub(r"\s+", " ", p.lower()) in flat for p in group)
 
 
+def _citation_text(value: object) -> str:
+    """Extract non-empty leaf values from a string, list, or dict citation."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return " ".join(part for v in value.values()
+                        if (part := _citation_text(v).strip()))
+    if isinstance(value, list):
+        return " ".join(part for item in value
+                        if (part := _citation_text(item).strip()))
+    return str(value)
+
+
 def check(result: dict, expect: dict) -> tuple[bool, list[str]]:
     """Why this answer fails the expectation, or nothing if it does not."""
     why: list[str] = []
@@ -63,8 +78,7 @@ def check(result: dict, expect: dict) -> tuple[bool, list[str]]:
 
     # One citation or several; a reply may ground an answer in more than
     # one place, and the shape it chose is not what is being scored.
-    cited = result.get("reference")
-    cited = " ".join(cited) if isinstance(cited, list) else str(cited or "")
+    cited = _citation_text(result.get("reference"))
     if not cited.strip():
         why.append("nothing cited")
     for wanted in expect.get("references") or []:

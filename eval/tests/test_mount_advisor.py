@@ -159,6 +159,65 @@ class TestSkillMountAdvisor(unittest.TestCase):
         # The CLI is pinned; a self-update would swap the binary mid-trial.
         self.assertEqual(env.get("AGY_CLI_DISABLE_AUTO_UPDATE"), "true")
 
+    def test_codex_mounts_and_env(self) -> None:
+        """Verify mounts and environment variable synthesis for Codex."""
+        (self.staged_ws / ".agents").mkdir()
+        (self.staged_ws / ".codex").mkdir()
+        (self.staged_ws / "AGENTS.md").write_text("# Codex instructions")
+        (self.staged_ws / ".tpu-agent-suite").mkdir()
+
+        advisor = SkillMountAdvisor(
+            staged_workspace=self.staged_ws,
+            harness="codex",
+            central_pkg_dir=self.central_dir,
+        )
+
+        mounts = advisor.get_mounts()
+        mount_targets = {m["target"]: m for m in mounts}
+
+        self.assertEqual(mount_targets["/workspace/.agents"]["source"],
+                         str(self.staged_ws / ".agents"))
+        self.assertEqual(mount_targets["/root/.agents"]["source"],
+                         str(self.staged_ws / ".agents"))
+        self.assertEqual(mount_targets["/workspace/.codex"]["source"],
+                         str(self.staged_ws / ".codex"))
+        self.assertEqual(mount_targets["/workspace/AGENTS.md"]["source"],
+                         str(self.staged_ws / "AGENTS.md"))
+        self.assertEqual(
+            mount_targets["/workspace/.tpu-agent-suite"]["source"],
+            str(self.staged_ws / ".tpu-agent-suite"))
+        self.assertEqual(
+            mount_targets["/root/.tpu-agent-suite/packages/"
+                          "tpu-agent-suite@0.1.0"]["source"],
+            str(self.central_dir))
+
+        writable_targets = {"/workspace/.tpu-agent-suite"}
+        for m in mounts:
+            self.assertEqual(m["type"], "bind")
+            if m["target"] in writable_targets:
+                self.assertFalse(m.get("read_only", False),
+                                 f"{m['target']} should be writable")
+                self.assertNotIn(
+                    "read_only", m,
+                    f"{m['target']} must omit read_only to conform to Harbor schema"
+                )
+            else:
+                self.assertTrue(m.get("read_only", False),
+                                f"{m['target']} should be read_only")
+
+        self.assertEqual(advisor.get_container_env(), {})
+
+    def test_codex_empty_baseline_has_no_mounts_or_env(self) -> None:
+        """Verify baseline Codex arm mounts nothing from the suite."""
+        advisor = SkillMountAdvisor(
+            staged_workspace=self.staged_ws,
+            harness="codex",
+            is_empty=True,
+            central_pkg_dir=self.central_dir,
+        )
+        self.assertEqual(advisor.get_mounts(), [])
+        self.assertEqual(advisor.get_container_env(), {})
+
     def test_empty_arm_mounts_supervisor_by_default(self) -> None:
         """Verify empty/vanilla arm mounts supervisor hooks by default without mounting package files."""
         # Create mock package files in workspace
@@ -209,7 +268,7 @@ class TestSkillMountAdvisor(unittest.TestCase):
         self.assertEqual(updates.env, advisor.get_container_env())
 
     def _user_scope(self, harness: str) -> SkillMountAdvisor:
-        for name in (".claude", ".agents", ".tpu-agent-suite"):
+        for name in (".claude", ".agents", ".codex", ".tpu-agent-suite"):
             (self.staged_ws / name).mkdir(exist_ok=True)
         (self.staged_ws / "CLAUDE.md").write_text("# project memory")
         (self.staged_ws / "AGENTS.md").write_text("# project memory")
@@ -241,6 +300,7 @@ class TestSkillMountAdvisor(unittest.TestCase):
                         "/workspace/.claude",
                         "/workspace/CLAUDE.md",
                         "/workspace/.agents",
+                        "/workspace/.codex",
                         "/workspace/AGENTS.md",
                         "/root/.agents",
                         "/workspace/.tpu-agent-suite",

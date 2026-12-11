@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import os
 import shutil
@@ -1137,6 +1138,151 @@ class TestFallbackTrajectoryAdapter(unittest.TestCase):
         coding_traj = json.loads(
             (agent_dir / "trajectory.json").read_text(encoding="utf-8"))
         self.assertEqual(len(coding_traj["steps"]), 2)
+
+
+class TestCodexProjectBridge(unittest.TestCase):
+    """sitecustomize bridges /workspace/.codex into Harbor's $CODEX_HOME."""
+
+    def test_plain_codex_bridges_workspace_dot_codex(self) -> None:
+        from harbor.agents.installed.codex import Codex
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = Codex(logs_dir=Path(tmp), model_name="openai/gpt-5.5")
+            cmd = agent._build_register_skills_command()
+            self.assertIsNotNone(cmd)
+            self.assertIn("/workspace/.codex", cmd)
+            self.assertIn("cat /workspace/.codex/config.toml", cmd)
+
+    def test_user_scope_subclasses_are_not_bridged(self) -> None:
+        from eval.agents.user_scope import UserScopeCodex, UserScopeCodexHome
+        with tempfile.TemporaryDirectory() as tmp:
+            for cls in (UserScopeCodex, UserScopeCodexHome):
+                with self.subTest(cls=cls.__name__):
+                    agent = cls(logs_dir=Path(tmp),
+                                model_name="openai/gpt-5.5")
+                    cmd = agent._build_register_skills_command()
+                    self.assertNotIn("/workspace/.codex", cmd or "")
+
+    @staticmethod
+    def _write_rollout(
+        path: Path,
+        session_id: str,
+        timestamp: str,
+        *response_items: dict,
+        source: object = "exec",
+        parent_thread_id: str | None = None,
+    ) -> Path:
+        meta_payload: dict[str, object] = {"id": session_id, "source": source}
+        if parent_thread_id is not None:
+            meta_payload["parent_thread_id"] = parent_thread_id
+        events = [
+            {
+                "timestamp": timestamp,
+                "type": "session_meta",
+                "payload": meta_payload,
+            },
+            *({
+                "timestamp": timestamp,
+                "type": "response_item",
+                "payload": item,
+            } for item in response_items),
+        ]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "".join(json.dumps(e) + "\n" for e in events),
+            encoding="utf-8",
+        )
+        return path
+
+    def test_codex_trajectory_selects_root_rollout_over_newer_subagent(
+            self) -> None:
+        from harbor.agents.installed.codex import Codex
+        with tempfile.TemporaryDirectory() as tmp:
+            logs_dir = Path(tmp)
+            sdir = logs_dir / "sessions" / "2026" / "12" / "08"
+            self._write_rollout(
+                sdir / "rollout-2026-12-08T23-22-34-root.jsonl",
+                "root-id",
+                "2026-12-08T23:22:34.000Z",
+                {
+                    "type":
+                    "function_call",
+                    "call_id":
+                    "call_1",
+                    "name":
+                    "spawn_agent",
+                    "arguments":
+                    json.dumps({
+                        "agent_type": "tpu-knowledge-base",
+                        "message": "q"
+                    }),
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": "{\"agent_id\":\"sub-1\"}",
+                },
+            )
+            self._write_rollout(
+                sdir / "rollout-2026-12-08T23-22-59-sub.jsonl",
+                "sub-id",
+                "2026-12-08T23:22:59.000Z",
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{
+                        "type": "output_text",
+                        "text": "subagent reply"
+                    }],
+                },
+                source={
+                    "subagent": {
+                        "thread_spawn": {
+                            "parent_thread_id": "root-id",
+                            "depth": 1,
+                            "agent_role": "tpu-knowledge-base",
+                        }
+                    }
+                },
+            )
+            agent = Codex(logs_dir=logs_dir, model_name="openai/gpt-5.5")
+            traj = agent._convert_events_to_trajectory(sdir)
+            self.assertIsNotNone(traj)
+            self.assertEqual(traj.session_id, "root-id")
+            tool_names = [
+                tc.function_name for step in traj.steps
+                for tc in (step.tool_calls or [])
+            ]
+            self.assertIn("spawn_agent", tool_names)
+
+    def test_codex_trajectory_falls_back_across_session_dirs(self) -> None:
+        from harbor.agents.installed.codex import Codex
+        with tempfile.TemporaryDirectory() as tmp:
+            logs_dir = Path(tmp)
+            day1 = logs_dir / "sessions" / "2026" / "12" / "08"
+            day2 = logs_dir / "sessions" / "2026" / "12" / "09"
+            self._write_rollout(
+                day1 / "rollout-2026-12-08T23-59-00-root.jsonl",
+                "root-day1",
+                "2026-12-08T23:59:00.000Z",
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{
+                        "type": "output_text",
+                        "text": "root reply"
+                    }],
+                },
+            )
+            self._write_rollout(
+                day2 / "rollout-2026-12-09T00-01-00-sub.jsonl",
+                "sub-day2",
+                "2026-12-09T00:01:00.000Z",
+                parent_thread_id="root-day1",
+            )
+            agent = Codex(logs_dir=logs_dir, model_name="openai/gpt-5.5")
+            traj = agent._convert_events_to_trajectory(day2)
+            self.assertIsNotNone(traj)
+            self.assertEqual(traj.session_id, "root-day1")
 
 
 if __name__ == "__main__":

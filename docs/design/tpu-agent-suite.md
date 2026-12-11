@@ -113,10 +113,10 @@ Every claim the agents make about TPUs must cite something a reader can check.
 
 - **Harbor suites** score what the hardware and the tools report, not what the
   agent claims.
-- **Eval configs pair the package with a control arm,** on Claude Code and on
-  Antigravity, both locally and on GKE.
+- **Eval configs pair the package with a control arm,** on Claude Code,
+  Antigravity, and Codex, both locally and on GKE.
 - **Pull requests that change the package or the eval configs run smoke
-  checks** on both harnesses with a small set of tasks.
+  checks** on Claude Code and Antigravity with a small set of tasks.
 - **Package CI** runs `verify`, `lint`, a build for every harness, the package
   tests, and the knowledge base validator.
 - **Leaderboard** shows the performance on an eval dataset over a period of

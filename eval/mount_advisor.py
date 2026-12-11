@@ -196,6 +196,50 @@ class SkillMountAdvisor:
                     "read_only": True,
                 })
 
+        elif self.harness == "codex":
+            # Mount package files if not an empty/vanilla arm
+            if self.mounts_staged_install and self.staged_workspace:
+                staged_agents = self.staged_workspace / ".agents"
+                if staged_agents.is_dir():
+                    mounts.append({
+                        "type": "bind",
+                        "source": str(staged_agents),
+                        "target": "/workspace/.agents",
+                        "read_only": True,
+                    })
+                    mounts.append({
+                        "type": "bind",
+                        "source": str(staged_agents),
+                        "target": "/root/.agents",
+                        "read_only": True,
+                    })
+
+                staged_codex = self.staged_workspace / ".codex"
+                if staged_codex.is_dir():
+                    mounts.append({
+                        "type": "bind",
+                        "source": str(staged_codex),
+                        "target": "/workspace/.codex",
+                        "read_only": True,
+                    })
+
+                staged_agents_md = self.staged_workspace / "AGENTS.md"
+                if staged_agents_md.is_file():
+                    mounts.append({
+                        "type": "bind",
+                        "source": str(staged_agents_md),
+                        "target": "/workspace/AGENTS.md",
+                        "read_only": True,
+                    })
+
+                staged_tpu_agent_suite = self.staged_workspace / ".tpu-agent-suite"
+                if staged_tpu_agent_suite.is_dir():
+                    mounts.append({
+                        "type": "bind",
+                        "source": str(staged_tpu_agent_suite),
+                        "target": "/workspace/.tpu-agent-suite",
+                    })
+
         # Central package cache mount (only for packaged arms)
         if self.mounts_staged_install and self.central_pkg_dir and self.central_pkg_dir.is_dir(
         ):

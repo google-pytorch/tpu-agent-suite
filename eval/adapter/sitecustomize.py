@@ -26,7 +26,9 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 try:
@@ -911,6 +913,100 @@ if AntigravityCli is not None and not getattr(AntigravityCli,
     AntigravityCli._validate_reasoning_effort = (
         _patched_validate_reasoning_effort)
     AntigravityCli._eval_cli_pin_patched = True
+
+# ------------------------------------------------------------------------------
+# Codex Project-Scope Config Bridge Adapter
+# ------------------------------------------------------------------------------
+# Harbor runs `codex exec --skip-git-repo-check` with CODEX_HOME=/tmp/codex-home
+# in a non-git /workspace. Because /workspace is not a trusted git repository,
+# Codex ignores /workspace/.codex/{agents,hooks.json,config.toml} unless carried
+# into $CODEX_HOME (leaving multi-agent delegation and hooks disabled).
+# Subclasses such as UserScopeCodex / UserScopeCodexHome manage their own
+# $CODEX_HOME bridge, and baseline arms have no /workspace/.codex directory.
+try:
+    from harbor.agents.installed.codex import Codex as _HarborCodex
+except ImportError:
+    _HarborCodex = None
+
+_CODEX_PROJECT_BRIDGE = (
+    'if [ -d /workspace/.codex ]; then '
+    '{ [ ! -d /workspace/.codex/agents ]'
+    ' || cp -R /workspace/.codex/agents "$CODEX_HOME/"; }'
+    ' && { [ ! -f /workspace/.codex/hooks.json ]'
+    ' || cp /workspace/.codex/hooks.json "$CODEX_HOME/hooks.json"; }'
+    ' && { [ ! -f /workspace/.codex/config.toml ]'
+    ' || { printf "\\n" >> "$CODEX_HOME/config.toml"'
+    ' && cat /workspace/.codex/config.toml >> "$CODEX_HOME/config.toml"; }; }; '
+    'fi')
+
+if _HarborCodex is not None and not getattr(
+        _HarborCodex, "_eval_project_bridge_patched", False):
+    _orig_codex_register_skills = _HarborCodex._build_register_skills_command
+
+    @functools.wraps(_orig_codex_register_skills)
+    def _bridged_codex_register_skills(self) -> str | None:
+        base = _orig_codex_register_skills(self)
+        if type(self) is not _HarborCodex:
+            return base
+        return (f"{_CODEX_PROJECT_BRIDGE} && {base}"
+                if base else _CODEX_PROJECT_BRIDGE)
+
+    _HarborCodex._build_register_skills_command = _bridged_codex_register_skills
+    _HarborCodex._eval_project_bridge_patched = True
+
+
+def _is_codex_subagent_rollout(jsonl_path: Path) -> bool:
+    """Whether a Codex rollout JSONL belongs to a spawned subagent."""
+    try:
+        with jsonl_path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                event = json.loads(stripped)
+                if event.get("type") == "session_meta":
+                    payload = event.get("payload") or {}
+                    if payload.get("parent_thread_id"):
+                        return True
+                    source = payload.get("source")
+                    return isinstance(source, dict) and "subagent" in source
+    except Exception:
+        pass
+    return False
+
+
+if _HarborCodex is not None and not getattr(
+        _HarborCodex, "_eval_root_rollout_patched", False):
+    _orig_codex_convert_events = _HarborCodex._convert_events_to_trajectory
+
+    @functools.wraps(_orig_codex_convert_events)
+    def _root_codex_convert_events(self, session_dir: Path):
+        # Harbor picks max(session_dir.glob("*.jsonl")), which selects a
+        # spawned subagent's rollout instead of the root `exec` session when
+        # Codex delegates via spawn_agent, dropping root tool calls from
+        # trajectory.json.
+        candidates = sorted(session_dir.glob("*.jsonl"))
+        roots = [p for p in candidates if not _is_codex_subagent_rollout(p)]
+        if not roots:
+            sessions_root = getattr(self, "logs_dir", None)
+            if sessions_root is not None:
+                all_files = sorted(
+                    (Path(sessions_root) / "sessions").rglob("*.jsonl"))
+                roots = [
+                    p for p in all_files if not _is_codex_subagent_rollout(p)
+                ]
+        if roots and (not candidates or max(roots) != max(candidates)):
+            chosen = max(roots)
+            with tempfile.TemporaryDirectory(
+                    prefix="codex-root-session-") as tmp:
+                scoped = Path(tmp) / session_dir.name
+                scoped.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(chosen, scoped / chosen.name)
+                return _orig_codex_convert_events(self, scoped)
+        return _orig_codex_convert_events(self, session_dir)
+
+    _HarborCodex._convert_events_to_trajectory = _root_codex_convert_events
+    _HarborCodex._eval_root_rollout_patched = True
 
 
 # ------------------------------------------------------------------------------

@@ -132,14 +132,20 @@ class TestExportHarnessPins(unittest.TestCase):
     """run.py exports .ci/pins.conf so the configs can install the pinned CLI."""
 
     def test_exports_the_claude_code_pin_without_overriding(self) -> None:
-        pinned = _RUN_MOD.read_harness_pins(
-            _RUN_MOD.HARNESS_PINS_FILE)["CLAUDE_CODE_VERSION"]
+        pins = _RUN_MOD.read_harness_pins(_RUN_MOD.HARNESS_PINS_FILE)
+        pinned = pins["CLAUDE_CODE_VERSION"]
+        codex_pinned = pins["CODEX_VERSION"]
         with patch.dict(os.environ, {}, clear=True):
             _RUN_MOD.export_harness_pins()
             self.assertEqual(os.environ["CLAUDE_CODE_VERSION"], pinned)
-        with patch.dict(os.environ, {"CLAUDE_CODE_VERSION": "0.0.1"}):
+            self.assertEqual(os.environ["CODEX_VERSION"], codex_pinned)
+        with patch.dict(os.environ, {
+                "CLAUDE_CODE_VERSION": "0.0.1",
+                "CODEX_VERSION": "0.0.2",
+        }):
             _RUN_MOD.export_harness_pins()
             self.assertEqual(os.environ["CLAUDE_CODE_VERSION"], "0.0.1")
+            self.assertEqual(os.environ["CODEX_VERSION"], "0.0.2")
 
 
 class TestResolveConfigFile(unittest.TestCase):
