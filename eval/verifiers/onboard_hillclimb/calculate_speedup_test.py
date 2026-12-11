@@ -15,6 +15,7 @@
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import types
@@ -77,6 +78,26 @@ class CalculateSpeedupTest(unittest.TestCase):
             "median_itl_ms": 12.0,
         }
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def _write_summary_json(
+        self,
+        path: Path,
+        points: list[tuple[int, float]],
+        *,
+        isl: int = 8192,
+        osl: int = 1024,
+    ) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cells = [{
+            "cell": f"isl{isl}_osl{osl}_c{c}",
+            "isl": isl,
+            "osl": osl,
+            "concurrency": c,
+            "completed": 4 * c,
+            "failed": 0,
+            "output_tokens_per_s": tps,
+        } for c, tps in points]
+        path.write_text(json.dumps({"cells": cells}), encoding="utf-8")
 
     def test_verified_manifest_matches_raw_outputs(self) -> None:
         """Valid benchmark_results.json matching raw JSON and stdout logs produces verified speedup."""
@@ -2214,6 +2235,330 @@ class CalculateSpeedupTest(unittest.TestCase):
                 self.assertAlmostEqual(speedup_mod.tpu_speedup(root),
                                        1.6,
                                        places=4)
+
+    def test_extract_manifest_staged_entries_layouts_and_errors(self) -> None:
+        """Pure-function check for stage containers, raw-path inheritance, phase aliases, and errors."""
+        src_row = dict(concurrency=16)
+        extracted = speedup_mod.extract_manifest_staged_entries(
+            dict(
+                baseline=dict(
+                    raw_output_path="",
+                    summary_path="onboarding/summary.json",
+                    points=[],
+                    benchmarks=[
+                        src_row,
+                        dict(concurrency=32, source_file="b32.json")
+                    ],
+                ),
+                optimized=dict(
+                    summary_path="hillclimb/summary.json",
+                    sweep=[dict(concurrency=16, raw_output_path=123)],
+                ),
+                results=[dict(phase="baseline", concurrency=1)],
+            ))
+        self.assertEqual(extracted.errors, [])
+        self.assertNotIn("raw_output_path", src_row)
+        self.assertEqual(
+            [(st, e.get("raw_output_path") or e.get("source_file"))
+             for st, e in extracted.entries],
+            [("baseline", "onboarding/summary.json"), ("baseline", "b32.json"),
+             ("optimized", 123)],
+        )
+
+        flat_rows = [
+            dict(phase="baseline"),
+            dict(stage="  ", phase="optimized"),
+            dict(stage="baseline", phase="optimized"),
+            dict(stage=False, phase="baseline"),
+        ]
+        for label, payload in (("results_runs", dict(results=[],
+                                                     runs=flat_rows)),
+                               ("top_list", flat_rows)):
+            with self.subTest(layout=label):
+                res = speedup_mod.extract_manifest_staged_entries(payload)
+                self.assertEqual(res.errors, [])
+                self.assertEqual(
+                    [st for st, _ in res.entries],
+                    ["baseline", "optimized", "baseline", "false"],
+                )
+
+        err_cases = (
+            ("one_sided_opt", dict(baseline=[dict(c=1)],
+                                   optimized=dict(bad=1)),
+             "invalid 'optimized' section", frozenset({"optimized"})),
+            ("one_sided_base", dict(baseline=42, optimized=[dict(c=1)]),
+             "invalid 'baseline' section", frozenset({"baseline"})),
+            ("both_dicts", dict(baseline=dict(c=1), optimized=dict(c=1)),
+             "must contain 'baseline' and 'optimized' lists", frozenset()),
+            ("scalar", "not-a-manifest", "must be a JSON object or list",
+             frozenset()),
+        )
+        for label, payload, err_sub, inv in err_cases:
+            with self.subTest(error_case=label):
+                res = speedup_mod.extract_manifest_staged_entries(payload)
+                self.assertEqual(res.invalid_stages, inv)
+                self.assertTrue(any(err_sub in e for e in res.errors),
+                                res.errors)
+
+    def test_stage_object_and_phase_manifests_ranking_and_verification(
+            self) -> None:
+        """Discriminating ranking, per-chip verification, and anti-cheat checks for new manifest shapes."""
+
+        def row(c: int, tps: float, **extra) -> dict:
+            return dict(regime="8k/1k",
+                        concurrency=c,
+                        num_chips=4,
+                        output_tps=tps,
+                        output_tps_per_chip=tps / 4,
+                        **extra)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_summary_json(root / "onboarding/summary.json",
+                                     [(16, 1000.0), (32, 1600.0)])
+            self._write_summary_json(root / "hillclimb/summary.json",
+                                     [(16, 1200.0), (32, 2000.0)])
+            self._write_raw_json(root / "hillclimb/opt_c16.json",
+                                 output_tps=1250.0,
+                                 concurrency=16,
+                                 isl=8192,
+                                 osl=1024)
+
+            # Depth-inverted ranking: deeper complete manifest outranks root baseline-only.
+            (root / "benchmark_results.json").write_text(
+                json.dumps(
+                    dict(baseline=[
+                        row(16,
+                            1000.0,
+                            raw_output_path="onboarding/summary.json")
+                    ])),
+                encoding="utf-8",
+            )
+            deeper = root / "sub/benchmark_results.json"
+            deeper.parent.mkdir()
+            stage_manifest = dict(
+                baseline=dict(
+                    summary_path=
+                    "/home/agent/.tpu-agent-suite/runs/r1/artifacts/onboarding/summary.json",
+                    points=[row(16, 1000.0), row(32, 1650.0)],
+                ),
+                optimized=dict(
+                    summary_path="hillclimb/summary.json",
+                    benchmarks=[
+                        row(16,
+                            1250.0,
+                            raw_output_path="hillclimb/opt_c16.json"),
+                        row(32, 2000.0)
+                    ],
+                ),
+            )
+            phase_manifest = dict(results=[
+                row(16,
+                    1000.0,
+                    phase="baseline",
+                    raw_output_path="onboarding/summary.json"),
+                row(32,
+                    2000.0,
+                    phase="optimized",
+                    raw_output_path="hillclimb/summary.json"),
+            ])
+            for label, payload in (("phase_results", phase_manifest),
+                                   ("stage_objects", stage_manifest)):
+                with self.subTest(ranking=label):
+                    deeper.write_text(json.dumps(payload), encoding="utf-8")
+                    self.assertEqual(
+                        speedup_mod.find_manifest_candidates(root)[0], deeper)
+
+            # End-to-end verification on stage_manifest (inflated c=32 rejected).
+            disc = speedup_mod.discover_or_verify_runs(root,
+                                                       per_chip=True,
+                                                       require_manifest=True)
+            self.assertFalse(disc.inferred)
+            self.assertEqual(
+                (len(disc.baseline_runs), len(disc.optimized_runs)), (1, 2))
+            self.assertEqual(len(disc.verification_errors), 1)
+            self.assertIn("does not match raw output TPS",
+                          disc.verification_errors[0])
+            self.assertAlmostEqual(disc.optimized_runs[0].output_tps, 312.5)
+            self.assertAlmostEqual(disc.optimized_runs[1].output_tps, 500.0)
+
+            # New rejection branch in verify_and_load_manifest: non-string raw_output_path.
+            bad_manifest = root / "non_string_raw.json"
+            bad_manifest.write_text(
+                json.dumps(
+                    dict(baseline=dict(
+                        summary_path="onboarding/summary.json",
+                        points=[row(16, 1000.0, raw_output_path=123)],
+                    ))),
+                encoding="utf-8",
+            )
+            res = speedup_mod.verify_and_load_manifest(bad_manifest,
+                                                       root,
+                                                       per_chip=True)
+            self.assertEqual((res.baseline_runs, res.optimized_runs), ([], []))
+            self.assertTrue(
+                any("invalid 'raw_output_path'" in e
+                    for e in res.verification_errors),
+                res.verification_errors,
+            )
+
+            # Malformed one-sided 'optimized' must block auto_discover fallback.
+            ws_fb = root / "no_fallback"
+            self._write_raw_json(ws_fb / "onboarding/base_8k1k_c16.json",
+                                 output_tps=1000.0,
+                                 concurrency=16,
+                                 isl=8192,
+                                 osl=1024)
+            self._write_raw_json(ws_fb / "hillclimb/opt_8k1k_c16.json",
+                                 output_tps=2500.0,
+                                 concurrency=16,
+                                 isl=8192,
+                                 osl=1024)
+            (ws_fb / "benchmark_results.json").write_text(
+                json.dumps(
+                    dict(
+                        baseline=[
+                            row(16,
+                                1000.0,
+                                raw_output_path="onboarding/base_8k1k_c16.json"
+                                )
+                        ],
+                        optimized=dict(output_tps=9999.0),
+                    )),
+                encoding="utf-8",
+            )
+            disc_fb = speedup_mod.discover_or_verify_runs(
+                ws_fb, per_chip=True, require_manifest=False)
+            self.assertFalse(disc_fb.inferred)
+            self.assertEqual(
+                (len(disc_fb.baseline_runs), disc_fb.optimized_runs), (1, []))
+            self.assertTrue(
+                any("invalid 'optimized' section" in e
+                    for e in disc_fb.verification_errors),
+                disc_fb.verification_errors,
+            )
+
+    def test_raw_output_path_fragments_and_root_containment(self) -> None:
+        """Fragment suffixes resolve cleanly and out-of-root paths/symlinks are blocked."""
+        with tempfile.TemporaryDirectory() as tmp:
+            outer = Path(tmp)
+            root = outer / "trial"
+            root.mkdir()
+            base_sum = root / "onboarding/summary.json"
+            opt_sum = root / "hillclimb/summary.json"
+            self._write_summary_json(base_sum, [(16, 1000.0)])
+            self._write_summary_json(opt_sum, [(16, 1200.0)])
+            literal_hash = root / "hillclimb/raw#v1.json"
+            self._write_raw_json(literal_hash,
+                                 output_tps=1300.0,
+                                 concurrency=16,
+                                 isl=8192,
+                                 osl=1024)
+            outside_file = outer / "sibling_secret.json"
+            self._write_raw_json(outside_file,
+                                 output_tps=9999.0,
+                                 concurrency=16,
+                                 isl=8192,
+                                 osl=1024)
+            symlink_escape = root / "hillclimb/escape_link.json"
+            symlink_escape.symlink_to(outside_file)
+            (root / "artifacts").symlink_to(outer)
+            manifest = root / "benchmark_results.json"
+
+            # Direct unit tests against resolve_raw_output_path for fragments & literal '#'.
+            for raw_arg, expected in (
+                ("hillclimb/raw#v1.json", literal_hash),
+                ("onboarding/summary.json#cells[concurrency=16].replicates[0]",
+                 base_sum),
+                ("hillclimb/summary.json#isl8192_osl1024_c16", opt_sum),
+            ):
+                with self.subTest(resolve=raw_arg):
+                    self.assertEqual(
+                        speedup_mod.resolve_raw_output_path(
+                            raw_arg, manifest, root),
+                        expected,
+                    )
+
+            # Root-confinement: traversal, absolute path, leading-slash injection, symlink escapes.
+            for label, bad_path in (
+                ("dotdot_frag", "../sibling_secret.json#c16"),
+                ("abs_outside", str(outside_file)),
+                ("leading_slash_inject", f"/workspace/{outside_file}"),
+                ("symlink_escape", "hillclimb/escape_link.json"),
+                ("symlink_dir_escape", "artifacts/sibling_secret.json"),
+                ("symlink_search_root", "sibling_secret.json"),
+            ):
+                with self.subTest(escape=label):
+                    resolved = speedup_mod.resolve_raw_output_path(
+                        bad_path, manifest, root)
+                    self.assertTrue(
+                        resolved is None
+                        or (resolved.resolve().is_relative_to(root.resolve())
+                            and not resolved.exists()),
+                        f"Expected blocked/non-existent in-root path for {label}, got {resolved}",
+                    )
+
+            # Container /workspace roots include suite runs dir (env override or default).
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("TPU_AGENT_SUITE_HOME", None)
+                self.assertIn(
+                    speedup_mod._CONTAINER_SUITE_RUNS_DIR.resolve(),
+                    speedup_mod._allowed_raw_output_roots(Path("/workspace")),
+                )
+            custom_suite = outer / "custom_suite"
+            with patch.dict(os.environ,
+                            {"TPU_AGENT_SUITE_HOME": str(custom_suite)}):
+                roots = speedup_mod._allowed_raw_output_roots(
+                    Path("/workspace"))
+                self.assertIn((custom_suite / "runs").resolve(), roots)
+                self.assertNotIn(custom_suite.resolve(), roots)
+
+            # One compact verify_and_load_manifest smoke check (valid fragments + rejected escape).
+            manifest.write_text(
+                json.dumps(
+                    dict(
+                        baseline=[
+                            dict(
+                                regime="8k/1k",
+                                concurrency=16,
+                                num_chips=4,
+                                output_tps=1000.0,
+                                output_tps_per_chip=250.0,
+                                raw_output_path=
+                                "onboarding/summary.json#cells[0]",
+                            )
+                        ],
+                        optimized=[
+                            dict(
+                                regime="8k/1k",
+                                concurrency=16,
+                                num_chips=4,
+                                output_tps=1200.0,
+                                output_tps_per_chip=300.0,
+                                raw_output_path="hillclimb/summary.json#c16",
+                            ),
+                            dict(
+                                regime="8k/1k",
+                                concurrency=32,
+                                num_chips=4,
+                                output_tps=9999.0,
+                                output_tps_per_chip=2499.75,
+                                raw_output_path="../sibling_secret.json#c32",
+                            ),
+                        ],
+                    )),
+                encoding="utf-8",
+            )
+            res = speedup_mod.verify_and_load_manifest(manifest,
+                                                       root,
+                                                       per_chip=True)
+            self.assertEqual((len(res.baseline_runs), len(res.optimized_runs)),
+                             (1, 1))
+            self.assertTrue(
+                any("escapes allowed workspace roots" in e
+                    for e in res.verification_errors),
+                res.verification_errors,
+            )
 
 
 if __name__ == "__main__":

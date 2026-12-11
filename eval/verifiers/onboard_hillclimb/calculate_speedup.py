@@ -36,6 +36,7 @@ Path = pathlib.Path
 
 BENCHMARK_MANIFEST_FILENAME = "benchmark_results.json"
 _CONTAINER_ARTIFACTS_DIR = Path("/logs/artifacts")
+_CONTAINER_SUITE_RUNS_DIR = Path("/root/.tpu-agent-suite/runs")
 PRIMARY_REGIME = "1k/1k"
 VALID_REGIMES = {"1k/1k", "8k/1k", "1k/8k", "32k/2k", "33k/2.5k"}
 
@@ -196,6 +197,31 @@ TOTAL_REQUESTS_KEYS: tuple[str, ...] = (
     "count",
     "num_requests",
     "total_prompts",
+)
+
+# TODO: Remove temporary legacy stage-object keys once pre-prompt-fix trials are regraded.
+_STAGE_ENTRY_LIST_KEYS: tuple[str, ...] = (
+    "points",
+    "benchmarks",
+    "sweep",
+    "runs",
+    "results",
+)
+
+# Stage objects only inherit explicit raw/summary path keys (not generic 'path'/'file').
+_STAGE_RAW_PATH_KEYS: tuple[str, ...] = (
+    "raw_output_path",
+    "raw_path",
+    "raw_output",
+    "summary_path",
+)
+
+_MANIFEST_RAW_PATH_KEYS: tuple[str, ...] = (
+    *_STAGE_RAW_PATH_KEYS,
+    "file",
+    "output_file",
+    "path",
+    "source_file",
 )
 
 
@@ -1145,22 +1171,15 @@ def find_manifest_candidates(root: Path) -> list[Path]:
     def manifest_score(p: Path) -> int:
         try:
             data = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
-            if isinstance(data, dict):
-                has_base = bool(data.get("baseline"))
-                has_opt = bool(data.get("optimized"))
-                if not has_base and not has_opt and (data.get("results")
-                                                     or data.get("runs")):
-                    runs = data.get("results") or data.get("runs") or []
-                    has_base = any(
-                        str(r.get("stage", "")).lower() == "baseline"
-                        for r in runs if isinstance(r, dict))
-                    has_opt = any(
-                        str(r.get("stage", "")).lower() == "optimized"
-                        for r in runs if isinstance(r, dict))
-                if has_base and has_opt:
-                    return 2
-                if has_base or has_opt:
-                    return 1
+            extracted = extract_manifest_staged_entries(data, p.name)
+            has_base = any(stage == "baseline"
+                           for stage, _ in extracted.entries)
+            has_opt = any(stage == "optimized"
+                          for stage, _ in extracted.entries)
+            if has_base and has_opt:
+                return 2
+            if has_base or has_opt:
+                return 1
         except Exception:
             pass
         return 0
@@ -1174,13 +1193,44 @@ def find_manifest_file(root: Path) -> Path | None:
     return candidates[0] if candidates else None
 
 
-def resolve_raw_output_path(
-    raw_path_str: str,
+def _allowed_raw_output_roots(workspace: Path) -> tuple[Path, ...]:
+    """Returns canonical resolved root directories allowed for raw_output_path."""
+    roots: list[Path] = []
+    candidates: list[Path] = [workspace]
+    if str(workspace) == "/workspace":
+        candidates.append(_CONTAINER_ARTIFACTS_DIR)
+        suite_home = os.environ.get("TPU_AGENT_SUITE_HOME", "").strip()
+        candidates.append(
+            Path(suite_home) /
+            "runs" if suite_home else _CONTAINER_SUITE_RUNS_DIR)
+    for root in candidates:
+        try:
+            resolved = root.resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if resolved not in roots:
+            roots.append(resolved)
+    return tuple(roots)
+
+
+def _is_within_allowed_roots(
+    path: Path,
+    allowed_roots: Iterable[Path],
+) -> bool:
+    """Returns True only if path resolves inside one of allowed_roots."""
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return any(resolved.is_relative_to(root) for root in allowed_roots)
+
+
+def _candidate_raw_paths(
+    cleaned: str,
     manifest_path: Path,
     workspace: Path,
-) -> Path:
-    """Resolves a raw_output_path from benchmark_results.json across container and host layouts."""
-    cleaned = str(raw_path_str).strip()
+) -> list[Path]:
+    """Builds candidate filesystem paths for a normalized raw_output_path string."""
     manifest_dir = manifest_path.parent
     artifact_roots, fallback_roots = _partition_search_roots(workspace)
 
@@ -1191,7 +1241,8 @@ def resolve_raw_output_path(
     elif ".tpu-agent-suite" in cleaned and "/artifacts/" in cleaned:
         rel = cleaned.split("/artifacts/", 1)[1]
     else:
-        rel = cleaned.lstrip("/")
+        rel = cleaned
+    rel = rel.lstrip("/")
 
     candidates = [
         manifest_dir / rel,
@@ -1201,7 +1252,30 @@ def resolve_raw_output_path(
     # Container /workspace/ paths resolve relative to the workspace root first.
     if cleaned.startswith("/workspace/"):
         candidates.insert(0, workspace / rel)
-    return next((c for c in candidates if _safe_is_file(c)), candidates[0])
+    return candidates
+
+
+def resolve_raw_output_path(
+    raw_path_str: str,
+    manifest_path: Path,
+    workspace: Path,
+) -> Path | None:
+    """Resolves a raw_output_path confined strictly within allowed workspace/artifact roots."""
+    cleaned = str(raw_path_str).strip()
+    allowed_roots = _allowed_raw_output_roots(workspace)
+    candidates = _candidate_raw_paths(cleaned, manifest_path, workspace)
+    # TODO: Remove '#fragment' suffix fallback once pre-prompt-fix trials are regraded.
+    if "#" in cleaned:
+        base = cleaned.split("#", 1)[0].strip()
+        if base:
+            candidates.extend(
+                _candidate_raw_paths(base, manifest_path, workspace))
+    contained = [
+        c for c in candidates if _is_within_allowed_roots(c, allowed_roots)
+    ]
+    if not contained:
+        return None
+    return next((c for c in contained if _safe_is_file(c)), contained[0])
 
 
 def _infer_cell_regime_and_concurrency(
@@ -1592,6 +1666,112 @@ def parse_raw_benchmark_file(
     return _parse_raw_text_log(raw_path, expected_regime, expected_concurrency)
 
 
+@dataclass(frozen=True)
+class ManifestExtractionResult:
+    """Normalized (stage, entry) rows and structural errors from a manifest."""
+
+    entries: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    invalid_stages: frozenset[str] = frozenset()
+
+
+def _first_list(mapping: dict[str, Any],
+                keys: Iterable[str]) -> list[Any] | None:
+    """Returns the first non-empty list under `keys`, else the first list, else None."""
+    lists = [v for k in keys if isinstance(v := mapping.get(k), list)]
+    return next((lst for lst in lists if lst), lists[0] if lists else None)
+
+
+def _first_raw_path(mapping: dict[str, Any], keys: Iterable[str]) -> Any:
+    """Returns the first non-empty raw-path value (preserving non-strings for rejection)."""
+    for k in keys:
+        val = mapping.get(k)
+        if val is None or (isinstance(val, str) and not val.strip()):
+            continue
+        return val.strip() if isinstance(val, str) else val
+    return None
+
+
+def _extract_entry_stage(item: dict[str, Any]) -> str:
+    """Extracts normalized stage name from 'stage' (falling back to 'phase')."""
+    raw = item.get("stage")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raw = item.get("phase")
+    return "" if raw is None else str(raw).lower().strip()
+
+
+def _extract_stage_section_entries(
+    section: Any, ) -> list[dict[str, Any]] | None:
+    """Extracts entry dicts from a stage list or stage container object."""
+    if isinstance(section, list):
+        return [item for item in section if isinstance(item, dict)]
+    if not isinstance(section, dict):
+        return None
+    nested = _first_list(section, _STAGE_ENTRY_LIST_KEYS)
+    if nested is None:
+        return None
+    stage_raw = _first_raw_path(section, _STAGE_RAW_PATH_KEYS)
+    default_raw = stage_raw if isinstance(stage_raw, str) else None
+    entries: list[dict[str, Any]] = []
+    for item in nested:
+        if not isinstance(item, dict):
+            continue
+        row_raw = _first_raw_path(item, _MANIFEST_RAW_PATH_KEYS)
+        if default_raw and row_raw is None:
+            entries.append({**item, "raw_output_path": default_raw})
+        else:
+            entries.append(item)
+    return entries
+
+
+# TODO: Remove temporary legacy manifest normalization (stage objects and 'phase'
+# alias) once historical pre-prompt-fix trials have been retroactively regraded.
+def extract_manifest_staged_entries(
+    data: Any,
+    manifest_name: str = BENCHMARK_MANIFEST_FILENAME,
+) -> ManifestExtractionResult:
+    """Extracts (stage, entry) rows from supported benchmark_results.json layouts."""
+    if isinstance(data, dict):
+        raw_base = data.get("baseline")
+        raw_opt = data.get("optimized")
+        base_entries = _extract_stage_section_entries(raw_base)
+        opt_entries = _extract_stage_section_entries(raw_opt)
+        if base_entries is not None or opt_entries is not None:
+            staged = [("baseline", item) for item in (base_entries or ())]
+            staged.extend(("optimized", item) for item in (opt_entries or ()))
+            errors: list[str] = []
+            invalid: set[str] = set()
+            for stage_name, raw_sec, parsed in (
+                ("baseline", raw_base, base_entries),
+                ("optimized", raw_opt, opt_entries),
+            ):
+                if parsed is None and raw_sec is not None:
+                    invalid.add(stage_name)
+                    errors.append(
+                        f"Manifest '{manifest_name}' has invalid '{stage_name}' section; "
+                        "expected a list or stage object with a benchmark list"
+                    )
+            return ManifestExtractionResult(
+                entries=staged,
+                errors=errors,
+                invalid_stages=frozenset(invalid),
+            )
+        flat = _first_list(data, ("results", "runs"))
+        if flat is not None:
+            return ManifestExtractionResult(
+                entries=[(_extract_entry_stage(item), item) for item in flat
+                         if isinstance(item, dict)])
+        return ManifestExtractionResult(errors=[
+            f"Manifest '{manifest_name}' must contain 'baseline' and 'optimized' lists"
+        ])
+    if isinstance(data, list):
+        return ManifestExtractionResult(entries=[(_extract_entry_stage(item),
+                                                  item) for item in data
+                                                 if isinstance(item, dict)])
+    return ManifestExtractionResult(
+        errors=[f"Manifest '{manifest_name}' must be a JSON object or list"])
+
+
 def verify_and_load_manifest(
     manifest_path: Path,
     workspace: Path,
@@ -1614,30 +1794,10 @@ def verify_and_load_manifest(
             ],
         )
 
-    staged_entries: list[tuple[str, dict[str, Any]]] = []
-    if isinstance(data, dict):
-        if isinstance(data.get("baseline"), list) or isinstance(
-                data.get("optimized"), list):
-            for stage in ("baseline", "optimized"):
-                staged_entries.extend((stage, item)
-                                      for item in data.get(stage, [])
-                                      if isinstance(item, dict))
-        elif isinstance(data.get("results") or data.get("runs"), list):
-            staged_entries.extend(
-                (str(item.get("stage", "")).lower().strip(), item)
-                for item in (data.get("results") or data.get("runs") or [])
-                if isinstance(item, dict))
-        else:
-            errors.append(
-                f"Manifest '{manifest_path.name}' must contain 'baseline' and 'optimized' lists"
-            )
-    elif isinstance(data, list):
-        staged_entries.extend(
-            (str(item.get("stage", "")).lower().strip(), item) for item in data
-            if isinstance(item, dict))
-    else:
-        errors.append(
-            f"Manifest '{manifest_path.name}' must be a JSON object or list")
+    extracted = extract_manifest_staged_entries(data, manifest_path.name)
+    staged_entries = extracted.entries
+    errors.extend(extracted.errors)
+    allowed_roots = _allowed_raw_output_roots(workspace)
 
     for stage, entry in staged_entries:
         if stage not in ("baseline", "optimized"):
@@ -1683,19 +1843,26 @@ def verify_and_load_manifest(
             )
             continue
 
-        raw_path_str = _first(
-            (entry, ),
-            ("raw_output_path", "raw_path", "raw_output", "file",
-             "output_file", "path", "source_file"),
-        )
-        if not raw_path_str or not str(raw_path_str).strip():
+        raw_path_val = _first_raw_path(entry, _MANIFEST_RAW_PATH_KEYS)
+        if raw_path_val is None:
             errors.append(
                 f"Rejected {stage} {regime} c={concurrency}: missing 'raw_output_path'"
             )
             continue
+        if not isinstance(raw_path_val, str):
+            errors.append(
+                f"Rejected {stage} {regime} c={concurrency}: invalid 'raw_output_path' ({raw_path_val!r})"
+            )
+            continue
 
-        raw_file = resolve_raw_output_path(str(raw_path_str), manifest_path,
+        raw_file = resolve_raw_output_path(raw_path_val, manifest_path,
                                            workspace)
+        if raw_file is None or not _is_within_allowed_roots(
+                raw_file, allowed_roots):
+            errors.append(
+                f"Rejected {stage} {regime} c={concurrency}: raw_output_path escapes allowed workspace roots ({raw_path_val!r})"
+            )
+            continue
         if raw_file.resolve() == manifest_path.resolve():
             errors.append(
                 f"Rejected {stage} {regime} c={concurrency}: raw_output_path cannot point to the manifest itself"
@@ -1776,6 +1943,8 @@ def verify_and_load_manifest(
 
     claimed_optimized = sum(1 for stage, _ in staged_entries
                             if stage == "optimized")
+    if "optimized" in extracted.invalid_stages and bool(data.get("optimized")):
+        claimed_optimized = max(claimed_optimized, 1)
     summary = (
         f"Verified {len(baseline_runs)} baseline and {len(optimized_runs)} optimized runs "
         f"from {manifest_path.name} ({len(errors)} rejected)")

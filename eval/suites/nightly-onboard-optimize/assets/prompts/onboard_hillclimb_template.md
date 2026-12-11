@@ -93,7 +93,7 @@ Report a same-concurrency comparison table in Markdown (one row per measured con
 | Regime | Concurrency | Baseline Chips | Opt Chips | Baseline `output_tps` | Opt `output_tps` | Baseline `output_tps_per_chip` | Opt `output_tps_per_chip` | Per-Chip Speedup | Optimization Applied |
 |---|---|---|---|---|---|---|---|---|---|
 
-Write **`benchmark_results.json`** in your artifact directory (and mirror to `/logs/artifacts/benchmark_results.json` if `/logs/artifacts` exists). Every benchmark entry **must** include **`"accelerator"`** (e.g., `"tpu7x"`, `"v6e"`) and raw numeric values for **`"output_tps"`**, **`"num_chips"`**, and **`"output_tps_per_chip"`** (illustrative schema example):
+Write **`benchmark_results.json`** in your artifact directory (and mirror to `/logs/artifacts/benchmark_results.json` if `/logs/artifacts` exists) using the **required schema** below: top-level `"baseline"` and `"optimized"` **arrays** (not nested objects), where every entry includes **`"regime"`**, **`"concurrency"`**, **`"accelerator"`** (e.g., `"tpu7x"`, `"v6e"`), raw numeric **`"output_tps"`**, **`"num_chips"`**, and **`"output_tps_per_chip"`**, and **`"raw_output_path"`** set to the plain path of the saved raw benchmark JSON/log file (or multi-cell `summary.json`) for that measurement—do **not** append `#...` fragment suffixes to `"raw_output_path"`. Before finishing, verify that every `"raw_output_path"` exists on disk and matches its reported `"output_tps"`:
 
 ```json
 {
