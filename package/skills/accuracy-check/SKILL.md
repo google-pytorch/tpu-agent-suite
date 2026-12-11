@@ -3,6 +3,7 @@ name: accuracy-check
 description: Measures a model's accuracy on real hardware against a recorded baseline, using the eval recipe this skill ships and the protocol that produced that baseline, then reports whether the score clears the 1.5pp gate. Use before calling an optimization `accepted`, when asked to "run the accuracy check", "run MMLU-Pro", "check the eval score", "is this change quality-neutral", or to establish the correctness evidence a benchmarked run needs.
 scripts:
 - scripts/accuracy-check/eval_recipe.sh
+- scripts/accuracy-check/accuracy_gate.py
 - scripts/common/serve_vllm.sh
 references:
 - references/common/accuracy-protocol.md
@@ -22,10 +23,18 @@ and is not gated by this skill; reach for that first.
 
 ## The protocol
 
-The gate size, the 1.5pp gate, earlier job records, Step 0 (the baseline), Step 1 (the per-model
-protocol and server commands), Step 4 (verifying the results artifact) and the verified
-mechanisms are in {{reference:common/accuracy-protocol.md}}. Follow it as written; the steps
-below are this skill's own.
+The gate size, the 1.5pp gate, the deterministic harness gate contract
+({{script:accuracy-check/accuracy_gate.py}}), earlier job records, Step 0 (the baseline), Step 1
+(the per-model protocol and server commands), Step 4 (verifying the results artifact) and the
+verified mechanisms are in {{reference:common/accuracy-protocol.md}}. Follow it as written; the
+steps below are this skill's own. For quantization stacks (`--kv-cache-dtype fp8*`, `--quantization
+fp8*`, `QUANTIZE_ON_LOAD*`, `REQUANTIZE_*`, `MOE_REQUANTIZE_*`, `MOE_FUSED_EP_ENABLE_W4A8`), pass
+`--change-kind quantization`, this skill's `mmlu_pro` log / `results_*.json`
+(`--candidate-task-file`), the recorded baseline (`--baseline-task-score <score>
+--baseline-sample-len <n>`, or `--baseline-task-file`), and the pre-captured `needle_report.json`
+(collected against a live or port-forwarded server per {{reference:common/accuracy-protocol.md}})
+into {{script:accuracy-check/accuracy_gate.py}} (`verdict --stage final`); never reject
+quantization on teacher-forced token-level parity.
 
 ## Inputs you need
 

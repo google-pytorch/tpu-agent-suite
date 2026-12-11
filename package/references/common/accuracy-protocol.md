@@ -1,3 +1,8 @@
+---
+scripts:
+- scripts/accuracy-check/accuracy_gate.py
+---
+
 # Accuracy protocol
 
 The fixed part of an accuracy check: the gate size and the 1.5pp gate, the baseline to compare
@@ -25,6 +30,62 @@ mismatch is worth more than the gate.
 **A drop of more than 1.5 percentage points against the `mmlu_pro` baseline fails.** Fixed, for
 every model and every config. The 1.5pp figure is calibrated on `mmlu_pro` at `--limit 100`; it is
 not a generic tolerance to carry to another task.
+
+## Harness-owned accuracy gate contract (`accuracy_gate.py`)
+
+Do not leave quantization vs. code-edit quality checks to ad-hoc prompt discretion. Route verdicts
+through {{script:accuracy-check/accuracy_gate.py}}:
+
+| Change kind | Required gates | Forbidden rejection gate |
+|---|---|---|
+| Quantization (`--kv-cache-dtype fp8*`, `--quantization fp8*`, `QUANTIZE_ON_LOAD*`, `REQUANTIZE_*`, `MOE_REQUANTIZE_*`, `MOE_FUSED_EP_ENABLE_W4A8`) | `long_context_needle` (candidate + final) and paired `task_accuracy` (`mmlu_pro`, <= 1.5pp drop, final) | `token_level_parity` (FP8 near-tie rounding shifts top-1 by 3-5pp without hurting task accuracy) |
+| Kernel / unwiring / structural code edit (`--has-code-patch`) | Teacher-forced `token_level_parity` (`compare_parity.py` / `L_inf` + `L2`) | None |
+| Combined (quantization + code edit) | Unquantized `token_level_parity` on the code edit + `long_context_needle` and `task_accuracy` on the quantized server | `token_level_parity` across the quantization step |
+| Serving flags / layout (`serving_flags`: TP/DP, batching, env-only without quant/code changes) | `coherence_smoke` (`--smoke-verdict` from live `verify_inference.py`, or `long_context_needle` standing in for it), plus any supplied task-accuracy or parity check | None |
+
+### Running `needle` and `verdict`
+
+- **Live candidate server (`tpu-model-onboarding`):** While the candidate server job (`$JOB_ID`) is
+  still up, open a background port-forward before running `needle` and tear down the forward PID
+  immediately afterward (pass `--baseline-report <baseline_needle_report.json>` when available so
+  paired recall is scored against the model's own baseline). For `serving_flags` candidates without
+  quantization or model/kernel code edits, either run `needle` against the port-forwarded server or
+  pass `--smoke-verdict` derived from the candidate server's `verify_inference.py` result
+  (`verified: true` -> `PASS`, otherwise `FAIL`; never hardcode `PASS`). Pass `--has-code-patch`
+  only for model/kernel code edits paired with a teacher-forced parity check (`--parity-report` or
+  `--parity-verdict` from `compare_parity.py`); config-enabling serving patches that only expose a
+  runtime knob (such as `rpa_decode_block_override.patch`) stay under `serving_flags` unless paired
+  with an offline parity report:
+
+  ```bash
+  {{runtime}} compute port-forward --package {{package_tag}} --port <port> --job-id $JOB_ID --background
+  python3 {{script:accuracy-check/accuracy_gate.py}} needle \
+    --base-url http://localhost:<port> --model <model_id> \
+    [--hf-config <config.json>] --max-model-len <max_model_len> \
+    [--baseline-report <baseline_needle_report.json>] \
+    --out <artifacts>/<cand_id>/needle_report.json
+  # kill the port-forward PID once needle finishes
+  python3 {{script:accuracy-check/accuracy_gate.py}} verdict \
+    --baseline-cmd "<baseline server cmd>" \
+    --candidate-cmd "<candidate server cmd>" \
+    [--change-kind quantization|kernel|structural|serving_flags|quantization_and_structural] \
+    [--has-code-patch] \
+    --stage candidate \
+    [--needle-report <artifacts>/<cand_id>/needle_report.json] \
+    [--smoke-verdict PASS|FAIL] \
+    [--parity-report <parity_report.json> | --parity-verdict PASS|FAIL|UNVERIFIED] \
+    --out <artifacts>/<cand_id>/accuracy_gate_report.json
+  ```
+
+- **Final stack (`verdict --stage final`):** Because `eval_recipe.sh` tears down its vLLM server
+  before exiting, pass `--change-kind quantization` (when quantized), the pre-captured
+  `needle_report.json` from candidate verification (or from a port-forwarded live server), and
+  paired `mmlu_pro` results via `--baseline-task-file` + `--candidate-task-file` (or
+  `--baseline-task-score <score> --baseline-sample-len <n>` when the baseline is a recorded score).
+- **Exit codes:** `classify` exits `0`; `needle` and `verdict` exit `0` (`PASS`), `1` (`FAIL`), or
+  `2` (`INCOMPLETE`: transport/server error, incomplete or zero-recall baseline needle report,
+  unpaired sample sizes, or invalid/missing input). Thresholds (`1.5pp` task drop, `0.80` min recall
+  / `0.17` max paired needle drop) are fixed in the script and not CLI-configurable.
 
 ## Earlier job records
 

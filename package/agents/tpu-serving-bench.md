@@ -26,6 +26,8 @@ delegates:
   - tpu-diagnostics
 scripts:
   - scripts/accuracy-check/eval_recipe.sh
+  # Referenced by {{script:...}} in references/tpu-serving-bench/accuracy.md.
+  - scripts/accuracy-check/accuracy_gate.py
   - scripts/common/serve_vllm.sh
   - scripts/common/serving_sweep.py
   - scripts/common/serving_sweep_client.sh

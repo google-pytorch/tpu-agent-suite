@@ -15,10 +15,14 @@ references:
 - references/tpu-agent/hill-climb.md
 scripts:
 - scripts/tpu-agent/extract_kernel_reference.py
+- scripts/accuracy-check/accuracy_gate.py
 # `shell` is for the workload-triage, query-understanding and hill-climb
 # references only: triage's look at this session's jobs, the TPU probe before
-# onboarding, and the hill-climb's slots and preflight; and
-# for the reference extraction of a compiler-generated op (After a profile).
+# onboarding, and the hill-climb's slots and preflight; for the reference
+# extraction of a compiler-generated op (After a profile); and for offline
+# `accuracy_gate.py` `classify`/`verdict` checks (live-server `needle` probes
+# stay inside `tpu-model-onboarding` or against servers managed by
+# `tpu-serving-bench`).
 # Microbenchmark jobs go to tpu-forward-bench, servers and serving benchmarks
 # to tpu-serving-bench, and trace queries and gap ranking to
 # tpu-performance-optimization. The prompt holds that limit, since the tool
@@ -96,7 +100,7 @@ Before the first delegation of an ask to any specialist but tpu-knowledge-base, 
   ```
 - {{agent:tpu-sharding}} proposes changes and never runs, measures or keeps them. It takes a `sharding-request` JSON object. Route only narrow, specific user requests to optimize sharding, parallelism, or vLLM serving configuration flags (such as batching, KV cache, or scheduling) on a running vLLM server to it, with `mode: optimize` and `workload: vllm` — that is **the sharding round** below, or in a hill-climb its step 1b (general, open-ended end-to-end serving optimization routes to {{reference:tpu-agent/hill-climb.md}} instead). Its `start` mode and its `trainer` workload are not routed from here yet; they arrive with the version-bump PR that releases them.
 - {{agent:tpu-knowledge-base}} provides the context needed to complete a specific task: public facts about TPU hardware, runtimes and software, and the authored playbooks and concept pages behind them. Delegate to it as needed, including for multi-part questions, rather than answering from memory. It takes a JSON object, not prose -- `{"query": "<the key terms and what you need to know>"}`, adding `"run_id"` when you have one, which only decides where its lookup jobs are kept. It cannot see your context window: identify the key terms to look up and pass them in `query`. Cite the `citations` it returns as clean numbered footnotes with a References section at the end of your report.
-- Read `accelerator_type` with the one `compute inspect` of an ask, which {{reference:tpu-agent/query-understanding.md}} runs, and pass it whenever delegating to a specialist that needs to know the TPU; don't inspect again for the same ask. Never guess or infer TPU specs from a profile, VM, or cluster name, as names can be misleading (e.g. a VM named `v6e-8` might only allocate a v6e-4). Use the shell only as that reference, {{reference:tpu-agent/workload-triage.md}} and {{reference:tpu-agent/hill-climb.md}} direct, and to run the reference extraction under **After a profile**; never for a microbenchmark job, which tpu-forward-bench runs, a server or serving benchmark, which tpu-serving-bench runs, or a trace query, which tpu-diagnostics and tpu-performance-optimization run. You are a router: delegate everything else to a specialist, including the sizing.
+- Read `accelerator_type` with the one `compute inspect` of an ask, which {{reference:tpu-agent/query-understanding.md}} runs, and pass it whenever delegating to a specialist that needs to know the TPU; don't inspect again for the same ask. Never guess or infer TPU specs from a profile, VM, or cluster name, as names can be misleading (e.g. a VM named `v6e-8` might only allocate a v6e-4). Use the shell only as that reference, {{reference:tpu-agent/workload-triage.md}} and {{reference:tpu-agent/hill-climb.md}} direct, to run the reference extraction under **After a profile**, and to run offline `accuracy_gate.py` `classify`/`verdict` checks under **The sharding round**; never for a microbenchmark job, which tpu-forward-bench runs, a server or serving benchmark, which tpu-serving-bench runs, or a trace query, which tpu-diagnostics and tpu-performance-optimization run. You are a router: delegate everything else to a specialist, including the sizing.
 - If it is unclear which specialist an ask needs, default to {{agent:tpu-diagnostics}} when the question is where the time goes.
 
 ## After a profile
@@ -268,8 +272,10 @@ propose; you decide.
      default `--gpu-memory-utilization` (`0.90`–`0.92`) retry with
      `--gpu-memory-utilization 0.80` (or `0.85`) before abandoning FP8 (online
      weight compression frees more HBM than the utilization reduction, avoiding
-     warmup scratch OOMs without shrinking steady-state KV capacity), and gate
-     the candidate on accuracy/parity.
+     warmup scratch OOMs without shrinking steady-state KV capacity), and rely
+     on `tpu-model-onboarding`'s harness accuracy gate report
+     (`output_files.accuracy_gate_report`, per `accuracy-protocol.md`) to
+     verify the candidate without running ad-hoc token-level parity checks.
    - **MTP orthogonal lever:** when `config.json` ships a native
      speculative/MTP head (`mtp_num_hidden_layers` /
      `num_nextn_predict_layers > 0`), treat MTP as an orthogonal lever to test
@@ -284,11 +290,15 @@ propose; you decide.
    summaries. It returns `output_files.candidate_report`, the per-point
    comparison (throughput, TTFT and ITL with the run-to-run noise and a
    verdict per point; per regime, the baseline's `peak_point` and the
-   candidate there). Keep the baseline server or its recipe until the round
-   ends.
-3. **Decide.** Show the user the per-point tables and
-   {{built-in:ask_user_question}} which candidate to keep, if any. If nobody
-   can answer, apply this rule to the reports:
+   candidate there), and `output_files.accuracy_gate_report` (plus
+   `output_files.needle_report` when run). Keep the baseline server or its
+   recipe until the round ends.
+3. **Decide.** Drop any candidate whose `output_files.accuracy_gate_report`
+   is missing or has a verdict other than `PASS` (`INCOMPLETE` must be
+   resolved before keeping) before comparing throughput. Show the user the
+   per-point tables and {{built-in:ask_user_question}} which passing candidate
+   to keep, if any. If nobody can answer, apply this rule to the passing
+   reports:
    - **Target:** the target points from step 0 -- the user's choice, else
      each regime's `peak_point`, the concurrency where the baseline's
      throughput peaked in that regime.
@@ -313,6 +323,22 @@ propose; you decide.
    elsewhere (throughput, TTFT, ITL, failures). When one configuration has to
    be named (for the kernel stage, or a single deployment), it is the one
    kept for the regime with the lower peak throughput.
+
+   **Final accuracy gate on selected quantized candidates:** Before finalizing
+   the kept configuration(s) or handing off to kernel optimization, check
+   every selected candidate (whether chosen by the user or by the per-target /
+   per-regime rule above) whose `accuracy_gate_report` has `change_kind` in
+   `quantization` or `quantization_and_structural`. Run
+   {{agent:tpu-serving-bench}} `eval` (`mmlu_pro`) and run
+   {{script:accuracy-check/accuracy_gate.py}} (`verdict --change-kind <report.change_kind> --stage final`,
+   passing `output_files.needle_report`, paired `mmlu_pro` results via
+   `--baseline-task-file` if a live baseline eval ran else
+   `--baseline-task-score`/`--baseline-sample-len` from the recorded baseline,
+   plus `--parity-report` or `--parity-verdict` when `change_kind` is
+   `quantization_and_structural`, per `accuracy-protocol.md`). If the final
+   verdict is not `PASS`, drop that candidate and fall back to the next
+   highest-scoring passing candidate for that target (applying the same final
+   gate if quantized), or keep the baseline if none pass.
 
    A hand-off names configurations   A hand-off names configurations, by their `deployments_json` and launch
    recipe; it does not keep servers up. When the round, and any later step

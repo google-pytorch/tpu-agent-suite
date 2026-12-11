@@ -33,8 +33,10 @@ scripts:
 - scripts/tpu-sharding/serving_analysis/gates.py
 - scripts/tpu-sharding/serving_analysis/limits.py
 - scripts/tpu-sharding/stack_recipe.py
+- scripts/accuracy-check/accuracy_gate.py
 references:
 - references/tpu-agent/hill-climb/LEDGER-TEMPLATE.md
+- references/common/accuracy-protocol.md
 delegates:
 - tpu-forward-bench
 - tpu-performance-optimization
@@ -570,7 +572,14 @@ kept: the round's next capture and proposal, on the new stack, decide what compo
    veto, so `--latency-cost tradeoff`; pass each limit the user stated. Losses at other points
    do not disqualify it: copy each one, with the numbers, from the result's `deltas`. `KEEP` at
    every target point qualifies; `DISCARD` at one does not; `INCONCLUSIVE` (inside the replicate
-   noise) does not qualify this round.
+   noise) does not qualify this round. For any qualifying serving candidate that introduces
+   precision/quantization changes (`classify` via {{script:accuracy-check/accuracy_gate.py}}), gate
+   it before keeping under {{reference:common/accuracy-protocol.md}}: capture
+   `serving/<rank>/needle_report.json` against a live server for that candidate (via
+   {{agent:tpu-serving-bench}} `action: serve` + port-forward, then `action: stop`), run
+   `accuracy_gate.py verdict --change-kind quantization --stage candidate --needle-report serving/<rank>/needle_report.json`,
+   and disqualify the candidate if the verdict is not `PASS` (never rejecting quantization on
+   teacher-forced token-level parity). Keep `needle_report.json` for Step 7's final gate.
 4. **Keep the best one.** Of the qualifying candidates, keep only the one with the largest gain
    in the metric at the target point (with several target points, the largest smallest gain
    across them). It becomes the stack's serving config (**Baselines**). Write the stack's own pair
@@ -601,8 +610,10 @@ later arm that sets the same flag to the same value.
 
 **Budget.** The serving lane is counted on its own, not against a gap's 12: per round, `1 + N`
 servers, the shared stack arm and one per gated candidate (companion requests included), plus
-step 1b's capture server when it served one, plus the layout win's forward-bench jobs. Count
-them, from the results' job ids, against the campaign's limit like every other launch.
+step 1b's capture server when it served one, plus one brief `action: serve` needle probe per
+qualifying quantized candidate (stopped immediately after capture), plus the layout win's
+forward-bench jobs. Count them, from the results' job ids, against the campaign's limit like every
+other launch.
 
 ## Step 5 — Combine
 
@@ -680,7 +691,20 @@ config's baseline for every later round. Save both as `bench/accuracy.request.js
 
 1. A regression, a failed review, a `gate` other than `pass`, or an arm with `patch.exit` 4 stops
    `blocked` with the evidence; the stack is kept, and nothing is bisected.
-2. Otherwise record the result under `{{runs}}/<run_id>/artifacts/hill-climb/<job-id>/` and write
+2. When the stack introduces quantization changes (`classify` via
+   {{script:accuracy-check/accuracy_gate.py}}), run the machine-checked final gate before
+   accepting the round (passing `--change-kind quantization` because any plugin code patches in the
+   stack are already parity-checked per arm in 4.4):
+   `python3 {{script:accuracy-check/accuracy_gate.py}} verdict --change-kind quantization --stage final --needle-report <needle_report.json>`
+   passing Step 7's `mmlu_pro` candidate file (`--candidate-task-file`) alongside either Step 7's
+   `--baseline-task-file` (when Step 7 ran a live baseline arm) or the recorded baseline
+   (`--baseline-task-score <score> --baseline-sample-len <n>` from the Step 7 result's recorded
+   baseline arm when no live baseline arm ran) per {{reference:common/accuracy-protocol.md}}. If no
+   `needle_report.json` was captured for the current stack (including when round 2+ or Step 4 added
+   plugin code patches after 4.6's capture), capture a fresh `needle_report.json` against the
+   current stack first via {{agent:tpu-serving-bench}} `action: serve` + port-forward (then
+   `action: stop`). Any verdict other than `PASS` stops `blocked` with the gate report.
+3. Otherwise record the result under `{{runs}}/<run_id>/artifacts/hill-climb/<job-id>/` and write
    `FINAL.md` beside the ledger: each row's class and closed %, projected vs measured gain, the image
    digest, the `base` and `stack` commits, and what is still open. When `sol_e2e_gaps*.json` passes
    exist under `{{runs}}/<run_id>/artifacts/`, `e2e_gap_closure.{json,md}` is refreshed there

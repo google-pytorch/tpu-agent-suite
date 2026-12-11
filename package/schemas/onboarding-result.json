@@ -110,6 +110,14 @@
         "candidate_report": {
           "type": "string",
           "description": "report.json comparing a measured serving candidate with the baseline per point (report.py)."
+        },
+        "accuracy_gate_report": {
+          "type": "string",
+          "description": "Path to accuracy_gate_report.json emitted by accuracy_gate.py verdict."
+        },
+        "needle_report": {
+          "type": "string",
+          "description": "Path to needle_report.json emitted by accuracy_gate.py needle when long-context retrieval ran."
         }
       }
     },

@@ -1,6 +1,7 @@
 ---
 scripts:
 - scripts/accuracy-check/eval_recipe.sh
+- scripts/accuracy-check/accuracy_gate.py
 - scripts/common/serve_vllm.sh
 - scripts/common/tpu_slots.py
 - scripts/common/vllm_patches/apply_vllm_patch.sh
@@ -41,6 +42,14 @@ full-set baseline is not a paired comparison.
 **A drop of more than 1.5 percentage points against the `mmlu_pro` baseline is `gate: fail`.**
 Fixed for every model and config, and calibrated on `mmlu_pro` at `--limit 100`; not a generic
 tolerance to carry to another task.
+
+For quantization stacks (`--kv-cache-dtype fp8*`, `--quantization fp8*`, `QUANTIZE_ON_LOAD*`,
+`REQUANTIZE_*`, `MOE_REQUANTIZE_*`, `MOE_FUSED_EP_ENABLE_W4A8`),
+this `mmlu_pro` `gate` supplies the paired task-accuracy input to
+{{script:accuracy-check/accuracy_gate.py}} (`verdict --stage final`, combined with the
+`needle_report.json` captured by the caller that held a live server, such as
+`tpu-model-onboarding`). Token-level argmax/logprob parity does not gate quantization arms; reserve
+token/tensor parity strictly for kernel and structural code changes.
 
 ## Earlier job records
 

@@ -16,6 +16,7 @@ references:
 - references/tpu-model-onboarding/torch-tpu-benchmark.md
 - references/tpu-model-onboarding/preflight-check.md
 - references/common/engine-compatibility.md
+- references/common/accuracy-protocol.md
 - references/tpu-model-onboarding/remote-tpu-runner.md
 - references/tpu-model-onboarding/smart-hf-search.md
 - references/tpu-model-onboarding/torch-benchmark-coder.md
@@ -55,6 +56,7 @@ scripts:
 - scripts/tpu-model-onboarding/smart_hf_search.py
 - scripts/tpu-model-onboarding/capture_parity.py
 - scripts/tpu-model-onboarding/compare_parity.py
+- scripts/accuracy-check/accuracy_gate.py
 - scripts/tpu-model-onboarding/benchmark_tpu.py
 - scripts/tpu-model-onboarding/run_benchmarks.py
 - scripts/tpu-model-onboarding/inference.py
@@ -280,8 +282,19 @@ run-to-run noise and a verdict per metric (`win` or `loss` beyond the noise,
 else `tie`), failed requests per point, and per regime the baseline's peak
 point and the candidate there. Return it as `output_files.candidate_report`
 and give its table in the `summary`. Do not say whether to keep the
-candidate: the caller decides from the report. Tear the candidate's server
-down when the benchmark is done unless the request says to keep it.
+candidate: the caller decides from the report.
+
+**Deterministic accuracy gate for serving candidates:** Do not invent ad-hoc
+parity checks. Route candidate quality verification strictly through
+{{script:accuracy-check/accuracy_gate.py}} following
+{{reference:common/accuracy-protocol.md}} (which selects the required check by
+change kind, opens/closes `compute port-forward` for live-server checks before
+teardown, and emits `<artifacts>/<cand_id>/accuracy_gate_report.json`). Return
+`output_files.accuracy_gate_report` (and `output_files.needle_report` when run)
+alongside `output_files.candidate_report` so the caller enforces the verdict.
+
+Tear the candidate's server down when the benchmark and gate check are done
+unless the request says to keep it.
 
 ## Reporting
 
