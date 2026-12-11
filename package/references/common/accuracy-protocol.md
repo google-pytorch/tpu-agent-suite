@@ -88,13 +88,15 @@ non-zero without one (see Step 2).
 
 Both baselines: commit `ec4bcecf78`, lm_eval 0.5.0.dev1, n=1400, **0 null-content answers**.
 
-**Porting one of these to a model with no protocol** (Mistral-Small-24B, 2026-11-18), two
-changes, both needed on the same host as the server:
+**Porting one of these to a model with no protocol** (Mistral-Small-24B, 2026-11-18), notes when
+running on the same host as the server:
 
-- **Skip lm_eval's torch seed: `--seed 42,42,None,42`.** `--seed 42` also calls
-  `torch.manual_seed`, which initializes torch_tpu and tries to open a TPU device the server
-  already holds; the eval dies before scoring. An API model uses no torch randomness, so the
-  python, numpy and fewshot seeds keep the run reproducible.
+- **TPU backend autoloading during `lm_eval`:** `eval_recipe.sh` forces
+  `TORCH_DEVICE_BACKEND_AUTOLOAD=0` after the server starts and before `lm_eval` runs so
+  `import torch` does not lazily autoload `torch_tpu` and let `--seed 42` / `torch.manual_seed`
+  collide with the TPU device the server already holds. When running `lm_eval` outside the recipe
+  on the same host as the server, either set `TORCH_DEVICE_BACKEND_AUTOLOAD=0` or pass
+  `--seed 42,42,None,42`.
 - **No `chat_template_kwargs` for a model served with the Mistral tokenizer**
   (`--tokenizer-mode mistral`, the default for Mistral checkpoints). vLLM answers every request
   with HTTP 400 ("chat_template is not supported for Mistral tokenizers"). Drop that
@@ -118,7 +120,7 @@ Only `${EVAL_TASKS}` and `${EVAL_LIMIT_ARG}` vary. Every other part is load-bear
   `gen_kwargs`.
 - **`--log_samples` is not optional.** When a score comes back wrong, the samples are what tell
   you whether the model is emitting `<think>`, hitting the token cap, or answering fine and being
-  mis-extracted. Without it that costs another multi-hour job.
+  mis-extracted. Without it that costs another full rerun.
 - **JSON `--model_args` requires lm_eval 0.5.x.** 0.4.x parses it with `simple_parse_args_string`,
   which splits on `,` and `=` and silently produces garbage keys. `vllm/vllm-tpu:nightly` ships
   0.4.12; the torchtpu image and the recipe's fallback pin give 0.5.0.dev1.

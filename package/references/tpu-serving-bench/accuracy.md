@@ -12,14 +12,17 @@ Per arm, one job boots a vLLM server under `vllm_server_cmd` and runs `lm_eval` 
 stack arm's score is compared with the baseline recorded for that config, or with the baseline
 arm's. The output is a gate a caller can act on, not a number.
 
-This is the **expensive** tier. A real gate run is hours.
+This is the full gate tier (`mmlu_pro --limit 100`). Cost scales with active model size and
+concurrency: minutes of eval after server startup on small/fast configs (e.g. `gemma-4-26B-A4B`,
+MoE with ~4B active parameters, on `tpu7x 2x2`), up to ~1.5–4 h end-to-end on 400B-class or
+low-concurrency/long-generation configs.
 
 **Why one job per arm, not `serve` plus a client.** {{script:accuracy-check/eval_recipe.sh}} runs
 server and `lm_eval` in one job: the harness version comes from the image, the endpoint is
 `localhost`, and the job's exit code is `lm_eval`'s. That is how both baselines were measured. A
-client against a `serve`d server would run `lm_eval` on your host through a port forward for
-hours, under a harness version the baselines never saw. The slot handling and the patch handling
-are this agent's own (agent.md "serve" steps 1 and 2).
+client against a `serve`d server would run `lm_eval` on your host through a port forward, under a
+harness version the baselines never saw. The slot handling and the patch handling are this agent's
+own (agent.md "serve" steps 1 and 2).
 
 ## One size: `--limit 100`
 
@@ -114,13 +117,15 @@ The recipe has no default `EVAL_CMD` and exits non-zero without one.
 
 Both baselines: commit `ec4bcecf78`, lm_eval 0.5.0.dev1, n=1400, **0 null-content answers**.
 
-**Porting one of these to a model with no protocol** (Mistral-Small-24B, 2026-11-18), two
-changes, both needed on the same host as the server:
+**Porting one of these to a model with no protocol** (Mistral-Small-24B, 2026-11-18), notes when
+running on the same host as the server:
 
-- **Skip lm_eval's torch seed: `--seed 42,42,None,42`.** `--seed 42` also calls
-  `torch.manual_seed`, which initializes torch_tpu and tries to open a TPU device the server
-  already holds; the eval dies before scoring. An API model uses no torch randomness, so the
-  python, numpy and fewshot seeds keep the run reproducible.
+- **TPU backend autoloading during `lm_eval`:** `eval_recipe.sh` forces
+  `TORCH_DEVICE_BACKEND_AUTOLOAD=0` after the server starts and before `lm_eval` runs so
+  `import torch` does not lazily autoload `torch_tpu` and let `--seed 42` / `torch.manual_seed`
+  collide with the TPU device the server already holds. When running `lm_eval` outside the recipe
+  on the same host as the server, either set `TORCH_DEVICE_BACKEND_AUTOLOAD=0` or pass
+  `--seed 42,42,None,42`.
 - **No `chat_template_kwargs` for a model served with the Mistral tokenizer**
   (`--tokenizer-mode mistral`, the default for Mistral checkpoints). vLLM answers every request
   with HTTP 400 ("chat_template is not supported for Mistral tokenizers"). Drop that
@@ -289,8 +294,10 @@ The eval command is `eval`'d in the container:
 {{runtime}} compute job logs --package {{package_tag}} --job-id <job_id>
 ```
 
-Exit 3 from `job wait` means still waiting: run it again. When the server exits before `/health`,
-the recipe prints the last 200 lines of `server.log` into the job log.
+Exit 3 from `job wait` means still waiting: run it again. If a job ends before `vllm-server is up`
+because of infrastructure (spot node shutdown or preemption — not `base_mismatch` exit 4, a bad
+flag, or OOM), resubmit unchanged — at most twice. When the server exits before `/health`, the
+recipe prints the last 200 lines of `server.log` into the job log.
 
 **`vllm patch does not apply: <name>`** is the applier's exit 4: the patch does not fit this image
 (for `plugin`, `base_sha` is not its plugin commit). The arm is `patch: {exit: 4, outcome:

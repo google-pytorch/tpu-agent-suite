@@ -45,7 +45,7 @@ and stops only at `done` or a real blocker (see "The loop"). The plan is short:
 ```
 0. microbenchmark the job        (baseline T_mix + profile)       {{skill:workload-microbenchmark}}
 1. rank the gaps                 (decomposition.md → the list)    {{skill:decompose-optimization}}
-2. for each gap, top to bottom:  dig → change → microbenchmark A/B → stack or stop
+2. for each gap, top to bottom:  dig → change → microbenchmark A/B → (accuracy-check if precision/quantization) → stack or stop
 3. combine                       (whole stack vs baseline, one A/B → projected served gain)
 4. E2E rerun of the original job (baseline vs stack) → {{skill:critical-review}} → {{skill:accuracy-check}} → record
 ```
@@ -66,9 +66,13 @@ main-thread skill too — invoke it from here, not from a subagent.
   inspection must have a specific, deliberate target—running tpu-diagnosis without explicit bounds
   can trigger overly granular HLO/LLO inspections and large, inefficient data downloads.
 
-* Judicious Full Accuracy Checks: Because full accuracy evaluations are expensive, avoid running
-  them outside of the mandatory check after the final end-to-end (e2e) run unless strictly
-  necessary.
+* Direct Accuracy Gating for Precision/Quantization Arms: A full accuracy gate (`mmlu_pro --limit 100`)
+  is minutes of eval after server startup on small/fast configs (e.g. `gemma-4-26B-A4B`, MoE with
+  ~4B active parameters, on `tpu7x 2x2`, longer on dense 30B+ or 400B-class models) — do **not**
+  defer precision or quantization arms (such as `--kv-cache-dtype fp8` or online quantization) out
+  of the hill-climb on the assumption that the gate always takes hours. Gate precision/quantization
+  arms directly with {{skill:accuracy-check}} in 2.4 step 5 before keeping them, and always run the
+  mandatory check after the final end-to-end (e2e) run.
 
 * Microbenchmark usage: use microbenchmark to replace the full end-to-end (e2e) run except the final
   one.
@@ -290,9 +294,16 @@ Try the levers in cost order, and stop climbing as soon as one closes the gap:
 4. Compute and write in the gap file:
    - `closed % = (before − after) / (before − floor)` — how much of the gap this closed;
    - `gain % = speedup − 1` on served `T_mix` (modelled), with the noise beside it.
-5. **Win** (significant, no guardrail regression) → merge into the stack branch, new stack image,
-   ledger: stack sha, digest, the A/B job ids, cumulative `T_mix`. **Not a win** → revert, record
-   what was learned in the gap file, back to 2.2 with it.
+5. **Win** (significant, no guardrail regression) → if the change alters precision or quantization
+   (such as `--kv-cache-dtype fp8`, quantization flags, or a kernel/code change that lowers
+   accumulation precision), run {{skill:accuracy-check}} (`mmlu_pro --limit 100`, counting the
+   job(s) against `--max-jobs`) on the candidate image with the **candidate's server command**
+   (original command plus stacked and candidate flags/env). When no baseline is recorded yet for
+   this config, establish one on the **baseline/stack image** (from before this candidate) with the
+   unmodified baseline server command first before gating the candidate. A failed gate reverts as
+   **Not a win**. If it passes (or does not alter numerics), merge into the stack branch, new stack
+   image, ledger: stack sha, digest, the A/B job ids, cumulative `T_mix`. **Not a win** → revert,
+   record what was learned in the gap file, back to 2.2 with it.
    Either way, and for a job that crashed, add one line to the gap file: `- outcome: win`,
    `not a win` or `crash`, then each changed knob or env flag as a backticked `KEY=VALUE`.
 

@@ -375,7 +375,7 @@ done
 echo "vllm-server is up after $(( $(date +%s) - start ))s"
 echo "Eval endpoint: ${EVAL_BASE_URL}"
 
-# One real answer before the run commits hours of TPU time.
+# One real answer before running the full eval.
 python3 - "${EVAL_BASE_URL}" "${SERVED_MODEL_NAME}" <<'PY'
 import json
 import sys
@@ -407,6 +407,14 @@ if content is None:
 else:
     print(f"smoke: content={content.strip()[:200]}")
 PY
+
+# Keep lm_eval on CPU so `import torch` does not lazily autoload torch_tpu and
+# let `--seed 42` / `torch.manual_seed` grab a TPU device the vLLM server
+# already holds. Forced (not defaulted) after server start so a pod/image
+# `TORCH_DEVICE_BACKEND_AUTOLOAD=1` for vLLM cannot leak into lm_eval; callers
+# that genuinely need an override can prefix it inside `eval_cmd.txt`.
+export TORCH_DEVICE_BACKEND_AUTOLOAD=0
+echo "effective TORCH_DEVICE_BACKEND_AUTOLOAD: ${TORCH_DEVICE_BACKEND_AUTOLOAD}"
 
 # The eval command runs verbatim. Nothing is appended to it.
 eval "${EVAL_CMD}"

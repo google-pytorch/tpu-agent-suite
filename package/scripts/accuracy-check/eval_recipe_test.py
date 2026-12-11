@@ -46,6 +46,7 @@ FAKE_SERVER_PY = textwrap.dedent("""\
             "VLLM_ENGINE_READY_TIMEOUT_S",
             "VLLM_ENGINE_ITERATION_TIMEOUT_S",
             "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS",
+            "TORCH_DEVICE_BACKEND_AUTOLOAD",
         ):
             fh.write(f"{key}={os.environ.get(key, '')}\\n")
 
@@ -99,8 +100,14 @@ FAKE_EVAL_PY = textwrap.dedent("""\
     out_dir = os.environ["EVAL_OUTPUT_DIR"]
     marker = sys.argv[1]
     exit_code = int(sys.argv[2])
+    eval_env_out = sys.argv[3] if len(sys.argv) > 3 else ""
     with open(marker, "a", encoding="utf-8") as fh:
         fh.write(f"ran worker={os.environ.get('TPU_WORKER_ID', '0')}\\n")
+    if eval_env_out:
+        with open(eval_env_out, "w", encoding="utf-8") as fh:
+            fh.write(
+                f"TORCH_DEVICE_BACKEND_AUTOLOAD={os.environ.get('TORCH_DEVICE_BACKEND_AUTOLOAD', '')}\\n"
+            )
     os.makedirs(out_dir, exist_ok=True)
     if exit_code == 0:
         results = {
@@ -173,8 +180,9 @@ class EvalRecipeTest(unittest.TestCase):
 
     def _base_env(self, extra=None):
         env = os.environ.copy()
-        for key in (*TIMEOUT_ENVS, "TPU_NUM_HOSTS", "TPU_WORKER_ID",
-                    "TPU_HEAD_HOST", "JOB_COMPLETION_INDEX", "EVAL_COORD_PORT",
+        for key in (*TIMEOUT_ENVS, "TORCH_DEVICE_BACKEND_AUTOLOAD",
+                    "TPU_NUM_HOSTS", "TPU_WORKER_ID", "TPU_HEAD_HOST",
+                    "JOB_COMPLETION_INDEX", "EVAL_COORD_PORT",
                     "EVAL_COORD_GRACE_S", "EVAL_COORD_POLL_S",
                     "EVAL_COORD_EXIT_RETRIES"):
             env.pop(key, None)
@@ -201,11 +209,12 @@ class EvalRecipeTest(unittest.TestCase):
     def test_single_host_happy_path_and_timeout_defaults(self):
         port = _free_port()
         env_out = os.path.join(self.root, "server_env.txt")
+        eval_env_out = os.path.join(self.root, "eval_env.txt")
         eval_marker = os.path.join(self.root, "eval_ran.txt")
         work = self._make_workdir(
             "single",
             f"python3 {self.fake_server} {port} {env_out}",
-            f"python3 {self.fake_eval} {eval_marker} 0 # base_url=${{EVAL_BASE_URL}}",
+            f"python3 {self.fake_eval} {eval_marker} 0 {eval_env_out} # base_url=${{EVAL_BASE_URL}}",
         )
         proc = subprocess.run(
             [
@@ -224,6 +233,8 @@ class EvalRecipeTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("smoke: content=391", proc.stdout)
+        self.assertIn("effective TORCH_DEVICE_BACKEND_AUTOLOAD: 0",
+                      proc.stdout)
         self.assertIn("eval-summary: null-content answers=0", proc.stdout)
         self.assertIn("eval-summary: mmlu_pro exact_match,custom-extract=0.75",
                       proc.stdout)
@@ -231,10 +242,15 @@ class EvalRecipeTest(unittest.TestCase):
         with open(env_out, encoding="utf-8") as fh:
             recorded = dict(line.strip().split("=", 1) for line in fh
                             if "=" in line)
+        with open(eval_env_out, encoding="utf-8") as fh:
+            eval_env = dict(line.strip().split("=", 1) for line in fh
+                            if "=" in line)
         self.assertEqual(recorded["VLLM_ENGINE_READY_TIMEOUT_S"], "3600")
         self.assertEqual(recorded["VLLM_ENGINE_ITERATION_TIMEOUT_S"], "1800")
         self.assertEqual(recorded["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"],
                          "1800")
+        self.assertEqual(recorded["TORCH_DEVICE_BACKEND_AUTOLOAD"], "")
+        self.assertEqual(eval_env["TORCH_DEVICE_BACKEND_AUTOLOAD"], "0")
         with tarfile.open(os.path.join(work, "eval_out.tar.gz")) as tar:
             names = tar.getnames()
         self.assertTrue(any("results_2026-01-01.json" in n for n in names),
@@ -243,11 +259,12 @@ class EvalRecipeTest(unittest.TestCase):
     def test_timeout_env_override_preserved(self):
         port = _free_port()
         env_out = os.path.join(self.root, "server_env_override.txt")
+        eval_env_out = os.path.join(self.root, "eval_env_override.txt")
         eval_marker = os.path.join(self.root, "eval_override.txt")
         work = self._make_workdir(
             "override",
             f"python3 {self.fake_server} {port} {env_out}",
-            f"python3 {self.fake_eval} {eval_marker} 0 # base_url=${{EVAL_BASE_URL}}",
+            f"python3 {self.fake_eval} {eval_marker} 0 {eval_env_out} # base_url=${{EVAL_BASE_URL}}",
         )
         proc = subprocess.run(
             [
@@ -257,22 +274,33 @@ class EvalRecipeTest(unittest.TestCase):
                 f"SERVER_PORT={port}",
             ],
             cwd=work,
-            env=self._base_env({"VLLM_ENGINE_READY_TIMEOUT_S": "9600"}),
+            env=self._base_env({
+                "VLLM_ENGINE_READY_TIMEOUT_S": "9600",
+                "TORCH_DEVICE_BACKEND_AUTOLOAD": "1",
+            }),
             text=True,
             capture_output=True,
             timeout=30,
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("effective TORCH_DEVICE_BACKEND_AUTOLOAD: 0",
+                      proc.stdout)
         with open(env_out, encoding="utf-8") as fh:
             recorded = dict(line.strip().split("=", 1) for line in fh
                             if "=" in line)
+        with open(eval_env_out, encoding="utf-8") as fh:
+            eval_env = dict(line.strip().split("=", 1) for line in fh
+                            if "=" in line)
         self.assertEqual(recorded["VLLM_ENGINE_READY_TIMEOUT_S"], "9600")
+        self.assertEqual(recorded["TORCH_DEVICE_BACKEND_AUTOLOAD"], "1")
+        self.assertEqual(eval_env["TORCH_DEVICE_BACKEND_AUTOLOAD"], "0")
 
     def test_multihost_leader_and_worker_happy_path(self):
         server_port = _free_port()
         coord_port = _free_port()
         env_out = os.path.join(self.root, "mh_env.txt")
+        eval_env_out = os.path.join(self.root, "mh_eval_env.txt")
         eval_marker = os.path.join(self.root, "mh_eval_ran.txt")
         worker_started = os.path.join(self.root, "worker_started.txt")
         worker_stopped = os.path.join(self.root, "worker_stopped.txt")
@@ -287,7 +315,7 @@ class EvalRecipeTest(unittest.TestCase):
               while true; do sleep 0.2; done
             fi
         """)
-        eval_cmd = (f"python3 {self.fake_eval} {eval_marker} 0 "
+        eval_cmd = (f"python3 {self.fake_eval} {eval_marker} 0 {eval_env_out} "
                     "# base_url=${EVAL_BASE_URL}")
         leader_dir = self._make_workdir("mh_leader", server_cmd, eval_cmd)
         worker_dir = self._make_workdir("mh_worker", server_cmd, eval_cmd)
@@ -304,6 +332,7 @@ class EvalRecipeTest(unittest.TestCase):
             "TPU_HEAD_HOST": "127.0.0.1",
             "EVAL_COORD_POLL_S": "0.2",
             "EVAL_COORD_GRACE_S": "15",
+            "TORCH_DEVICE_BACKEND_AUTOLOAD": "1",
         }
         worker_proc = subprocess.Popen(
             common_args,
@@ -335,11 +364,20 @@ class EvalRecipeTest(unittest.TestCase):
 
         self.assertEqual(leader_proc.returncode, 0, l_out + l_err)
         self.assertEqual(worker_proc.returncode, 0, w_out + w_err)
+        self.assertIn("effective TORCH_DEVICE_BACKEND_AUTOLOAD: 0", l_out)
         self.assertIn("eval exited rc=0", l_out)
         self.assertIn("received leader done", w_out)
         self.assertIn("eval worker exited rc=0", w_out)
         self.assertTrue(os.path.exists(worker_started))
         self.assertTrue(os.path.exists(worker_stopped))
+        with open(env_out, encoding="utf-8") as fh:
+            server_env = dict(line.strip().split("=", 1) for line in fh
+                              if "=" in line)
+        with open(eval_env_out, encoding="utf-8") as fh:
+            eval_env = dict(line.strip().split("=", 1) for line in fh
+                            if "=" in line)
+        self.assertEqual(server_env["TORCH_DEVICE_BACKEND_AUTOLOAD"], "1")
+        self.assertEqual(eval_env["TORCH_DEVICE_BACKEND_AUTOLOAD"], "0")
         with open(eval_marker, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
         self.assertEqual(lines, ["ran worker=0"])

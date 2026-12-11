@@ -14,7 +14,10 @@ You boot one vLLM server on a TPU slice and run `lm_eval` against it, then compa
 the baseline recorded for that config. The output is a verdict a caller can act on,
 not a number.
 
-This is the **expensive** tier. A real gate run is hours. {{skill:change-preflight}} owns the cheap tier
+This is the full gate tier (`mmlu_pro --limit 100`). Cost scales with active model size and
+concurrency: minutes of eval after server startup on small/fast configs (e.g. `gemma-4-26B-A4B`,
+MoE with ~4B active parameters, on `tpu7x 2x2`), up to ~1.5–4 h end-to-end on 400B-class or
+low-concurrency/long-generation configs. {{skill:change-preflight}} owns the cheap pre-launch tier
 and is not gated by this skill; reach for that first.
 
 ## The protocol
@@ -190,8 +193,10 @@ the report must quote.
 {{runtime}} compute job logs --job-id $JOB_ID
 ```
 
-A gate run takes hours. Exit 3 from `job wait` means it is still waiting; do what its `next`
-says, which while the gate runs is to run the same command again.
+Exit 3 from `job wait` means it is still waiting; do what its `next` says, which while the gate
+runs is to run the same command again. If a job ends before `vllm-server is up` because of
+infrastructure (spot node shutdown or preemption — not a bad flag or OOM), resubmit unchanged — at
+most twice.
 
 The job log carries the recipe's own lines. The server's output goes to `server.log`, which comes
 back with the artifacts (Step 4 of {{reference:common/accuracy-protocol.md}}). When the server exits or does not answer `/health` in time, the
@@ -213,7 +218,7 @@ Lines to find in the job log, in order:
    the commit from the image's `VLLM_TORCHTPU_COMMIT` variable and prints `unknown` when the image
    does not set it; then record the commit from the image tag and say where it came from.
 3. `Eval endpoint: http://…/v1/chat/completions`
-4. `smoke: content=<...>` — one real answer before the run commits hours of TPU time. A
+4. `smoke: content=<...>` — one real answer before the full eval runs. A
    reasoning model may instead print `content=<null>` followed by `smoke: content was null;
    reasoning=…`, which is the chain of thought landing in `reasoning` rather than a broken
    server. Do not treat either as diagnostic on its own: GLM-5.2's baseline, served with
@@ -258,7 +263,7 @@ If the baseline carries a limitation, write the qualifier **inside** the verdict
 replacing it: `✅ passed (provisional — <limitation>)`.
 
 Report a regression plainly. A score that drops is the outcome this check exists to produce, and
-it is worth more to your caller than the hours it saves.
+it is worth more to your caller than the time it saves.
 
 **Then close the loop: record the run.** Write the report block to the run's artifacts directory,
 `{{runs}}/<run_id>/artifacts/accuracy-check-<config>-<job_id>.md` — score, stderr, `n`, tier, the
