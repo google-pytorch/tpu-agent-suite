@@ -2827,7 +2827,7 @@ class TestWholePackage(unittest.TestCase):
                             {"PACKAGE_MANIFEST": "package.train.json"}):
                 with self.assertRaisesRegex(
                         RuntimeError,
-                        "AGENT_PERSONA='tpu-agent'.*tpu-training-tuner"):
+                        "AGENT_PERSONA='tpu-agent'.*tpu-train-hillclimb"):
                     stage_package_if_needed(cfg, Path("/tmp/agent-suite.yaml"))
             mock_stage.assert_not_called()
 
@@ -2841,12 +2841,12 @@ class TestWholePackage(unittest.TestCase):
             with patch.dict(
                     os.environ, {
                         "PACKAGE_MANIFEST": "package.train.json",
-                        "AGENT_PERSONA": "tpu-training-tuner",
+                        "AGENT_PERSONA": "tpu-train-hillclimb",
                     }):
                 updates = stage_package_if_needed(
                     cfg, Path("/tmp/agent-suite.yaml"))
             self.assertEqual(updates.env.get("AGENT_PERSONA"),
-                             "tpu-training-tuner")
+                             "tpu-train-hillclimb")
 
             with patch.dict(os.environ, {
                     "PACKAGE_MANIFEST": "package.train.json",

@@ -214,7 +214,7 @@ Both packages are built from the same files in `package/`. `--manifest` selects 
 
 #### The training package (`tpu-agent-suite-train`)
 
-`package/package.train.json` is a standalone manifest building `tpu-agent-suite-train`, an experimental training optimization package (`tpu-training-tuner` and `tpu-agent-export-trajectory`). Build and verify it with `make build-train` and `make verify-train` (or `--manifest package.train.json`).
+`package/package.train.json` is a standalone manifest building `tpu-agent-suite-train`, an experimental training optimization package (`tpu-train-hillclimb`, `tpu-roofline-next`, and `tpu-agent-export-trajectory`). Build and verify it with `make build-train` and `make verify-train` (or `--manifest package.train.json`).
 
 ---
 

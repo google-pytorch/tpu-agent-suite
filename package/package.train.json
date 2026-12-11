@@ -5,7 +5,7 @@
   "description": "Experimental training optimization build of tpu-agent-suite",
   "author": "Accelerator Agents Team",
   "skills": [
-    "tpu-training-tuner",
+    "tpu-train-hillclimb",
     "tpu-agent-export-trajectory",
     "tpu-roofline-next"
   ],

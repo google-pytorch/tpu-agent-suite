@@ -61,7 +61,7 @@ Each config defaults to `PACKAGE_MANIFEST=${PACKAGE_MANIFEST:-package.release.js
 | :--- | :--- |
 | `package.release.json` *(default)* | `tpu-agent-suite` |
 | `package.experimental.json` | `tpu-agent-suite-experimental` (release package + experimental vLLM optimization skills: `close-gaps`, `decompose-optimization`, `workload-microbenchmark`, `accuracy-check`, ...) |
-| `package.train.json` | `tpu-agent-suite-train` (experimental training optimization build: `tpu-training-tuner` and `tpu-agent-export-trajectory`) |
+| `package.train.json` | `tpu-agent-suite-train` (experimental training optimization build: `tpu-train-hillclimb`, `tpu-roofline-next`, and `tpu-agent-export-trajectory`) |
 
 Packaged configs default `AGENT_PERSONA` to `tpu-agent` (`--agent tpu-agent`). When running a manifest that omits `tpu-agent` (such as `package.train.json`), also export `AGENT_PERSONA` with the agent to start as (or `AGENT_PERSONA=""` to run without `--agent`; `run.py` fails before staging if `AGENT_PERSONA` is missing from the manifest).
 
@@ -70,7 +70,7 @@ Packaged configs default `AGENT_PERSONA` to `tpu-agent` (`--agent tpu-agent`). W
 PACKAGE_MANIFEST=package.experimental.json python3 eval/run.py -c claude-code/agent-suite -d <dataset>
 
 # Run with the training package manifest:
-PACKAGE_MANIFEST=package.train.json AGENT_PERSONA=tpu-training-tuner \
+PACKAGE_MANIFEST=package.train.json AGENT_PERSONA=tpu-train-hillclimb \
   python3 eval/run.py -c claude-code/agent-suite-shared-capacity-remote -s flag_optimization
 
 # Debug a single skill subset:

@@ -332,14 +332,14 @@ class TestSkillMountAdvisor(unittest.TestCase):
         for harness in ("claude-code", "antigravity"):
             with self.subTest(harness=harness):
                 with mock.patch.dict(os.environ,
-                                     {"AGENT_PERSONA": "tpu-training-tuner"}):
+                                     {"AGENT_PERSONA": "tpu-train-hillclimb"}):
                     env = SkillMountAdvisor(
                         staged_workspace=self.staged_ws,
                         harness=harness,
                         central_pkg_dir=self.central_dir,
                     ).get_container_env()
                 self.assertEqual(env.get("AGENT_PERSONA"),
-                                 "tpu-training-tuner")
+                                 "tpu-train-hillclimb")
 
                 with mock.patch.dict(os.environ, {"AGENT_PERSONA": ""}):
                     env_empty = SkillMountAdvisor(
@@ -356,7 +356,12 @@ class TestSkillMountAdvisor(unittest.TestCase):
         self.assertNotIn("tpu-agent", train_agents)
         self.assertEqual(
             train_agents,
-            ["tpu-diagnostics", "tpu-knowledge-base", "tpu-training-tuner"],
+            [
+                "tpu-diagnostics",
+                "tpu-knowledge-base",
+                "tpu-sharding",
+                "tpu-train-hillclimb",
+            ],
         )
 
 

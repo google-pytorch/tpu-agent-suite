@@ -29,7 +29,7 @@ Run exactly this, and nothing else:
 ```
 
 `--entrypoint` is the name of the top-level package skill whose work this
-session ran (for example `tpu-agent` or `tpu-training-tuner` -- never
+session ran (for example `tpu-agent` or `tpu-train-hillclimb` -- never
 `tpu-agent-export-trajectory` and never a delegated subagent).
 
 `--run-id` is the value on the `TPU agent suite run namespace:` line in your
