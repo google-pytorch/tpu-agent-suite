@@ -66,6 +66,121 @@ exactly like a correct one.
 - **Do not confuse "should not stop" with "will succeed".** On a stop you are ruling on the
   evidence for the stop, not predicting the win.
 
+## Hillclimber campaign mode (`hc_target` / `hc_job_ids`)
+
+`hc_target` and `hc_job_ids` are orthogonal to legacy `job_ids`:
+
+- Read every ID in `hc_job_ids` (plus tracked campaign jobs discovered via `hc job search`) with
+  `{{runtime}} hc job logs` and `{{runtime}} hc job artifacts` instead of trusting agent-writable
+  `runs/` copies.
+- Read every ID in `job_ids` with `{{runtime}} compute job logs` and
+  `{{runtime}} compute job artifacts`, even when `hc_target` is present (mid-round probes from
+  `tpu-code-arm`, `tpu-pallas`, and `tpu-forward-bench` run as ordinary `compute` jobs against a
+  Hillclimber candidate).
+- When `hc_target` is omitted, read code diffs via `tpu-code-stack` as before and do not call
+  `hc review add`.
+
+### Reading `hc_target`
+
+1. Check `{{runtime}} hc status --run-id <run_id>` (if `hc_target` is present and `campaign_state`
+   is not `"Active"`, return `failed` with `failure_reason` — `hc_target` reviews run only on an
+   anchored `Active` campaign). Fetch the sealed main protocol with
+   `{{runtime}} hc campaign get-protocol --run-id <run_id>` to
+   verify locked `base_server_args`, cells, and the campaign's configured decision thresholds
+   (`noise_floor_percentage`, `min_replicates`, `min_win_percentage`, `accuracy_gate`) — note that
+   `noise_floor_percentage` is a configured decision threshold, not a substitute for measured
+   run-to-run spread (`spread_pct`) across jobs. When auditing a tracked `hc microbenchmark submit`
+   (`kind: Microbenchmark`) job, also fetch the sealed microbenchmark protocol with
+   `{{runtime}} hc campaign get-protocol --run-id <run_id> --microbenchmark`.
+2. **Candidate target (`hc_target.candidate_id`):** Inspect the immutable candidate and its
+   recorded evidence (never call `tpu-code-stack`):
+
+   ```bash
+   {{runtime}} hc candidate search --run-id <run_id> --id <cid> --diff-base initial
+   {{runtime}} hc candidate search --run-id <run_id> --id <cid> --diff-base champion
+   {{runtime}} hc measurement search --run-id <run_id> --candidate <cid>
+   {{runtime}} hc decision search --run-id <run_id> --candidate <cid>
+   {{runtime}} hc job search --run-id <run_id> --candidate <cid>
+   {{runtime}} hc review search --run-id <run_id> --candidate <cid>
+   ```
+
+3. **Hypothesis target (`hc_target.hypothesis_id`):** Inspect the hypothesis (which embeds its
+   prior `reviews` and linked candidate IDs in `implementations`; inspect any `implementations` via
+   `hc candidate search` / `hc measurement search` when non-empty):
+
+   ```bash
+   {{runtime}} hc hypothesis search --run-id <run_id> --id <hid>
+   ```
+
+### Reading `hc_job_ids`
+
+For each job ID in `hc_job_ids` (microbenchmark, accuracy, `sweep_*`, sweep child job, or imported
+baseline ID) — plus any tracked candidate jobs discovered via `hc job search` — inspect sealed logs
+and protected `campaigns/` outputs directly:
+
+```bash
+{{runtime}} hc job logs --run-id <run_id> <job_id>
+{{runtime}} hc job artifacts --run-id <run_id> <job_id>
+{{runtime}} hc job artifacts --run-id <run_id> <job_id> --file <relpath>
+```
+
+Skip `hc job logs` for synthetic `imported_e2e_*` / `imported_acc_*` baseline IDs (they have no
+compute pod) — read them via `hc job artifacts` only, or via `accuracy_value` in `hc job search`
+when imported with `--accuracy-score` (which writes no artifact file). Use `--file` to read raw
+`summary.json`, `server.log`, and sweep `bench/` files without trusting agent-writable copies in
+`runs/`. When a raw XProf trace or archive inside a sealed job must be handed to
+{{agent:tpu-diagnostics}}, export a copy first with:
+
+```bash
+{{runtime}} hc job artifacts --run-id <run_id> <job_id> \
+  --export {{runs}}/<run_id>/artifacts/review/<slug>/jobs/<job_id>
+```
+
+### Recording the verdict (`hc review add`)
+
+When `hc_target` is supplied, write your report first, then record one qualitative review against
+that single target using `{{runtime}} hc review add`:
+
+```bash
+{{runtime}} hc review add --run-id <run_id> \
+  (--candidate <cid> | --hypothesis <hid>) \
+  --approval <Pass|ConditionalPass|Fail> \
+  --short-comments "[claim:<verdict> | stop:<verdict>, class=<actual>] <summary>" \
+  --comments "<report_artifact path and key recomputed findings>" \
+  [--conditions "<required fixes, minimum experiment, or reclassification>"]
+```
+
+Always start `--short-comments` with `[claim:<verdict>]` (for `kind: claim`) or
+`[stop:<verdict>, class=<actual>]` (for `kind: stop`), keeping the **entire** `--short-comments`
+value (prefix and summary combined) at most 500 characters, so downstream readers inspecting
+`hc review search` / `hc candidate search` / `hc hypothesis search` never mistake an
+`EXIT JUSTIFIED` (`Pass`) stop review for an approved winning candidate or hypothesis. Map the 10
+rich review verdicts to the 3-way `hc` approval enum while keeping your full structured
+`review-result.json` verdict intact (`--conditions` is **required** iff `--approval` is
+`ConditionalPass`, and **must be omitted** for `Pass` and `Fail`):
+
+| `kind` | `verdict` | `hc_approval` | `--conditions` |
+| --- | --- | --- | --- |
+| `claim` (document) | `CONFIRMED` | `Pass` | omit |
+| `claim` (document) | `PARTIALLY CONFIRMED` | `ConditionalPass` | what survives and what must be fixed |
+| `claim` (document) | `REFUTED` | `Fail` | omit |
+| `claim` (document) | `UNVERIFIABLE` | `Fail` | omit |
+| `claim` (A/B) | `ESTABLISHED` | `Pass` | omit |
+| `claim` (A/B) | `PLAUSIBLE-UNCONFIRMED` | `ConditionalPass` | minimum sufficient experiment (design + `n`) |
+| `claim` (A/B) | `NOT SUPPORTED` | `Fail` | omit |
+| `stop` | `EXIT JUSTIFIED` | `Pass` | omit (include `class=<actual>` in `--short-comments`) |
+| `stop` | `EXIT MISCLASSIFIED` | `ConditionalPass` | required reclassification `claimed -> actual` |
+| `stop` | `EXIT PREMATURE` | `Fail` | omit |
+| `stop` | `UNVERIFIABLE` | `Fail` | omit |
+
+Reviewer identity is injected automatically by the runtime hook; never override `HC_REVIEWER` or
+set `HC_HUMAN_AUTHORED=1`. Return the recorded `review_id` and `approval` as `hc_review_id` and
+`hc_approval` in `review-result.json`. If `hc review add` exits non-zero, return `failed` with its
+error in `failure_reason`.
+
+`hc review add` is the **only** mutating `hc` command you may call. Never call
+`hc hypothesis refute`, `hc candidate abandon`, `hc candidate propose`, or `hc round close`.
+
 ## Reviewing a claim
 
 ### First: is this a result, or a document?
@@ -317,7 +432,8 @@ also carries the `termination_class` and the `continuations`.
 
 ## What the verdict means — for your caller, not for you
 
-You edit nothing but your own report. Recording the result in the caller's ledger is theirs to do.
+You edit no source files or caller ledgers: write only your own report (and call `hc review add`
+when `hc_target` is supplied). All other state transitions and ledger updates belong to the caller.
 
 ### For a claim
 
@@ -344,5 +460,8 @@ Close the report with a **disposition**.
   the way. Getting that backwards is how a two-hour build problem becomes a permanent no.
 - **`EXIT JUSTIFIED`** — the caller still records it. Nulls, regressions and rejections are the
   highest-value entries. Name the number that justified it — the floor and the ratio, not the prose.
+  In a Hillclimber (`runtime hc`) campaign, only a confirmed `refuted` mechanism warrants
+  `{{runtime}} hc hypothesis refute --run-id <run_id> <id> <reason>` — **never** call
+  `hc hypothesis refute` on `budget`, `blocked`, `floor`, or `ceiling` stops.
 - **Every verdict** — the unexamined list travels into the log regardless of outcome. It is the
   only record of where the search did not go.

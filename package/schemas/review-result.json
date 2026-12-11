@@ -22,6 +22,12 @@
   "dependentRequired": {
     "continuations": [
       "termination_class"
+    ],
+    "hc_review_id": [
+      "hc_approval"
+    ],
+    "hc_approval": [
+      "hc_review_id"
     ]
   },
   "properties": {
@@ -32,7 +38,7 @@
         "invalid_input",
         "failed"
       ],
-      "description": "'reviewed': the review reached a verdict, including UNVERIFIABLE. 'invalid_input': the request names no claim or no artifact; every gap is listed in `missing`. 'failed': the review could not run. The fields each status owes are declared in `status_requires`."
+      "description": "'reviewed': the review reached a verdict, including UNVERIFIABLE. 'invalid_input': the request names no claim or no raw source; every gap is listed in `missing`. 'failed': the review could not run. The fields each status owes are declared in `status_requires`."
     },
     "summary": {
       "type": "string",
@@ -159,6 +165,20 @@
       "minLength": 1,
       "description": "Path of the full review: reproduction table, findings, strongest cases, what survives, what could not be checked."
     },
+    "hc_review_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Hillclimber `Reviews` row ID returned by `runtime hc review add` when the request supplied `hc_target`."
+    },
+    "hc_approval": {
+      "type": "string",
+      "enum": [
+        "Pass",
+        "ConditionalPass",
+        "Fail"
+      ],
+      "description": "The 3-way Hillclimber review approval recorded via `runtime hc review add` when the request supplied `hc_target`."
+    },
     "missing": {
       "type": "array",
       "description": "Inputs the caller must add, when status is 'invalid_input'.",
@@ -198,6 +218,16 @@
         }
       ],
       "report_artifact": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/review/g03-critical.md"
+    },
+    {
+      "status": "reviewed",
+      "summary": "ESTABLISHED: recomputed E2E weighted speedup is +6.4% across 3 replicates on matching protocol flags.",
+      "verdict": "ESTABLISHED",
+      "pass": true,
+      "fixes": [],
+      "report_artifact": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/review/cand4-critical.md",
+      "hc_review_id": 12,
+      "hc_approval": "Pass"
     },
     {
       "status": "reviewed",

@@ -156,9 +156,9 @@ Return exactly these sections, in this order.
 
 ## What the verdict means — for your caller, not for you
 
-You do not log anything and you do not edit anything. Close with a **disposition** the caller acts
-on; recording the result in the run's artifacts directory, `{{runs}}/<run_id>/artifacts/`, is theirs
-to do.
+You do not edit any source files or caller ledgers (only call `hc review add` when given a
+Hillclimber target below). Close with a **disposition** the caller acts on; recording the result in
+the run's artifacts directory, `{{runs}}/<run_id>/artifacts/`, is theirs to do.
 
 - **`NOT SUPPORTED` or `REFUTED`** — the claim is not reported as a win. It should still be
   recorded: regressions, no-ops and failed results are the highest-value entries, precisely because
@@ -171,3 +171,22 @@ to do.
   materialize the missing logs, `recipe.yaml` read-back, or raw artifacts and re-run this review.
 - **A clean review is not a correctness check.** It cannot tell you a kernel emits the right
   tokens. With no named correctness job, the run stays `⚠️ unverified` however good the review was.
+
+### Hillclimber campaign note (`runtime hc`)
+
+When auditing a Hillclimber (`{{runtime}} hc`) candidate, hypothesis, or tracked job:
+
+- **Reviewer (read & record review):** Inspect sealed job logs and protected outputs with
+  `{{runtime}} hc job logs --run-id <run_id> <job_id>` (skip for synthetic `imported_*` IDs) and
+  `{{runtime}} hc job artifacts --run-id <run_id> <job_id> [--file <relpath>]` instead of trusting
+  agent-writable `runs/` copies, and inspect candidates/hypotheses/protocol via
+  `{{runtime}} hc * search` and `{{runtime}} hc campaign get-protocol --run-id <run_id>`. When given
+  a specific candidate or hypothesis target, record your own review with
+  `{{runtime}} hc review add --run-id <run_id> (--candidate <id> | --hypothesis <id>)`, prefixing
+  `--short-comments` with `[claim:<verdict>]` (entire value `<= 500` chars) and mapping claim
+  verdicts to `--approval` (`--conditions` required iff `ConditionalPass` and omitted otherwise):
+  - `CONFIRMED`, `ESTABLISHED` → `Pass`
+  - `PARTIALLY CONFIRMED`, `PLAUSIBLE-UNCONFIRMED` → `ConditionalPass` (with `--conditions`)
+  - `REFUTED`, `NOT SUPPORTED`, `UNVERIFIABLE` → `Fail`
+- **Caller (state transitions):** Never call other mutating `hc` commands as the reviewer; any
+  campaign, candidate, or hypothesis state transition belongs to the caller.

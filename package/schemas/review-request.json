@@ -1,13 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Review Request",
-  "description": "Input payload for the tpu-critical-review agent. `kind: claim` attacks a claimed result; `kind: stop` attacks a decision to stop and must name its `termination_class` and `budget_left`. Both recompute from the raw sources this request points at, never from the author's summary, so the request carries pointers, not conclusions. A request with no claim or no artifact returns `invalid_input`.",
+  "description": "Input payload for the tpu-critical-review agent. `kind: claim` attacks a claimed result; `kind: stop` attacks a decision to stop and must name its `termination_class` and `budget_left`. Both recompute from the raw sources this request points at, never from the author's summary, so the request carries pointers, not conclusions. Optional `hc_target` and `hc_job_ids` enable Hillclimber (`runtime hc`) inspection and verdict recording. A request with no claim or no raw source (`artifacts`, `job_ids`, `hc_job_ids`, or `hc_target`) returns `invalid_input`.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "kind",
     "claim",
-    "artifacts",
     "run_id"
   ],
   "oneOf": [
@@ -63,6 +62,43 @@
     "job_ids": {
       "type": "array",
       "description": "Compute job ids whose logs and artifacts back the claim, readable with `compute job logs` and `compute job artifacts`.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "hc_target": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional single Hillclimber target for this review (`candidate_id` or `hypothesis_id`; one target per review — call tpu-critical-review once per target when reviewing multiple). When present, tpu-critical-review inspects the target via `hc * search` and records its verdict via `hc review add`.",
+      "oneOf": [
+        {
+          "required": [
+            "candidate_id"
+          ]
+        },
+        {
+          "required": [
+            "hypothesis_id"
+          ]
+        }
+      ],
+      "properties": {
+        "candidate_id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Hillclimber candidate ID to inspect and review (`hc review add --candidate <id>`)."
+        },
+        "hypothesis_id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Hillclimber hypothesis ID to inspect and review (`hc review add --hypothesis <id>`)."
+        }
+      }
+    },
+    "hc_job_ids": {
+      "type": "array",
+      "description": "Optional Hillclimber tracked job IDs (microbenchmark, accuracy, `sweep_*`, sweep child jobs, or `imported_e2e_*` / `imported_acc_*` baseline IDs) whose sealed logs and outputs back the claim. Read via `hc job logs` and `hc job artifacts` (skip `hc job logs` for `imported_*` IDs — read them via `hc job artifacts`, or `hc job search` `accuracy_value` for score-only imports).",
       "items": {
         "type": "string",
         "minLength": 1
@@ -168,6 +204,18 @@
       "budget_left": "6 TPU jobs, 2 servers",
       "unexamined": [
         "neighbour copy before QK Rope"
+      ],
+      "run_id": "20260921T120000Z-abcdef012345"
+    },
+    {
+      "kind": "claim",
+      "claim": "Candidate 4 improves E2E output throughput by +6.4% over initial candidate 1 under the campaign protocol.",
+      "hc_target": {
+        "candidate_id": 4
+      },
+      "hc_job_ids": [
+        "sweep_20261210_0001",
+        "sweep_20261210_0002"
       ],
       "run_id": "20260921T120000Z-abcdef012345"
     }

@@ -178,7 +178,8 @@ survives pricing, say so plainly and return `EXIT JUSTIFIED`.
 
 ## What the verdict means — for your caller, not for you
 
-You log nothing and edit nothing. Close with a **disposition**.
+You edit no source files or caller ledgers (only call `hc review add` when given a Hillclimber
+target below; never mutate hypothesis or candidate state). Close with a **disposition**.
 
 - **`EXIT PREMATURE`** — the caller dispatches the top continuation. It does **not** report "this
   did not work" to the human until that returns. Say which continuation and in what order.
@@ -193,3 +194,23 @@ You log nothing and edit nothing. Close with a **disposition**.
   or materialize the missing raw artifact, trace report, or job read-back and re-run this review.
 - **Every verdict** — the unexamined list travels into the log regardless of outcome. It is the
   only record of where the search did not go.
+
+### Hillclimber campaign note (`runtime hc`)
+
+When reviewing a stop decision inside a Hillclimber (`{{runtime}} hc`) campaign:
+
+- **Reviewer (`hc review add` only):** When given a specific candidate or hypothesis target, record
+  your review with `{{runtime}} hc review add --run-id <run_id> (--candidate <id> | --hypothesis <id>)`,
+  always prefixing `--short-comments` with `[stop:<verdict>, class=<actual>]` (entire value
+  `<= 500` chars, so an `EXIT JUSTIFIED` `Pass` is never confused with a winning candidate or
+  hypothesis) and mapping stop verdicts to `--approval` (`--conditions` required iff
+  `ConditionalPass` and omitted otherwise):
+  - `EXIT JUSTIFIED` → `Pass`
+  - `EXIT MISCLASSIFIED` → `ConditionalPass` (with `--conditions` naming `claimed -> actual`)
+  - `EXIT PREMATURE`, `UNVERIFIABLE` → `Fail`
+- **Caller (never the reviewer):** Only the caller decides state transitions from this verdict, and
+  **must NOT call `{{runtime}} hc hypothesis refute` on `budget`, `blocked`, `floor`, or `ceiling`
+  stops.** Only a disconfirmed mechanism (`termination_class: refuted` with `EXIT JUSTIFIED`)
+  warrants `{{runtime}} hc hypothesis refute --run-id <run_id> <id> <reason>`; resource caps
+  (`budget`), external defects (`blocked`), and physical limits (`floor` / `ceiling`) are not
+  falsified mechanisms.

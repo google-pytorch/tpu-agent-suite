@@ -131,6 +131,62 @@ class TestReviewSchemas(unittest.TestCase):
                         **claim, field: value
                     }, schema), [])
 
+    def test_hc_target_and_hc_job_ids_validation(self):
+        schema = _load(REVIEW_REQUEST)
+        for kind in ("claim", "stop"):
+            base = {
+                k: v
+                for k, v in self._review_example(kind).items()
+                if k != "artifacts"
+            }
+            for target in (dict(candidate_id=4), dict(hypothesis_id=2)):
+                with self.subTest(kind=kind, target=target):
+                    self.assertEqual(
+                        utils.validate_instance(
+                            dict(base,
+                                 hc_target=target,
+                                 hc_job_ids=["sweep_1", "j-acc-1"]), schema),
+                        [])
+
+        claim = self._review_example("claim")
+        for bad_target in (
+                dict(),
+                dict(candidate_id=4, hypothesis_id=2),
+                dict(candidate_id=0),
+                dict(hypothesis_id=0),
+                dict(candidate_id="4"),
+                dict(candidate_id=4, extra=1),
+        ):
+            with self.subTest(bad_target=bad_target):
+                self.assertNotEqual(
+                    utils.validate_instance(dict(claim, hc_target=bad_target),
+                                            schema), [])
+        for bad_jobs in ([""], "sweep_1"):
+            with self.subTest(bad_jobs=bad_jobs):
+                self.assertNotEqual(
+                    utils.validate_instance(dict(claim, hc_job_ids=bad_jobs),
+                                            schema), [])
+
+    def test_hc_review_result_fields_and_pairing(self):
+        schema = _load(REVIEW_RESULT)
+        base = dict(
+            next(e for e in schema["examples"]
+                 if e["status"] == "reviewed" and "hc_review_id" not in e))
+        self.assertEqual(_errors(base, schema), [])
+        for approval in ("Pass", "ConditionalPass", "Fail"):
+            with self.subTest(approval=approval):
+                self.assertEqual(
+                    _errors(dict(base, hc_review_id=7, hc_approval=approval),
+                            schema), [])
+        for bad_extra in (
+                dict(hc_review_id=7),
+                dict(hc_approval="Pass"),
+                dict(hc_review_id=0, hc_approval="Pass"),
+                dict(hc_review_id=7, hc_approval="Approved"),
+        ):
+            with self.subTest(bad_extra=bad_extra):
+                self.assertNotEqual(_errors({**base, **bad_extra}, schema), [])
+
     def test_agents_bind_their_pair_and_delegate_only_leaves(self):
         """Leaf delegates keep nesting depth 3."""
         for name, (request, result) in BINDINGS.items():
