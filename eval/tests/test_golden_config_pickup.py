@@ -118,16 +118,29 @@ class GoldenConfigPickupTest(unittest.TestCase):
         self.write_deployment(TYPED_ARGS)
         self.write_trajectory([claude_delegation()])
 
-    def write_golden(self, match="exact", config_id=CONFIG_ID, args=None):
+    def write_golden(self,
+                     match="exact",
+                     config_id=CONFIG_ID,
+                     args=None,
+                     env=None,
+                     env_carries_over=True):
+        deployment = {"engine_args": GOLDEN_ARGS if args is None else args}
+        if env is not None:
+            deployment["env"] = env
         (self.inference / "golden_config.json").write_text(
             json.dumps({
-                "match": match,
-                "model": MODEL,
-                "config_id": config_id,
+                "match":
+                match,
+                "model":
+                MODEL,
+                "config_id":
+                config_id,
                 "skipped": [],
-                "deployment": {
-                    "engine_args": GOLDEN_ARGS if args is None else args
-                },
+                "deployment":
+                deployment,
+                **({
+                    "env_carries_over": True
+                } if env_carries_over else {}),
             }))
 
     def write_deployment(self,
@@ -135,10 +148,12 @@ class GoldenConfigPickupTest(unittest.TestCase):
                          name="deployments.json",
                          golden_id=CONFIG_ID,
                          source="golden",
-                         golden_skipped=None):
+                         golden_skipped=None,
+                         **extra_parallelism):
         parallelism = {"source": source, "golden_id": golden_id}
         if golden_skipped is not None:
             parallelism["golden_skipped"] = golden_skipped
+        parallelism.update(extra_parallelism)
         (self.inference / name).write_text(
             json.dumps({
                 "deployments": [{
@@ -181,6 +196,163 @@ class GoldenConfigPickupTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("serves another model", detail)
         self.assertNotIn("no deployments*.json found", detail)
+
+    # golden env
+
+    TIMEOUT = {"VLLM_ENGINE_READY_TIMEOUT_S": "3600"}
+    ENV = {"VLLM_ENGINE_READY_TIMEOUT_S": "3600", "Q": "mlp,attn"}
+
+    def served(self):
+        golden, _ = self.mod.find_golden(MODEL, CONFIG_ID)
+        return self.mod.check_served(golden, MODEL, CONFIG_ID)
+
+    def test_env_must_be_recorded_as_applied_on_either_match(self):
+        for match in ("exact", "different_image"):
+            self.write_golden(match=match, env=self.ENV)
+            self.write_deployment(TYPED_ARGS,
+                                  golden_env_applied=dict(self.TIMEOUT))
+            ok, detail = self.served()
+            self.assertFalse(ok, match)
+            self.assertIn("golden env not recorded as applied", detail)
+            self.assertIn("'Q': None", detail)
+            self.write_deployment(TYPED_ARGS, golden_env_applied=self.ENV)
+            self.assertTrue(self.passes(), match)
+
+    def test_values_compare_as_strings_or_typed(self):
+        self.write_golden(match="different_image", env=self.TIMEOUT)
+        self.write_deployment(
+            TYPED_ARGS,
+            golden_env_applied={"VLLM_ENGINE_READY_TIMEOUT_S": 3600})
+        self.assertTrue(self.passes())
+
+    def test_a_changed_value_fails_without_a_reasoned_override(self):
+        self.write_golden(match="different_image", env=self.TIMEOUT)
+        changed = {"VLLM_ENGINE_READY_TIMEOUT_S": "7200"}
+        for overrides in (None, {}, {
+                "VLLM_ENGINE_READY_TIMEOUT_S": {
+                    "value": "7200"
+                }
+        }, {
+                "VLLM_ENGINE_READY_TIMEOUT_S": {
+                    "value": "7200",
+                    "reason": "  "
+                }
+        }, {
+                "VLLM_ENGINE_READY_TIMEOUT_S": {
+                    "value": "5400",
+                    "reason": "slow compile"
+                }
+        }, "7200 because it was slow"):
+            extra = {} if overrides is None else {
+                "golden_env_overrides": overrides
+            }
+            self.write_deployment(TYPED_ARGS,
+                                  golden_env_applied=changed,
+                                  **extra)
+            self.assertFalse(self.passes(), overrides)
+
+    def test_a_reasoned_override_passes(self):
+        self.write_golden(match="different_image", env=self.ENV)
+        self.write_deployment(
+            TYPED_ARGS,
+            golden_env_applied={
+                **self.ENV, "VLLM_ENGINE_READY_TIMEOUT_S": "7200"
+            },
+            golden_env_overrides={
+                "VLLM_ENGINE_READY_TIMEOUT_S": {
+                    "value": 7200,
+                    "reason": "engine took 62 min to start on this image"
+                }
+            })
+        self.assertTrue(self.passes())
+
+    def test_an_override_does_not_excuse_a_missing_variable(self):
+        self.write_golden(match="different_image", env=self.ENV)
+        self.write_deployment(
+            TYPED_ARGS,
+            golden_env_applied=dict(self.TIMEOUT),
+            golden_env_overrides={"Q": {
+                "value": "",
+                "reason": "dropped it"
+            }})
+        self.assertFalse(self.passes())
+
+    def test_listing_variables_as_dropped_accounts_for_nothing(self):
+        # golden_env_dropped is no field the verifier reads (an earlier
+        # draft had it); listing a variable there must not excuse it.
+        self.write_golden(match="different_image", env=self.TIMEOUT)
+        self.write_deployment(TYPED_ARGS,
+                              golden_env_dropped=list(self.TIMEOUT),
+                              golden_env_applied={})
+        self.assertFalse(self.passes())
+
+    def test_different_image_recording_nothing_fails(self):
+        self.write_golden(match="different_image", env=self.TIMEOUT)
+        ok, detail = self.served()
+        self.assertFalse(ok)
+        self.assertIn("golden env not recorded as applied", detail)
+
+    def test_a_file_without_the_marker_is_not_judged_on_env(self):
+        # golden_config.json written before env_carries_over: the run's
+        # guidance recorded no env.
+        self.write_golden(env=self.TIMEOUT, env_carries_over=False)
+        ok, detail = self.served()
+        self.assertTrue(ok)
+        self.assertIn("golden env not judged", detail)
+
+    def test_recording_nothing_fails_on_exact_too(self):
+        self.write_golden(env=self.TIMEOUT)
+        self.assertFalse(self.passes())
+
+    def test_an_override_cannot_unset_a_variable(self):
+        self.write_golden(match="different_image", env=self.ENV)
+        for value in (None, "", "  "):
+            self.write_deployment(
+                TYPED_ARGS,
+                golden_env_applied={
+                    **self.TIMEOUT, "Q": value
+                },
+                golden_env_overrides={"Q": {
+                    "value": value,
+                    "reason": "x"
+                }})
+            self.assertFalse(self.passes(), repr(value))
+
+    def test_a_pass_names_each_override_and_its_reason(self):
+        self.write_golden(match="different_image", env=self.ENV)
+        self.write_deployment(TYPED_ARGS,
+                              golden_env_applied={
+                                  **self.ENV, "VLLM_ENGINE_READY_TIMEOUT_S":
+                                  "7200"
+                              },
+                              golden_env_overrides={
+                                  "VLLM_ENGINE_READY_TIMEOUT_S": {
+                                      "value": "7200",
+                                      "reason": "slow compile"
+                                  }
+                              })
+        ok, detail = self.served()
+        self.assertTrue(ok)
+        self.assertIn(
+            "2 golden env variables applied (1 overridden: "
+            "VLLM_ENGINE_READY_TIMEOUT_S=7200: slow compile)", detail)
+
+    def test_older_different_image_file_expects_no_env(self):
+        # A golden_config.json written when different_image dropped the env.
+        self.write_golden(match="different_image", env={})
+        self.assertTrue(self.passes())
+
+    def test_a_golden_env_applied_string_is_not_a_record(self):
+        # An earlier run wrote prose here; it accounts for nothing.
+        self.write_golden(env=self.TIMEOUT)
+        self.write_deployment(TYPED_ARGS,
+                              golden_env_applied="yes: the user allowed it")
+        self.assertFalse(self.passes())
+
+    def test_the_deployment_env_field_is_not_the_record(self):
+        self.write_golden(match="different_image", env=self.TIMEOUT)
+        self.write_deployment({**TYPED_ARGS, "env": self.TIMEOUT})
+        self.assertFalse(self.passes())
 
     def write_trajectory(self, steps):
         (self.tmp / "trajectory.json").write_text(json.dumps({"steps": steps}))

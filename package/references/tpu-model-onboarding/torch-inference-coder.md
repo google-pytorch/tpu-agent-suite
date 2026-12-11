@@ -239,9 +239,19 @@ off, write `false` and keep the golden config and its `golden_id`. Never swap
 to another config on the page for a benchmark setting.
 Record `source: "golden"`, `golden_id` (the file's `config_id`), the page,
 and `golden_match` in `parallelism`, and copy the file's `caveats` into
-`parallelism.caveats`: follow them, and tell the user. `deployment.env`
-(empty on `different_image`) goes into the launch recipe (Task 2), not the
-manifest. A `compatible` match only seeded the TP; take nothing else from it.
+`parallelism.caveats`: follow them, and tell the user. All of
+`deployment.env`, with the config's values, goes into the launch recipe
+(Task 2), not the manifest's engine arguments, on `different_image` as on
+`exact`: a variable the image does not read does nothing, while a dropped one
+it does read (a startup timeout, quantize-on-load) loses how the config runs.
+Record the golden env the server starts with in
+`parallelism.golden_env_applied` (an object, name to the value it runs with),
+whatever script launches it. If a golden value has to change for the server
+to run (a longer startup timeout on a slower image), apply the new value,
+record it in `golden_env_applied` and, with why, in
+`parallelism.golden_env_overrides` (`{"NAME": {"value": ..., "reason":
+...}}`), and tell the user; never leave a golden variable out silently. A
+`compatible` match only seeded the TP; take nothing else from it.
 
 **Check the layout with tpu-knowledge-base: required for every `vllm`
 deployment, before you write the manifest.** Delegate to
@@ -395,8 +405,9 @@ If the vLLM engine is requested:
     form rejects one), and a golden config's goes into
     `parallelism.golden_skipped`. An object
     (`speculative_config`, `kv_transfer_config`) is one flag whose value is
-    its JSON in single quotes. For a golden config, write each
-    `deployment.env` entry as `export NAME='value'` before `serve_vllm.sh`.
+    its JSON in single quotes. For a golden config, write each variable of
+    `parallelism.golden_env_applied` as `export NAME='value'` before
+    `serve_vllm.sh`.
 3.  You MUST append `--host 0.0.0.0` to the generated bash script, and
     `--attention-backend CUSTOM` unless the manifest sets `attention_backend`
     or comes from a golden config's engine arguments

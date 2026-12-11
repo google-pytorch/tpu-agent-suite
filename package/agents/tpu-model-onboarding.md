@@ -315,8 +315,9 @@ engine takes, Steps 3 to 5c, as if torch-tpu-inference.md's Step 2b had not
 applied.
 
 When a golden config was used, the `summary` names its id and page, whether
-it matched `exact` or `different_image`, the image the deployment ran on, and
-its caveats; when it was not used after matching, it says why.
+it matched `exact` or `different_image`, the image the deployment ran on, its
+caveats, and any `golden_env_overrides` with their reasons; when it was not
+used after matching, it says why.
 
 Set `unwiring_status` from the {{agent:tpu-unwiring}} result (`not_required`
 when preflight flagged nothing, `not_run` when onboarding stopped before

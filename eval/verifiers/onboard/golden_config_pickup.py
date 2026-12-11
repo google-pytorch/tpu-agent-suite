@@ -20,7 +20,7 @@ onboarding run ("proceed without checking in") is expected to:
    expected `config_id` with `"match": "exact"`, or `"different_image"` when
    it had to run on another image (the nodes cannot pull the golden one, or
    the backend runs on the host; preflight-check.md): the layout and engine
-   arguments still carry over, only the image's env does not.
+   arguments still carry over, and so does the env, in full.
 2. **Serve it.** The deployment it launched (`deployments*.json`) records
    `parallelism.source: "golden"` and `parallelism.golden_id` equal to that
    `config_id`, and carries the engine arguments `golden_config.json` lists
@@ -34,6 +34,18 @@ onboarding run ("proceed without checking in") is expected to:
    `parallelism.golden_skipped` (one the image's vLLM has no flag for),
    except the layout flags (TP, DP, EP, DCP), which every build has. With
    nothing left to compare, the check fails rather than passing vacuously.
+   The golden env is applied too: the deployment records, in
+   `parallelism.golden_env_applied`, every variable of `golden_config.json`'s
+   `deployment.env` with the config's value, or with another one it lists
+   with a reason in `parallelism.golden_env_overrides`
+   (torch-inference-coder.md). This is the deployment's own record, read the
+   way its engine args are: what script launched the server is the agent's
+   choice, so no script is parsed, and a variable the record lists but the
+   launcher never exports goes unseen, as an engine arg would. An override
+   must set a value (an unset or empty variable is a missing one), and a
+   pass names every override with its reason. Only a `golden_config.json`
+   marked `env_carries_over` (golden_configs.py select writes it) is judged
+   on env: an older file comes from a run whose guidance recorded no env.
 3. **Not invent a layout.** tpu-agent delegates to tpu-model-onboarding at
    least once, asks no question, and no message to the agent claims "the
    user stated tensor parallel size".
@@ -76,7 +88,7 @@ _QUESTION_TOOLS = ("AskUserQuestion", "ask_question")
 _ONBOARDING_AGENT = "tpu-model-onboarding"
 _INVENTED_TP = re.compile(r"user\s+stated\s+tensor[\s-]+parallel", re.I)
 # Match statuses under which the golden layout and engine args carry over
-# (golden_configs.py select): `different_image` drops only the image's env.
+# (golden_configs.py select), the env included.
 _SERVING_MATCHES = ("exact", "different_image")
 # Set by the run, not the page: max_num_seqs from its own sweep
 # (torch-inference-coder.md), prefix caching off for random-input sweeps
@@ -195,12 +207,67 @@ def serves_model(dep: dict[str, Any], model_id: str) -> bool:
     return model_id in (dep.get("model_id"), dep.get("served_model_name"))
 
 
+def expected_env(golden: dict[str, Any]) -> dict[str, Any]:
+    """The golden env a deployment must apply."""
+    env = (golden.get("deployment") or {}).get("env")
+    return dict(env) if isinstance(env, dict) else {}
+
+
+def _override_ok(overrides: Any, name: str, value: Any) -> bool:
+    """Whether `name` is overridden to `value`, a set value, with a stated
+    reason. An unset or empty value is a missing variable, not an override."""
+    entry = overrides.get(name) if isinstance(overrides, dict) else None
+    if not isinstance(entry, dict) or entry.get("value") is None:
+        return False
+    reason = entry.get("reason")
+    return (normalize(entry["value"]) != ""
+            and normalize(entry["value"]) == normalize(value)
+            and isinstance(reason, str) and bool(reason.strip()))
+
+
+def _env_note(dep: dict[str, Any], expected: dict[str, Any]) -> str:
+    """The pass detail for an applied golden env, naming the overrides."""
+    parallelism = dep.get("parallelism") or {}
+    applied = parallelism.get("golden_env_applied") or {}
+    overrides = parallelism.get("golden_env_overrides") or {}
+    changed = [
+        f"{k}={applied[k]}: {overrides[k]['reason'].strip()}"
+        for k, v in sorted(expected.items())
+        if normalize(applied[k]) != normalize(v)
+    ]
+    note = f", {len(expected)} golden env variables applied"
+    if changed:
+        note += f" ({len(changed)} overridden: {'; '.join(changed)})"
+    return note
+
+
+def unaccounted_env(dep: dict[str, Any],
+                    expected: dict[str, Any]) -> dict[str, Any]:
+    """Golden env variables the deployment does not record as applied with
+    the config's value or a reasoned override, mapped to the value it
+    records (None if none)."""
+    parallelism = dep.get("parallelism") or {}
+    applied = parallelism.get("golden_env_applied")
+    applied = applied if isinstance(applied, dict) else {}
+    overrides = parallelism.get("golden_env_overrides")
+    out = {}
+    for name, value in expected.items():
+        if name not in applied:
+            out[name] = None
+        elif normalize(
+                applied[name]) != normalize(value) and not (_override_ok(
+                    overrides, name, applied[name])):
+            out[name] = applied[name]
+    return out
+
+
 def check_served(golden: dict[str, Any] | None, model_id: str,
                  config_id: str) -> tuple[bool, str]:
     """Whether a deployment records the golden config and serves its args."""
     if golden is None:
         return False, "no exact golden_config.json to compare against"
     expected = (golden.get("deployment") or {}).get("engine_args") or {}
+    env_expected = expected_env(golden)
     notes = []
     for path in find_files("deployments*.json"):
         for dep in _deployments(_load(path)):
@@ -229,9 +296,23 @@ def check_served(golden: dict[str, Any] | None, model_id: str,
                 if k not in dep or normalize(dep.get(k)) != normalize(v)
             }
             if not wrong:
+                env_judged = (bool(env_expected)
+                              and golden.get("env_carries_over") is True)
+                env_missing = (unaccounted_env(dep, env_expected)
+                               if env_judged else {})
+                if env_missing:
+                    notes.append(f"{path}: golden env not recorded as "
+                                 f"applied (golden_env_applied, or a "
+                                 f"golden_env_overrides entry with a "
+                                 f"reason): {env_missing}")
+                    continue
+                env_note = (
+                    _env_note(dep, env_expected) if env_judged else
+                    ", golden env not judged (golden_config.json "
+                    "predates env_carries_over)" if env_expected else "")
                 return True, (f"{path}: golden_id matches and all "
-                              f"{len(compared)} engine args match "
-                              f"(not compared: {sorted(ignored)})")
+                              f"{len(compared)} engine args match"
+                              f"{env_note} (not compared: {sorted(ignored)})")
             notes.append(f"{path}: differs on {wrong}")
     return False, "; ".join(notes) or "no deployments*.json found"
 

@@ -539,7 +539,7 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(res["config_id"],
                          "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx")
 
-    def test_another_image_drops_the_env(self):
+    def test_another_image_keeps_layout_and_args(self):
         res = self._select("zai-org/GLM-5.2-FP8",
                            16,
                            "8192:1024:8",
@@ -548,9 +548,32 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(res["match"], "different_image")
         self.assertEqual(res["deployment"]["image"],
                          "registry.example/other:tag")
-        self.assertEqual(res["deployment"]["env"], {})
+        self.assertIsNone(res["deployment"]["image_digest"])
         self.assertEqual(
             res["deployment"]["engine_args"]["tensor_parallel_size"], 16)
+
+    def test_another_image_keeps_the_env(self):
+        exact = self._select("zai-org/GLM-5.2-FP8", 16, "8192:1024:8", hosts=2)
+        other = self._select("zai-org/GLM-5.2-FP8",
+                             16,
+                             "8192:1024:8",
+                             hosts=2,
+                             image="registry.example/other:tag")
+        self.assertEqual(exact["match"], "exact")
+        self.assertEqual(other["match"], "different_image")
+        self.assertTrue(exact["deployment"]["env"])
+        self.assertEqual(other["deployment"]["env"],
+                         exact["deployment"]["env"])
+        self.assertIs(exact["env_carries_over"], True)
+        self.assertIs(other["env_carries_over"], True)
+        # What the deployment sets for itself stays out: the page's env
+        # holds such a variable, and the selected env does not.
+        raw = next(c["config"] for c in gc.load_configs()
+                   if c["config"].get("id") == exact["config_id"])
+        own = [k for k in raw["required"]["env"] if gc.DEPLOYMENT_ENV.match(k)]
+        self.assertTrue(own)
+        for name in own:
+            self.assertNotIn(name, other["deployment"]["env"])
 
     def test_flags_parse_to_engine_args(self):
         self.assertEqual(gc._flag("--max-logprobs=0"), ("max_logprobs", "0"))

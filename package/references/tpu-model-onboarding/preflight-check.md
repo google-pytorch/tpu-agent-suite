@@ -141,16 +141,22 @@ If a job on the golden image fails with `The image could not be pulled:`
 (`ErrImagePull` or `ImagePullBackOff`, usually `403 Forbidden`), the cluster's
 nodes have no read access to that image: rerun `select` with
 `--image <the configured image>`, which answers `different_image`, and go on
-on the configured image with the golden TP and engine arguments but none of
-the config's environment. Tell the user that the golden image needs read access
-granted to the nodes' service account, and that the deployment runs without
-the configuration's tuning until then.
+on the configured image with the golden TP, engine arguments and environment.
+Tell the user that the golden image needs read access granted to the nodes'
+service account, and that the deployment runs on an image the configuration
+was not tuned for until then.
 
 Only a `gke_job` profile runs jobs on an image of the job's choosing; on a
 backend that runs on the host (`gce_tpu_vm`, `gke_pod`, `local`) `--image`
 does nothing. There, an `exact` match cannot run on the golden image: rerun
 `select` with `--image <the profile's image, or host>`, which answers
-`different_image`, and go on as above, without the config's environment.
+`different_image`, and go on as above.
+
+On `different_image` the config's environment (`deployment.env`) still
+carries over: some of it is how the config runs at all, not its image's
+tuning -- a startup timeout the server needs (`VLLM_ENGINE_READY_TIMEOUT_S`),
+the weight quantization (`QUANTIZE_ON_LOAD_PREFIXES`), the HTTP keep-alive.
+The coder applies all of it (torch-inference-coder.md, Task 1).
 
 ### Step 3: Check in the Task Image
 

@@ -1039,10 +1039,12 @@ def select(model: str,
     Configs of the engine's backend, for this exact checkpoint and chip
     generation, take part. A full one on this slice's devices and hosts
     whose max_model_len holds the request's points is an `exact` match
-    (`different_image` when `image` is another image: its env is then left
-    out, being tuned for its own image). Otherwise a config whose TP is
-    known and divides the devices, and whose layout does not rely on expert
-    parallelism, gives only that TP (`compatible`).
+    (`different_image` when `image` is another image; the config's env
+    still comes along, since some of it -- a startup timeout,
+    quantize-on-load -- is how the config runs, not its image's tuning).
+    Otherwise a config whose TP is known and divides the devices, and whose
+    layout does not rely on expert parallelism, gives only that TP
+    (`compatible`).
     """
     max_len, peak = _points(points)
     result = {"match": "none", "model": model, "skipped": []}
@@ -1146,8 +1148,12 @@ def select(model: str,
          _pinned(image or cfg.get("image"), cfg.get("image_digest"))),
         "engine_args":
         args,
-        "env": {} if other else deployment_env(cfg),
+        "env":
+        deployment_env(cfg),
     }
+    # Tells readers (the eval's golden_config_pickup) that `env` is to be
+    # applied in full on either match; files without it predate that.
+    result["env_carries_over"] = True
     result["caveats"] = list(cfg.get("measurement_caveats") or [])
     result["runnable_as_written"] = cfg.get("runnable_as_written")
     return result
