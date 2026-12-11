@@ -823,3 +823,5 @@
 {"task": "arch-specs", "kind": "question", "query": "gemma 4 31b architecture for a roofline", "want": ["arch-spec-gemma-4-31b"]}
 {"task": "golden-configs", "kind": "question", "query": "gemma 4 26b a4b serving config on tpu7x with vllm", "want": ["golden-config-gemma-4-26b-a4b"]}
 {"task": "golden-configs", "kind": "question", "query": "how to serve qwen3.6 27b with mtp on v7x", "want": ["golden-config-qwen3-6-27b"]}
+{"task": "golden-configs", "kind": "question", "query": "qwen35 27b serving config on tpu7x", "want": ["golden-config-qwen3-5-27b"]}
+{"task": "golden-configs", "kind": "question", "query": "qwen3.5 27b with bf16 mamba ssm cache on tpu7x", "want": ["golden-config-qwen3-5-27b"]}

@@ -5,7 +5,7 @@ provenance: doc
 source: torchtitan/models/qwen3_5/README.md
 updated: 2026-10-15
 generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
-scope: {kind: arch_spec, model_family: qwen, model_ids: [Qwen/Qwen3.5-397B-A17B-FP8, Qwen/Qwen3.5-35B-A3B-FP8, Qwen/Qwen3.8-27B]}
+scope: {kind: arch_spec, model_family: qwen, model_ids: [Qwen/Qwen3.5-27B, Qwen/Qwen3.5-397B-A17B-FP8, Qwen/Qwen3.5-35B-A3B-FP8, Qwen/Qwen3.8-27B]}
 ---
 # Qwen3.5 model
 

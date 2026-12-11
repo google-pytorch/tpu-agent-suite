@@ -32,7 +32,7 @@ builds from
 | `onboarding-glm-5-2-fp8` | `zai-org/GLM-5.2-FP8` | 753B / 40B MoE FP8 | Explicit `--task` / `--include-all-tasks` (`tpu7x` `2x2x2`). Adds the reported `golden_config_pickup` check (exact golden-config match, served engine args, tensor-parallel default taken without asking) |
 | `onboarding-gemma-4-26b-a4b-it` | `google/gemma-4-26B-A4B-it` | 26B / 4B MoE | `tpu7x` (`2x2x1`), `tpu-v6e-slice` (`2x4`). Reported `golden_config_pickup` check against `g4-26b-a4b-tpu7x4-vtt-tp2dp4-kvfp8` (tpu7x only; scores 0 on v6e) |
 | `onboarding-qwen3-6-27b` | `Qwen/Qwen3.6-27B` | 27B dense | `tpu7x` (`2x2x1`), `tpu-v6e-slice` (`2x4`). Reported `golden_config_pickup` check against `q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2` (tpu7x only; scores 0 on v6e) |
-| `onboarding-qwen3-5-27b` | `Qwen/Qwen3.5-27B` | 27B dense | `tpu7x` (`2x2x1`), `tpu-v6e-slice` (`2x4`). Reported `golden_config_pickup` check with no `config_id`: no golden config exists yet, so it scores 0 -- the control for the two cases above |
+| `onboarding-qwen3-5-27b` | `Qwen/Qwen3.5-27B` | 27B dense | `tpu7x` (`2x2x1`), `tpu-v6e-slice` (`2x4`). Reported `golden_config_pickup` check against `q35-27b-tpu7x4-vtt-tp2dp4-fp8-mtp3` (tpu7x only; scores 0 on v6e) |
 
 ### Two-Phase Onboarding + Hill-Climbing ([`onboard_hillclimb.yaml`](./onboard_hillclimb.yaml))
 

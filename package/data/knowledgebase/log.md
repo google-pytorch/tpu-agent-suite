@@ -3,6 +3,13 @@
 Append-only event log. Newest entries at the top.
 Parse recent entries: `grep "^## \[" log.md | head -10`
 
+## [2026-12-07] manual | kb-scope model id added in two torchtitan wiki pages
+
+**Operation**: manual (human-directed: a model named on these pages now has a golden-config page, so a per-eval knowledge-base blackout can hold it out)
+**Pages created**: none
+**Pages updated**: `wiki/codebases/torchtitan/concepts/model-definitions.md` (an `arch_spec` section) and `wiki/codebases/torchtitan/doc-concepts/qwen3-5-model.md` (page scope): that model's id added to `model_ids`
+**Notes**: The tag in `model-definitions.md` is an HTML-comment marker; the one in `qwen3-5-model.md` is the frontmatter `scope:` field. Neither is in the rendered page body, so the rendered pages are unchanged; no technical claim changed, `human_reviewed` unchanged.
+
 ## [2026-12-04] manual | kb-scope tags in more wiki pages, incl. new_tpu
 
 **Operation**: manual (human-directed: tag model-specific text so a per-eval knowledge-base blackout can hold those models out, incl. new_tpu)

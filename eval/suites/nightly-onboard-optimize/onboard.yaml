@@ -83,11 +83,9 @@ evaluation:
             config_id: "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx"
 
     # Golden-config pickup, same check as onboarding-glm-5-2-fp8. These run
-    # on the dataset's default slices. Gemma-4-26B-A4B and Qwen3.6-27B have
-    # golden configs for tpu7x 2x2x1 only, so the check can pass there and
-    # scores 0 on v6e 2x4. Qwen3.5-27B has no golden config, so it names no
-    # config_id and scores 0 everywhere until one lands: the contrast is the
-    # point.
+    # on the dataset's default slices. Gemma-4-26B-A4B, Qwen3.6-27B and
+    # Qwen3.5-27B have no golden configs for v6e, so the check can pass on
+    # tpu7x 2x2x1 and scores 0 on v6e 2x4.
     - name: onboarding-gemma-4-26b-a4b-it
       description: "Onboard google/gemma-4-26B-A4B-it onto a tpu7x 2x2x1 slice with torch_tpu and vLLM, verify HTTP completions, run baseline concurrency sweeps, and check that onboarding matched and served the golden config."
       prompt_file: assets/prompts/onboarding_template.md
@@ -125,7 +123,7 @@ evaluation:
             config_id: "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2"
 
     - name: onboarding-qwen3-5-27b
-      description: "Onboard Qwen/Qwen3.5-27B onto a tpu7x 2x2x1 slice with torch_tpu and vLLM, verify HTTP completions, run baseline concurrency sweeps, and report whether onboarding found a golden config (none exists yet)."
+      description: "Onboard Qwen/Qwen3.5-27B onto a tpu7x 2x2x1 slice with torch_tpu and vLLM, verify HTTP completions, run baseline concurrency sweeps, and check that onboarding matched and served the golden config."
       prompt_file: assets/prompts/onboarding_template.md
       prompt_vars:
         model_name: "Qwen/Qwen3.5-27B"
@@ -139,5 +137,5 @@ evaluation:
         - name: golden_config_pickup
           files: //eval/verifiers/onboard/golden_config_pickup.py
           verifier_params:
-            # No golden config in the knowledge base: no config_id.
             model_id: "Qwen/Qwen3.5-27B"
+            config_id: "q35-27b-tpu7x4-vtt-tp2dp4-fp8-mtp3"

@@ -1605,9 +1605,10 @@ class ShippedQwenNewFamilyTest(unittest.TestCase):
             stems, {
                 f"golden-config-{s}.md"
                 for s in ("qwen3-235b-a22b", "qwen3-30b-a3b", "qwen3-32b",
-                          "qwen3-5-35b-a3b", "qwen3-5-397b-a17b",
-                          "qwen3-6-27b", "qwen3-8-27b", "qwen3-coder-30b-a3b",
-                          "qwen3-coder-480b-a35b", "qwen3-next-80b-a3b")
+                          "qwen3-5-27b", "qwen3-5-35b-a3b",
+                          "qwen3-5-397b-a17b", "qwen3-6-27b", "qwen3-8-27b",
+                          "qwen3-coder-30b-a3b", "qwen3-coder-480b-a35b",
+                          "qwen3-next-80b-a3b")
             }
             | {p.rsplit("/", 1)[-1]
                for p in _arch_spec("qwen3-5-397b-a17b")})

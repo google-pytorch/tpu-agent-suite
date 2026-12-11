@@ -360,7 +360,7 @@ reuse the upstream Qwen3 layer builders.
 
 <!-- /kb-scope -->
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-27B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
 
 **Qwen3.5 / Qwen3.6 / Qwen3.8 (hybrid attention, multimodal).** Per its README: "75% GatedDeltaNet
 (linear attention) + 25% full attention with output gating and partial RoPE", a ViT vision encoder

@@ -33,6 +33,7 @@ GLM52 = "zai-org/GLM-5.2-FP8"
 QWEN_MODELS = {
     "Qwen/Qwen3.5-397B-A17B-FP8",
     "Qwen/Qwen3.5-35B-A3B-FP8",
+    "Qwen/Qwen3.5-27B",
     "Qwen/Qwen3.6-27B",
     "Qwen/Qwen3.8-27B",
     "Qwen/Qwen3-32B",
