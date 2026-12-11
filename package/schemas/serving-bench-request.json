@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "tpu-serving-bench Request",
-  "description": "Input payload for the tpu-serving-bench agent: start, measure or stop inference servers of one model on pinned images, each with an optional vllm_torchtpu change: a campaign-repo ref, registry patches, or a Hillclimber `candidate_id`. `bench` measures each arm with one serving sweep and compares it with the baseline arm; `serve` starts one server per arm, verifies it and leaves it running; `eval` scores mmlu_pro on the stack arm, against a recorded baseline or the baseline arm, under the benchmark's server command, and applies the fixed 1.5pp gate; `stop` cancels servers it started. The agent writes a bench request back as serving_bench_request.json with `hardware` and `plan` filled, so a later stage can re-send that file to rerun the identical measurement.",
+  "description": "Input payload for the tpu-serving-bench agent: start, measure or stop inference servers of one model across compute backends, each arm carrying an optional container image (required and digest-pinned for `plugin` or `candidate_id` arms and multi-arm comparisons; tag allowed for single-arm onboarding; omitted when `isolated_container_jobs` is `false`) and an optional vllm_torchtpu change: a campaign-repo ref (`plugin`), registry patches (`patches`), or a Hillclimber `candidate_id`. `bench` measures each arm (parallel serving sweep when `supports_parallel_sweep` is `true`, or single-server port-forward bench when `slot_mode` is `\"single\"`) and compares it with the baseline arm; `serve` starts one server per arm, verifies it and leaves it running; `eval` scores mmlu_pro on the stack arm, against a recorded baseline or the baseline arm, under the benchmark's server command, and applies the fixed 1.5pp gate; `stop` cancels servers it started. The agent writes a bench request back as serving_bench_request.json with `hardware` and `plan` filled on pool backends (or `compute_profile` on single-target backends), so a later stage can re-send that file to rerun the identical measurement.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -94,8 +94,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "accelerator_type",
-        "topology"
+        "accelerator_type"
       ],
       "description": "The TPU each server runs on. Required by bench, serve and eval.",
       "properties": {
@@ -106,31 +105,134 @@
         },
         "topology": {
           "type": "string",
-          "pattern": "^\\d+(x\\d+)*$"
+          "pattern": "^\\d+(x\\d+)*$",
+          "description": "Slice topology (e.g. 2x2x2) when declared by the compute profile; omit when unknown."
         }
       }
     },
     "hardware": {
       "type": "string",
       "minLength": 1,
-      "description": "The tpu_slots.py hardware key every server books. Absent: the first arm's sweep picks the session's one kind and later arms are pinned to it; with several keys already listed, invalid_input."
+      "description": "The tpu_slots.py hardware key every server books on pool backends (`slot_mode == \"pool\"`; optional sanity check on single-target backends where `compute_profile` selects the slot). Absent on a pool backend: the first arm's sweep picks the session's one kind and later arms are pinned to it; with several keys already listed on that backend, invalid_input."
+    },
+    "compute_profile": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "description": "bench and serve (single-target / stateful backends only, `slot_mode == \"single\"`, e.g. `gce_tpu_vm`, `gke_pod`, `local`): the compute profile to pin slot claims to, since single-target machines are not interchangeable by hardware key. Omit on pool backends (`slot_mode == \"pool\"`, e.g. `gke_job`), where `hardware` selects the slot pool instead, and on `eval` and `stop`. Absent on a single-target backend: uses the run's active profile (`config show --json`). Filled in Route B's replay `serving_bench_request.json` so replays target the same machine."
     },
     "arms": {
       "type": "array",
-      "description": "bench, serve and eval: the servers to run, one image and optional plugin ref, patches, or Hillclimber `candidate_id` each. A bench marks exactly one `baseline: true`; the others are compared with it. An eval has the baseline and the stack, or the stack alone when its config has no baseline.",
+      "minItems": 1,
+      "description": "bench, serve and eval: the servers to run, each with an optional container image (required and digest-pinned for `plugin` and `candidate_id` arms, and digest-pinned on every arm when there are two or more container arms; omitted when `isolated_container_jobs` is `false`) and optional plugin ref, registry patches, or Hillclimber `candidate_id`. A bench marks exactly one `baseline: true`; the others are compared with it. An eval has the baseline and the stack, or the stack alone when its config has no baseline.",
+      "oneOf": [
+        {
+          "items": {
+            "required": [
+              "image"
+            ],
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "string",
+                "pattern": "@sha256:[0-9a-f]+$"
+              }
+            }
+          },
+          "description": "Every arm carries a digest-pinned image. The `additionalProperties: {}` in these branches lets an arm's other keys through; without it the branch rejects them and never matches."
+        },
+        {
+          "items": {
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "null"
+              }
+            }
+          },
+          "description": "Every arm omits `image` (single-target backends with `isolated_container_jobs: false`). Outer `items.properties.image` requires `string`, so `type: \"null\"` matches if and only if `image` is absent on every arm."
+        },
+        {
+          "minItems": 1,
+          "items": {
+            "required": [
+              "image"
+            ],
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "string",
+                "pattern": "^(?!.*@sha256:[0-9a-f]+$)"
+              }
+            }
+          },
+          "description": "Every arm on an image named by tag: accepted for one arm alone, which is compared with nothing."
+        },
+        {
+          "minItems": 2,
+          "items": {
+            "required": [
+              "image"
+            ],
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "string",
+                "pattern": "^(?!.*@sha256:[0-9a-f]+$)"
+              }
+            }
+          },
+          "description": "Two or more arms on tags: matches here too, so it is rejected. A tag can move between arms, and then they no longer run one image. Arms that mix a tag with a digest or with no image match no branch."
+        }
+      ],
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "label",
-          "image"
+          "label"
         ],
+        "dependentRequired": {
+          "plugin": [
+            "image"
+          ],
+          "candidate_id": [
+            "image"
+          ]
+        },
         "oneOf": [
-          { "description": "Zero or one of `plugin`, `patches`, or `candidate_id` (and `candidate_id` without `server_args`)." },
+          { "description": "Zero or one of `plugin`, `patches`, or `candidate_id` (and `candidate_id` without `server_args`), with digest-pinned `image` for `plugin` and `candidate_id`." },
           { "required": ["plugin", "patches"] },
           { "required": ["plugin", "candidate_id"] },
           { "required": ["patches", "candidate_id"] },
-          { "required": ["candidate_id", "server_args"] }
+          { "required": ["candidate_id", "server_args"] },
+          {
+            "required": [
+              "plugin",
+              "image"
+            ],
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "string",
+                "pattern": "^(?!.*@sha256:[0-9a-f]+$)"
+              }
+            },
+            "description": "`plugin` with a non-digest image: matches here too, so it is rejected. `additionalProperties: {}` lets the arm's other keys through; without it this branch never matches."
+          },
+          {
+            "required": [
+              "candidate_id",
+              "image"
+            ],
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "string",
+                "pattern": "^(?!.*@sha256:[0-9a-f]+$)"
+              }
+            },
+            "description": "`candidate_id` with a non-digest image: matches here too, so it is rejected."
+          }
         ],
         "properties": {
           "label": {
@@ -143,8 +245,8 @@
           },
           "image": {
             "type": "string",
-            "pattern": "@sha256:[0-9a-f]+$",
-            "description": "The pinned image, by digest. Nothing is built."
+            "minLength": 1,
+            "description": "Container image when `isolated_container_jobs` is `true` (pin by `@sha256:` digest for `plugin` / `candidate_id` arms and multi-arm A/B comparisons; tag allowed for single-arm onboarding). Omit when `isolated_container_jobs` is `false`. Nothing is built."
           },
           "plugin": {
             "type": "object",
@@ -406,7 +508,7 @@
           },
           "image": {
             "type": "string",
-            "pattern": "@sha256:[0-9a-f]+$"
+            "minLength": 1
           },
           "plugin": {
             "type": "object",

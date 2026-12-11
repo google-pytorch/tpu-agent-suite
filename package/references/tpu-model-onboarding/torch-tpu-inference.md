@@ -207,26 +207,37 @@ next.
     the server imports the module at `patches_path`. The
     manifest is not baked into the script; it travels beside it as an
     `--input` when the job is submitted.
--   [ ] **Step 2b: Hand a vLLM deployment back (vLLM on an
-    `isolated_container_jobs` backend with the image pinned by digest; not in
-    candidate mode)**: launch nothing and
-    claim no slot; the work you line up claims its own when it runs. Any
-    other backend, or an image named by tag only, continues at Step 3. Run
-    Step 4 (parity) when it applies and skip Steps 0.1b, 3, 5, 5b and 5c.
+-   [ ] **Step 2b: Hand a vLLM deployment back (every vLLM deployment on any
+    backend with `slot_mode` in `("pool", "single")`; not in candidate mode)**:
+    launch nothing and claim no slot; the work you line up claims its own when
+    it runs. Run Step 4 (parity) when it applies and skip Steps 0.1b, 3, 5, 5b
+    and 5c. On a backend without slot support (`slot_mode` is `null`), or when
+    the request supplies its own custom benchmark script or client, skip Step
+    2b and continue at Step 3 instead.
     Line up the serving as tpu-serving-bench requests
     ({{schema:serving-bench-request.json}}), each with:
-    -   this `run_id`, `engine: "vllm"`, `model`, `tpu`, and a `label`
+    -   this `run_id`, `engine: "vllm"`, `model`, `tpu` (`accelerator_type`,
+        plus `topology` when declared by the profile; omit `topology` when
+        absent), and a `label`
         unique to the request and the attempt (`onboard-bench-1`,
         `onboard-serve-1`; the next attempt after a `handback.failure`
         uses `-2`);
-    -   one `baseline: true` arm on the deployment's image by digest (the
-        golden config's `deployment.image_ref` when preflight matched one
-        `exact`; with no `image_ref`, the golden image is named by tag only,
-        and Step 3 applies),
-        with `patches` the registry patches the recipe applies (each
-        file `apply_vllm_patch.sh` is given), and the recipe's own
-        `apply_vllm_patch.sh` lines removed, since serve_vllm.sh applies
-        the arm's patches;
+    -   when `backend_capabilities[backend].slot_mode` (read in Step 0.1 from
+        `config show --json`) is `"single"`, `compute_profile` set to the
+        active compute profile (`active_profile`), so `tpu-serving-bench`
+        claims and submits to the exact target onboarding prepared rather than
+        another profile sharing the same hardware key;
+    -   one `baseline: true` arm: when
+        `backend_capabilities[backend].isolated_container_jobs` is `true`,
+        include `image` (the golden config's `deployment.image_ref`, or
+        `deployment.image` when `image_ref` is null, if preflight matched one
+        `exact`; otherwise the active profile's `image`, or `docker_image` on
+        profiles whose driver defines `docker_image`, omitting `image` if
+        unset); when `isolated_container_jobs` is `false`, omit `image`. Put
+        the registry patches the recipe applies (each file
+        `apply_vllm_patch.sh` is given) in `patches`, and remove the recipe's
+        own `apply_vllm_patch.sh` lines, since `serve_vllm.sh` applies the
+        arm's patches;
     -   `deployment`: `launch_recipe`, `deployments_json`, `port`,
         `max_model_len` (the context-length key in `deployments.json`),
         `inputs` (every `--input` Step 3 would submit, `fetch_weights.py`
@@ -247,9 +258,10 @@ next.
     5's report, record the benchmark's files as Step 5c says, and go to Step
     6. A `handback.failure` goes back to Step 2 with its logs, as Step 3's
     failure path says, and returns `serve_pending` again with new labels.
-    With `handback.run_here`, continue at Step 3 as for any other engine.
--   [ ] **Step 3: Deploy, Forward, Monitor Health (not for vLLM, Step 2b,
-    unless `handback.run_here`)**: Using the
+    With `handback.run_here` (for example a non-`random` workload), continue
+    at Step 3 as for any other engine.
+-   [ ] **Step 3: Deploy, Forward, Monitor Health (not for vLLM handed back in
+    Step 2b, unless `handback.run_here`)**: Using the
     torch-inference-coder instructions, submit the recipe (with `--serve` in
     serving mode only) under a `--name` you choose, then recover the **`job_id`** with
     `compute job list --json` -- never by command substitution on `submit`,

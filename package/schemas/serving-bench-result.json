@@ -45,7 +45,7 @@
         "blocked",
         "failed"
       ],
-      "description": "'measured' (bench): every arm's sweep ran, or the arm was settled as `base_mismatch`. 'evaluated' (eval): the stack arm was scored and compared with the baseline. 'served' (serve): every arm's server is up and verified, and left running. 'stopped' (stop): every named server is cancelled and its slot free. 'invalid_input': the request cannot be run as given, an engine with no procedure here included; every gap is in `missing`. 'blocked': a backend lacking scheduled container-job pool capabilities, or no slot of the hardware key. 'failed': the baseline arm or a server failed past the relaunch limit, an arm of an eval or the baseline arm of a bench hit `base_mismatch`, or a script failed. Except for 'served' (and servers a bench was asked to keep), every server and slot this request started is released before returning."
+      "description": "'measured' (bench): every arm's sweep ran, or the arm was settled as `base_mismatch`. 'evaluated' (eval): the stack arm was scored and compared with the baseline. 'served' (serve): every arm's server is up and verified, and left running. 'stopped' (stop): every named server is cancelled and its slot free. 'invalid_input': the request cannot be run as given, an engine with no procedure here included; every gap is in `missing`. 'blocked': a backend with no slot support (`slot_mode: null`), no free slot of the hardware key or `compute_profile`, or a request requiring `isolated_container_jobs: true` (`action: eval`, any `plugin`/`candidate_id` arm, any explicit arm `image`, or a multi-arm request with non-empty `patches`) on a backend lacking it. 'failed': the baseline arm or a server failed past the relaunch limit, an arm of an eval or the baseline arm of a bench hit `base_mismatch`, or a script failed. Except for 'served' (and servers a bench was asked to keep), every server and slot this request started is released before returning."
     },
     "summary": {
       "type": "string",
@@ -76,7 +76,6 @@
         "additionalProperties": false,
         "required": [
           "label",
-          "image",
           "patch"
         ],
         "oneOf": [
@@ -93,7 +92,8 @@
             "type": "boolean"
           },
           "image": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "plugin": {
             "type": "object",
@@ -359,7 +359,7 @@
           },
           "image": {
             "type": "string",
-            "pattern": "@sha256:[0-9a-f]+$"
+            "minLength": 1
           },
           "plugin": {
             "type": "object",

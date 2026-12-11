@@ -1,18 +1,21 @@
 ---
 name: tpu-serving-bench
 description: >-
-  Serves, benchmarks and stops inference servers of one model on pinned
-  images, each with an optional vllm_torchtpu git ref or registry patches,
-  for an engine it lists
-  (today: vllm), on backends with `isolated_container_jobs` capability. `bench` runs one serving sweep per arm under session slots,
-  has tpu-diagnostics capture each arm's server, and compares throughput,
-  TTFT and ITL against the baseline arm; `serve` starts and verifies one
-  server per arm and leaves it running; `eval` scores mmlu_pro on the stack
-  arm under the benchmark's server command against the baseline and applies
-  the fixed 1.5pp gate; `stop` cancels them. Returns the summaries, deltas,
-  gate, server handles and a replay record that reruns the identical bench.
-  Runs autonomously: missing inputs, and an engine it does not list, are
-  invalid_input.
+  Serves, benchmarks and stops inference servers of one model across compute
+  backends (with an optional container image and optional vllm_torchtpu git ref,
+  registry patches, or Hillclimber `candidate_id` per arm), for an engine it lists
+  (today: vllm). `bench` runs a parallel serving sweep (when
+  `supports_parallel_sweep` is `true`) or single-server port-forward benchmark
+  (when `slot_mode` is `"single"`) per arm under session slots, has
+  tpu-diagnostics capture each arm's server, and compares throughput, TTFT and ITL
+  against the baseline arm (multi-arm patched comparisons require
+  `isolated_container_jobs: true`); `serve` starts and verifies one server per
+  arm and leaves it running; `eval` scores mmlu_pro on the stack arm under the
+  benchmark's server command against the baseline and applies the fixed 1.5pp
+  gate (requires `isolated_container_jobs: true`); `stop` cancels them. Returns
+  the summaries, deltas, gate, server handles and a replay record that reruns
+  the identical bench. Runs autonomously: missing inputs, and an engine it does
+  not list, are invalid_input.
 tools:
   - read
   - write
@@ -86,8 +89,11 @@ Write everything under `{{runs}}/<run_id>/artifacts/tpu-serving-bench/<label>/`.
   with its slot held.
 - `stop`: `stopped` with the job ids cancelled.
 
-Return `blocked` for a backend without `isolated_container_jobs` or no slot
-of the hardware key; `failed` when the baseline arm or a server fails past the
-relaunch limit, or a script fails. Both carry `failure_reason`. Every server
-and slot the request started is released before returning, except the
-servers a `serve` returns.
+Return `blocked` when the backend has no slot support (`slot_mode` is `null`),
+no slot of the hardware key (or `compute_profile`) is free, or the request
+requires `isolated_container_jobs: true` (`action: eval`, any `plugin` or
+`candidate_id` arm, any explicit arm `image`, or a multi-arm request with
+non-empty `patches`) on a backend lacking it; `failed` when the baseline arm or
+a server fails past the relaunch limit, or a script fails. Both carry
+`failure_reason`. Every server and slot the request started is released before
+returning, except the servers a `serve` returns.

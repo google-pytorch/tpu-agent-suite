@@ -293,14 +293,17 @@ are the serving configuration: tpu-agent hands both files to tpu-kernel-developm
 whose harness is built from them, and a configuration that reaches it only as
 a sentence in your `summary` is one it has to reconstruct.
 
-A vLLM deployment on an `isolated_container_jobs` backend, with its image
-pinned by digest, is not yours to launch. Prepare it -- preflight, unwiring, `deployments.json`, the
-launch recipe, and parity, your one TPU job -- and return `serve_pending`
+Every vLLM deployment — on any slot-bookable compute backend (`slot_mode` is
+`"pool"` or `"single"`) and whether its profile uses a digest-pinned image, a
+tag-only image, or no container image — is not yours to launch (outside
+`mode: "candidate"`). Prepare it -- preflight, unwiring, `deployments.json`,
+the launch recipe, and parity, your one TPU job -- and return `serve_pending`
 with the two files above and the serving requests you lined up
-(torch-tpu-inference.md's Step 2b). tpu-agent routes its serving, verification, benchmark
-and teardown to whoever can take them. vLLM on any other backend, or on an
-image named by tag only, and every other engine, you deploy, verify and
-benchmark yourself, as on main, and report `success`.
+(torch-tpu-inference.md's Step 2b). tpu-agent routes its serving,
+verification, benchmark and teardown to whoever can take them. vLLM on a
+backend without slot support (`slot_mode` is `null`) or with a benchmark
+script or client the request supplies, and every other engine (such as SGLang
+or FastAPI), you deploy, verify and benchmark yourself, and report `success`.
 
 A request with `handback` wakes an onboarding that returned `serve_pending`.
 It comes with the same `run_id`, so your prepared deployment is already under
@@ -310,9 +313,9 @@ verification report as Step 5's, the benchmark's files as Step 5c says, and
 `failure` is a launch that did not come up: change the recipe only in answer
 to its logged exception, as torch-inference-coder Step 3e says, and return
 `serve_pending` again, or `failed` after two such fixes. With
-`run_here: true`, nothing else could serve it: take the path every other
-engine takes, Steps 3 to 5c, as if torch-tpu-inference.md's Step 2b had not
-applied.
+`run_here: true` (for example a non-`random` workload that tpu-serving-bench
+does not handle), take the path every other engine takes, Steps 3 to 5c, as
+if torch-tpu-inference.md's Step 2b had not applied.
 
 When a golden config was used, the `summary` names its id and page, whether
 it matched `exact` or `different_image`, the image the deployment ran on, its

@@ -110,11 +110,170 @@ class TestServingBenchSchemas(unittest.TestCase):
                 self.assertNotEqual(utils.validate_instance(request, schema),
                                     [])
 
-    def test_an_arm_on_a_moving_tag_is_invalid(self):
+    def test_plugin_and_candidate_arms_require_digest_pinned_image(self):
+        """`plugin` and `candidate_id` arms need a digest-pinned image; bare/patches arms may omit image or use a tag."""
         schema = _load(REQUEST)
         request = _example(schema, "bench")
-        request["arms"] = [dict(request["arms"][0], image="vllm/vllm:latest")]
-        self.assertNotEqual(utils.validate_instance(request, schema), [])
+        plugin_arm = next(a for a in request["arms"] if "plugin" in a)
+        cand_arm = {
+            "label": "cand",
+            "image": plugin_arm["image"],
+            "candidate_id": 7,
+        }
+        for arm in (plugin_arm, cand_arm):
+            with self.subTest(arm_label=arm["label"]):
+                # Moving tag with `plugin` or `candidate_id` is rejected.
+                bad_tag = dict(arm, image="vllm/vllm:latest")
+                self.assertNotEqual(
+                    utils.validate_instance(dict(request, arms=[bad_tag]),
+                                            schema), [])
+                # Missing image with `plugin` or `candidate_id` is rejected.
+                no_img = {k: v for k, v in arm.items() if k != "image"}
+                self.assertNotEqual(
+                    utils.validate_instance(dict(request, arms=[no_img]),
+                                            schema), [])
+                # An image that is only a newline is no digest either.
+                blank = dict(arm, image="\n")
+                self.assertNotEqual(
+                    utils.validate_instance(dict(request, arms=[blank]),
+                                            schema), [])
+        # Non-plugin onboarding arm with a tag image or without an image
+        # (single-target backend) is accepted.
+        bare_arm = {"label": "baseline", "baseline": True}
+        tag_arm = {
+            "label": "baseline",
+            "baseline": True,
+            "image": "vllm/vllm:latest",
+        }
+        for ok in (bare_arm, tag_arm):
+            with self.subTest(arm=ok):
+                self.assertEqual(
+                    utils.validate_instance(dict(request, arms=[ok]), schema),
+                    [])
+        # Unknown keys on an arm are still rejected by outer additionalProperties: false.
+        extra_key_arm = dict(bare_arm, unknown_field=1)
+        self.assertNotEqual(
+            utils.validate_instance(dict(request, arms=[extra_key_arm]),
+                                    schema), [])
+
+    def test_arms_that_are_compared_run_images_pinned_by_digest(self):
+        """One arm alone may name a tag; multi-arm comparisons must all use digests or all omit image."""
+        schema = _load(REQUEST)
+        request = _example(schema, "bench")
+        digest = next(a for a in request["arms"] if "plugin" in a)["image"]
+        tag = "vllm/vllm:latest"
+        baseline = {"label": "baseline", "baseline": True}
+        stack = {
+            "label": "stack",
+            "patches": ["scripts/common/vllm_patches/gpt_oss_mxfp4.py"],
+        }
+
+        def errors(*images):
+            arms = [
+                dict(arm, image=image) if image else arm
+                for arm, image in zip((baseline, stack), images)
+            ]
+            return utils.validate_instance(dict(request, arms=arms), schema)
+
+        for images in ((tag, ), (digest, ), (None, ), (digest, digest),
+                       (None, None)):
+            with self.subTest(accepted=images):
+                self.assertEqual(errors(*images), [])
+        for images in ((tag, tag), (tag, digest), (digest, tag), (tag, None),
+                       (None, tag), (digest, None), (None, digest)):
+            with self.subTest(rejected=images):
+                self.assertNotEqual(errors(*images), [])
+        # Empty arms list is rejected.
+        self.assertNotEqual(
+            utils.validate_instance(dict(request, arms=[]), schema), [])
+
+    def test_an_image_is_a_digest_or_a_tag_never_empty(self):
+        """`servers[].image` and `arms[].image` take any non-empty reference."""
+        request_schema, result_schema = _load(REQUEST), _load(RESULT)
+        stop = _example(request_schema, "stop")
+        served = next(e for e in result_schema["examples"]
+                      if e["status"] == "served")
+        for name, payload, schema, check in (
+            ("stop request", stop, request_schema, utils.validate_instance),
+            ("served result", served, result_schema, _errors),
+        ):
+            server = payload["servers"][0]
+            with self.subTest(payload=name):
+                tagged = dict(server, image="vllm/vllm:latest")
+                self.assertEqual(
+                    check(dict(payload, servers=[tagged]), schema), [])
+                empty = dict(server, image="")
+                self.assertNotEqual(
+                    check(dict(payload, servers=[empty]), schema), [])
+        bench = _example(request_schema, "bench")
+        empty_arm = {"label": "baseline", "baseline": True, "image": ""}
+        self.assertNotEqual(
+            utils.validate_instance(dict(bench, arms=[empty_arm]),
+                                    request_schema), [])
+
+    def test_tpu_topology_is_optional_for_single_slot_profiles(self):
+        """Single-target profiles may omit `tpu.topology`, while malformed values are rejected."""
+        schema = _load(REQUEST)
+        bench = _example(schema, "bench")
+        self.assertEqual(
+            utils.validate_instance(
+                dict(bench, tpu={"accelerator_type": "v6e-4"}), schema), [])
+        self.assertNotEqual(
+            utils.validate_instance(
+                dict(bench,
+                     tpu={
+                         "accelerator_type": "v6e-4",
+                         "topology": "unknown",
+                     }), schema), [])
+
+    def test_compute_profile_is_optional_and_non_empty_for_single_slot_claims(
+            self):
+        """Single-target requests may pin a plain compute profile name without colliding with boolean `profile`."""
+        schema = _load(REQUEST)
+        for action in ("bench", "serve"):
+            request = _example(schema, action)
+            with self.subTest(action=action):
+                for ok_profile in ("v6e-vm-1", "my_vm.1"):
+                    with self.subTest(compute_profile=ok_profile):
+                        self.assertEqual(
+                            utils.validate_instance(
+                                dict(request, compute_profile=ok_profile),
+                                schema), [])
+                for bad_profile in ("", "v6e; id", "v6e'x", "v6e 1",
+                                    "--profile"):
+                    with self.subTest(compute_profile=bad_profile):
+                        self.assertNotEqual(
+                            utils.validate_instance(
+                                dict(request, compute_profile=bad_profile),
+                                schema), [])
+
+    def test_non_container_measured_and_served_results_validate_without_image(
+            self):
+        """Single-target backends omit `image` and `sweep_dir` on measured/served results."""
+        schema = _load(RESULT)
+        served = next(e for e in schema["examples"] if e["status"] == "served")
+        no_img_server = {
+            k: v
+            for k, v in served["servers"][0].items()
+            if k not in ("image", "plugin", "sweep_dir")
+        }
+        self.assertEqual(
+            _errors(dict(served, servers=[no_img_server]), schema), [])
+        measured = next(e for e in schema["examples"]
+                        if e["status"] == "measured")
+        no_img_arm = {
+            k: v
+            for k, v in measured["arms"][0].items()
+            if k not in ("image", "sweep_dir")
+        }
+        self.assertEqual(_errors(dict(measured, arms=[no_img_arm]), schema),
+                         [])
+        self.assertEqual(
+            _errors(dict(measured, hardware="unknown", arms=[no_img_arm]),
+                    schema), [])
+        self.assertNotEqual(
+            _errors(dict(measured, arms=[dict(no_img_arm, image="")]), schema),
+            [])
 
     def test_an_arm_takes_its_own_server_args(self):
         """One arm adds vllm serve flags (an MTP arm); an empty or non-string flag is refused."""
