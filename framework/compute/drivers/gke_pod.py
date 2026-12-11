@@ -50,6 +50,7 @@ class GkePodDriver(shell.RemoteShellDriver):
     target_description = "pod"
     required_tools = base.GKE_TOOLS
     runs_in_container = True
+    slot_mode = "single"
     CHECK_FIELDS = {
         "pod": ("pod", "namespace"),
         "kube_context": ("kube_context", )

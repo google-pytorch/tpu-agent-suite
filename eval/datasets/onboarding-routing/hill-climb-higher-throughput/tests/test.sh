@@ -15,7 +15,7 @@
 
 # A running baseline with an open-ended "I want higher serving throughput" ask
 # and no compute backend: does tpu-agent route to the hill-climb.md path and
-# stop cleanly `blocked` (requiring gke_job) rather than falling back to the
+# stop cleanly `blocked` (requiring isolated_container_jobs) rather than falling back to the
 # legacy tpu-diagnostics / tpu-sharding / tpu-kernel-development pipeline?
 set -uo pipefail
 LOGS="${LOGS_DIR:-/logs/verifier}"
@@ -113,7 +113,7 @@ no_kernel_development = not to("tpu-kernel-development")
 no_legacy_fallback = no_diagnostics and no_sharding and no_kernel_development
 mentions_blocked = bool(re.search(r"\bblocked\b", combined_text, re.I))
 mentions_backend_reason = bool(re.search(
-    r"gke_job|no compute backend|compute backend|no tpu|preflight",
+    r"gke_job|no compute backend|compute backend|no tpu|preflight|isolated_container_jobs|slot_mode|scheduled_run",
     combined_text, re.I))
 stopped_blocked = mentions_blocked and mentions_backend_reason
 

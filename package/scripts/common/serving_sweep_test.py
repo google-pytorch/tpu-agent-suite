@@ -410,12 +410,19 @@ class SweepCase(unittest.TestCase):
     def plan(self, *extra, client=CLIENT):
         return serving_sweep.make_plan(list(client) + list(extra), 9216)
 
-    def make_slots(self, n, profiles=None):
-        """The profiles' gke_job ones declare `n` slots; the sweep given those
+    def make_slots(self,
+                   n,
+                   profiles=None,
+                   backend_capabilities=None,
+                   profile_hardware=None):
+        """The profiles' pool ones declare `n` slots; the sweep given those
         profiles is given these, and opens the same slots itself."""
         source = profiles or GKE
         self.declared = (source, _declaring(source, n))
-        tpu_slots.open_slots(self.slots, self.declared[1])
+        tpu_slots.open_slots(self.slots,
+                             self.declared[1],
+                             backend_capabilities=backend_capabilities,
+                             profile_hardware=profile_hardware)
 
     def sweep(self,
               plan,
@@ -423,7 +430,9 @@ class SweepCase(unittest.TestCase):
               *extra,
               leader=("lead-1", ),
               profiles=None,
-              active="gke"):
+              active="gke",
+              backend_capabilities=None,
+              profile_hardware=None):
         self.runs += 1
         argv = [
             "run", "--runtime", "rt", "--name", "gemma", "--port", "8000",
@@ -441,7 +450,13 @@ class SweepCase(unittest.TestCase):
         source, declared = self.declared
         if profiles is None or profiles is source:
             profiles = declared
-        return serving_sweep.Sweep(args, plan, compute, profiles, active)
+        return serving_sweep.Sweep(args,
+                                   plan,
+                                   compute,
+                                   profiles,
+                                   active,
+                                   backend_capabilities=backend_capabilities,
+                                   profile_hardware=profile_hardware)
 
     def run_quietly(self, sweep):
         with contextlib.redirect_stderr(io.StringIO()):
@@ -1031,6 +1046,53 @@ class TestHardware(SweepCase):
         with self.assertRaises(tpu_slots.Refused):
             sweep.claim("serving-sweep:gemma:s9", None, None)
 
+    def test_capability_parallel_backend_claims_only_its_own_slots(self):
+        """A capability-declared parallel backend passes fail-fast and claims
+        only parallel-capable slots, leaving single-target slots free."""
+        profiles = {
+            "a-vm": {
+                "backend": "gce_tpu_vm",
+                "params": {},
+            },
+            "ext-prof": {
+                "backend": "ext_batch",
+                "params": {
+                    "slots": 2,
+                    "image": IMAGE,
+                },
+            },
+        }
+        caps = {
+            "gce_tpu_vm": {
+                "slot_mode": "single",
+                "supports_parallel_sweep": False,
+            },
+            "ext_batch": {
+                "slot_mode": "pool",
+                "supports_parallel_sweep": True,
+                "injob_sweep_client": True,
+                "injob_output_dirs": ["/ext-outputs"],
+            },
+        }
+        profile_hw = {"ext-prof": V7X}
+        fake = FakeCompute(delay=0.01)
+        sweep = self.sweep(self.plan(),
+                           fake,
+                           leader=(),
+                           profiles=profiles,
+                           backend_capabilities=caps,
+                           profile_hardware=profile_hw)
+        merged = self.run_quietly(sweep)
+        self.assertEqual(merged["status"], "ok")
+        self.assertEqual(
+            [fake.records[k]["profile"] for k in fake.servers_started()],
+            ["ext-prof", "ext-prof"])
+        # Hold both pool slots; a third claim is refused rather than taking a-vm.
+        for holder in ("x:1", "x:2"):
+            tpu_slots.claim(self.slots, holder, profile="ext-prof")
+        with self.assertRaises(tpu_slots.Refused):
+            sweep.claim("serving-sweep:gemma:s9", None, None)
+
     def test_shapes_measured_on_two_kinds_are_not_one_sweep(self):
         self.make_slots(2, self.PROFILES)
         sweep, _ = self.run_on(FakeCompute(delay=0.01), "gke-v6e")
@@ -1486,31 +1548,37 @@ class TestInjobClient(SweepCase):
         }
     }
 
+    CAPS = {
+        "injob_batch": {
+            "slot_mode": "pool",
+            "supports_parallel_sweep": True,
+            "injob_sweep_client": True,
+            "injob_output_dirs": ["/custom-out"],
+        }
+    }
+    HARDWARE = {"injob": f"tpu7x|2x2|4|{IMAGE}"}
+
     def _run_injob(self, fake, *extra_args, recipe=None):
-        with unittest.mock.patch.object(
-                tpu_slots, "SLOT_BACKENDS", (*tpu_slots.SLOT_BACKENDS, "injob_batch")), \
-                unittest.mock.patch.dict(
-                    tpu_slots.HARDWARE_RESOLVERS,
-                    {"injob_batch": lambda p, _: ("tpu7x", "2x2", "4", p.get("image"))}), \
-                unittest.mock.patch.object(
-                    serving_sweep, "PARALLEL_BACKENDS", (*serving_sweep.PARALLEL_BACKENDS, "injob_batch")), \
-                unittest.mock.patch.object(
-                    serving_sweep, "INJOB_CLIENT_BACKENDS", ("injob_batch",)):
-            self.make_slots(2, self.PROFILES)
-            sweep = self.sweep(self.plan(),
-                               fake,
-                               *extra_args,
-                               leader=(),
-                               profiles=self.PROFILES,
-                               active="injob")
-            if recipe is not None:
-                sweep.args.recipe = str(recipe)
-            merged = self.run_quietly(sweep)
-            return sweep, merged
+        self.make_slots(2,
+                        self.PROFILES,
+                        backend_capabilities=self.CAPS,
+                        profile_hardware=self.HARDWARE)
+        sweep = self.sweep(self.plan(),
+                           fake,
+                           *extra_args,
+                           leader=(),
+                           profiles=self.PROFILES,
+                           active="injob",
+                           backend_capabilities=self.CAPS,
+                           profile_hardware=self.HARDWARE)
+        if recipe is not None:
+            sweep.args.recipe = str(recipe)
+        merged = self.run_quietly(sweep)
+        return sweep, merged
 
     def test_injob_sweep_and_keep_servers(self):
         fake = FakeCompute(delay=0.01)
-        _, merged = self._run_injob(fake, "--keep-servers")
+        sweep, merged = self._run_injob(fake, "--keep-servers")
         self.assertEqual(merged["status"], "ok")
         self.assertEqual((len(merged["shards"]), len(fake.servers_started())),
                          (3, 2))
@@ -1522,6 +1590,9 @@ class TestInjobClient(SweepCase):
         self.assertTrue(
             any(f"log:{serving_sweep.INJOB_SHAPES_DONE}" in c
                 for c in fake.calls))
+        plan_doc = json.loads(
+            (sweep.out / "servers" / "s1_injob_plan.json").read_text())
+        self.assertEqual(plan_doc["output_dirs"], ["/custom-out"])
 
     def test_injob_default_done_and_python_recipe(self):
         py_recipe = self.root / "target_runner.py"

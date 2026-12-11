@@ -212,12 +212,7 @@ class TestOpenSlots(SlotCase):
         self.assertEqual(tpu_slots.Hardware.parse(key).chips, "4")
         self.assertIsNone(tpu_slots.Hardware.parse("a|b"))
 
-    def test_extension_backend_hardware_key_and_slots(self):
-        ext_file = self.path.parent / "backend_extensions.py"
-        ext_file.write_text(
-            'SLOT_BACKENDS = ("ext_batch",)\n'
-            'HARDWARE_RESOLVERS = {"ext_batch": lambda p, _: ("tpu7x", "2x2", "4", p.get("image"))}\n',
-            encoding="utf-8")
+    def test_capability_pool_backend_hardware_key_and_slots(self):
         profile = {
             "backend": "ext_batch",
             "params": {
@@ -225,19 +220,14 @@ class TestOpenSlots(SlotCase):
                 "image": IMAGE
             }
         }
-        orig_backends = tpu_slots.SLOT_BACKENDS
-        orig_resolvers = dict(tpu_slots.HARDWARE_RESOLVERS)
-        try:
-            with unittest.mock.patch.object(
-                    tpu_slots,
-                    "load_sibling_extension",
-                    return_value=tpu_slots.load_sibling_extension(ext_file)):
-                tpu_slots._load_extensions()
-                out = self.open({"ext": profile})
-        finally:
-            tpu_slots.SLOT_BACKENDS = orig_backends
-            tpu_slots.HARDWARE_RESOLVERS.clear()
-            tpu_slots.HARDWARE_RESOLVERS.update(orig_resolvers)
+        out = tpu_slots.open_slots(
+            self.path,
+            {"ext": profile},
+            backend_capabilities={"ext_batch": {
+                "slot_mode": "pool"
+            }},
+            profile_hardware={"ext": f"tpu7x|2x2|4|{IMAGE}"},
+        )
         self.assertEqual(sorted(self.state()["resources"]), ["ext-1", "ext-2"])
         self.assertEqual(out["parallel"], 2)
         self.assertEqual(self.state()["resources"]["ext-1"]["hardware"],
@@ -418,8 +408,8 @@ class TestCli(SlotCase):
         # With --runtime, a claim that finds no file writes it from the
         # session's profiles first.
         with unittest.mock.patch.object(
-                tpu_slots, "read_profiles",
-                return_value={"v6e-a": PROFILES["v6e-a"]}), \
+                tpu_slots, "read_config",
+                return_value={"profiles": {"v6e-a": PROFILES["v6e-a"]}}), \
                 unittest.mock.patch.object(
                     tpu_slots, "read_inspect",
                     return_value=lambda _: None), \
@@ -474,28 +464,28 @@ class TestCli(SlotCase):
                 rc = tpu_slots.main(argv)
             return rc, json.loads(out.getvalue())
 
-        read_profiles = unittest.mock.Mock(return_value=profiles)
+        read_config = unittest.mock.Mock(return_value={"profiles": profiles})
         with (
-                unittest.mock.patch.object(tpu_slots, "read_profiles",
-                                           read_profiles),
+                unittest.mock.patch.object(tpu_slots, "read_config",
+                                           read_config),
                 unittest.mock.patch.object(tpu_slots,
                                            "read_inspect",
                                            return_value=inspect),
         ):
             # Initial --backend gke_job claim creates parallel.json without
             # inspecting stateful profiles; repeated/targeted gke claims skip
-            # both read_profiles and inspect.
+            # both read_config and inspect.
             rc, got = run_claim("s1", "--backend", "gke_job")
             self.assertEqual((rc, got["resource"], inspected),
                              (tpu_slots.EXIT_OK, "gke-1", []))
-            self.assertEqual(read_profiles.call_count, 1)
+            self.assertEqual(read_config.call_count, 1)
             self.assertIsNone(self.state()["resources"]["vm"]["hardware"])
             self.assertIsNone(self.state()["resources"]["pod"]["hardware"])
 
             for flags in (("--backend", "gke_job"), ("--profile", "gke"),
                           ("--resource", "gke-1")):
                 self.assertEqual(run_claim("s1", *flags)[0], tpu_slots.EXIT_OK)
-            self.assertEqual((read_profiles.call_count, inspected), (1, []))
+            self.assertEqual((read_config.call_count, inspected), (1, []))
 
             # Claiming gce_tpu_vm lazily inspects only "vm" (not "pod"),
             # preserving existing claims, and does not re-inspect on repeat.
@@ -572,6 +562,87 @@ class TestCli(SlotCase):
         show.assert_called_once_with(
             root / "runs" / "20260101T000000Z-0123456789ab" / "parallel.json",
             backends=None)
+
+    def test_capability_driven_slots_without_extension(self):
+        """`slot_mode` capabilities select pool/vm slots and skip None backends."""
+        cfg = {
+            "profiles": {
+                "batch-a": {
+                    "backend": "custom_batch",
+                    "params": {
+                        "slots": 2,
+                        "image": IMAGE
+                    },
+                },
+                "vm-a": {
+                    "backend": "custom_vm",
+                    "params": {},
+                },
+                "local-a": {
+                    "backend": "custom_local",
+                    "params": {},
+                },
+            },
+            "backend_capabilities": {
+                "custom_batch": {
+                    "slot_mode": "pool",
+                },
+                "custom_vm": {
+                    "slot_mode": "single",
+                },
+                "custom_local": {
+                    "slot_mode": None,
+                },
+            },
+            "profile_hardware": {
+                "batch-a": f"tpu7x|2x2x1|4|{IMAGE}",
+            },
+        }
+        inspected: list[str] = []
+
+        def fake_inspect(profile_name: str):
+            inspected.append(profile_name)
+            return {"accelerator": "v6e", "topology": "2x2", "chips": 4}
+
+        argv = [
+            "claim", "--holder", "pallas:g01:01", "--profile", "batch-a",
+            "--state",
+            str(self.path), "--runtime", "rt"
+        ]
+        with unittest.mock.patch.object(tpu_slots, "read_config",
+                                        return_value=cfg), \
+                unittest.mock.patch.object(tpu_slots, "read_inspect",
+                                           return_value=fake_inspect), \
+                unittest.mock.patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(tpu_slots.main(argv), tpu_slots.EXIT_OK)
+            got = json.loads(out.getvalue())
+            self.assertEqual(got["resource"], "batch-a-1")
+            self.assertEqual(got["profile"], "batch-a")
+            self.assertEqual(got["hardware"], f"tpu7x|2x2x1|4|{IMAGE}")
+            self.assertEqual(got["free_like_this"], 1)
+            # Claiming pool profile batch-a does not eagerly inspect vm-a.
+            self.assertEqual(inspected, [])
+            state = json.loads(self.path.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(state["resources"]),
+                             ["batch-a-1", "batch-a-2", "vm-a"])
+            self.assertIsNone(state["resources"]["vm-a"]["hardware"])
+
+            # Claiming vm-a lazily inspects it using backend_capabilities.
+            vm_argv = [
+                "claim", "--holder", "vm-holder", "--profile", "vm-a",
+                "--state",
+                str(self.path), "--runtime", "rt"
+            ]
+            with unittest.mock.patch("sys.stdout",
+                                     new=io.StringIO()) as vm_out:
+                self.assertEqual(tpu_slots.main(vm_argv), tpu_slots.EXIT_OK)
+            vm_got = json.loads(vm_out.getvalue())
+            self.assertEqual(vm_got["resource"], "vm-a")
+            self.assertEqual(vm_got["hardware"], "v6e|2x2|4|-")
+            self.assertEqual(inspected, ["vm-a"])
+            state = json.loads(self.path.read_text(encoding="utf-8"))
+            self.assertEqual(state["resources"]["vm-a"]["hardware"],
+                             "v6e|2x2|4|-")
 
 
 if __name__ == "__main__":

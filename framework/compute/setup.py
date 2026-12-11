@@ -622,6 +622,18 @@ def config_show(*,
     profiles, default = config.normalize_environment_profiles(env)
     active, source = config.resolve_profile_name(env, profile_override, run_id)
     results = jsonio.load_json_or_empty(path.parent / paths.VERIFICATION_FILE)
+    drivers = config.get_registered_drivers()
+    backend_capabilities: dict[str, dict[str, Any]] = {}
+    profile_hardware: dict[str, str | None] = {}
+    for name, prof in profiles.items():
+        backend = (prof or {}).get("backend")
+        driver_cls = drivers.get(backend) if isinstance(backend, str) else None
+        if driver_cls is not None:
+            if backend not in backend_capabilities:
+                backend_capabilities[backend] = driver_cls.capabilities_dict()
+            if driver_cls.slot_mode == "pool":
+                profile_hardware[name] = driver_cls.resolve_hardware_key(
+                    (prof or {}).get("params") or {})
     return {
         **{
             k: v
@@ -633,6 +645,8 @@ def config_show(*,
         "active_profile": active,
         "active_source": source if active else None,
         "profiles": profiles,
+        "backend_capabilities": backend_capabilities,
+        "profile_hardware": profile_hardware,
         "setup_state": {
             n: setup_state(n, p, results)[0]
             for n, p in profiles.items()

@@ -27,13 +27,13 @@
 | --- | --- |
 | source job | `<job-id>` (recipe read back: `{{runs}}/<run_id>/artifacts/<job-id>/recipe.yaml`) |
 | engine | `<vllm>` — read from `<deployments.json / bench_request / recipe>`; passed on every bench request |
-| TPU slots | `<N>` — the `gke_job` profile's declared `slots`, from `tpu_slots.py show` after step 0 |
+| TPU slots | `<N>` — the pool-mode profile's declared `slots`, from `tpu_slots.py show` after step 0 |
 | model / workload | `<MODEL_DIR>`, `<ISL/OSL or trace>`, `<concurrency>` |
 | target points | `<isl:osl:c, …>` — `<the user's / each regime's entry peak>`; metric `<output tok/s / median TTFT / median ITL>`; limits `<TTFT ≤ … ms, ITL ≤ … ms / none stated>` |
 | serving captures | round `<r>`: `<reused | onboarding server | served serve-r<r>>` — key `<stack sha or base>\|<deployments_json>\|<hardware>\|<target points>`, `serving/capture-r<r>.result.json`, server `<j-…>` |
 | serving candidates | round `<r>`: `serving/propose-r<r>.request.json`, `.result.json` — `<proposed n / nothing_to_propose: why>`; triage hypotheses sent `<k>`: `<c>` candidate, `<m>` merged, `<o>` not measured, `<x>` refused |
 | microbench plan | `<path>.steps.json` — mode `<scaled/mirror>`, top `<K>`, coverage `<x>%` of busy; replay `<base replay path>` |
-| baseline image | `<repo:tag@sha256:…>` (`compute.params.image`) |
+| baseline image | `<repo:tag@sha256:…>` (`profile_hardware` / `image` or `docker_image`) |
 | baseline T_mix (served, modelled) | `<s>` ± `<spread %>` — jobs `<j-…>`, `<j-…>` |
 | triage | `triage.request.json`, `triage.result.json` |
 | floors | `<roofline result path>` — `<cells>` |

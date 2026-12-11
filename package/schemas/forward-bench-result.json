@@ -29,7 +29,7 @@
         "blocked",
         "failed"
       ],
-      "description": "'measured': every arm ran or was settled, and was scored. 'invalid_input': the request cannot be run as given, an engine with no procedure here included; every gap is in `missing`. 'blocked': an adapter written for the model failed validation, a backend other than gke_job, a two-host plan, or no slot of the hardware key. 'failed': the baseline arm failed past the relaunch limit or hit `base_mismatch`, or a script failed. Every slot claimed is released before any of them is returned."
+      "description": "'measured': every arm ran or was settled, and was scored. 'invalid_input': the request cannot be run as given, an engine with no procedure here included; every gap is in `missing`. 'blocked': an adapter written for the model failed validation, a backend without `capabilities.isolated_container_jobs: true`, a two-host plan, or no slot of the hardware key. 'failed': the baseline arm failed past the relaunch limit or hit `base_mismatch`, or a script failed. Every slot claimed is released before any of them is returned."
     },
     "summary": {
       "type": "string",

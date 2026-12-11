@@ -54,7 +54,8 @@ that bundles the history, under a slot released on every exit:
 
 ```bash
 python3 {{script:common/tpu_slots.py}} claim \
-  --holder tpu-code-stack:probe --profile <profile>
+  --holder tpu-code-stack:probe --profile <profile> \
+  --runtime "{{runtime}}" --package {{package_tag}}
 {{runtime}} compute submit --profile <profile> --image <image> \
   --recipe {{script:common/plugin_source.py}} --output plugin.bundle --output plugin.json \
   --name tpu-code-stack-plugin-probe -- probe --output plugin.bundle

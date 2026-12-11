@@ -293,8 +293,8 @@ are the serving configuration: tpu-agent hands both files to tpu-kernel-developm
 whose harness is built from them, and a configuration that reaches it only as
 a sentence in your `summary` is one it has to reconstruct.
 
-A vLLM deployment on `gke_job`, with its image pinned by digest, is not
-yours to launch. Prepare it -- preflight, unwiring, `deployments.json`, the
+A vLLM deployment on an `isolated_container_jobs` backend, with its image
+pinned by digest, is not yours to launch. Prepare it -- preflight, unwiring, `deployments.json`, the
 launch recipe, and parity, your one TPU job -- and return `serve_pending`
 with the two files above and the serving requests you lined up
 (torch-tpu-inference.md's Step 2b). tpu-agent routes its serving, verification, benchmark

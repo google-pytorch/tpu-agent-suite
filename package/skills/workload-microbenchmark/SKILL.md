@@ -490,8 +490,8 @@ The twin's env has these sources, and every output says which one each key came 
 | **image** | the Dockerfile's env and vllm-torchtpu's `envs.py` defaults | only inside the job: `result.json` → `effective_env`, each key tagged `plan` / `forward_run` / `image/pod` |
 
 - **The code under test is always named: an image or an environment, by backend.** Check the
-  profile's backend first (`{{runtime}} compute inspect`):
-  - **Container backend (`gke_job`): `--image`.** Default `--image job` is the image the
+  profile's backend and capabilities first (`{{runtime}} config --package {{package_tag}} show --json`):
+  - **Container backends (`backend_capabilities[<active backend>].isolated_container_jobs: true`, e.g. `gke_job`): `--image`.** Default `--image job` is the image the
     source job ran (`source_image` in the plan), so the run measures the code the workload was
     recorded on. An A/B names each arm's build: `--image <repo:tag@sha256:…>`. A server read from
     its vLLM log has no image record, so its plans need an explicit `--image`.
@@ -567,7 +567,7 @@ cli.py forward-cmd --steps <dir>/<plan>.steps.json --image <candidate repo:tag@s
 ```
 Each prints a `{{runtime}} compute submit --recipe … --image …` (or `--interpreter …`) `--input …
 --output wmb_out.tgz` command; run both.
-- **`gke_job` needs a `staging_bucket`** for these jobs: inputs over 900 KiB and outputs over
+- **Scheduled container backends need a `staging_bucket`** for these jobs: inputs over 900 KiB and outputs over
   1 MiB travel through it, and a restored compile cache (up to ~2 GiB in) and `wmb_out.tgz` (the
   cache save and profiles, out) are both over. Without one the job cannot return its results;
   set it up first (the install guide's "Large files on `gke_job`"). Give each arm its own `--recipe`: both arms share the plan, and the default

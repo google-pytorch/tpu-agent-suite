@@ -130,6 +130,7 @@ class PreflightReport:
     target: str  # described for a person to recognise and confirm
     reachable: bool  # whether the target answered at all
     checks: list[PreflightCheck] = dataclasses.field(default_factory=list)
+    capabilities: dict[str, Any] = dataclasses.field(default_factory=dict)
 
     @property
     def status(self) -> str:

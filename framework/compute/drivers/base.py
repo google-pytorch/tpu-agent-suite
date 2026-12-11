@@ -19,6 +19,7 @@ import abc
 import argparse
 import http.client
 import json
+import math
 import os
 import pathlib
 import re
@@ -74,6 +75,14 @@ def recipe_python(*interpreters: str | None) -> str:
     configured Python in place.
     """
     return next((i for i in interpreters if i and not is_shell(i)), "python3")
+
+
+def chips_from_topology(topo: Any, fallback: Any = "-") -> str:
+    """Product of a `AxB[xC]` TPU topology string, or `fallback` if unparseable."""
+    try:
+        return str(math.prod(int(d) for d in str(topo).split("x")))
+    except ValueError:
+        return str(fallback)
 
 
 class StagedFile:
@@ -178,6 +187,17 @@ class ComputeDriver(abc.ABC):
     # Whether workloads run in a container image, so software installed into
     # a running container is lost: the software check's fixes name the image.
     runs_in_container: bool = False
+    # How profiles of this backend allocate TPU slots in `tpu_slots.py`:
+    # - "single": one slot per profile, hardware discovered via `compute inspect`.
+    # - "pool": N slots per profile from `params.slots` (default 1), hardware
+    #   resolved from profile params without inspecting.
+    # - None: not slot-bookable.
+    slot_mode: str | None = None
+    # Whether parallel serving sweeps run the benchmark client inside each
+    # server job against 127.0.0.1:<port> instead of colocating a client job.
+    injob_sweep_client: bool = False
+    # Env vars / directories checked inside an in-job sweep for staged outputs.
+    injob_output_dirs: tuple[str, ...] = ()
     # The profile settings to ask about again when a preflight check fails,
     # by check name; `preflight` copies them into `PreflightCheck.fields`.
     CHECK_FIELDS: dict[str, tuple[str, ...]] = {}
@@ -216,6 +236,46 @@ class ComputeDriver(abc.ABC):
         """Return profile answers inferred from `env_lookup` for this backend."""
         del env_lookup
         return {}
+
+    @classmethod
+    def hardware_parts(cls, params: dict[str,
+                                         Any]) -> tuple[Any, Any, Any, Any]:
+        """Resolve `(accelerator, topology, chips, image)` for pool-mode slot keying."""
+        del params
+        return (None, None, None, None)
+
+    @classmethod
+    def resolve_hardware_key(cls, params: dict[str, Any]) -> str | None:
+        """`accelerator|topology|chips|image` for `params`, or None if incomplete."""
+        parts = cls.hardware_parts(params)
+        if (len(parts) != 4 or not all(parts)
+                or {"none", "unknown"} & {str(p)
+                                          for p in parts[:2]}):
+            return None
+        return "|".join(str(p) for p in parts)
+
+    @classmethod
+    def capabilities_dict(cls) -> dict[str, Any]:
+        """Serializable capability summary exposed by `config show` and `preflight`."""
+        pool = cls.slot_mode == "pool"
+        return {
+            "quick_run":
+            cls.quick_run,
+            "scheduled_run":
+            cls.scheduled_run,
+            "runs_in_container":
+            cls.runs_in_container,
+            "slot_mode":
+            cls.slot_mode,
+            "isolated_container_jobs": (cls.scheduled_run
+                                        and cls.runs_in_container),
+            "supports_parallel_sweep":
+            pool,
+            "injob_sweep_client":
+            cls.injob_sweep_client,
+            "injob_output_dirs":
+            list(cls.injob_output_dirs),
+        }
 
     def not_configured(self, field: str, detail: str = "") -> NotConfigured:
         """The error for an optional or on-demand setting that is unset.
@@ -417,7 +477,7 @@ class ComputeDriver(abc.ABC):
             if check.status == "fail":
                 check.fields = list(self.CHECK_FIELDS.get(check.name, ()))
         return PreflightReport(self.backend_name, self.describe_target(),
-                               reachable, checks)
+                               reachable, checks, self.capabilities_dict())
 
     def _preflight_target(self, checks: list[PreflightCheck]) -> bool:
         """Append the target's checks to `checks`; return whether it answered."""

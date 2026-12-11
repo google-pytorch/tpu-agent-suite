@@ -779,6 +779,40 @@ class TestJobsOps(LocalHcJobsTestCase):
         self.assertEqual(ctx["eval_recipe_args"], eval_recipe)
         self.assertTrue(any(i.endswith(":__hc_context.json") for i in inputs))
 
+    def test_profile_hardware_key_pool_and_non_pool(self):
+        env_data = {
+            "profiles": {
+                "gke": {
+                    "backend": "gke_job",
+                    "params": {
+                        "tpu_accelerator": "tpu7x",
+                        "tpu_topology": "2x2x1",
+                        "image": "gcr.io/p/vllm:v1",
+                    },
+                },
+                "here": {
+                    "backend": "local",
+                    "params": {},
+                },
+            }
+        }
+        with mock.patch("framework.compute.config.find_environment_data",
+                        return_value=env_data):
+            self.assertEqual(
+                sweep_runner._profile_hardware_key({
+                    "compute_profile": "gke",
+                    "package": "tpu-agent-suite@0.7.0",
+                    "workspace": "/tmp",
+                }),
+                "tpu7x|2x2x1|4|gcr.io/p/vllm:v1",
+            )
+            self.assertIsNone(
+                sweep_runner._profile_hardware_key({
+                    "compute_profile": "here",
+                    "package": "tpu-agent-suite@0.7.0",
+                    "workspace": "/tmp",
+                }))
+
 
 if __name__ == "__main__":
     unittest.main()

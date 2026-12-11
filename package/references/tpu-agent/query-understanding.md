@@ -320,7 +320,7 @@ Show the user the plan, and put the questions to them with
   TP is listed with the known facts, cited, as not applied unless the user
   picks it.
 - For a hill-climb: the TPU slot count, the user's number, else what the compute profile declares
-  (a `gke_job` profile's `slots` param); the target points (`<isl>:<osl>:<concurrency>`, default
+  (a pool-mode profile's `slots` param); the target points (`<isl>:<osl>:<concurrency>`, default
   each regime's peak in the entry baseline) and any TTFT or ITL limit the user states, both for
   the hill-climb's serving lane.
 - The user questions, numbered, each with its default, and a line saying that

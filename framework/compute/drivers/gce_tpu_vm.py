@@ -99,6 +99,7 @@ class GceTpuVmDriver(shell.RemoteShellDriver):
 
     target_description = "GCE TPU VM"
     required_tools = ("gcloud", )
+    slot_mode = "single"
     CHECK_FIELDS = {"tpu_vm": ("tpu_name", "zone", "project")}
     SETUP_FIELDS = base.SetupFields(
         required=("project", "zone", "tpu_name"),

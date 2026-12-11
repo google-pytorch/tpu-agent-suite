@@ -41,12 +41,14 @@ Each failure returns before any job.
 - **The action's inputs** are there, as the agent's Inputs section lists; a bench has exactly one
   baseline arm. Every path named exists, each `plugin.patch` and `patches` file included. Each
   gap is a `missing` entry.
-- **`gke_job` profiles only.** Each server is a fresh container from the arm's image, so one arm's
-  patches never reach another's. Any other backend returns `blocked`:
+- **`isolated_container_jobs` profiles only.** Each server is a fresh container from the arm's
+  image, so one arm's patches never reach another's. Require
+  `backend_capabilities[<active backend>].isolated_container_jobs` to be `true` from `config show`;
+  any backend lacking it returns `blocked`:
 
   ```bash
-  {{runtime}} compute --package {{package_tag}} preflight --json \
-    | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["backend"], r["status"])'
+  {{runtime}} config --package {{package_tag}} show --json \
+    | python3 -c 'import json,sys; c=json.load(sys.stdin); b=(c["profiles"].get(c["active_profile"]) or {}).get("backend"); print(b, (c.get("backend_capabilities") or {}).get(b))'
   ```
 
 - **Every job goes through `{{runtime}} compute`**, under a slot.
@@ -65,7 +67,7 @@ With `shapes`, keep only those `isl:osl` pairs in `--isl-osl`; a listed shape th
 the session's `parallel.json` if there is none and keeps every server on one kind, which its merged
 summary names in `shards[].hardware`. Every later arm passes that key, and the result returns it.
 Claim nothing to find the key. When `parallel.json` already lists more than one non-null
-hardware key on `<backend>` (the `backend` printed by `compute preflight --json` above:
+hardware key on `<backend>` (the `backend` printed by `config show --json` above:
 `python3 {{script:common/tpu_slots.py}} show --backend <backend>`), return `invalid_input` naming
 them, since the caller must pick one. The session's slots are the ones its compute profiles declare, never measured: the
 first sweep writes `parallel.json` from them when there is none. A Job waiting in its Kueue queue is waiting, not `blocked`; no slot of the
@@ -225,7 +227,7 @@ arm's kept servers hold its slot until its own step 7.
 Per arm, one server left running:
 
 1. **Slot**, holder `tpu-serving-bench:<label>:<arm>`, with `<backend>` the
-   `backend` printed by `compute preflight --json` above:
+   `backend` printed by `config show --json` above:
 
    ```bash
    python3 {{script:common/tpu_slots.py}} claim \

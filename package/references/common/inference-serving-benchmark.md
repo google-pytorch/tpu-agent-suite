@@ -388,7 +388,7 @@ finished (above). Size the work to fit:
 -   **On resume, skip the chunks** whose `summary.json` already came back
     with every cell measured, and run only the rest.
 
-## A sweep on several servers (`gke_job`)
+## A sweep on several servers (parallel-sweep backends)
 
 A sweep that measures several input/output lengths -- 1k/1k, 1k/8k, 8k/1k --
 runs them one after another on one server, so it takes as long as all of them
@@ -406,11 +406,16 @@ Terms used below:
 | slot | Room for one server on the cluster, booked in the session's `parallel.json` (by {{script:common/tpu_slots.py}}) so that two agents never start servers on the same chips. |
 | kind | The accelerator, topology, chips per server and image a server runs on. Numbers from servers of different kinds are not comparable. |
 
-Use it on `gke_job` when the request asks for more than one shape, the leader
-was submitted with `--serve`, and the session has more than one slot.
+Use it on backends where `supports_parallel_sweep` is `true` (under
+`backend_capabilities[backend]` in `config show --json`, or `capabilities`
+in `compute preflight --json`) when the request asks for more than one shape and the
+session has more than one slot: when `injob_sweep_client` is `false`, pass a
+`--leader` submitted with `--serve`; when `injob_sweep_client` is `true`, pass
+no `--leader` so each booked slot runs its own server job with an in-job client
+against `127.0.0.1:<port>`, splitting shapes across slots.
 
-Everywhere else -- `local`, `gce_tpu_vm`, `gke_pod`, a `gke_job` server
-without `--serve`, or a session with one slot -- run the client once, as
+Everywhere else -- `local`, `gce_tpu_vm`, `gke_pod`, a server without `--serve`
+(when `injob_sweep_client` is `false`), or a session with one slot -- run the client once, as
 above (beside the server, or through a port forward), with every shape in its
 `--isl-osl`. It measures the shapes one after another, with the same flags
 and seeds, so the summary is the same measurement, only slower.
@@ -428,7 +433,9 @@ How the sweep works:
     client's usual layout, with a `shards` list saying which server measured
     which shape. Report it as one measurement, and say how many servers ran
     it.
--   **The leader goes first.** Pass the server you verified as `--leader`. It
+-   **The leader goes first (when `injob_sweep_client` is `false`).** Pass the
+    server you verified as `--leader` (omit `--leader` when `injob_sweep_client`
+    is `true`, since each slot runs its own server + in-job client). It
     must be a job of this run submitted with `--serve`, because only those
     get the in-cluster address a client reaches; a leader that was not is
     left out, with the reason in `sweep_result.json`'s `ignored_leaders`.
@@ -449,12 +456,12 @@ How the sweep works:
     its own `/dev/shm`; stage a `gs://` copy once and serve that instead
     (onboarding's Step 0.2b does this with `stage_checkpoint.py`).
 
-1.  **The slots** come from the session's compute profiles: one per TPU VM,
-    running pod or local host, and a `gke_job` (or other scheduled)
-    profile's `slots` param (default 1), set once at the start of the
-    session: `serving_sweep.py run` writes the session's `parallel.json`
-    when there is none yet. The sweep takes only scheduled parallel slots,
-    whatever else the session lists. Servers side by side need a
+1.  **The slots** come from the session's compute profiles: one per
+    single-target profile, and a pool-mode profile's `slots` param (default 1),
+    set once at the start of the session: `serving_sweep.py run` writes the
+    session's `parallel.json` when there is none yet. The sweep takes only
+    parallel-sweep slots (`supports_parallel_sweep: true`), whatever else the
+    session lists. Servers side by side need a
     profile that declares more than one slot; the user sets it before the
     session with `{{runtime}} config set slots=<N> --profile <p>
     --package {{package_tag}}`.
@@ -486,7 +493,7 @@ How the sweep works:
     W=<bench_work>/sweep && mkdir -p "$W" && nohup python3 \
       {{script:common/serving_sweep.py}} run \
       --runtime "{{runtime}}" --package {{package_tag}} \
-      --name <deployment name> --port <port> --leader $JOB_ID \
+      --name <deployment name> --port <port> [--leader $JOB_ID] \
       --recipe <the launch recipe, e.g. launch_vllm.sh> \
       --server-input <each --input of the server's submit> \
       [--server-image <image>] [--server-submit-arg=<flag>] \

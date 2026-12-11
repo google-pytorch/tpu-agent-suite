@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import math
 import os
 import pathlib
 import shlex
@@ -424,8 +423,8 @@ def reap_run_sweeps(run_id: str) -> tuple[list[str], dict[str, str]]:
     return reaped, failed
 
 
-def _gke_hardware_key(spec: Mapping[str, Any]) -> str | None:
-    """Resolve `tpu_slots` hardware key for `spec['compute_profile']` on `gke_job`."""
+def _profile_hardware_key(spec: Mapping[str, Any]) -> str | None:
+    """Resolve `tpu_slots` hardware key for `spec['compute_profile']`."""
     profile_name = str(spec.get("compute_profile") or "").strip()
     package = str(spec.get("package") or "").strip() or None
     if not profile_name or not package:
@@ -437,20 +436,15 @@ def _gke_hardware_key(spec: Mapping[str, Any]) -> str | None:
     except utils.TpuAgentSuiteError:
         return None
     prof = profiles.get(profile_name) or {}
-    if prof.get("backend") != "gke_job":
+    backend = prof.get("backend")
+    if not isinstance(backend, str):
         return None
-    params = prof.get("params") or {}
-    topo = params.get("tpu_topology")
-    try:
-        chips = str(math.prod(int(d) for d in str(topo).split("x")))
-    except ValueError:
-        chips = str(params["tpu_chips"]) if params.get("tpu_chips") else "auto"
+    driver_cls = compute_config.get_registered_drivers().get(backend)
+    if driver_cls is None or driver_cls.slot_mode != "pool":
+        return None
     # Must match `tpu_slots.plan_slots`, which keys `parallel.json` slots by
-    # `params["image"]` while `serving_sweep.py --server-image` overrides the container image.
-    parts = (params.get("tpu_accelerator"), topo, chips, params.get("image"))
-    if not all(parts) or {"none", "unknown"} & {str(p) for p in parts[:2]}:
-        return None
-    return "|".join(str(p) for p in parts)
+    # the profile's image while `serving_sweep.py --server-image` overrides it.
+    return driver_cls.resolve_hardware_key(prof.get("params") or {})
 
 
 def _execute_inference_sweep(spec: dict[str, Any]) -> dict[str, Any]:
@@ -485,7 +479,7 @@ def _execute_inference_sweep(spec: dict[str, Any]) -> dict[str, Any]:
     ]
     if spec.get("package"):
         cmd.extend(["--package", str(spec["package"])])
-    hw_key = _gke_hardware_key(spec)
+    hw_key = _profile_hardware_key(spec)
     if hw_key:
         cmd.extend(["--hardware", hw_key])
     for srv_in in spec.get("server_inputs") or []:

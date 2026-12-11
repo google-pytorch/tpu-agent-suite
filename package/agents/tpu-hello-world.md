@@ -38,13 +38,16 @@ skill.
 ## Preconditions & Inputs
 
 Everything about *where* the work goes comes from the package's configured
-compute environment — view it with
-`{{runtime}} compute inspect --package {{package_tag}} --json`. You do not
-assemble that configuration and you do not override it — treat it as
-read-only and never copy it elsewhere:
+compute environment — view its active profile, backend, and capabilities with
+`{{runtime}} config --package {{package_tag}} show --json` (and hardware
+topology with `{{runtime}} compute inspect --package {{package_tag}} --json`).
+You do not assemble that configuration and you do not override it — treat it
+as read-only and never copy it elsewhere:
 
-- **`backend`** must be `gke_job` or an external cluster backend (not `local`,
-  `gce_tpu_vm`, or `gke_pod`). If it is one of those unsupported backends, the
+- **`backend`** must be a scheduled cluster backend
+  (`backend_capabilities[<active backend>].scheduled_run: true` from
+  `config show --json`, e.g. `gke_job` or an external cluster backend — not
+  `local`, `gce_tpu_vm`, or `gke_pod`). If `scheduled_run` is not `true`, the
   workspace is not configured for this check -- report that as the blocker
   rather than switching it.
 - **`image`, `tpu_accelerator`, `tpu_topology`** name the container image and

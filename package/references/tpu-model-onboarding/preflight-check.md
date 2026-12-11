@@ -146,9 +146,9 @@ Tell the user that the golden image needs read access granted to the nodes'
 service account, and that the deployment runs on an image the configuration
 was not tuned for until then.
 
-Only a `gke_job` profile runs jobs on an image of the job's choosing; on a
-backend that runs on the host (`gce_tpu_vm`, `gke_pod`, `local`) `--image`
-does nothing. There, an `exact` match cannot run on the golden image: rerun
+Only an `isolated_container_jobs` profile runs jobs on an image of the job's
+choosing; on a backend that runs on the host (`gce_tpu_vm`, `gke_pod`, `local`)
+`--image` does nothing. There, an `exact` match cannot run on the golden image: rerun
 `select` with `--image <the profile's image, or host>`, which answers
 `different_image`, and go on as above.
 

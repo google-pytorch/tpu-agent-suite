@@ -94,10 +94,11 @@ python3 {{script:common/tpu_slots.py}} release --resource <resource> \
   --holder tpu-code-arm:<slug>:<nn>
 ```
 
-Submit with the `profile` the claim prints. Exit 2 (no `parallel.json`): run `discover` once
-(`--runtime "{{runtime}}" --package {{package_tag}}`), then claim again; a second exit 2 returns
-`blocked`. Exit 3 (refused): wait for one of your own jobs to end and release it; if you hold none,
-return `blocked` with the `show` output — your caller cannot free more while it waits on you.
+Submit with the `profile` the claim prints. Exit 2 (no `parallel.json`): retry `claim` once with
+`--runtime "{{runtime}}" --package {{package_tag}}` to initialize the session's slots from its
+compute profiles; a second exit 2 returns `blocked`. Exit 3 (refused): wait for one of your own jobs
+to end and release it; if you hold none, return `blocked` with the `show` output — your caller
+cannot free more while it waits on you.
 
 **Release on every exit**: when a job ends, on a failed submit, on a cancelled or failed job, before
 every delegation, and before you return, whatever the status. No raw docker or podman.

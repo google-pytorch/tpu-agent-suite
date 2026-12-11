@@ -87,7 +87,7 @@ Pass `EVAL_LIMIT=full` only when the caller asked for the full set. The recipe a
 keys `SERVED_MODEL_NAME`, `EVAL_TASKS`, `EVAL_LIMIT`, `SERVER_PORT`, `SERVER_WAIT_TIMEOUT_S`,
 `LM_EVAL_VERSION` and `EVAL_COORD_PORT`, and exits non-zero on any other key.
 
-**Multi-host slices (`TPU_NUM_HOSTS > 1`).** On a multi-host `gke_job` Indexed Job, every host
+**Multi-host slices (`TPU_NUM_HOSTS > 1`).** On a multi-host slice, every host
 runs `vllm_server_cmd.txt` (typically via `serve_vllm.sh` with `TPU_MULTIHOST_BACKEND=mp` or
 `ray`, staged with `--input {{script:common/serve_vllm.sh}}:serve_vllm.sh` plus any helper scripts
 the command calls). Only host 0 waits on `/health`, sends the smoke check, runs `lm_eval`, and

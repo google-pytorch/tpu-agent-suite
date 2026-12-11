@@ -95,6 +95,7 @@ class GkeJobDriver(base.ComputeDriver):
     required_tools = base.GKE_TOOLS
     scheduled_run = True
     runs_in_container = True
+    slot_mode = "pool"
     CHECK_FIELDS = {
         "cluster": ("kubeconfig", "kube_context"),
         "kube_context": ("kube_context", ),
@@ -150,6 +151,16 @@ class GkeJobDriver(base.ComputeDriver):
             "telling ML Diagnostics which GCS folder to read profiles from",
         },
     )
+
+    @classmethod
+    def hardware_parts(cls, params: dict[str,
+                                         Any]) -> tuple[Any, Any, Any, Any]:
+        """Resolve `(accelerator, topology, chips, image)` from GKE Job params."""
+        topo = params.get("tpu_topology")
+        chips = base.chips_from_topology(topo,
+                                         params.get("tpu_chips") or "auto")
+        return (params.get("tpu_accelerator"), topo, chips,
+                params.get("image"))
 
     def __init__(self,
                  config: GkeJobConfig | None = None,

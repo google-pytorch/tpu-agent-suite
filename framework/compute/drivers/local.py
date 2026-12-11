@@ -40,6 +40,7 @@ class LocalDriver(base.ComputeDriver):
     """
 
     quick_run = True
+    slot_mode = "single"
     SETUP_FIELDS = base.SetupFields(optional=("python_interpreter", ), )
 
     def __init__(self, python_interpreter: str | None = None) -> None:

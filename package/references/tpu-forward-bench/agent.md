@@ -66,13 +66,14 @@ Each failure returns before any job.
   Mistral, Mixtral, Qwen2, Qwen3 and their MoE variants). Otherwise `derive` fails naming the
   `classify` reasons (hybrid or linear attention, MLA, a sparse-attention indexer, MTP layers,
   sliding windows, cross-attention, multimodal), and you write the adapter yourself.
-- **`gke_job` profiles only.** Each job is a fresh container started from the pinned `--image`, so
-  a patch applied in one arm never reaches the next. Read the backend, and return `blocked` with
-  the reason for any other:
+- **`isolated_container_jobs` profiles only.** Each job is a fresh container started from the
+  pinned `--image`, so a patch applied in one arm never reaches the next. Read the active profile's
+  `backend` and `backend_capabilities[backend]` from `config show`, and return `blocked` with the
+  reason unless `isolated_container_jobs` is `true`:
 
   ```bash
-  {{runtime}} compute --package {{package_tag}} preflight --json \
-    | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["backend"], r["status"])'
+  {{runtime}} config --package {{package_tag}} show --json \
+    | python3 -c 'import json,sys; c=json.load(sys.stdin); b=(c["profiles"].get(c["active_profile"]) or {}).get("backend"); print(b, (c.get("backend_capabilities") or {}).get(b))'
   ```
 
 - **Every job goes through `{{runtime}} compute`** (`submit`, `job wait`, `job logs`,
@@ -116,9 +117,10 @@ this engine's procedure.
 
    - Without `hardware` in the request, the first claim takes `--most-available` instead; every
      later claim uses the key it prints, which the result returns.
-   - Exit 2 (no `parallel.json`): run `discover --runtime "{{runtime}}" --package
-     {{package_tag}}` once and claim again; a second exit 2 is `blocked`. Exit 3 (refused): wait
-     for one of your jobs to end; holding none, it is `blocked`.
+   - Exit 2 (no `parallel.json`): retry `claim` once with `--runtime "{{runtime}}" --package
+     {{package_tag}}` to initialize the session's slots from its compute profiles; a second exit 2
+     is `blocked`. Exit 3 (refused): wait for one of your jobs to end; holding none, it is
+     `blocked`.
    - **Release on every exit:** the job ended, the submit failed, the patch did not apply, the job
      failed or was cancelled, before a relaunch, and before you return.
 3. **Run.** Per arm, one recipe, submitted `repeats` times, every arm launched together:

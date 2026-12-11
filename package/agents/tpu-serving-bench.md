@@ -4,7 +4,7 @@ description: >-
   Serves, benchmarks and stops inference servers of one model on pinned
   images, each with an optional vllm_torchtpu git ref or registry patches,
   for an engine it lists
-  (today: vllm), on gke_job backends only. `bench` runs one serving sweep per arm under session slots,
+  (today: vllm), on backends with `isolated_container_jobs` capability. `bench` runs one serving sweep per arm under session slots,
   has tpu-diagnostics capture each arm's server, and compares throughput,
   TTFT and ITL against the baseline arm; `serve` starts and verifies one
   server per arm and leaves it running; `eval` scores mmlu_pro on the stack
@@ -86,8 +86,8 @@ Write everything under `{{runs}}/<run_id>/artifacts/tpu-serving-bench/<label>/`.
   with its slot held.
 - `stop`: `stopped` with the job ids cancelled.
 
-Return `blocked` for a backend other than `gke_job` or no slot of the
-hardware key; `failed` when the baseline arm or a server fails past the
+Return `blocked` for a backend without `isolated_container_jobs` or no slot
+of the hardware key; `failed` when the baseline arm or a server fails past the
 relaunch limit, or a script fails. Both carry `failure_reason`. Every server
 and slot the request started is released before returning, except the
 servers a `serve` returns.

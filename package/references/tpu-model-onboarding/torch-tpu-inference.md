@@ -61,21 +61,23 @@ with `compute port-forward --job-id <id> --background`.
 You MUST follow this checklist in order. Check off each step and proceed to the
 next.
 
--   [ ] **Step 0.1: Compute Runtime Setup & Hardware Diagnostics**: When the
-    request asks for numbers at more than one `isl:osl` shape, the mode is
-    serving mode and the session has a `gke_job` profile, do Step 0.1b first: it picks the TPU this
-    deployment runs on, and everything below sizes for that TPU. Read the
-    active profile's `backend` and `params` with
-    `{{runtime}} config show --json --package {{package_tag}}`; do not run
-    `compute inspect`. Work out `<JOB_DEVICES>`, `<JOB_HOSTS>` and
-    `<HBM_GB_PER_DEVICE>` for Step 0.2 as tpu-model-onboarding's sizing says:
-    per-chip specs from the knowledge base, chips and hosts from the
-    request's `job_chips` and `job_hosts`.
+-   [ ] **Step 0.1: Compute Runtime Setup & Hardware Diagnostics**: Read the
+    active profile's `backend`, `params`, and top-level `backend_capabilities`
+    with `{{runtime}} config show --json --package {{package_tag}}`; do not run
+    `compute inspect`. When the request asks for numbers at more than one
+    `isl:osl` shape, the mode is serving mode, and
+    `backend_capabilities[backend]` has `supports_parallel_sweep: true` and
+    `injob_sweep_client: false`, do Step 0.1b first: it picks the TPU this
+    deployment runs on, and everything below sizes for that TPU. Work out
+    `<JOB_DEVICES>`, `<JOB_HOSTS>` and `<HBM_GB_PER_DEVICE>` for Step 0.2 as
+    tpu-model-onboarding's sizing says: per-chip specs from the knowledge base,
+    chips and hosts from the request's `job_chips` and `job_hosts`.
 
--   [ ] **Step 0.1b: Pick the TPU and book its slot (only for a sweep of
-    several shapes that Step 5b runs here, on `gke_job` in serving mode;
-    before the rest of Step 0.1; never for vLLM unless `handback.run_here`,
-    since Step 2b claims no slot)**: Step 5b will
+-   [ ] **Step 0.1b: Pick the TPU and book its slot (only for a leader-based
+    sweep of several shapes that Step 5b runs here, where
+    `supports_parallel_sweep` is `true` and `injob_sweep_client` is `false` in
+    serving mode; before the rest of Step 0.1; never for vLLM unless
+    `handback.run_here`, since Step 2b claims no slot)**: Step 5b will
     run the shapes on several servers at once, every one of them the same
     kind of TPU as this deployment: one accelerator, topology and image. So
     put this deployment on the kind with the most room for servers like it.
@@ -130,13 +132,13 @@ next.
 
     Put the weights in a bucket once, or reuse the copy already there, so no
     job after this downloads the model from the Hub again (and so remote jobs
-    can read a local checkpoint directory). The bucket must be
-    one the serving jobs can read. On `gke_job`, read the params of the
-    profile this run uses (`{{runtime}} config show --json --package
-    {{package_tag}}`): its pods reach GCS through the profile's
-    `pod_service_account` when it has one, and otherwise only through a token
-    that reads the `checkpoints/` folder under its `staging_bucket` (and writes
-    only the job's own folder). Take the first that applies:
+    can read a local checkpoint directory). The bucket must be one the serving
+    jobs can read. On `gke_job`, read the params of the profile this run uses
+    (`{{runtime}} config show --json --package {{package_tag}}`): its pods
+    reach GCS through the profile's `pod_service_account` when it has one, and
+    otherwise only through a token that reads the `checkpoints/` folder under
+    its `staging_bucket` (and writes only the job's own folder). Take the first
+    that applies:
 
     1. The request's `checkpoint_bucket`, when the jobs can read it: any
        backend other than `gke_job`, a `gke_job` profile with a
@@ -150,9 +152,9 @@ next.
        return `needs_input`**: remote jobs cannot read the host disk without a
        GCS bucket. In `summary`, explain that staging the local checkpoint
        requires a `gs://` bucket and give `{{runtime}} compute setup plan --fields staging_bucket`
-       (on `gke_job`) or ask for a `gs://` `checkpoint_bucket` the TPU target
-       can read (on other remote backends). Do not run the setup command
-       yourself; setup is done with the user in the main session.
+       (when the backend supports `staging_bucket`) or ask for a `gs://`
+       `checkpoint_bucket` the TPU target can read. Do not run the setup
+       command yourself; setup is done with the user in the main session.
 
     ```bash
     python3 {{script:tpu-model-onboarding/stage_checkpoint.py}} <model_id> \
@@ -205,8 +207,9 @@ next.
     the server imports the module at `patches_path`. The
     manifest is not baked into the script; it travels beside it as an
     `--input` when the job is submitted.
--   [ ] **Step 2b: Hand a vLLM deployment back (vLLM on `gke_job`, with
-    the image pinned by digest; not in candidate mode)**: launch nothing and
+-   [ ] **Step 2b: Hand a vLLM deployment back (vLLM on an
+    `isolated_container_jobs` backend with the image pinned by digest; not in
+    candidate mode)**: launch nothing and
     claim no slot; the work you line up claims its own when it runs. Any
     other backend, or an image named by tag only, continues at Step 3. Run
     Step 4 (parity) when it applies and skip Steps 0.1b, 3, 5, 5b and 5c.
@@ -288,9 +291,9 @@ next.
 
     | When | Route | Shapes |
     | :--- | :--- | :--- |
-    | Step 0.1b booked slots (`gke_job`, serving mode, several shapes) | the reference's "A sweep on several servers" | side by side on several servers |
-    | `gke_job` in serving mode | its client beside the server ("Beside the server") | one after another, in one client |
-    | any other backend that serves (`local`, `gce_tpu_vm`, `gke_pod`), or `gke_job` in verification mode | its client on this host through Step 3's port forward ("Through a port forward") | one after another, in one client |
+    | Step 0.1b booked slots (`supports_parallel_sweep: true`, `injob_sweep_client: false`, serving mode, several shapes) or `injob_sweep_client: true` with several shapes | the reference's "A sweep on several servers" | side by side on several servers |
+    | `backend_capabilities[backend].scheduled_run` is `true` in serving mode with `injob_sweep_client: false` | its client beside the server ("Beside the server") | one after another, in one client |
+    | any other backend that serves (`local`, `gce_tpu_vm`, `gke_pod`), `injob_sweep_client: true` with one shape, or a `scheduled_run` backend in verification mode | its client on this host through Step 3's port forward ("Through a port forward") | one after another, in one client |
 
     One client takes every shape the request names in one run, with the
     flags "The measurement's flags" gives for the request: the
@@ -311,8 +314,10 @@ next.
     again. The only exception is a real runtime limit, where the
     reference's "A sweep inside a time limit" sizes the chunks.
 
-    For a sweep on several servers, this server (submitted with `--serve` in
-    serving mode) is its `--leader`, and the recipe, `--input`s, image and
+    For a sweep on several servers: when `injob_sweep_client` is `false`, this
+    server (submitted with `--serve` in serving mode) is its `--leader`; when
+    `injob_sweep_client` is `true`, pass no `--leader` (each booked slot runs
+    its own server + in-job client). The recipe, `--input`s, image and
     other flags Step 3 submitted it with are the sweep's server recipe. Pass
     it, after `--`, the same client flags one client would get, and
     `--max-model-len` from the context-length key in `deployments.json`

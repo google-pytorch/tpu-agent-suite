@@ -258,7 +258,7 @@ key.
   exits before starting the server. Use `${EVAL_BASE_URL}` (the full `/v1/chat/completions` URL),
   `${EVAL_OUTPUT_DIR}`, `${EVAL_TASKS}`, `${EVAL_LIMIT_ARG}` and `${SERVED_MODEL_NAME}`.
 
-**Multi-host slices (`TPU_NUM_HOSTS > 1`).** On a multi-host `gke_job` Indexed Job, every host
+**Multi-host slices (`TPU_NUM_HOSTS > 1`).** On a multi-host slice, every host
 runs `vllm_server_cmd.txt` (typically via `serve_vllm.sh` with `TPU_MULTIHOST_BACKEND=mp` or
 `ray`, staged with `--input {{script:common/serve_vllm.sh}}:serve_vllm.sh` plus any helper scripts
 the command calls, and `apply_vllm_patch.sh` prefixed so patches apply on every host). Only host 0

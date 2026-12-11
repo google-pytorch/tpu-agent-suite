@@ -742,6 +742,18 @@ class MyBackendDriver(base.ComputeDriver):
       self, local_port: int, remote_port: int, job_id: str | None
   ) -> tuple[list[str], str]:
     ...
+
+  # Optional capability flags & hardware keying (exposed via `config show --json`
+  # as `backend_capabilities` / `profile_hardware` and `compute preflight --json`
+  # as `capabilities`):
+  # - `slot_mode = "pool"` (or `"single"` / `None`): opts into `tpu_slots.py` slot
+  #   booking and parallel serving sweeps (`supports_parallel_sweep` is derived
+  #   from `slot_mode == "pool"`, and `isolated_container_jobs` from
+  #   `scheduled_run and runs_in_container and slot_mode == "pool"`).
+  # - `injob_sweep_client = True` + `injob_output_dirs = (...)`: tells
+  #   `serving_sweep.py` to run the benchmark client inside each server job.
+  # - `hardware_parts(cls, params) -> (accelerator, topology, chips, image)`:
+  #   resolves the slot hardware key for pool-mode profiles.
 ```
 
 ---

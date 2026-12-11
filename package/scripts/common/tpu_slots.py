@@ -93,47 +93,14 @@ EXIT_ERROR = 1
 EXIT_NEEDS_INPUT = 2
 EXIT_REFUSED = 3
 
-# Stateful single-target backends get one slot per profile so concurrent
-# servers never collide on the same host, VM or pod. Scheduled backends
-# (`gke_job` or extensions) take as many slots as their `slots` param declares.
+# Default slot-bookable backends when `config show --json` capability metadata
+# is absent (e.g. direct unit-test calls). Stateful single-target backends get
+# one slot per profile so concurrent servers never collide on the same host, VM
+# or pod; pool backends take as many slots as their `slots` param declares.
+# Runtime calls use driver-declared `slot_mode` from `backend_capabilities`.
 SINGLE_SLOT_BACKENDS: tuple[str, ...] = ("gce_tpu_vm", "gke_pod", "local")
 SLOT_BACKENDS: tuple[str, ...] = (*SINGLE_SLOT_BACKENDS, "gke_job")
-HARDWARE_RESOLVERS: dict[str, Callable[[dict[str, Any], dict[str, Any] | None],
-                                       tuple[Any, Any, Any, Any]]] = {}
 CLAIM_FIELDS = ("job", "job_id", "run_id", "since")
-
-_EXTENSION_CACHE: dict[Path, Any] = {}
-
-
-def load_sibling_extension(path: Path) -> Any | None:
-    """Import an optional sibling extension module if `path` exists (cached)."""
-    resolved = path.resolve()
-    if resolved in _EXTENSION_CACHE:
-        return _EXTENSION_CACHE[resolved]
-    if not resolved.is_file():
-        return None
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(resolved.stem, resolved)
-    if not (spec and spec.loader):
-        return None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    _EXTENSION_CACHE[resolved] = mod
-    return mod
-
-
-def _load_extensions() -> None:
-    global SLOT_BACKENDS
-    mod = load_sibling_extension(
-        Path(__file__).resolve().with_name("backend_extensions.py"))
-    if mod is None:
-        return
-    SLOT_BACKENDS = tuple(
-        dict.fromkeys((*SLOT_BACKENDS, *getattr(mod, "SLOT_BACKENDS", ()))))
-    HARDWARE_RESOLVERS.update(getattr(mod, "HARDWARE_RESOLVERS", {}))
-
-
-_load_extensions()
 
 
 class NeedsInput(Exception):
@@ -265,8 +232,6 @@ def hardware_key(profile: dict[str, Any],
     if backend == "gke_job":
         parts = (params.get("tpu_accelerator"), params.get("tpu_topology"),
                  chips_per_job(params), params.get("image"))
-    elif backend in HARDWARE_RESOLVERS:
-        parts = HARDWARE_RESOLVERS[backend](params, seen)
     else:
         seen = seen or {}
         parts = (seen.get("accelerator"), seen.get("topology"),
@@ -276,22 +241,45 @@ def hardware_key(profile: dict[str, Any],
     return Hardware(*(str(p) for p in parts)).key
 
 
+def _slot_mode(
+    backend: str | None,
+    backend_capabilities: dict[str, dict[str, Any]] | None = None,
+) -> str | None:
+    """How `backend` allocates slots: `'single'`, `'pool'`, or None.
+
+    Prefers driver-declared capabilities from `config show --json`, falling
+    back to the built-in `SINGLE_SLOT_BACKENDS` / `SLOT_BACKENDS` lists when
+    capability metadata is absent (e.g. unit tests passing raw profiles).
+    """
+    if isinstance(
+            backend,
+            str) and backend_capabilities and backend in backend_capabilities:
+        return (backend_capabilities[backend] or {}).get("slot_mode")
+    if backend not in SLOT_BACKENDS:
+        return None
+    return "single" if backend in SINGLE_SLOT_BACKENDS else "pool"
+
+
 def plan_slots(
     profiles: dict[str, Any],
-    inspect: Callable[[str], dict[str, Any] | None] = lambda _: None
+    inspect: Callable[[str], dict[str, Any] | None] = lambda _: None,
+    backend_capabilities: dict[str, dict[str, Any]] | None = None,
+    profile_hardware: dict[str, str | None] | None = None,
 ) -> tuple[dict[str, dict], dict[str, dict]]:
     """The slots the profiles declare, by name, and how each was counted.
 
-    `inspect` names a stateful target's hardware; a gke_job profile is never
-    inspected, since its key comes from its params alone.
+    `inspect` names a single-target profile's hardware, which its profile does
+    not; pool-mode profiles resolve hardware from their params without
+    inspecting.
     """
     slots: dict[str, dict] = {}
     sized: dict[str, dict] = {}
     for name, profile in sorted(profiles.items()):
         backend = (profile or {}).get("backend")
-        if backend not in SLOT_BACKENDS:
+        mode = _slot_mode(backend, backend_capabilities)
+        if mode is None:
             continue
-        if backend in SINGLE_SLOT_BACKENDS:
+        if mode == "single":
             key = hardware_key(profile, inspect(name) or {})
             slots[name] = {
                 "profile": name,
@@ -304,11 +292,11 @@ def plan_slots(
                 "by": "single target",
             }
             continue
-        params = (profile or {}).get("params") or {}
-        key = hardware_key(profile, None)
-        if key is None and backend != "gke_job":
-            key = hardware_key(profile, inspect(name) or {})
-        declared = params.get("slots")
+        if profile_hardware is not None and name in profile_hardware:
+            key = profile_hardware[name]
+        else:
+            key = hardware_key(profile)
+        declared = ((profile or {}).get("params") or {}).get("slots")
         count = int(declared or 1)
         for i in range(1, count + 1):
             slots[f"{name}-{i}"] = {
@@ -351,25 +339,27 @@ def summarize(state: dict[str, Any]) -> dict[str, dict]:
     return out
 
 
-def open_slots(
-        path: Path,
-        profiles: dict[str, Any],
-        inspect: Callable[[str],
-                          dict[str, Any] | None] = lambda _: None) -> dict:
+def open_slots(path: Path,
+               profiles: dict[str, Any],
+               inspect: Callable[[str],
+                                 dict[str, Any] | None] = lambda _: None,
+               backend_capabilities: dict[str, dict[str, Any]] | None = None,
+               profile_hardware: dict[str, str | None] | None = None) -> dict:
     """Write the session's slots, the ones the profiles declare, once.
 
     An existing file is left as it is: slots are set at the start of the
-    session. `parallel` is the slot count. With no compute profile it writes
-    nothing and asks which TPU to use. Returns the file,
-    the slots it added, how each profile was counted and the free servers per
-    hardware key.
+    session. `parallel` is the slot count. With no slot-capable profile it
+    writes nothing and asks which TPU to use. Returns the file, the slots it
+    added, how each profile was counted and the free servers per hardware key.
     """
-    found, sized = plan_slots(profiles, inspect)
+    found, sized = plan_slots(profiles,
+                              inspect,
+                              backend_capabilities=backend_capabilities,
+                              profile_hardware=profile_hardware)
     if not sized:
-        backends = ", ".join(SLOT_BACKENDS)
         raise NeedsInput(
-            f"The session has no {backends} compute profile to run "
-            "servers on: which TPU should the benchmark use?")
+            "The session has no slot-capable compute profile to run servers "
+            "on: which TPU should the benchmark use?")
     added: list[str] = []
     with locked_state(path) as held:
         if held["state"] is None:
@@ -399,22 +389,34 @@ def open_slots(
     }
 
 
-def fill_missing_hardware(path: Path,
-                          profiles: Callable[[], dict[str, Any]],
-                          inspect: Callable[[str], dict[str, Any] | None],
-                          backends: Collection[str] | None = None,
-                          profile: str | None = None,
-                          resource: str | None = None) -> None:
+def fill_missing_hardware(
+    path: Path,
+    profiles: Callable[[], dict[str, Any]],
+    inspect: Callable[[str], dict[str, Any] | None],
+    backends: Collection[str] | None = None,
+    profile: str | None = None,
+    resource: str | None = None,
+    backend_capabilities: (dict[str, dict[str, Any]]
+                           | Callable[[], dict[str, dict[str, Any]] | None]
+                           | None) = None,
+    profile_hardware: (dict[str, str | None]
+                       | Callable[[], dict[str, str | None] | None]
+                       | None) = None
+) -> None:
     """Fill `hardware: null` on existing slots matching the claim filters.
 
     Slots created without `inspect` (for example, by a sweep that only uses
-    `gke_job` slots) leave stateful profiles with `hardware: null`; a later
-    `claim --runtime` lazily inspects only matching profiles without touching
-    slot names, counts or claims.
+    pool-mode slots) leave single-target profiles with `hardware: null`; a
+    later `claim --runtime` lazily inspects only matching profiles without
+    touching slot names, counts or claims.
     """
     allowed = None if backends is None else frozenset(backends)
-    # gke_job never needs inspect, so skip locking when nothing else is allowed.
-    if allowed is not None and not (allowed - {"gke_job"}):
+    static_caps = (None
+                   if callable(backend_capabilities) else backend_capabilities)
+    # Pool-mode backends never need inspect, so skip locking when nothing else
+    # is allowed.
+    if allowed is not None and all(
+            _slot_mode(b, static_caps) == "pool" for b in allowed):
         return
 
     def needs_inspect(name: str, entry: dict[str, Any]) -> bool:
@@ -425,8 +427,8 @@ def fill_missing_hardware(path: Path,
             entry.get("hardware") is None
             # Need a profile name to look up in profiles() and inspect.
             and bool(slot_profile)
-            # gke_job derives hardware from static params alone; never inspect.
-            and backend != "gke_job"
+            # Pool-mode backends derive hardware from static params; never inspect.
+            and _slot_mode(backend, static_caps) != "pool"
             # Stay within --backend so we don't probe unrelated backends.
             and (allowed is None or backend in allowed)
             # Stay within --profile when the caller targeted a specific profile.
@@ -443,8 +445,15 @@ def fill_missing_hardware(path: Path,
     if not missing:
         return
     loaded = profiles()
+    caps = (backend_capabilities()
+            if callable(backend_capabilities) else backend_capabilities)
+    hw = (profile_hardware()
+          if callable(profile_hardware) else profile_hardware)
     _, sized = plan_slots({n: loaded[n]
-                           for n in missing if n in loaded}, inspect)
+                           for n in missing if n in loaded},
+                          inspect,
+                          backend_capabilities=caps,
+                          profile_hardware=hw)
     resolved = {
         n: s["hardware"]
         for n, s in sized.items() if s.get("hardware")
@@ -636,12 +645,6 @@ def read_config(runtime: str, package: str | None,
     return config
 
 
-def read_profiles(runtime: str, package: str | None,
-                  run_id: str | None) -> dict[str, Any]:
-    """The compute profiles from `<runtime> config show`."""
-    return read_config(runtime, package, run_id).get("profiles") or {}
-
-
 def read_inspect(runtime: str, package: str | None,
                  run_id: str | None) -> Callable[[str], dict | None]:
     """`<runtime> compute inspect --profile P`, per profile; None if it fails."""
@@ -684,12 +687,20 @@ def prepare_slots(path: Path,
     inspect = read_inspect(runtime, package, run_id)
 
     @functools.cache
+    def config() -> dict[str, Any]:
+        return read_config(runtime, package, run_id)
+
     def profiles() -> dict[str, Any]:
-        return read_profiles(runtime, package, run_id)
+        return config().get("profiles") or {}
 
     target_profile: str | None = None
     if resource is not None and not path.exists():
-        planned, _ = plan_slots(profiles())
+        cfg = config()
+        planned, _ = plan_slots(
+            cfg.get("profiles") or {},
+            backend_capabilities=cfg.get("backend_capabilities"),
+            profile_hardware=cfg.get("profile_hardware"),
+        )
         target_profile = (planned.get(resource) or {}).get("profile")
 
     def scoped_inspect(name: str) -> dict[str, Any] | None:
@@ -703,10 +714,26 @@ def prepare_slots(path: Path,
         return inspect(name)
 
     if not path.exists():
-        out = open_slots(path, profiles(), scoped_inspect)
+        cfg = config()
+        out = open_slots(
+            path,
+            cfg.get("profiles") or {},
+            scoped_inspect,
+            backend_capabilities=cfg.get("backend_capabilities"),
+            profile_hardware=cfg.get("profile_hardware"),
+        )
         if out["added"]:
             return
-    fill_missing_hardware(path, profiles, inspect, backends, profile, resource)
+    fill_missing_hardware(
+        path,
+        profiles,
+        inspect,
+        backends,
+        profile,
+        resource,
+        backend_capabilities=lambda: config().get("backend_capabilities"),
+        profile_hardware=lambda: config().get("profile_hardware"),
+    )
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:

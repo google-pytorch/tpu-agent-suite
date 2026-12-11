@@ -94,14 +94,16 @@ Check these before step 0, in order; each failure stops `blocked` with the reaso
    on every tpu-forward-bench and tpu-serving-bench request. None found, or one either request
    schema's `engine` does not list (today both list only `vllm`), stops
    `blocked: engine <x> is not supported by the hill-climb's benches`.
-2. **The backend is `gke_job`.** Each job is a fresh container from the pinned image, so a patch
-   in one arm never reaches the next. Read it from the profile:
+2. **The backend has `isolated_container_jobs: true`.** Each job is a fresh container from the
+   pinned image, so a patch in one arm never reaches the next. Read the active profile's `backend`
+   and `backend_capabilities[backend]` from `config show`:
 
    ```bash
-   {{runtime}} compute --package {{package_tag}} preflight --json
+   {{runtime}} config --package {{package_tag}} show --json
    ```
 
-   Read `backend` and `status` from its JSON. Read only; it starts nothing. No source edits, no xprof CLI, no raw XPlane reads, no floors.
+   Require `backend_capabilities[<active backend>].isolated_container_jobs` to be `true`; otherwise
+   stop `blocked` naming the backend and missing capability. Read only; it starts nothing. No source edits, no xprof CLI, no raw XPlane reads, no floors.
 3. **An earlier ledger exists** at `./.work/<MODEL_DIR>/hill-climb/<job-id>/ledger.md`: go to
    **Resume**. Otherwise create it from {{reference:tpu-agent/hill-climb/LEDGER-TEMPLATE.md}}.
 4. **A served baseline that holds its profile's only slot.** Run this before check 5 (`tpu-forward-bench`
@@ -141,7 +143,7 @@ Check these before step 0, in order; each failure stops `blocked` with the reaso
    `tpu-code-arm` / `tpu-pallas` before running Steps 6–7.
 
 Record at start: the source job, the model, the engine, the session `run_id`, the pinned image
-(`compute.params.image`, by digest), and, for the vllm engine, the campaign repo: send
+(from `profile_hardware` / `compute.params.image` or `docker_image`, by digest), and, for the vllm engine, the campaign repo: send
 {{agent:tpu-code-stack}} `init` with `repo` `/workspace/vllm-torchtpu` when that directory is
 on this host (a copy of the pinned image's plugin, edited and stacked in place), else
 `./.work/<MODEL_DIR>/hill-climb/<job-id>/plugin`, the pinned image and the profile. Record its
@@ -150,7 +152,7 @@ Record the accuracy `config` too, `<model>-<quant>-<sharding>` from the source, 
 {{agent:tpu-serving-bench}}'s `eval` has a baseline for it. None is not a stop: step 7 then sends
 a baseline arm too, and its score becomes that config's baseline.
 
-The session's TPU slots are the ones the `gke_job` profile declares in its `slots` param (one when
+The session's TPU slots are the ones the pool-mode profile declares in its `slots` param (one when
 unset); the first delegate to claim a slot opens them. After step 0, record their count in the
 ledger's setup block:
 

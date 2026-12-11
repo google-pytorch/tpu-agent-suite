@@ -102,10 +102,11 @@ Kueue readmits a job it preempted, as the cluster's limit restarts. When
 `job status` reports no start, it counts from the submit (for a leader, as
 `job list` records it; `--leader-age-s` when it has none).
 
-Only gke_job (and backends registered via an optional sibling extension module)
-runs servers side by side here; a server on any other backend is refused.
-Backends in `INJOB_CLIENT_BACKENDS` run the benchmark client inside the server's
-own job against 127.0.0.1 rather than colocating a separate client job.
+Only backends whose compute driver declares `supports_parallel_sweep` (`gke_job`
+by default when capability metadata is absent) run servers side by side here; a
+server on any other backend is refused. Backends declaring `injob_sweep_client`
+run the benchmark client inside the server's own job against 127.0.0.1 rather
+than colocating a separate client job.
 
 Everything goes through `<runtime> compute`. The threads share one lock, for
 the queue and the status file; each writes only its own shape's directory.
@@ -176,11 +177,11 @@ WAIT_CHUNK_S = 120
 # Tries of one shape -- a client submit that failed, or a server lost during
 # it -- before the shape counts as failed.
 SHAPE_TRIES = 2
+# Default parallel backend when `config show --json` capability metadata is
+# absent (e.g. direct unit-test calls). Runtime calls use driver-declared
+# capabilities (`supports_parallel_sweep`, `injob_sweep_client`,
+# `injob_output_dirs`) instead.
 PARALLEL_BACKENDS: tuple[str, ...] = ("gke_job", )
-# Backends that cannot colocate a separate client job beside a server job:
-# each server job runs its assigned shapes in-job against 127.0.0.1:<port>.
-INJOB_CLIENT_BACKENDS: tuple[str, ...] = ()
-INJOB_OUTPUT_DIRS: tuple[str, ...] = ()
 
 # How a server is known to serve, or to have failed to.
 SERVER_READY = "Application startup complete"
@@ -196,26 +197,6 @@ APPLIER = HERE / "vllm_patches" / "apply_vllm_patch.sh"
 # back however the shape went.
 CLIENT_RECIPE = HERE / "serving_sweep_client.sh"
 INJOB_RECIPE = HERE / "serving_sweep_injob.sh"
-
-
-def _load_extensions() -> None:
-    global PARALLEL_BACKENDS, INJOB_CLIENT_BACKENDS, INJOB_OUTPUT_DIRS
-    mod = tpu_slots.load_sibling_extension(HERE / "backend_extensions.py")
-    if mod is None:
-        return
-    PARALLEL_BACKENDS = tuple(
-        dict.fromkeys((*PARALLEL_BACKENDS, *getattr(mod, "PARALLEL_BACKENDS",
-                                                    ()))))
-    INJOB_CLIENT_BACKENDS = tuple(
-        dict.fromkeys(
-            (*INJOB_CLIENT_BACKENDS, *getattr(mod, "INJOB_CLIENT_BACKENDS",
-                                              ()))))
-    INJOB_OUTPUT_DIRS = tuple(
-        dict.fromkeys((*INJOB_OUTPUT_DIRS, *getattr(mod, "INJOB_OUTPUT_DIRS",
-                                                    ()))))
-
-
-_load_extensions()
 CLIENT_DIR = "serving_bench"
 CLIENT_INPUTS = (
     HERE / "serving_benchmark.py",
@@ -577,12 +558,18 @@ def age_s(start_time: str | None) -> float | None:
 class Sweep:
     """The servers, the queue of shapes, and what each shape returned."""
 
-    def __init__(self, args: argparse.Namespace, plan: dict[str, Any],
+    def __init__(self,
+                 args: argparse.Namespace,
+                 plan: dict[str, Any],
                  compute: Callable[..., tuple[int, dict[str, Any]]],
-                 profiles: dict[str, dict[str,
-                                          Any]], active_profile: str | None):
+                 profiles: dict[str, dict[str, Any]],
+                 active_profile: str | None,
+                 backend_capabilities: dict[str, dict[str, Any]] | None = None,
+                 profile_hardware: dict[str, str | None] | None = None):
         self.args, self.plan, self.compute = args, plan, compute
         self.profiles, self.active_profile = profiles, active_profile
+        self.backend_capabilities = backend_capabilities or {}
+        self.profile_hardware = profile_hardware or {}
         self.backends = {
             name: (prof or {}).get("backend")
             for name, prof in profiles.items()
@@ -758,7 +745,37 @@ class Sweep:
 
     # -------------------------------------------------- servers
 
+    def _supports_parallel(self, backend: str | None) -> bool:
+        if isinstance(backend, str) and backend in self.backend_capabilities:
+            caps = self.backend_capabilities[backend] or {}
+            if "supports_parallel_sweep" in caps:
+                return bool(caps["supports_parallel_sweep"])
+        return backend in PARALLEL_BACKENDS
+
+    def _parallel_backends(self) -> tuple[str, ...]:
+        candidates = set(PARALLEL_BACKENDS) | set(
+            self.backend_capabilities) | {
+                b
+                for b in self.backends.values() if b
+            }
+        return tuple(
+            sorted(b for b in candidates if self._supports_parallel(b)))
+
+    def _uses_injob_client(self, backend: str | None) -> bool:
+        if isinstance(backend, str) and backend in self.backend_capabilities:
+            return bool((self.backend_capabilities[backend]
+                         or {}).get("injob_sweep_client"))
+        return False
+
+    def _injob_output_dirs(self, backend: str | None) -> list[str]:
+        if isinstance(backend, str) and backend in self.backend_capabilities:
+            return list((self.backend_capabilities[backend]
+                         or {}).get("injob_output_dirs") or ())
+        return []
+
     def kind_of(self, profile: str | None) -> str | None:
+        if profile and profile in self.profile_hardware:
+            return self.profile_hardware[profile]
         return tpu_slots.hardware_key(self.profiles.get(profile or "") or {})
 
     def leaders(self, want: int) -> list[dict[str, Any]]:
@@ -773,7 +790,7 @@ class Sweep:
             why = None
             if record is None:
                 why = "not a job of this run"
-            elif self.backends.get(profile or "") in INJOB_CLIENT_BACKENDS:
+            elif self._uses_injob_client(self.backends.get(profile or "")):
                 why = (f"backend {self.backends.get(profile or '')!r} runs "
                        "clients in-job and cannot colocate beside a leader")
             elif not record.get("serve"):
@@ -819,11 +836,13 @@ class Sweep:
         """The leaders, then a follower per slot, up to one server per shape."""
         # Fail fast before creating parallel.json or claiming slots if no
         # profile supports parallel sweeps.
+        parallel = self._parallel_backends()
         found = sorted({b for b in self.backends.values() if b})
-        if found and not set(found) & set(PARALLEL_BACKENDS):
+        if found and not set(found) & set(parallel):
+            supported = ", ".join(parallel) or "a parallel-sweep backend"
             raise ValueError(
                 f"no compute profile of this session is on "
-                f"{', '.join(PARALLEL_BACKENDS)} (found: {', '.join(found)}): "
+                f"{supported} (found: {', '.join(found)}): "
                 "servers run side by side only there. "
                 "Measure the sweep on one server instead: run "
                 "serving_benchmark.py once with every shape in its "
@@ -834,8 +853,12 @@ class Sweep:
                                                    self.args.slots)
             if not self.slots_path.exists():
                 # The session's slots, set once from its profiles. A sweep
-                # books only gke_job slots, so no TPU VM is inspected.
-                tpu_slots.open_slots(self.slots_path, self.profiles)
+                # books pool slots, so no TPU VM is inspected.
+                tpu_slots.open_slots(
+                    self.slots_path,
+                    self.profiles,
+                    backend_capabilities=self.backend_capabilities or None,
+                    profile_hardware=self.profile_hardware or None)
         want = min(len(self.queue), self.args.max_servers)
         self.servers.extend(self.leaders(want))
         # One kind of TPU for every server: the first leader's, else that of
@@ -881,11 +904,11 @@ class Sweep:
         for server in self.servers:
             server["hardware"] = with_image(server["_kind"], self.image)
             backend = self.backends.get(server["profile"] or "")
-            if backend not in PARALLEL_BACKENDS:
+            if not self._supports_parallel(backend):
                 raise ValueError(
                     f"server {server['label']} is on profile "
-                    f"{server['profile']!r}, backend {backend!r}: servers run "
-                    f"side by side only on {', '.join(PARALLEL_BACKENDS)}. "
+                    f"{server['profile']!r}, backend {backend!r}: this backend "
+                    "does not support parallel serving sweeps. "
                     "Measure the sweep on one server instead: run "
                     "serving_benchmark.py once with every shape in its "
                     "--isl-osl, beside the server or through a port forward; "
@@ -894,7 +917,7 @@ class Sweep:
             self.first_ready.set()
         injob = [
             s for s in self.servers
-            if self.backends.get(s["profile"] or "") in INJOB_CLIENT_BACKENDS
+            if self._uses_injob_client(self.backends.get(s["profile"] or ""))
         ]
         if injob:
             for s in injob:
@@ -912,31 +935,32 @@ class Sweep:
     def claim(self, holder: str, kind: str | None,
               same_profile: str | None) -> dict[str, Any]:
         """A slot of `kind`, else on `same_profile`, else where most are free."""
+        backends = self._parallel_backends()
         if kind:
             return tpu_slots.claim(self.slots_path,
                                    holder,
                                    run_id=self.args.run_id,
                                    hardware=kind,
-                                   backends=PARALLEL_BACKENDS)
+                                   backends=backends)
         if same_profile:
             return tpu_slots.claim(self.slots_path,
                                    holder,
                                    run_id=self.args.run_id,
                                    profile=same_profile,
-                                   backends=PARALLEL_BACKENDS)
+                                   backends=backends)
         try:
             return tpu_slots.claim(self.slots_path,
                                    holder,
                                    run_id=self.args.run_id,
                                    most_available=True,
-                                   backends=PARALLEL_BACKENDS)
+                                   backends=backends)
         except tpu_slots.Refused:
             # No slot names its kind: take any, and keep the rest on its
             # profile.
             return tpu_slots.claim(self.slots_path,
                                    holder,
                                    run_id=self.args.run_id,
-                                   backends=PARALLEL_BACKENDS)
+                                   backends=backends)
 
     def wait(self,
              job_id: str,
@@ -1259,7 +1283,8 @@ class Sweep:
                 "keep_server":
                 bool(args.keep_servers),
                 "output_dirs":
-                list(INJOB_OUTPUT_DIRS),
+                self._injob_output_dirs(
+                    self.backends.get(server["profile"] or "")),
                 "recipe":
                 recipe_remote,
                 "interpreter":
@@ -1369,8 +1394,8 @@ class Sweep:
         """A server's thread: start it if it is ours, then take shapes."""
         sid = None
         try:
-            if (self.backends.get(server["profile"] or "")
-                    in INJOB_CLIENT_BACKENDS):
+            if self._uses_injob_client(
+                    self.backends.get(server["profile"] or "")):
                 self.serve_injob(server)
                 return
             if server.get("owned"):
@@ -1975,8 +2000,13 @@ def main(argv: list[str] | None = None) -> int:
                           out / "calls",
                           workspace=args.workspace)
         shown = tpu_slots.read_config(args.runtime, args.package, args.run_id)
-        sweep = Sweep(args, plan, compute,
-                      shown.get("profiles") or {}, shown.get("active_profile"))
+        sweep = Sweep(args,
+                      plan,
+                      compute,
+                      shown.get("profiles") or {},
+                      shown.get("active_profile"),
+                      backend_capabilities=shown.get("backend_capabilities"),
+                      profile_hardware=shown.get("profile_hardware"))
 
         def on_signal(signum, _frame):
             sweep.stop_requested = True

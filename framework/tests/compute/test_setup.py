@@ -298,6 +298,25 @@ class TestComputeSetupApplyAndConfig(unittest.TestCase):
         rc, shown = run("config", "show")
         self.assertEqual((rc, shown["active_profile"], shown["active_source"]),
                          (0, "gke", "default"))
+        self.assertEqual(shown["backend_capabilities"]["gke_job"]["slot_mode"],
+                         "pool")
+        self.assertTrue(shown["backend_capabilities"]["gke_job"]
+                        ["isolated_container_jobs"])
+        self.assertTrue(shown["backend_capabilities"]["gke_job"]
+                        ["supports_parallel_sweep"])
+        self.assertEqual(
+            compute.get_registered_drivers()["gce_tpu_vm"].capabilities_dict()
+            ["slot_mode"], "single")
+        self.assertEqual(
+            compute.get_registered_drivers()["gke_pod"].capabilities_dict()
+            ["slot_mode"], "single")
+        self.assertEqual(
+            compute.get_registered_drivers()["local"].capabilities_dict()
+            ["slot_mode"], "single")
+        self.assertEqual(
+            shown["profile_hardware"]["gke"],
+            f"tpu7x|2x2x1|4|{self.GKE['image']}",
+        )
         run_id = run_state.start_run(package=self.PKG,
                                      workspace=self.workspace)["run_id"]
         self.assertEqual(run("config", "use", "dev")[0], 0)

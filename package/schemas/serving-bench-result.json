@@ -45,7 +45,7 @@
         "blocked",
         "failed"
       ],
-      "description": "'measured' (bench): every arm's sweep ran, or the arm was settled as `base_mismatch`. 'evaluated' (eval): the stack arm was scored and compared with the baseline. 'served' (serve): every arm's server is up and verified, and left running. 'stopped' (stop): every named server is cancelled and its slot free. 'invalid_input': the request cannot be run as given, an engine with no procedure here included; every gap is in `missing`. 'blocked': a backend other than gke_job, or no slot of the hardware key. 'failed': the baseline arm or a server failed past the relaunch limit, an arm of an eval or the baseline arm of a bench hit `base_mismatch`, or a script failed. Except for 'served' (and servers a bench was asked to keep), every server and slot this request started is released before returning."
+      "description": "'measured' (bench): every arm's sweep ran, or the arm was settled as `base_mismatch`. 'evaluated' (eval): the stack arm was scored and compared with the baseline. 'served' (serve): every arm's server is up and verified, and left running. 'stopped' (stop): every named server is cancelled and its slot free. 'invalid_input': the request cannot be run as given, an engine with no procedure here included; every gap is in `missing`. 'blocked': a backend lacking scheduled container-job pool capabilities, or no slot of the hardware key. 'failed': the baseline arm or a server failed past the relaunch limit, an arm of an eval or the baseline arm of a bench hit `base_mismatch`, or a script failed. Except for 'served' (and servers a bench was asked to keep), every server and slot this request started is released before returning."
     },
     "summary": {
       "type": "string",
