@@ -86,21 +86,6 @@ def approval_policy(resolved_tools: list[dict[str, Any]]) -> str:
 class CodexBuild(base.HarnessBuild):
     """How a package is built for Codex."""
 
-    def delegation_lines(self, tool: str, *, root: bool, shell: bool) -> str:
-        """The call returns a handle; `wait_agent` waits for the result.
-
-        Ending the turn early aborts the subagent, so the agent waits in the
-        turn rather than idling.
-        """
-        del root, shell
-        return (
-            f"\n- `{tool}` returns a handle, not a result: call `wait_agent`"
-            ' (repeating on `"timed_out": true`) until the subagent finishes;'
-            " ending your turn early aborts it."
-            "\n- If the subagent limit is reached, wait for one to finish (and"
-            " call `close_agent` if available) before retrying." +
-            base.DELEGATION_WHOLE_PIECES_LINE)
-
     def translate(
         self,
         package_dir: Path,

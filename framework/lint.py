@@ -1231,11 +1231,11 @@ def check_compute_opt_in(package_dir: Path,
     return findings
 
 
-# Generic compute prose patterns. The compiled compute contract
-# (compute_contract_section in builder/prompt_contracts.py) injects compute
-# instructions (commands, flags, backends, run/submit semantics, artifact
-# handling, interpreter setup). Authored package prompts should not duplicate
-# generic explanations of these mechanisms.
+# Generic compute prose patterns. The compiled compute contract (the `compute`
+# blocks of framework/prompts/contract.md) injects compute instructions
+# (commands, flags, backends, run/submit semantics, artifact handling,
+# interpreter setup). Authored package prompts should not duplicate generic
+# explanations of these mechanisms.
 _GENERIC_COMPUTE_PATTERNS = {
     "generic-run-vs-submit": (
         re.compile(

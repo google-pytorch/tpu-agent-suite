@@ -57,7 +57,7 @@ def translate_canonical_output(
     context_text = canonical_result.get("context")
     run_id = canonical_result.get("run_id")
     if run_id and not context_text:
-        context_text = run_state.format_run_context(run_id)
+        context_text = run_state.session_context(run_id)
     event = harnesses.to_canonical_event(event, harness)
 
     return adaptor.render_reply(
@@ -545,7 +545,7 @@ def _dispatch_hook_body(
         canonical_result = {
             **canonical_result,
             "context":
-            run_state.format_run_context(canonical_result["run_id"]),
+            run_state.session_context(canonical_result["run_id"]),
         }
 
     if adaptor is not None and dispatch_ctx is not None:

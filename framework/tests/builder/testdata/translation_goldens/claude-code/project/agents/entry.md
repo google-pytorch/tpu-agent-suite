@@ -17,9 +17,9 @@ Ask via AskUserQuestion on claude-code.
 - Reject artifact paths that escape the run's artifacts directory.
 - Materialize durable outputs.
 - Delegate by calling the `Agent` tool. Reading an agent's definition and following it yourself is not delegation: it discards the isolation delegating exists to provide, and is never the fallback when the call seems unavailable.
-- `Agent` runs the subagent and returns its report as the tool result. Launch in the foreground: without a shell you cannot wait for background work.
+- `Agent` runs the subagent and returns its report as the tool result. With `run_in_background: true` it returns a handle instead and the report reaches you later; use that only if you have a shell to wait with, otherwise the launch is refused.
 - A launch that fails with `Concurrent subagent limit reached` started nothing: launch it again once one of your subagents has reported.
-- Delegate in whole pieces: pass a self-contained task so intermediate output stays in the subagent's context.
+- Delegate in whole pieces: pass a self-contained task that says what to produce and how it will be checked. You won't see the subagent's intermediate steps, and its intermediate output stays in its context.
 - Allowed delegation targets: worker.
 - Run sequentially. Never weaken inherited permissions or approvals.
 

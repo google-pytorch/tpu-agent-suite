@@ -23,6 +23,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 # Imports below follow this sys.path setup, so the file runs directly.
 # ruff: noqa: E402
@@ -406,32 +407,31 @@ class TestContractSchemaTemplates(unittest.TestCase):
                 "optimized": ["best_kernel_artifact", "artifacts"]
             },
         }
-        joined = "\n".join(prompt_contracts.result_contract_lines(schema))
+        joined = self._result_contract(schema)
         self.assertIn("`optimized`, `invalid_input`, `failed`", joined)
-        self.assertIn("An `optimized` result must carry", joined)
-        self.assertIn("`best_kernel_artifact`, `artifacts`", joined)
+        self.assertIn("must carry the fields listed for it", joined)
+        self.assertIn("- `optimized`: `best_kernel_artifact`, `artifacts`",
+                      joined)
         self.assertNotIn("completed", joined)
         self.assertNotIn("needs_input", joined)
 
         # Rules but no enum: the statuses keyed in `status_requires` still
         # form the status line.
         del schema["properties"]["status"]["enum"]
-        joined = "\n".join(prompt_contracts.result_contract_lines(schema))
+        joined = self._result_contract(schema)
         self.assertIn("`optimized`", joined)
         self.assertNotIn("completed", joined)
 
         completed = {"status": {"enum": ["completed", "failed"]}}
-        keeps_it = "\n".join(
-            prompt_contracts.result_contract_lines({
-                "properties": {
-                    **completed, "artifacts": {
-                        "type": "array"
-                    }
-                },
-            }))
+        keeps_it = self._result_contract({
+            "properties": {
+                **completed, "artifacts": {
+                    "type": "array"
+                }
+            },
+        })
         self.assertIn("A `completed` result must carry", keeps_it)
-        no_artifacts = "\n".join(
-            prompt_contracts.result_contract_lines({"properties": completed}))
+        no_artifacts = self._result_contract({"properties": completed})
         self.assertIn("`completed`", no_artifacts)
         self.assertNotIn("at least one artifact", no_artifacts)
 
@@ -444,8 +444,41 @@ class TestContractSchemaTemplates(unittest.TestCase):
                 }
         }):
             with self.subTest(schema=empty):
-                self.assertEqual(prompt_contracts.result_contract_lines(empty),
-                                 [])
+                self.assertNotIn("Return a result whose",
+                                 self._result_contract(empty))
+
+    def test_compute_without_backends_is_a_build_error(self):
+        agent = {"name": "worker", "tools": ["shell"]}
+        with mock.patch.object(prompt_contracts.compute,
+                               "describe_backends",
+                               return_value={}):
+            with self.assertRaisesRegex(utils.TpuAgentSuiteError,
+                                        "registers no compute backends"):
+                prompt_contracts.agent_execution_contract(
+                    {
+                        "name": "pkg",
+                        "version": "1.0.0"
+                    }, agent, "claude-code")
+
+    def _result_contract(self, schema: dict | None) -> str:
+        """The contract of an agent producing `schema` (None: no file)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            if schema is not None:
+                jsonio.write_json(pathlib.Path(tmp) / "out.json", schema)
+            agent = {
+                "name": "worker",
+                "tools": ["read"],
+                "produces": "out.json",
+                "delegates": [],
+            }
+            return prompt_contracts.agent_execution_contract(
+                {
+                    "name": "pkg",
+                    "version": "1.0.0"
+                },
+                agent,
+                "claude-code",
+                package_dir=pathlib.Path(tmp))
 
     def test_only_a_unit_with_a_shell_is_told_to_keep_the_journal(self):
         """A skill that lists no tools counts as having a shell."""

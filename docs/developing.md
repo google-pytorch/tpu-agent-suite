@@ -208,7 +208,7 @@ make build-experimental
 python3 dist/<harness>/tpu-agent-suite-experimental/framework/installer.py install-plugin
 ```
 
-Both packages are built from the same files in `package/`. `--manifest` selects the manifest file, and works with `compose`, `verify`, `lint` and `translate`. It defaults to `package.release.json`.
+Both packages are built from the same files in `package/`. `--manifest` selects the manifest file, and works with `compose`, `verify`, `lint`, `translate` and `explain`. It defaults to `package.release.json`.
 
 `package.experimental.json` declares `"extends": "package.release.json"`. It takes every field of `package.release.json`, replaces `name`, `display_name` and `description`, and lists only the skills and hooks it adds under `add_skills` and `add_hooks`. A change to `package.release.json`, such as a new hook or a version bump, therefore reaches both packages. Only one level of `extends` is supported.
 
@@ -465,7 +465,7 @@ enforces.
    harnesses, and `tpu-agent-suite-install.json` gains a copy rule per harness.
    Nothing else needs changing: the install specs emit one copy rule for
    every declared skill. For another manifest, pass `--manifest <file>` to
-   `compose`, `verify`, `lint` and `translate`.
+   `compose`, `verify`, `lint`, `translate` and `explain`.
 
 ---
 

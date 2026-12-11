@@ -13,12 +13,11 @@
 # limitations under the License.
 """Build rules every harness shares.
 
-What differs by harness (tool names, agent file headers, how one agent calls
-another and waits on it) lives in each harness's `build.py`. This module
-holds what is common: the shell timeouts and subagent limits every harness
-has to allow, resolving and mapping an agent's tools, the delegation
-contract's checks and shared wording, which call the harness for the rest,
-and the helpers every `build.py` uses (MCP config, the default prompt).
+What differs by harness (tool names, agent file headers) lives in each
+harness's `build.py`, and how to delegate on it in `prompts/contract.md`. This
+module holds what is common: the shell timeouts and subagent limits every
+harness has to allow, resolving and mapping an agent's tools, the delegation
+check, and the helpers every `build.py` uses (MCP config, the default prompt).
 """
 
 from __future__ import annotations
@@ -92,11 +91,6 @@ def is_root_agent(manifest: dict[str, Any], agent: dict[str, Any]) -> bool:
                for skill in manifest.get("skills", []))
 
 
-# The delegation mechanism other than a tool name, as defined in
-# `harnesses.base`.
-DELEGATION_NONE = base.DELEGATION_NONE
-
-
 def delegation_tool_for(harness: str, delegates: list[str]) -> str:
     """Return the tool that performs a delegation on `harness`.
 
@@ -118,40 +112,6 @@ def delegation_tool_for(harness: str, delegates: list[str]) -> str:
             f" delegation to {sorted(delegates)} was requested; add its"
             " `delegate` entry to tool-mappings.json or drop the routing")
     return tool
-
-
-def delegation_mechanism_lines(harness: str,
-                               delegates: list[str],
-                               *,
-                               root: bool = False,
-                               shell: bool = True) -> str:
-    """Render the contract line naming *how* to delegate, not just to whom.
-
-    `root` marks the agent whose idleness ends a headless run (the skill, on
-    Antigravity); `shell` says whether the agent has a shell.
-
-    Naming targets alone leaves the mechanism to be guessed, and the guess that
-    costs the most is doing the work inline: it looks like progress, produces a
-    plausible answer, and quietly spends the orchestrator's context on output
-    that was supposed to stay behind an agent boundary.
-
-    How to wait is the second guess, and the right answer differs by harness,
-    so the harness states it (`HarnessBuild.delegation_lines`): a skill body
-    is compiled for every harness and cannot know which one it is on.
-    """
-    tool = delegation_tool_for(harness, delegates)
-    if not tool:
-        return ""
-    if tool == DELEGATION_NONE:
-        return ("\n- This harness runs every agent in one context: there is no"
-                " subagent to call. Adopt each persona's contract yourself,"
-                " in sequence.")
-    how = (f"\n- Delegate by calling the `{tool}` tool. Reading an agent's"
-           " definition and following it yourself is not delegation: it"
-           " discards the isolation delegating exists to provide, and is"
-           " never the fallback when the call seems unavailable.")
-    return how + harnesses.require(harness).build.delegation_lines(
-        tool, root=root, shell=shell)
 
 
 def map_agent_tools(

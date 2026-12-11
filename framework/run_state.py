@@ -27,11 +27,33 @@ import sys
 import uuid
 from typing import Any, Iterator
 
-from framework import compute, guardrails, harnesses, jsonio, paths, utils
+from framework import (compute, guardrails, harnesses, jsonio, paths,
+                       prompt_text, utils)
 
 Path = pathlib.Path
 TpuAgentSuiteError = utils.TpuAgentSuiteError
 _safe_path_component = utils.safe_path_component
+
+SESSION_START = prompt_text.PromptDocument(
+    path=utils.get_framework_dir() / "prompts" / "session-start.md",
+    tags=frozenset({
+        "guardrails",
+        "memory-missing",
+        "venv-installing",
+        "venv-blocked",
+        "legacy-install",
+        "compute-note",
+    }),
+    # From `session_context` and its callers.
+    values=frozenset({
+        "run_id", "artifacts_dir", "guardrails", "missing_memory", "venv_dir",
+        "skip_env_var", "legacy_ledger", "workspace", "compute_note"
+    }),
+)
+
+# The tags whose blocks are replayed on later turns (Antigravity): the run
+# itself, not one-off notices.
+REPLAY_TAGS = frozenset({"guardrails", "memory-missing"})
 
 
 def generate_run_id() -> str:
@@ -113,24 +135,31 @@ def start_run(
     raise TpuAgentSuiteError("could not allocate a unique run ID")
 
 
-def format_run_context(run_id: str) -> str:
-    """Render the run-namespace context injected into the model conversation."""
+def session_context(run_id: str,
+                    tags: frozenset[str] = frozenset(),
+                    values: dict[str, str] | None = None) -> str:
+    """Compose session-start.md for `run_id`.
+
+    Adds the run's own tags and values (artifacts directory, guardrails) to
+    `tags` and `values`.
+    """
     # Resolve the actual path on disk so TPU_AGENT_SUITE_HOME overrides work.
     try:
         artifacts_dir: Any = paths.get_run_artifacts_dir(run_id)
     except TpuAgentSuiteError:
         artifacts_dir = f"{paths.RUNS_HOME_SPELLING}/{run_id}/artifacts"
-    base = (
-        f"TPU agent suite run namespace: {run_id}\n"
-        f"Artifacts: {artifacts_dir}/\n"
-        "Use this exact run_id for all subagent delegations and artifact creation."
-    )
     try:
-        guard_line = guardrails.format_guardrails_context(
+        summary = guardrails.guardrails_summary(
             guardrails.load_run_guardrails(run_id))
     except TpuAgentSuiteError:
-        guard_line = ""
-    return f"{base}\n{guard_line}" if guard_line else base
+        summary = ""
+    return SESSION_START.compose(
+        set(tags) | ({"guardrails"} if summary else set()), {
+            "run_id": run_id,
+            "artifacts_dir": str(artifacts_dir),
+            "guardrails": summary,
+            **(values or {}),
+        }).strip()
 
 
 def get_session_file(session_id: str) -> Path:

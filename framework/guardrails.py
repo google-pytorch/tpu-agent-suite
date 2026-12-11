@@ -319,8 +319,8 @@ def _update_state(run_id: str | None, mutator: Callable[[dict[str, Any]],
                 jsonio.write_json(state_file, doc)
 
 
-def format_guardrails_context(config: GuardrailsConfig) -> str:
-    """Format a concise run-context line describing active non-default guardrails."""
+def guardrails_summary(config: GuardrailsConfig) -> str:
+    """The non-default guardrails, as `key=value` pairs; empty if none."""
     if config.is_default():
         return ""
     parts = ([f"scope={config.optimization_scope}"]
@@ -335,7 +335,7 @@ def format_guardrails_context(config: GuardrailsConfig) -> str:
             f"max_wall_clock_seconds={config.max_wall_clock_seconds}s")
     parts.extend(f"{k}={list(vals)}" for k in ("allowed_paths", "denied_paths")
                  if (vals := getattr(config, k)))
-    return "Active guardrails: " + ", ".join(parts)
+    return ", ".join(parts)
 
 
 def extract_event_transcript_path(

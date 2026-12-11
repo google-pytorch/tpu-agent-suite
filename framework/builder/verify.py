@@ -22,7 +22,9 @@
   memory block spells out an installed asset path,
 - Python dependencies live only in `requirements-client.txt` and
   `requirements-tpu.txt`, and every dependency the package declares is listed
-  there with a version.
+  there with a version,
+- the framework's prompt documents use only the tags and values their code
+  supplies.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from typing import Sequence
 
 from framework import jsonio, lint, utils
 from framework.builder import (dist_assets, package_checks, package_discovery,
-                               package_loader)
+                               package_loader, prompt_documents)
 
 Path = pathlib.Path
 
@@ -68,6 +70,8 @@ def verify_package(
         skills: Sequence[str] | None = None,
         manifest_name: str = package_loader.DEFAULT_MANIFEST) -> None:
     """Verify package manifest, schema definitions, and target compatibility."""
+    prompt_documents.check_documents()
+
     # Ensure no scattered requirements files exist in sub-directories
     allowed_reqs = {(package_dir / filename).resolve()
                     for filename, _, _ in dist_assets.REQUIREMENTS_CATALOGS}

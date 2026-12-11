@@ -189,8 +189,8 @@ class TestGuardrails(_GuardrailsTestBase):
                   "guardrails_max_wall_clock_seconds=120",
                   "guardrails_optimization_scope=model_and_config")
         rid = self._start(max_tokens="25000", max_tpu_jobs="2")
-        self.assertIn("max_tokens=25000", run_state.format_run_context(rid))
-        self.assertIn("max_tpu_jobs=2", run_state.format_run_context(rid))
+        self.assertIn("max_tokens=25000", run_state.session_context(rid))
+        self.assertIn("max_tpu_jobs=2", run_state.session_context(rid))
         self.assertEqual(
             paths.get_run_guardrails_file(rid),
             paths.get_campaigns_root() / "runs" / rid / "guardrails.json")

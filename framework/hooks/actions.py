@@ -453,9 +453,9 @@ def _builtin_start_run(
                                                  harness=harness)
 
     with contextlib.suppress(TpuAgentSuiteError):
-        if guard_line := guardrails.format_guardrails_context(
+        if summary := guardrails.guardrails_summary(
                 guardrails.load_run_guardrails(run_id)):
-            message = f"{message} ({guard_line})"
+            message = f"{message} (Active guardrails: {summary})"
     _lease_run(package, workspace, run_id, harness)
     if notice := _no_crash_cleanup_notice(package, run_id, harness):
         message = f"{message}. {notice}"
@@ -484,22 +484,18 @@ def _no_crash_cleanup_notice(package: str, run_id: str,
             f" them, run `{reap}`.")
 
 
-def _legacy_workspace_install_note(workspace: Path) -> str:
-    """Warn if the workspace still has a legacy repo-scoped ownership.json install."""
+def _legacy_workspace_install(workspace: Path) -> Path | None:
+    """The ledger of a legacy repo-scoped install in `workspace`, if any."""
     ledger = paths.tpu_agent_suite_dir_for(workspace) / paths.OWNERSHIP_FILE
     if not paths.safe_is_file(ledger):
-        return ""
+        return None
     if workspace.resolve() == Path.home().resolve():
-        return ""
-    return (
-        f"Legacy repo install detected at {ledger}. To avoid duplicate skills "
-        "or agents alongside the native plugin, remove it with:\n"
-        f"  python3 framework/installer.py uninstall --destination {workspace}"
-    )
+        return None
+    return ledger
 
 
-def _host_venv_status_note(package: str) -> str:
-    """Return a SessionStart note when the managed host venv is installing or blocked."""
+def _host_venv_status(package: str) -> tuple[str, Path] | None:
+    """The managed host venv's state, if it is installing or blocked."""
     bundle_root = paths.find_bundle_root(__file__)
     if bundle_root is None:
         with contextlib.suppress(TpuAgentSuiteError, ValueError, OSError):
@@ -508,11 +504,11 @@ def _host_venv_status_note(package: str) -> str:
                 bundle_root = paths.get_package_storage_root(
                     pkg_base, pkg_version)
     if bundle_root is None:
-        return ""
+        return None
     req_file = bundle_root / utils.HOST_REQUIREMENTS
     if not paths.safe_is_file(req_file):
-        return ""
-    return plugin_env.venv_status_note(req_file)
+        return None
+    return plugin_env.venv_status(req_file)
 
 
 def _allow_run(package: str,
@@ -522,33 +518,48 @@ def _allow_run(package: str,
                timeout: float,
                *,
                harness: str = "") -> dict[str, Any]:
-    """Allow the session, adding the compute check to the run context."""
+    """Allow the session, adding the session-start notes to the run context."""
     result = {"decision": "allow", "run_id": run_id, "message": message}
 
-    def _safe_note(label: str, fn: Callable[[], str | None]) -> str:
+    def _safe(label: str, fn: Callable[[], Any]) -> Any:
         try:
-            return fn() or ""
+            return fn()
         except Exception as exc:  # noqa: BLE001 - must never fail session start
             print(f"warning: {label} at session start failed: {exc}",
                   file=sys.stderr)
-            return ""
+            return None
 
-    note = _safe_note(
-        "compute check", lambda: compute.cli.check_target_at_session_start(
-            package, workspace, run_id, timeout))
-    mem_note = _safe_note(
-        "workspace memory check",
-        lambda: _missing_workspace_memory_context(package, workspace, harness))
-    venv_note = _safe_note("host venv check",
-                           lambda: _host_venv_status_note(package))
-    legacy_note = _safe_note("legacy install check",
-                             lambda: _legacy_workspace_install_note(workspace))
-    extras = [x for x in (venv_note, legacy_note, note) if x]
-    if extras or mem_note:
-        run_context = run_state.format_run_context(run_id)
-        base = f"{run_context}\n\n{mem_note}" if mem_note else run_context
-        result["context"] = "\n\n".join([base, *extras])
-        result["replay_context"] = base
+    tags: set[str] = set()
+    values: dict[str, str] = {}
+    if note := _safe(
+            "compute check", lambda: compute.cli.check_target_at_session_start(
+                package, workspace, run_id, timeout)):
+        tags.add("compute-note")
+        values["compute_note"] = note
+    if mem := _safe(
+            "workspace memory check", lambda:
+            _missing_workspace_memory_context(package, workspace, harness)):
+        tags.add("memory-missing")
+        values["missing_memory"] = mem
+    if venv := _safe("host venv check", lambda: _host_venv_status(package)):
+        state, venv_dir = venv
+        tags.add({
+            "installing": "venv-installing",
+            "blocked": "venv-blocked"
+        }[state])
+        values.update(venv_dir=str(venv_dir),
+                      skip_env_var=plugin_env.SKIP_ENV_VAR)
+    if ledger := _safe("legacy install check",
+                       lambda: _legacy_workspace_install(workspace)):
+        tags.add("legacy-install")
+        values.update(legacy_ledger=str(ledger), workspace=str(workspace))
+    # Without notes, dispatch adds the bare run context itself.
+    if tags:
+        result["context"] = run_state.session_context(run_id, frozenset(tags),
+                                                      values)
+        result["replay_context"] = run_state.session_context(
+            run_id,
+            frozenset(tags) & run_state.REPLAY_TAGS, values)
     return result
 
 

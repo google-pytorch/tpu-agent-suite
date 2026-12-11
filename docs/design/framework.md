@@ -67,7 +67,7 @@ and obvious on the user's machine.
 
 `compiler.py` runs in CI and on the author's machine. The file is the
 command-line entry point; the build behind it lives in `framework/builder/`.
-It has five commands:
+It has six commands:
 
 - **`compose`** prints the manifest together with everything the compiler
   discovered from it. Use it to see exactly what a build will contain.
@@ -82,6 +82,8 @@ It has five commands:
   contract** to every prompt. Its `tpu-agent-suite-build.json` publishes the
   delegation graph `verify` checked, as `delegation`: each node's edges, the
   roots a request with no parent may reach, and the depth cap.
+- **`explain`** shows which blocks of the prompt documents one skill or agent
+  gets on one harness, and the text they render to.
 - **`archive`** packages a build as a release archive.
 
 The generated execution contract is written from the prose unit's frontmatter,
@@ -97,6 +99,12 @@ versions of it:
   in every request, and which agents it may call. When the skill or anything
   it delegates to uses compute, it also tells the skill to read the
   workspace's `environment.json` before delegating.
+
+Both are written in one document, `framework/prompts/contract.md`. Each block
+in it carries a label saying which units get it. The code only decides which
+labels a unit matches and fills in values, and `compiler.py explain` shows
+what one unit gets on one harness. The memory preamble and the context
+added at session start live beside it, in `memory.md` and `session-start.md`.
 
 Either version also gets a **session journal** section when the agent or skill
 has a shell: how to record hypotheses, experiments and results with

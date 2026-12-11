@@ -27,11 +27,12 @@ the repo and CI and is not shipped.
   into, by declaring them or by holding the tools they need.
 - `tokens`: replaces placeholders like `{{agent:name}}` with real names and
   install paths.
-- `prompt_contracts`: writes the standard instructions added to every agent
-  and skill (running TPU jobs, the run journal, calling other agents, the
-  result format).
+- `prompt_contracts`: composes the contract added to every agent and skill
+  from `framework/prompts/contract.md`.
+- `prompt_documents`: checks the prompt documents (`verify`, `lint`) and shows
+  what a unit gets from them (`explain`).
 - `harness_rules`: build rules every harness shares: shell timeouts, subagent
-  limits, tool resolution and the delegation contract's shared wording.
+  limits, tool resolution and the delegation check.
 - `hook_config`: writes each harness's hook settings.
 - `translators`: runs one harness's build (its `build.py` writes the agent and
   skill files) and adds what every build has.

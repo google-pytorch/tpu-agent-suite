@@ -27,7 +27,8 @@ import re
 import shutil
 from typing import Any, Callable
 
-from framework import compute, frontmatter, harnesses, paths, plugin_env, utils
+from framework import (compute, frontmatter, harnesses, paths, plugin_env,
+                       prompt_text, utils)
 from framework.builder import (harness_rules, hook_config, package_discovery,
                                package_loader, tokens)
 
@@ -149,6 +150,10 @@ BUILD_ONLY = ("compiler.py", "builder", "lint.py", "frontmatter.py",
 # called build.py is dropped.
 HARNESS_BUILD_MODULE = "build.py"
 
+# The prompt documents the runtime reads, so they ship despite `*.md`. The
+# others are compiled into the build.
+RUNTIME_PROMPTS = frozenset({"session-start.md"})
+
 
 def _framework_ignore(directory: str, names: list[str]) -> set[str]:
     """`shutil.copytree` ignore for framework/: BUILD_ONLY and build modules."""
@@ -156,6 +161,8 @@ def _framework_ignore(directory: str, names: list[str]) -> set[str]:
     if (Path(directory).parent.name == "harnesses"
             and HARNESS_BUILD_MODULE in names):
         skipped.add(HARNESS_BUILD_MODULE)
+    if Path(directory) == utils.get_framework_dir() / "prompts":
+        skipped -= RUNTIME_PROMPTS
     return skipped
 
 
@@ -165,8 +172,8 @@ def bundle_framework(destination: Path) -> None:
     Build-only files are BUILD_ONLY and each harness's build module. A file
     keeps its path: framework/compute/cli.py in the repository is
     framework/compute/cli.py in a build and in the central store. Markdown
-    stays behind too; compute's setup guide ships rendered under
-    references/ (copy_runtime_assets).
+    stays behind too, except RUNTIME_PROMPTS; compute's setup guide ships
+    rendered under references/ (copy_runtime_assets).
     """
     shutil.copytree(utils.get_framework_dir(),
                     destination,
@@ -390,47 +397,34 @@ def emit_distribution_requirements(
         (output / filename).write_text(content, encoding="utf-8")
 
 
-# Opens every workspace memory block. A memory file loads in every session,
-# so without it a block reads as a rule for all work, not only the package's.
-# It scopes by skill names and the task because those are what a harness
-# shows the model; neither harness knows what a "package" is. `{skills}`
-# lists every released skill, since no one skill is the main one.
-MEMORY_SCOPE_PREAMBLE = (
-    "This applies only inside the {skills} {noun} or {their} agents, or on a"
-    " task {those} {cover}, even before you load {one}. For anything else,"
-    " ignore this and just do the task.")
-
-# The words in MEMORY_SCOPE_PREAMBLE that agree with how many skills it names.
-_PREAMBLE_FORMS = {
-    "singular": {
-        "noun": "skill",
-        "their": "its",
-        "those": "that skill",
-        "cover": "covers",
-        "one": "it"
-    },
-    "plural": {
-        "noun": "skills",
-        "their": "their",
-        "those": "those skills",
-        "cover": "cover",
-        "one": "one"
-    },
+# Every value memory.md may use, and how it is worked out.
+_MEMORY_VALUES: dict[str, Callable[[dict[str, Any]], str]] = {
+    "skills":
+    lambda manifest: ", ".join(f"`{s['name']}`" for s in manifest["skills"]),
 }
+
+MEMORY = prompt_text.PromptDocument(
+    path=utils.get_framework_dir() / "prompts" / "memory.md",
+    tags=frozenset({"rules"}) | frozenset(harnesses.names()),
+    values=frozenset(_MEMORY_VALUES),
+    exclusive=(frozenset(harnesses.names()), ),
+)
+
+
+def memory_values(manifest: dict[str, Any]) -> dict[str, str]:
+    """The memory.md values for `manifest`."""
+    return {name: value(manifest) for name, value in _MEMORY_VALUES.items()}
+
+
+def memory_text(
+    manifest: dict[str, Any], tags: frozenset[str] = frozenset()) -> str:
+    """Compose memory.md for `manifest` with `tags`."""
+    return MEMORY.compose(tags, memory_values(manifest)).strip()
 
 
 def memory_scope_preamble(manifest: dict[str, Any]) -> str:
-    """Render MEMORY_SCOPE_PREAMBLE for the package's released skills.
-
-    The names read as an English list: `a`; `a` or `b`; `a`, `b`, or `c`.
-    """
-    names = [f"`{s['name']}`" for s in manifest["skills"]]
-    if len(names) <= 2:
-        skills = " or ".join(names)
-    else:
-        skills = f"{', '.join(names[:-1])}, or {names[-1]}"
-    forms = _PREAMBLE_FORMS["singular" if len(names) == 1 else "plural"]
-    return MEMORY_SCOPE_PREAMBLE.format(skills=skills, **forms)
+    """The preamble that opens every workspace memory block."""
+    return memory_text(manifest)
 
 
 def workspace_memory_merges(
@@ -445,7 +439,7 @@ def workspace_memory_merges(
     here so the installer never needs the package sources. Resource references
     render through the same token registry as every instruction file, at
     compile time; the installer applies blocks verbatim. Each block opens with
-    MEMORY_SCOPE_PREAMBLE, so no block has to state its own scope.
+    the scope preamble from memory.md, so no block has to state its own scope.
     """
     preamble = memory_scope_preamble(manifest)
     merges: list[dict[str, str]] = []

@@ -52,34 +52,6 @@ class ClaudeCodeBuild(base.HarnessBuild):
 
     ask_user_question_tool = "AskUserQuestion"
 
-    def delegation_lines(self, tool: str, *, root: bool, shell: bool) -> str:
-        """Foreground by default, so the call returns the subagent's report.
-
-        Only `run_in_background` returns a handle. Naming both keeps a
-        headless subagent from backgrounding everything and meeting the idle
-        gate, which refuses a stop that would deliver the pause as the
-        result. How to wait on a handle is left to the agent: the gate says
-        what to do.
-        """
-        del root
-        if not shell:
-            # Headless, a background child's report reaches its parent only
-            # with a tool result the parent requests; an agent without a
-            # shell has no call to make, so it launches in the foreground.
-            # The runtime refuses a background launch from such an agent.
-            returns = (f"\n- `{tool}` runs the subagent and returns its report"
-                       " as the tool result. Launch in the foreground: without"
-                       " a shell you cannot wait for background work.")
-        else:
-            returns = (f"\n- `{tool}` runs the subagent and returns its report"
-                       " as the tool result. With `run_in_background: true` it"
-                       " returns a handle instead and the report reaches you"
-                       " later.")
-        return returns + (
-            "\n- A launch that fails with `Concurrent subagent limit reached`"
-            " started nothing: launch it again once one of your subagents"
-            " has reported." + base.DELEGATION_WHOLE_PIECES_LINE)
-
     def frontmatter(self, agent: dict[str, Any],
                     resolved_tools: list[dict[str, Any]],
                     tool_map: dict[str, list[str]]) -> str:

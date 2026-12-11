@@ -14,8 +14,8 @@
 # limitations under the License.
 """Command-line entry point for building TPU agent suite packages.
 
-Runs the `compose`, `verify`, `lint`, `translate` and `archive` commands. The
-build itself lives in `framework/builder/`.
+Runs the `compose`, `verify`, `lint`, `translate`, `explain` and `archive`
+commands. The build itself lives in `framework/builder/`.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from framework import (  # noqa: E402  # isort: skip
     harnesses as harness_registry, jsonio, lint, paths, utils)
 from framework.builder import (  # noqa: E402  # isort: skip
     DEFAULT_MANIFEST, dist_assets, load_package, package_checks,
-    stage_package_with_overlays, translate, verify_package)
+    prompt_documents, stage_package_with_overlays, translate, verify_package)
 
 Path = pathlib.Path
 
@@ -146,6 +146,8 @@ def run_lint(
             f"WARNING: {rel} is not reachable from any released skill and"
             " will not ship",
             file=sys.stderr)
+    for warning in prompt_documents.unused_tags_and_values():
+        print(f"WARNING: framework/prompts/{warning}", file=sys.stderr)
 
     # Workflow annotations are resolved from the repository root, not from the
     # job's working-directory, so anchor paths there when a checkout is present.
@@ -258,7 +260,24 @@ def build_compiler_parser() -> argparse.ArgumentParser:
         "Include internal scripts and MCP servers in compiled distribution",
     )
 
-    for p in (p_compose, p_verify, p_lint, p_translate):
+    # explain
+    p_explain = sub.add_parser(
+        "explain",
+        help="Show which prompt document blocks a skill or agent gets, and"
+        " the text they render to",
+    )
+    p_explain.add_argument("package",
+                           type=Path,
+                           help="Path to package directory")
+    p_explain.add_argument("unit", help="Skill or agent name")
+    p_explain.add_argument(
+        "--harness",
+        choices=harness_registry.names(),
+        required=True,
+        help="Target harness",
+    )
+
+    for p in (p_compose, p_verify, p_lint, p_translate, p_explain):
         p.add_argument(
             "--manifest",
             default=DEFAULT_MANIFEST,
@@ -370,6 +389,17 @@ def main(argv: list[str] | None = None) -> int:
                     skills=args.skills,
                     manifest_name=args.manifest,
                 )
+
+        elif args.command == "explain":
+            with stage_package_with_overlays(
+                    args.package, enabled=not args.no_overlays) as pkg_dir:
+                manifest = load_package(
+                    pkg_dir,
+                    allow_extra_fields=args.allow_extra_fields,
+                    manifest=args.manifest)
+                print(prompt_documents.explain(pkg_dir, manifest, args.unit,
+                                               args.harness),
+                      end="")
 
         elif args.command == "archive":
             created = create_archives(

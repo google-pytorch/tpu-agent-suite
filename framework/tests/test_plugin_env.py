@@ -378,7 +378,7 @@ class TestPluginEnv(helpers.CompilerTestCase):
                                        hello_world=True,
                                        out=io.StringIO())["status"], "fail")
 
-    def test_venv_status_note_states(self):
+    def test_venv_status_states(self):
         reqs = self.temp_dir / "requirements-client.txt"
         reqs.write_text("nonexistent-pkg-xyz>=9.9\n", encoding="utf-8")
         vdir, vpy, lock_path = plugin_env._venv_paths(
@@ -387,33 +387,29 @@ class TestPluginEnv(helpers.CompilerTestCase):
             import shutil  # noqa: PLC0415
             shutil.rmtree(vdir)
         with mock.patch.dict(os.environ, {plugin_env.SKIP_ENV_VAR: "0"}):
-            # Blocked / not running -> remediation note
-            blocked = plugin_env.venv_status_note(reqs)
-            self.assertIn("TPU_AGENT_SUITE_SKIP_AUTO_VENV=1", blocked)
-            self.assertIn("PIP_INDEX_URL", blocked)
-            # Lock held -> in-progress note
+            # Not running -> blocked
+            self.assertEqual(plugin_env.venv_status(reqs), ("blocked", vdir))
+            # Lock held -> installing
             with mock.patch.object(plugin_env,
                                    "_is_lock_held",
                                    return_value=True):
-                progress = plugin_env.venv_status_note(reqs)
-                self.assertIn("background", progress)
+                self.assertEqual(plugin_env.venv_status(reqs),
+                                 ("installing", vdir))
             # Ready -> empty
             vpy.parent.mkdir(parents=True, exist_ok=True)
             vpy.write_text("", encoding="utf-8")
             (vdir / plugin_env.READY_STAMP).write_text("ok\n",
                                                        encoding="utf-8")
-            self.assertEqual(plugin_env.venv_status_note(reqs), "")
+            self.assertIsNone(plugin_env.venv_status(reqs))
         self.assertTrue(lock_path.parent.exists())
 
-    def test_legacy_workspace_install_note(self):
+    def test_legacy_workspace_install(self):
         ws = self.temp_dir / "my-repo"
-        self.assertEqual(actions._legacy_workspace_install_note(ws), "")
+        self.assertIsNone(actions._legacy_workspace_install(ws))
         ledger = ws / ".tpu-agent-suite" / "ownership.json"
         ledger.parent.mkdir(parents=True, exist_ok=True)
         ledger.write_text("{}", encoding="utf-8")
-        note = actions._legacy_workspace_install_note(ws)
-        self.assertIn("Legacy repo install detected", note)
-        self.assertIn(f"uninstall --destination {ws}", note)
+        self.assertEqual(actions._legacy_workspace_install(ws), ledger)
 
     def test_cleanup_legacy_user_install_preserves_environment(self):
         home = Path.home().resolve()

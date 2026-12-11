@@ -79,6 +79,32 @@ class TestStartRunComputeCheck(helpers.RuntimeTestCase):
         self.assertEqual(check.call_count, 2)
         self.assertEqual(check.call_args.args[-1], 30)  # the hook's timeout
 
+    def test_every_notice_composes_and_replay_keeps_only_the_run(self):
+        with mock.patch.object(runtime.compute.cli,
+                               "check_target_at_session_start",
+                               return_value="COMPUTE NOTE"), \
+                mock.patch.object(actions,
+                                  "_missing_workspace_memory_context",
+                                  return_value="MEMORY BLOCK"), \
+                mock.patch.object(actions,
+                                  "_legacy_workspace_install",
+                                  return_value=Path("/old/ownership.json")):
+            for state, line in (("installing", "in the background"),
+                                ("blocked", "could not auto-provision")):
+                with self.subTest(venv=state), mock.patch.object(
+                        actions,
+                        "_host_venv_status",
+                        return_value=(state, Path("/venv"))):
+                    result = actions._allow_run("test-pkg@1.0.0",
+                                                self.workspace_dir, "run-1",
+                                                "message", 5)
+                    for text in ("run namespace: run-1", "MEMORY BLOCK", line,
+                                 "Legacy repo install", "COMPUTE NOTE"):
+                        self.assertIn(text, result["context"])
+                    self.assertIn("MEMORY BLOCK", result["replay_context"])
+                    for text in (line, "Legacy repo install", "COMPUTE NOTE"):
+                        self.assertNotIn(text, result["replay_context"])
+
     def test_start_run_survives_a_compute_check_that_raises(self):
         with mock.patch.object(runtime.compute.cli,
                                "check_target_at_session_start",

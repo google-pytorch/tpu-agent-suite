@@ -12,9 +12,9 @@ Ask via AskUserQuestion on claude-code.
 - Read `.tpu-agent-suite/environment.json` (workspace installs) or `~/.tpu-agent-suite/environment.json` (user-scope installs) before delegating — whichever exists; never any other location. It records which machine the work runs on and which interpreter to use for what; guessing either wastes the run. Never create, copy, move, or edit an environment.json by hand: change it only through `python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py compute setup` and `python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py config`, following `~/.tpu-agent-suite/packages/valid-pkg@1.0.0/references/compute-setup.md`. If the configured location is missing, report that as the blocker.
 - Retain the active `run_id` assigned at session start, include it in every delegation request, and use only that run's artifact references.
 - Delegate by calling the `Agent` tool. Reading an agent's definition and following it yourself is not delegation: it discards the isolation delegating exists to provide, and is never the fallback when the call seems unavailable.
-- `Agent` runs the subagent and returns its report as the tool result. With `run_in_background: true` it returns a handle instead and the report reaches you later.
+- `Agent` runs the subagent and returns its report as the tool result. With `run_in_background: true` it returns a handle instead and the report reaches you later; use that only if you have a shell to wait with, otherwise the launch is refused.
 - A launch that fails with `Concurrent subagent limit reached` started nothing: launch it again once one of your subagents has reported.
-- Delegate in whole pieces: pass a self-contained task so intermediate output stays in the subagent's context.
+- Delegate in whole pieces: pass a self-contained task that says what to produce and how it will be checked. You won't see the subagent's intermediate steps, and its intermediate output stays in its context.
 - Direct delegation targets: valid-pkg:worker. Do not invoke any other package agent directly.
 - Run one branch at a time. A subagent may wait for its one nested helper; do not run sibling branches in parallel.
 - Store durable outputs below `~/.tpu-agent-suite/runs/<run_id>/artifacts/`; never overwrite an existing artifact.

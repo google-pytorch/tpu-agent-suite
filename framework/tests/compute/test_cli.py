@@ -997,8 +997,15 @@ class TestContractGeneration(unittest.TestCase):
             parser = next(
                 a for a in parser._actions
                 if isinstance(a, argparse._SubParsersAction)).choices[name]
-        section = prompt_contracts.compute_contract_section(
-            "RUNTIME", "pkg@1.0.0")
+        section = prompt_contracts.agent_execution_contract(
+            {
+                "name": "pkg",
+                "version": "1.0.0"
+            }, {
+                "name": "worker",
+                "tools": ["shell"]
+            }, "claude-code")
+        self.assertIn("## Accelerator Compute Access", section)
         job_lines = " ".join(line for line in section.splitlines()
                              if "pkg@1.0.0 job " in line)
         choices = next(a.choices for a in parser._actions

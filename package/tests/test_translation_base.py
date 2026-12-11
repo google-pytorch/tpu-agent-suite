@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -292,6 +293,32 @@ class TranslationParityBase:
         for copy_item in self.manifest.get("copy", []):
             self.assertTrue((self.dist_dir / copy_item).exists(),
                             f"Missing bundled copy item: {copy_item}")
+
+    def test_runtime_composes_session_start_from_the_bundle(self):
+        """Only the prompt document the runtime reads ships, and it loads."""
+        prompts = self.dist_dir / "framework" / "prompts"
+        self.assertTrue((prompts / "session-start.md").is_file())
+        for build_only in ("contract.md", "memory.md", "README.md"):
+            self.assertFalse((prompts / build_only).exists(), build_only)
+        script = ("from framework import run_state\n"
+                  "print(run_state.SESSION_START.path)\n"
+                  "print(run_state.session_context('run-1'))")
+        with tempfile.TemporaryDirectory() as home:
+            res = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=self.dist_dir,
+                env={
+                    **os.environ, "TPU_AGENT_SUITE_HOME": home,
+                    "PYTHONPATH": str(self.dist_dir)
+                },
+                capture_output=True,
+                text=True,
+                check=False)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        document, context = res.stdout.split("\n", 1)
+        self.assertEqual(
+            Path(document).resolve(), (prompts / "session-start.md").resolve())
+        self.assertIn("TPU agent suite run namespace: run-1", context)
 
     def test_wiki_pages_are_bundled_at_their_index_paths(self):
         source = PACKAGE_DIR / "data" / "tpu-knowledge-base" / "pages"

@@ -153,7 +153,7 @@
    ],
    "markdown_merges" : [
       {
-         "content" : "This applies only inside the `entry` skill or its agents, or on a task that skill covers, even before you load it. For anything else, ignore this and just do the task.\n\nAlways run python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py compute --package valid-pkg@1.0.0 instead of raw kubectl.",
+         "content" : "This applies only to work in the following skills and their agents, or on a task they cover, even before a skill is loaded: `entry`. For anything else, ignore this and just do the task.\n\nAlways run python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py compute --package valid-pkg@1.0.0 instead of raw kubectl.",
          "marker" : "tpu-agent-suite:valid-pkg:guidelines",
          "path" : "CLAUDE.md"
       }

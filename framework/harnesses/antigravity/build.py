@@ -76,55 +76,6 @@ class AntigravityBuild(base.HarnessBuild):
             shell.append("manage_task")
         return tool_map
 
-    def delegation_lines(self, tool: str, *, root: bool, shell: bool) -> str:
-        """The call returns a handle; the result arrives as a waking message.
-
-        A headless run ends if the root agent sits idle too long, so the
-        root sets a heartbeat; see the note above DELEGATION_TOOLS.
-        """
-        del shell
-        idle_limit_s = (
-            self.harness.capabilities.run_modes.headless_idle_root_timeout_s)
-        wait = (
-            f"\n- `{tool}` returns a handle (the subagent's conversation id),"
-            " not a result. The result arrives later as a message that wakes"
-            " you. A subagent that dies sends no result, only a system message"
-            " that it went idle without reporting, stopped, or failed to"
-            " start: that message is its result, a failure, not a result"
-            " still to come.")
-        if root and idle_limit_s is not None:
-            # Wake at half the limit. A 10-minute interval also worked.
-            heartbeat_s = idle_limit_s // 2
-            wait += (
-                "\n- Before ending the turn, call `schedule` with"
-                f" `DurationSeconds: {heartbeat_s}` and"
-                " `TimerCondition` set to that conversation id: a headless run"
-                f" drops a root agent idle for {idle_limit_s // 60} minutes,"
-                " and this wakes you first. It cancels itself when the result"
-                " arrives."
-                "\n- Then end your turn and wait idle: never read the"
-                " subagent's transcript, and never act on a result that has"
-                " not arrived. What wakes you decides what you do. The result:"
-                " act on it. A failure message: cancel the heartbeat with"
-                " `manage_task` (`Action: kill`, the task id `schedule`"
-                " returned) -- otherwise the run stays open until it fires --"
-                " then report. The heartbeat, with no result yet: one"
-                " `manage_subagents` call (`Action: list`), then end the turn"
-                " either way -- still running, re-arm the heartbeat first; not"
-                " running, report it as stopped without a result and do not"
-                " re-arm. Beyond that, `manage_subagents` is only for stopping"
-                " a subagent no longer needed.")
-        else:
-            wait += (
-                "\n- Then end your turn and wait idle: never read the"
-                " subagent's transcript, never check on it, and never act on a"
-                " result that has not arrived. Act on the result when its"
-                " message wakes you. Use `manage_subagents` only to stop a"
-                " subagent no longer needed.")
-        return wait + (
-            "\n- Delegate in whole pieces -- say what to produce and how it"
-            " will be checked -- since you will not see intermediate steps.")
-
     def emulates_matcher(self, harness_event: str) -> bool:
         """Stop has no native matcher, so the runtime filters it."""
         return harness_event == "Stop"
@@ -201,18 +152,13 @@ class AntigravityBuild(base.HarnessBuild):
 
         memory_blocks = dist_assets.workspace_memory_merges(
             package_dir, manifest, "rules/AGENTS.md")
-        sandbox_note = (
-            f"{dist_assets.memory_scope_preamble(manifest)}\n\n"
-            "Always execute `framework/runtime.py` and bundled `scripts/` commands "
-            "outside the terminal sandbox (unsandboxed): they read and write "
-            "`~/.tpu-agent-suite` and access `gcloud`/`kubectl` credentials and "
-            "cluster endpoints that macOS Seatbelt and terminal sandboxes block."
-        )
+        rules_note = dist_assets.memory_text(
+            manifest, frozenset({"rules", "antigravity"}))
         rules_file = output / "rules" / "AGENTS.md"
         rules_file.parent.mkdir(parents=True, exist_ok=True)
         rules_file.write_text(
             "\n\n".join([*(b["content"]
-                           for b in memory_blocks), sandbox_note]) + "\n",
+                           for b in memory_blocks), rules_note]) + "\n",
             encoding="utf-8",
         )
 

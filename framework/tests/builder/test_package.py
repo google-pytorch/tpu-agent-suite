@@ -420,10 +420,7 @@ class TestWorkspaceMemory(helpers.CompilerTestCase):
         self.assertIn("central resources only", str(ctx.exception))
 
     def test_memory_scope_preamble_names_skills_not_package(self):
-        """The preamble scopes by skill names, read as an English list.
-
-        It never scopes by the package name, which no harness recognizes.
-        """
+        """The preamble scopes by skill names; no harness knows the package."""
 
         def preamble(*names):
             return dist_assets.memory_scope_preamble({
@@ -435,9 +432,8 @@ class TestWorkspaceMemory(helpers.CompilerTestCase):
             })
 
         for names, expected in (
-            (("a", ), "inside the `a` skill or its agents"),
-            (("a", "b"), "inside the `a` or `b` skills or their agents"),
-            (("a", "b", "c"), "inside the `a`, `b`, or `c` skills"),
+            (("a", ), "before a skill is loaded: `a`."),
+            (("a", "b", "c"), "before a skill is loaded: `a`, `b`, `c`."),
         ):
             with self.subTest(names=names):
                 text = preamble(*names)

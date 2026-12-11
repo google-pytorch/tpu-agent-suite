@@ -19,21 +19,22 @@ shaped this way, is in [`docs/design/`](../docs/design/README.md).
 
 The framework is organized into distinct, specialized tools and modules:
 
-1. **`compiler.py`** *(CI / Build)*: The CLI that verifies a package and builds it for each harness. The build code lives in **`builder/`** (`package_loader`, `package_discovery`, `package_checks`, `services`, `tokens`, `prompt_contracts`, `harness_rules`, `hook_config`, `translators`, `dist_assets`, `verify`, `overlays`). Other code should use its public API (`load_package`, `verify_package`, `translate`, ...), exported from `builder/__init__.py`.
-2. **`installer.py`** *(User Host)*: Distribution installation, environment setup, and uninstallation rollback.
-3. **`runtime.py`** *(Target Workspace)*: CLI entry point invoked by installed hooks and agents. Implementation is split across `hooks/`, `agent_contracts.py`, and `run_state.py`.
-4. **`hooks/`** *(Target Workspace)*: What `runtime.py hook-dispatch` runs for each harness event: `events.py` turns the harness payload into a canonical event, `dispatch.py` filters it and translates the reply, and `actions.py` runs the hook script, command or builtin.
-5. **`compute/`** *(Unified Compute)*: Standardized compute interface for the framework, centralizing workload execution and hardware inspection across backends (local host, Cloud TPU VMs, GKE pods/jobs/clusters) so packages do not need to re-implement this. See [compute/README.md](compute/README.md).
-6. **`guardrails.py`** *(Target Workspace)*: Sealed per-run token, USD, iteration, TPU compute, wall-clock, and optimization-scope/path guardrails, wired into `compute/`, `hooks/`, and `runtime.py guardrails status`.
-7. **`journal.py`** *(Target Workspace)*: The session journal and its `journal` CLI verbs: one experiment timeline per run that every agent with a shell writes, rendered to `experiment.md`. The compiler injects the rule for using it into those agents' contracts.
-8. **`bg_ledger.py`** *(Target Workspace)*: The per-agent ledger of background work and the idle gate built on it: records each launch, tells a stop made with the agent's own work live from a finished one, and refuses it on a run the harness will not resume. Wired in by `hooks/`.
-9. **`items.py`** *(Target Workspace)*: The run's store of delegated work items and its `items` CLI verbs: agents queue requests for each other, workers claim, report progress on and answer them, and `watch` wakes the main agent when something becomes runnable. `queue` admits each request against the delegation graph and contracts the build publishes.
-10. **`hc/`** *(Target Workspace)*: The Hillclimber's protected campaign coordination CLI (`runtime.py hc`), store (`campaign.db`), detached bare Git repository, config/input validators, JSONL telemetry under `~/.tpu-agent-suite/campaigns/`, and the standalone `target_runner.py` staged into target TPU job directories. See [hc/README.md](hc/README.md).
-11. **`harnesses/`** *(Shared)*: One adaptor package per harness and their registry; `base.py` is the interface they implement. A package's `__init__.py` holds the adaptor's identity -- name, display name, config directory -- and its `capabilities` (a `Capabilities`: what the harness can do, such as subagents, skill tool limits and crash detection), and `hooks.py` the inbound, dispatch, and outbound sides of a hook call (`canonical_event`, `before_dispatch`, `after_dispatch`, `render_reply`). `build.py` (`Harness.build`, a `HarnessBuild`) is how a package is built for the harness: its agent and skill files, tool names, delegation wording and hook-config shape; it is build-only, imported on first use and left out of distributions. `install.py` (`Harness.install`, a `HarnessInstall`) is where an install puts a build: the harness's part of the install plan, the settings it writes, and where a user-scope install goes; it ships, since the installer reads it. `transcripts.py` (`Harness.transcripts`, a `HarnessTranscripts`) finds a session's transcripts and converts them for the Harbor hub; a harness without one (Cursor) does not support trajectory export. The rest of the framework works with the package model and this interface, and does not branch on harness names. The harness-keyed lookups (`harness_mapping`, `to_harness_event`, ...) live here too.
-12. **`utils.py`** *(Shared)*: Common semver, JSON schema validation, safe path resolution, and configuration merging.
-13. **`jsonio.py`** *(Shared)*: Reading JSON and JSONL files, and atomic file writes.
-14. **`paths.py`** *(Shared)*: Locating the enclosing git repository and the `~/.tpu-agent-suite` store (runs, sessions, protected campaigns and sealed jobs, packages, `environment.json`), including the installed version of a package.
-15. **`plugin_env.py`** *(Shared)*: Zero-repo native plugin seeding (`~/.tpu-agent-suite/packages/<pkg>@<ver>`, `environment.json`, `$CLAUDE_ENV_FILE`) and automatic `uv`/`venv` host Python `>=3.12` provisioning (`~/.tpu-agent-suite/venvs/`).
+1. **`compiler.py`** *(CI / Build)*: The CLI that verifies a package and builds it for each harness. The build code lives in **`builder/`** (`package_loader`, `package_discovery`, `package_checks`, `services`, `tokens`, `prompt_contracts`, `prompt_documents`, `harness_rules`, `hook_config`, `translators`, `dist_assets`, `verify`, `overlays`). Other code should use its public API (`load_package`, `verify_package`, `translate`, ...), exported from `builder/__init__.py`.
+2. **`prompts/`** *(Build / Target Workspace)*: The text the framework adds to what the model reads, one document per place it lands: `contract.md` (agent prompts and the skill files of skills that delegate), `memory.md` (workspace memory blocks and the Antigravity rules file) and `session-start.md` (context added when a session starts; the runtime reads it, so it ships). A label on each block says when it is included, and `prompt_text.py` reads them. `compiler.py verify` checks them and `compiler.py explain` shows what a unit gets. See [prompts/README.md](prompts/README.md).
+3. **`installer.py`** *(User Host)*: Distribution installation, environment setup, and uninstallation rollback.
+4. **`runtime.py`** *(Target Workspace)*: CLI entry point invoked by installed hooks and agents. Implementation is split across `hooks/`, `agent_contracts.py`, and `run_state.py`.
+5. **`hooks/`** *(Target Workspace)*: What `runtime.py hook-dispatch` runs for each harness event: `events.py` turns the harness payload into a canonical event, `dispatch.py` filters it and translates the reply, and `actions.py` runs the hook script, command or builtin.
+6. **`compute/`** *(Unified Compute)*: Standardized compute interface for the framework, centralizing workload execution and hardware inspection across backends (local host, Cloud TPU VMs, GKE pods/jobs/clusters) so packages do not need to re-implement this. See [compute/README.md](compute/README.md).
+7. **`guardrails.py`** *(Target Workspace)*: Sealed per-run token, USD, iteration, TPU compute, wall-clock, and optimization-scope/path guardrails, wired into `compute/`, `hooks/`, and `runtime.py guardrails status`.
+8. **`journal.py`** *(Target Workspace)*: The session journal and its `journal` CLI verbs: one experiment timeline per run that every agent with a shell writes, rendered to `experiment.md`. The compiler adds the rule for using it, the `## Session journal` block of `prompts/contract.md`, to those agents' contracts.
+9. **`bg_ledger.py`** *(Target Workspace)*: The per-agent ledger of background work and the idle gate built on it: records each launch, tells a stop made with the agent's own work live from a finished one, and refuses it on a run the harness will not resume. Wired in by `hooks/`.
+10. **`items.py`** *(Target Workspace)*: The run's store of delegated work items and its `items` CLI verbs: agents queue requests for each other, workers claim, report progress on and answer them, and `watch` wakes the main agent when something becomes runnable. `queue` admits each request against the delegation graph and contracts the build publishes.
+11. **`hc/`** *(Target Workspace)*: The Hillclimber's protected campaign coordination CLI (`runtime.py hc`), store (`campaign.db`), detached bare Git repository, config/input validators, JSONL telemetry under `~/.tpu-agent-suite/campaigns/`, and the standalone `target_runner.py` staged into target TPU job directories. See [hc/README.md](hc/README.md).
+12. **`harnesses/`** *(Shared)*: One adaptor package per harness and their registry; `base.py` is the interface they implement. A package's `__init__.py` holds the adaptor's identity -- name, display name, config directory -- and its `capabilities` (a `Capabilities`: what the harness can do, such as subagents, skill tool limits and crash detection), and `hooks.py` the inbound, dispatch, and outbound sides of a hook call (`canonical_event`, `before_dispatch`, `after_dispatch`, `render_reply`). `build.py` (`Harness.build`, a `HarnessBuild`) is how a package is built for the harness: its agent and skill files, tool names and hook-config shape; it is build-only, imported on first use and left out of distributions. `install.py` (`Harness.install`, a `HarnessInstall`) is where an install puts a build: the harness's part of the install plan, the settings it writes, and where a user-scope install goes; it ships, since the installer reads it. `transcripts.py` (`Harness.transcripts`, a `HarnessTranscripts`) finds a session's transcripts and converts them for the Harbor hub; a harness without one (Cursor) does not support trajectory export. The rest of the framework works with the package model and this interface, and does not branch on harness names. The harness-keyed lookups (`harness_mapping`, `to_harness_event`, ...) live here too.
+13. **`utils.py`** *(Shared)*: Common semver, JSON schema validation, safe path resolution, and configuration merging.
+14. **`jsonio.py`** *(Shared)*: Reading JSON and JSONL files, and atomic file writes.
+15. **`paths.py`** *(Shared)*: Locating the enclosing git repository and the `~/.tpu-agent-suite` store (runs, sessions, protected campaigns and sealed jobs, packages, `environment.json`), including the installed version of a package.
+16. **`plugin_env.py`** *(Shared)*: Zero-repo native plugin seeding (`~/.tpu-agent-suite/packages/<pkg>@<ver>`, `environment.json`, `$CLAUDE_ENV_FILE`) and automatic `uv`/`venv` host Python `>=3.12` provisioning (`~/.tpu-agent-suite/venvs/`).
 
 ---
 
@@ -66,8 +67,9 @@ python3 framework/compiler.py compose path/to/package --output dist/package.rele
 
 ### Variant Packages (`--manifest`, `extends`, `add_skills`)
 One package directory can release more than one package. Each package has its
-own manifest file in the package directory. `compose`, `verify`, `lint` and
-`translate` read `package.release.json` unless `--manifest <file>` names another one:
+own manifest file in the package directory. `compose`, `verify`, `lint`,
+`translate` and `explain` read `package.release.json` unless `--manifest <file>`
+names another one:
 
 ```bash
 python3 framework/compiler.py verify package --manifest package.experimental.json
@@ -112,7 +114,9 @@ The merge rejects:
 Strictly validates manifest schema (disallowing unrecognized properties by default),
 instructions integrity, tool permissions, compatibility targets, and delegation
 topologies (detecting circular delegations, more than three levels below a
-released skill, and unreachable subagents):
+released skill, and unreachable subagents). It also checks the framework's
+prompt documents (`prompts/`): every label, tag and `{{value}}` must be one
+their code supplies:
 
 ```bash
 python3 framework/compiler.py verify path/to/package
@@ -147,6 +151,22 @@ To build less, name fewer skills. You cannot build a skill with only part of
 its delegation tree, because that would test a different skill from the one
 users install.
 
+#### Seeing the text the framework adds
+
+The build adds text to each skill and agent, such as the run journal rules
+and how to delegate. That text lives in [`prompts/`](prompts/README.md).
+
+To see what one skill or agent gets on one harness, run `explain`:
+
+```bash
+python3 framework/compiler.py explain path/to/package <skill-or-agent> \
+    --harness [antigravity | claude-code | codex | cursor]
+```
+
+It lists each block the unit gets and where it is (for example
+`contract.md:L35  requires: antigravity, delegates, heartbeat`), then prints the final
+text. You don't need to build the package first.
+
 #### Harness-scoped tokens
 
 Most `{{token}}`s expand from the manifest, in `render_agent_references`. A
@@ -176,7 +196,8 @@ what is fatal. `verify_package` gates on the decidable ones
 that can fire on legitimate content. CI runs the full set as annotations.
 
 `lint` takes no `--skills`: it reports on the package as authored, which is
-what `package.release.json` releases.
+what `package.release.json` releases. It also warns about tags and values the
+framework's code declares for a prompt document but no block in it uses.
 
 ---
 
@@ -376,7 +397,8 @@ python3 framework/installer.py uninstall --scope user
 
 Every generated distribution ships `framework/` as is, minus the build tools
 (`compiler.py`, `builder/`, `lint.py`, `frontmatter.py`, `definitions/`, `templates/`,
-and each harness's `harnesses/<harness>/build.py`), so
+the prompt documents the build compiles in, and each harness's
+`harnesses/<harness>/build.py`), so
 the runtime has the same paths and imports as here. Installed agent entrypoints invoke
 this local runtime to manage execution sessions and artifact lifecycles without
 relying on external framework installations.

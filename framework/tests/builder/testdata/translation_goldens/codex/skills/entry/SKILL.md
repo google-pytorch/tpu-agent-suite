@@ -14,7 +14,7 @@ Ask via ask the user on codex.
 - Delegate by calling the `spawn_agent` tool. Reading an agent's definition and following it yourself is not delegation: it discards the isolation delegating exists to provide, and is never the fallback when the call seems unavailable.
 - `spawn_agent` returns a handle, not a result: call `wait_agent` (repeating on `"timed_out": true`) until the subagent finishes; ending your turn early aborts it.
 - If the subagent limit is reached, wait for one to finish (and call `close_agent` if available) before retrying.
-- Delegate in whole pieces: pass a self-contained task so intermediate output stays in the subagent's context.
+- Delegate in whole pieces: pass a self-contained task that says what to produce and how it will be checked. You won't see the subagent's intermediate steps, and its intermediate output stays in its context.
 - Direct delegation targets: worker. Do not invoke any other package agent directly.
 - Run one branch at a time. A subagent may wait for its one nested helper; do not run sibling branches in parallel.
 - Store durable outputs below `~/.tpu-agent-suite/runs/<run_id>/artifacts/`; never overwrite an existing artifact.

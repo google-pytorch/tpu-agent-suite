@@ -375,11 +375,6 @@ class Harness:
 # there, so there is no subagent to call.
 DELEGATION_NONE = "@none"
 
-# Closes the delegation lines of every harness that has a subagent to call.
-DELEGATION_WHOLE_PIECES_LINE = (
-    "\n- Delegate in whole pieces: pass a self-contained task so"
-    " intermediate output stays in the subagent's context.")
-
 
 class HarnessBuild:
     """How a package is built for one harness; each `build.py` subclasses it.
@@ -436,20 +431,6 @@ class HarnessBuild:
                   or {}).get("harnesses") or {}
         names = self.harness.mapping_block(blocks).get("tools") or []
         return names[0] if names else ""
-
-    def delegation_lines(self, tool: str, *, root: bool, shell: bool) -> str:
-        """Contract lines on what calling `tool` returns and how to wait.
-
-        They follow the shared line telling the agent to delegate by calling
-        `tool`. `root` marks the agent whose idleness ends a headless run;
-        `shell` says whether the agent has a shell. The default suits a
-        harness nobody has watched delegate: the call returns a handle and
-        the result comes later.
-        """
-        del root, shell
-        return (f"\n- `{tool}` returns a handle, not a result, while the work"
-                " runs; the result reaches you later." +
-                DELEGATION_WHOLE_PIECES_LINE)
 
     def emulates_matcher(self, harness_event: str) -> bool:
         """Whether the runtime filters `harness_event` by matcher itself.

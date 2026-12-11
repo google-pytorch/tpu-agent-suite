@@ -16,15 +16,16 @@ default_install_hook_types:
   - pre-commit
   - pre-push
   - commit-msg
-# Agent instructions/references are compiled verbatim into LLM context, so any
-# reformatting changes what the model reads. Keep them byte-identical.
+# Agent instructions/references, and the framework's prompt documents, are
+# compiled verbatim into LLM context, so any reformatting changes what the
+# model reads. Keep them byte-identical.
 # Scoped to .md so Python under these paths is still formatted.
 # The knowledge base raw/ snapshots are immutable ground truth sources that wiki
 # pages cite; reformatting them would corrupt the record. Keep them byte-identical.
 # Generated symbol catalogs are TSV, where a trailing tab is an empty final
 # column: trimming it drops a field from every row. Keep them byte-identical.
 # Golden compiler-translation snapshots are verified byte-for-byte in tests.
-exclude: ^package/(.*\.md$|data/knowledgebase/raw/|data/knowledgebase/wiki/codebases/.*/catalog/)|^framework/tests/builder/testdata/translation_goldens/
+exclude: ^package/(.*\.md$|data/knowledgebase/raw/|data/knowledgebase/wiki/codebases/.*/catalog/)|^framework/tests/builder/testdata/translation_goldens/|^framework/prompts/(contract|memory|session-start)\.md$
 default_stages:
   - pre-commit # Run locally
   - manual # Run in CI

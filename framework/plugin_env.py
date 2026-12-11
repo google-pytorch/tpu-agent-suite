@@ -146,23 +146,19 @@ def has_ready_venv(requirements_file: Path) -> bool:
     return _venv_is_ready(vdir, vpy) or _is_lock_held(lock_path)
 
 
-def venv_status_note(requirements_file: Path) -> str:
-    """Return a concise SessionStart status note when host venv setup is in progress or blocked."""
+def venv_status(requirements_file: Path) -> tuple[str, Path] | None:
+    """Whether the host venv is `installing` or `blocked`, and where.
+
+    None when the requirements are met, the venv is ready, or auto-provisioning
+    is skipped.
+    """
     if os.environ.get(SKIP_ENV_VAR) == "1" or not (
             reqs := _unmet_reqs(requirements_file)):
-        return ""
+        return None
     vdir, vpy, lock_path = _venv_paths(reqs)
     if _venv_is_ready(vdir, vpy):
-        return ""
-    if _is_lock_held(lock_path):
-        return (
-            "Host Python setup: installing TPU Agent Suite client tools into "
-            f"{vdir} in the background (~15-30s with uv, ~60-90s with pip).")
-    return (
-        "Host Python setup: could not auto-provision the host Python >=3.12 "
-        f"venv at {vdir}. Install uv or Python >=3.12, set "
-        f"{SKIP_ENV_VAR}=1 to use an existing venv, or set PIP_INDEX_URL "
-        "for an internal PyPI mirror.")
+        return None
+    return ("installing" if _is_lock_held(lock_path) else "blocked", vdir)
 
 
 def ensure_venv(requirements_file: Path) -> Path:
