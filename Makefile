@@ -127,7 +127,7 @@ test-package:
 # `test-package` does not find them: they are named *_test.py, in a directory
 # that is not an importable package.
 test-knowledge-base:
-	$(PYTHON) -m unittest discover -s package/tests/tpu-knowledge-base -p "*_test.py" -v
+	$(PYTHON) package/tests/tpu-knowledge-base/run_parallel.py -v
 
 # Scoped to the suites that need only the standard library. Harbor is not a CI
 # dependency, so discovering the whole directory errors on collection rather

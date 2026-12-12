@@ -13,6 +13,7 @@
 """What the caller might have meant, when no keyword is what they typed."""
 
 import importlib.util
+import math
 import pathlib
 import unittest
 
@@ -83,6 +84,43 @@ class RespeltTest(unittest.TestCase):
         """`_` is a word character to \\b, so a \\b-bounded sub would miss."""
         fixed, _ = rank.respelt(self.USED, "flash_blocknig")
         self.assertIn("blocking", fixed)
+
+
+def _reference_bm25(docs, terms):
+    """Okapi BM25 written out the plain way, to hold the index to."""
+    present = [d for d in docs if d]
+    avglen = sum(len(d) for d in present) / len(present)
+    scores = []
+    for doc in docs:
+        score = 0.0
+        for term in terms:
+            n = sum(1 for d in present if term in d)
+            idf = math.log((len(present) - n + 0.5) / (n + 0.5) + 1.0)
+            found = doc.count(term)
+            if found:
+                score += idf * (found * (rank.K1 + 1)) / (
+                    found + rank.K1 *
+                    (1 - rank.B + rank.B * len(doc) / avglen))
+        scores.append(score)
+    return scores
+
+
+class Bm25IndexTest(unittest.TestCase):
+
+    def test_the_index_scores_as_plain_bm25_does(self):
+        docs = [["tpu", "mesh", "tpu"], [], ["mesh", "shard", "kernel"],
+                ["kernel"], ["tpu", "kernel", "kernel", "kernel", "pallas"]]
+        for terms in (["tpu"], ["kernel", "mesh"], ["absent"],
+                      ["pallas", "tpu", "shard"]):
+            with self.subTest(terms=terms):
+                self.assertEqual(
+                    rank._Bm25Index(docs).score(terms),  # pylint: disable=protected-access
+                    _reference_bm25(docs, terms))
+
+    def test_a_field_with_no_text_scores_zero(self):
+        self.assertEqual(
+            rank._Bm25Index([[], []]).score(["tpu"]),  # pylint: disable=protected-access
+            [0.0, 0.0])
 
 
 class SearchTest(unittest.TestCase):
