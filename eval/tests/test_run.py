@@ -4307,6 +4307,90 @@ class TestSitecustomizeStageJobJson(unittest.TestCase):
                 self.assertEqual(os.readlink(dst), "target")
 
 
+class TestSitecustomizeExcludeDuplicateRunArtifacts(unittest.TestCase):
+    """Tests for excluding duplicate `*/artifacts` from suite runs collection."""
+
+    def test_with_runs_artifacts_excluded_handles_harbor_entries(self) -> None:
+        from harbor.models.task.config import ArtifactConfig
+
+        from eval.adapter import sitecustomize
+
+        runs_src = "/root/.tpu-agent-suite/runs"
+        cases = (
+            (ArtifactConfig(source="/workspace", destination="workspace"), []),
+            (ArtifactConfig(source=runs_src,
+                            destination="tpu_agent_suite_runs"),
+             ["*/artifacts"]),
+            (ArtifactConfig(source=runs_src + "/",
+                            exclude=["*.tmp"]), ["*.tmp", "*/artifacts"]),
+            (ArtifactConfig(source=runs_src,
+                            exclude=["*/artifacts"]), ["*/artifacts"]),
+            (runs_src, ["*/artifacts"]),
+            (ArtifactConfig(source=runs_src, service="sidecar"), []),
+        )
+        updated = sitecustomize._with_runs_artifacts_excluded(
+            [c[0] for c in cases], runs_src)
+        for (orig, expected), got in zip(cases, updated):
+            self.assertEqual(got.exclude, expected)
+        # Original ArtifactConfig inputs are never mutated.
+        self.assertEqual(cases[1][0].exclude, [])
+        self.assertEqual(cases[2][0].exclude, ["*.tmp"])
+
+    def test_collect_artifacts_excludes_and_restores_across_steps(
+            self) -> None:
+        from harbor.models.task.config import ArtifactConfig
+
+        from eval.adapter import sitecustomize
+
+        runs_src = "/root/.tpu-agent-suite/runs"
+        rcs = iter((0, 1, 0))
+        captured: list[tuple[list[str], list[str]]] = []
+        fail_collect = False
+
+        async def _exec(_cmd: str, **_kw):
+            return SimpleNamespace(return_code=next(rcs), stderr="", stdout="")
+
+        class DummyTrial:
+            agent_environment = SimpleNamespace(exec=_exec)
+            agent_env_paths = SimpleNamespace(
+                artifacts_dir=Path("/logs/artifacts"))
+
+            def __init__(self) -> None:
+                self._artifact_handler = SimpleNamespace(artifacts=(
+                    ArtifactConfig(source=runs_src,
+                                   destination="tpu_agent_suite_runs"), ))
+
+            async def _collect_artifacts_phased(self, **kw) -> None:
+                captured.append((
+                    list(self._artifact_handler.artifacts[0].exclude),
+                    list(kw["step_artifacts"][0].exclude),
+                ))
+                if fail_collect:
+                    raise RuntimeError("collect boom")
+
+        sitecustomize._patch_trial_stage_suite_artifacts(DummyTrial)
+        trial = DummyTrial()
+        step_art = [
+            ArtifactConfig(source=runs_src, destination="tpu_agent_suite_runs")
+        ]
+
+        # rc=0 excludes & restores tuple; rc=1 does not leak; exception restores.
+        for expected in ((["*/artifacts"], ["*/artifacts"]), ([], [])):
+            asyncio.run(
+                trial._collect_artifacts_phased(artifacts_dir=Path("/tmp/out"),
+                                                step_artifacts=step_art))
+            self.assertEqual(captured[-1], expected)
+            self.assertIsInstance(trial._artifact_handler.artifacts, tuple)
+            self.assertEqual(trial._artifact_handler.artifacts[0].exclude, [])
+
+        fail_collect = True
+        with self.assertRaisesRegex(RuntimeError, "collect boom"):
+            asyncio.run(
+                trial._collect_artifacts_phased(artifacts_dir=Path("/tmp/out"),
+                                                step_artifacts=step_art))
+        self.assertEqual(trial._artifact_handler.artifacts[0].exclude, [])
+
+
 class TestRunSuiteAndSitecustomizeProvenance(unittest.TestCase):
     """Tests for suite verifier routing, env clearing, and upload-time provenance."""
 

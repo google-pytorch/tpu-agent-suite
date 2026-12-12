@@ -39,9 +39,12 @@ except ImportError:
 try:
     from harbor.cli.plugins.harbor_hub import \
         HarborHubUploadPlugin as _HarborHubUploadPlugin
+    from harbor.models.task.config import \
+        ArtifactConfig as _HarborArtifactConfig
     from harbor.trial.hooks import TrialEvent
     from harbor.trial.trial import Trial as _HarborTrial
 except ImportError:
+    _HarborArtifactConfig = None
     _HarborHubUploadPlugin = None
     _HarborTrial = None
     TrialEvent = None
@@ -1299,12 +1302,15 @@ _patch_trial_agent_user(_HarborTrial)
 # agent container right after the agent completes (skipping `xprof_spill_*`
 # entries and replacing oversized raw profiler traces with lightweight
 # `.omitted.json` sidecars: 512 MiB cap for rank-0/unranked `.xplane.pb`, 64 MiB
-# for other ranks and raw trace formats) before Harbor:
+# for other ranks and raw trace formats) and excludes `*/artifacts` from the
+# `/root/.tpu-agent-suite/runs` artifact entry once staging succeeds (avoiding
+# an unpruned duplicate mirror) before Harbor:
 #   1. collects task-declared artifacts,
 #   2. downloads `/logs/artifacts` to `<trial_dir>/artifacts/logs/artifacts/`,
 #   3. uploads `/logs/artifacts` into a separate verifier container (if used),
 #   4. runs the verifier (`test.sh`, `check.py`, `judge.toml`).
 SUITE_RUNS_DIR = "/root/.tpu-agent-suite/runs"
+SUITE_RUNS_ARTIFACTS_EXCLUDE = "*/artifacts"
 DEFAULT_ENV_ARTIFACTS_DIR = "/logs/artifacts"
 MAX_STAGED_TRACE_BYTES = 64 * 1024 * 1024
 # Rank-0 (or unranked) `.xplane.pb` captures are the ones a reviewer opens in
@@ -1502,6 +1508,44 @@ if target_dir.is_dir():
 """.strip()
 
 
+def _with_runs_artifacts_excluded(
+    entries: list[object] | tuple[object, ...],
+    runs_dir: str = SUITE_RUNS_DIR,
+) -> list[object]:
+    """Ensure Harbor artifact entries for `runs_dir` exclude `*/artifacts`.
+
+    Run artifacts are already staged into `/logs/artifacts/` with spill/size
+    pruning; collecting `/root/.tpu-agent-suite/runs` without excluding
+    `*/artifacts` duplicates the entire unpruned artifact tree.
+    """
+    target_src = runs_dir.rstrip("/") or "/"
+    updated: list[object] = []
+    for entry in entries:
+        if isinstance(entry, str):
+            if ((entry.rstrip("/") or "/") == target_src
+                    and _HarborArtifactConfig is not None):
+                updated.append(
+                    _HarborArtifactConfig(
+                        source=entry,
+                        exclude=[SUITE_RUNS_ARTIFACTS_EXCLUDE],
+                    ))
+            else:
+                updated.append(entry)
+            continue
+        src = getattr(entry, "source", None)
+        service = getattr(entry, "service", None)
+        if (isinstance(src, str) and (src.rstrip("/") or "/") == target_src
+                and service in (None, "main")):
+            existing = list(getattr(entry, "exclude", None) or ())
+            if (SUITE_RUNS_ARTIFACTS_EXCLUDE not in existing
+                    and callable(getattr(entry, "model_copy", None))):
+                entry = entry.model_copy(update={
+                    "exclude": [*existing, SUITE_RUNS_ARTIFACTS_EXCLUDE]
+                })
+        updated.append(entry)
+    return updated
+
+
 def _stage_suite_artifacts_command(
         runs_dir: str = SUITE_RUNS_DIR,
         target_dir: str = DEFAULT_ENV_ARTIFACTS_DIR,
@@ -1532,6 +1576,7 @@ def _patch_trial_stage_suite_artifacts(trial_cls: object) -> None:
     async def _staging_collect_artifacts_phased(self, *, artifacts_dir: Path,
                                                 **kwargs) -> None:
         env = getattr(self, "agent_environment", None)
+        staged_ok = False
         if env is not None and callable(getattr(env, "exec", None)):
             logger = getattr(self, "logger",
                              None) or _logging.getLogger(__name__)
@@ -1548,19 +1593,43 @@ def _patch_trial_stage_suite_artifacts(trial_cls: object) -> None:
                     user="root",
                     timeout_sec=STAGE_ARTIFACTS_TIMEOUT_SEC,
                 )
-                if getattr(result, "return_code", 0) != 0:
+                if getattr(result, "return_code", None) != 0:
                     detail = (getattr(result, "stderr", None)
                               or getattr(result, "stdout", None)
                               or "").strip()[-500:]
                     logger.warning(
                         f"[Trial-Artifacts-Adapter] Staging suite artifacts"
                         f" into {target_dir} exited"
-                        f" {result.return_code}: {detail}")
+                        f" {getattr(result, 'return_code', None)}: {detail}")
+                else:
+                    staged_ok = True
             except Exception as e:
                 logger.warning(
                     f"[Trial-Artifacts-Adapter] Failed to stage suite"
                     f" artifacts into {target_dir}: {e}")
-        await orig_collect(self, artifacts_dir=artifacts_dir, **kwargs)
+        handler = getattr(self, "_artifact_handler", None)
+        orig_handler_artifacts = None
+        restored_handler = False
+        if staged_ok:
+            handler_artifacts = getattr(handler, "artifacts", None)
+            if isinstance(handler_artifacts, (list, tuple)):
+                orig_handler_artifacts = handler_artifacts
+                handler.artifacts = _with_runs_artifacts_excluded(
+                    handler_artifacts, SUITE_RUNS_DIR)
+                restored_handler = True
+            step_artifacts = kwargs.get("step_artifacts")
+            if isinstance(step_artifacts, (list, tuple)):
+                kwargs = {
+                    **kwargs,
+                    "step_artifacts":
+                    _with_runs_artifacts_excluded(step_artifacts,
+                                                  SUITE_RUNS_DIR),
+                }
+        try:
+            await orig_collect(self, artifacts_dir=artifacts_dir, **kwargs)
+        finally:
+            if restored_handler:
+                handler.artifacts = orig_handler_artifacts
 
     trial_cls._collect_artifacts_phased = _staging_collect_artifacts_phased
     trial_cls._eval_stage_suite_artifacts_patched = True
