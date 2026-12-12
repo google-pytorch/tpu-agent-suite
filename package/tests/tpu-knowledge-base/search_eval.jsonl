@@ -831,3 +831,5 @@
 {"task": "golden-configs", "kind": "question", "query": "how to serve qwen3.6 27b with mtp on v7x", "want": ["golden-config-qwen3-6-27b"]}
 {"task": "golden-configs", "kind": "question", "query": "qwen35 27b serving config on tpu7x", "want": ["golden-config-qwen3-5-27b"]}
 {"task": "golden-configs", "kind": "question", "query": "qwen3.5 27b with bf16 mamba ssm cache on tpu7x", "want": ["golden-config-qwen3-5-27b"]}
+{"task": "general", "kind": "question", "query": "my custom pallas kernel never runs in vllm-torchtpu workers after patching it", "want": ["vllm-torchtpu-kernel-overlay"]}
+{"task": "general", "kind": "question", "query": "what does TPU_KERNEL_RELOAD_MODULES do", "want": ["vllm-torchtpu-kernel-overlay"]}
