@@ -808,6 +808,10 @@
 {"task": "kernel-strategies", "kind": "question", "query": "barrier the loop carry on sparsecore", "want": ["strat-sc-03"]}
 {"task": "general", "kind": "question", "query": "model too big for one chip single host inference FSDP or tensor parallel", "want": ["torch-tpu-parallelism-decision-tree", "vllm-tp-dp-plan"]}
 {"task": "general", "kind": "question", "query": "how many devices does one TPU host have chips devices_per_chip", "want": ["torch-tpu-parallelism-decision-tree", "vllm-tp-dp-plan", "kb-torch-tpu-concepts-hardware-introspection"]}
+{"task": "general", "kind": "question", "query": "Cannot set TPU device to index 3, current process is bound to device index 0", "want": ["torch-tpu-tp-in-code"]}
+{"task": "general", "kind": "question", "query": "aten.linear.default got mixed torch.Tensor and DTensor tp_plan", "want": ["torch-tpu-tp-in-code"]}
+{"task": "general", "kind": "question", "query": "how to write tensor parallel code with torch_tpu init_device_mesh DTensor", "want": ["torch-tpu-tp-in-code"]}
+{"task": "general", "kind": "question", "query": "torch.accelerator.set_device_index device index 1 is out of bounds of the number of addressable devices 1", "want": ["torch-tpu-tp-in-code"]}
 {"task": "golden-configs", "kind": "question", "query": "serving config for qwen3.5 397b on v7x", "want": ["golden-config-qwen3-5-397b-a17b"]}
 {"task": "golden-configs", "kind": "question", "query": "how to serve gemma 4 31b on tpu v7x with vllm", "want": ["golden-config-gemma-4-31b"]}
 {"task": "golden-configs", "kind": "question", "query": "llama 3.3 70b vllm config on v6e", "want": ["golden-config-llama-3-3-70b"]}
