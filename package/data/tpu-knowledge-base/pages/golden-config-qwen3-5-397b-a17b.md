@@ -160,11 +160,11 @@ measurement_caveats:
 - CI regression baseline, not a curated result. measured_at_commit is the commit that checked the baseline
   in (#120); the build it measured is not recorded. No public image exists for it. The image above is
   the public nightly of ec99d51, the commit the config is read at.
-- ? Settings are as of the measured commit 5e9c3edd0 (config, run_benchmarks.sh, pipeline step env). The
-    config file is unchanged at ec99d51 apart from its license header (83702a3). One harness change since
-    then alters the server command - 4a0bf21 (2026-09-23) makes run_benchmarks.sh add --api-server-count=1
-    when DP > 1, so a run at ec99d51 has one more flag than the measured run. The commit's reason
-  : with one frontend per DP rank, the frontends can race loading the model and one dies without binding.
+- Settings are as of the measured commit 5e9c3edd0 (config, run_benchmarks.sh, pipeline step env). The
+  config file is unchanged at ec99d51 apart from its license header (83702a3). One harness change since
+  then alters the server command - 4a0bf21 (2026-09-23) makes run_benchmarks.sh add --api-server-count=1
+  when DP > 1, so a run at ec99d51 has one more flag than the measured run. The commit's reason is that,
+  with one frontend per DP rank, the frontends can race loading the model and one dies without binding.
 - At 5e9c3edd0 the CI ran the image with run_in_docker.sh, which mounts a host model cache at /local_hf_cache
   and sets HF_HOME to it; that is storage, not a serving setting, and is left out.
 - The CI calls this layout "golden parallelism" (config comment).
@@ -297,11 +297,11 @@ measurement_caveats:
 - The config states this layout is bimodal run to run (~40.6 vs ~45 ms TPOT at 1k/8k c256; c512 throughput
   swings ~6%), and its perf gate is widened to 8% (PERF_TOLERANCE 0.08). One run cannot show which mode
   the baseline caught.
-- ? Settings are as of the measured commit 5e9c3edd0 (config, run_benchmarks.sh, pipeline step env). The
-    config file is unchanged at ec99d51 apart from its license header (83702a3). One harness change since
-    then alters the server command - 4a0bf21 (2026-09-23) makes run_benchmarks.sh add --api-server-count=1
-    when DP > 1, so a run at ec99d51 has one more flag than the measured run. The commit's reason
-  : with one frontend per DP rank, the frontends can race loading the model and one dies without binding.
+- Settings are as of the measured commit 5e9c3edd0 (config, run_benchmarks.sh, pipeline step env). The
+  config file is unchanged at ec99d51 apart from its license header (83702a3). One harness change since
+  then alters the server command - 4a0bf21 (2026-09-23) makes run_benchmarks.sh add --api-server-count=1
+  when DP > 1, so a run at ec99d51 has one more flag than the measured run. The commit's reason is that,
+  with one frontend per DP rank, the frontends can race loading the model and one dies without binding.
 - At 5e9c3edd0 the CI ran the image with run_in_docker.sh, which mounts a host model cache at /local_hf_cache
   and sets HF_HOME to it; that is storage, not a serving setting, and is left out.
 - The pipeline also forwards CI plumbing variables (FORCE_COLOR, TQDM_MININTERVAL, UV_NO_CACHE, CI_RUNNER

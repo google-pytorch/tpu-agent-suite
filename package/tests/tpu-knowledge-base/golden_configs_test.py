@@ -119,7 +119,9 @@ class RunItTest(unittest.TestCase):
     def test_an_unknown_setting_must_go_in_args(self):
         self.configs[0]["config"]["tunable"]["mystery_knob"] = 1
         errs = gc.check_config(self.front, self.configs[0])
-        self.assertTrue(any("unknown settings" in e for e in errs), errs)
+        self.assertTrue(
+            any("tunable/mystery_knob: additional property" in e
+                and "put other flags in `args`" in e for e in errs), errs)
 
 
 class PartialTest(unittest.TestCase):
@@ -162,12 +164,17 @@ class SliceAndTableTest(unittest.TestCase):
         self.assertTrue(any("per chip" in e for e in errs), errs)
 
     def test_a_slice_needs_enough_hosts(self):
+        errs = self._errs("topology: 2x2x1, chips: 4, devices: 8, hosts: 1}",
+                          "topology: 2x2x2, chips: 8, devices: 16, hosts: 1}")
+        self.assertTrue(any("need at least 2 hosts" in e for e in errs), errs)
         errs = self._errs("hosts: 1}", "hosts: 0}")
-        self.assertTrue(any("need at least 1 hosts" in e for e in errs), errs)
+        self.assertTrue(any("slice/hosts: value is below" in e for e in errs),
+                        errs)
 
     def test_the_source_kind_is_one_of_the_known_kinds(self):
         errs = self._errs("kind: third-party-benchmark", "kind: blog-post")
-        self.assertTrue(any("source kind" in e for e in errs), errs)
+        self.assertTrue(
+            any("source/kind: value is not one of" in e for e in errs), errs)
 
     def test_a_config_that_does_not_run_as_written_says_why(self):
         errs = self._errs('runnable_as_written: "yes"',
@@ -349,8 +356,9 @@ class RecommendedWorkloadsTest(unittest.TestCase):
             configs[0]["run_it"] = gc.render_run_it(front,
                                                     configs[0]["config"])
             errs = gc.check_config(front, configs[0])
-            self.assertTrue(any("recommended workload" in e for e in errs),
-                            (bad, errs))
+            self.assertTrue(
+                any(re.search("recommended[ _]workload", e) for e in errs),
+                (bad, errs))
 
     def test_workloads_need_a_latency_or_throughput_recommendation(self):
         body = FULL.replace(
@@ -1018,6 +1026,137 @@ class RegistryTest(unittest.TestCase):
             self.assertTrue(
                 any("toy-partial: scope" in e and why in e for e in errs),
                 (scope, errs))
+
+
+class ContractTest(unittest.TestCase):
+    """The schemas are the contract between the pages, this module and the
+    onboarding agent: they stay in step with the module's own tables, and
+    every kind of `select` result matches its schema."""
+
+    def _schema(self, path):
+        return json.loads(path.read_text())
+
+    def test_the_config_schema_matches_the_module(self):
+        props = self._schema(gc.SCHEMA)["properties"]
+        self.assertEqual(set(props["slice"]["properties"]["chip_gen"]["enum"]),
+                         set(gc.CHIPS))
+        self.assertEqual(set(props["tunable"]["properties"]),
+                         {k
+                          for k, _ in gc.VLLM_FLAGS} | {"args"})
+        self.assertEqual(set(props["source"]["properties"]["kind"]["enum"]),
+                         set(gc.EVIDENCE))
+        # `default` is not an objective: it may not repeat within a slice.
+        self.assertEqual(gc.OBJECTIVES | {"default"},
+                         set(props["recommended_for"]["items"]["enum"]))
+        self.assertEqual(
+            set(props["recommended_workloads"]["items"]["properties"]),
+            gc.WORKLOAD_FIELDS)
+
+    def test_a_config_that_is_not_its_shape_fails_the_check(self):
+        front, configs = gc.parse_page(
+            _page(FULL.replace("tp: 2,", "tp: two,")))
+        errs = gc.check_config(front, configs[0])
+        self.assertTrue(any("tunable/tp: expected integer" in e for e in errs),
+                        errs)
+
+    def test_every_select_result_matches_its_schema(self):
+        glm = "zai-org/GLM-5.2-FP8"
+        cases = {
+            "exact": (glm, "tpu7x", 16, 2, None),
+            "different_image": (glm, "tpu7x", 16, 2, "example/other:1"),
+            "compatible": (glm, "tpu7x", 32, 4, None),
+            "none": ("org/no-such-model", "tpu7x", 8, 1, None),
+            # A known model whose configs all rely on EP: `skipped` says why.
+            "none (skipped)":
+            ("Qwen/Qwen3.5-397B-A17B-FP8", "tpu7x", 16, 2, None),
+        }
+        for match, (model, acc, devices, hosts, image) in cases.items():
+            with self.subTest(match=match):
+                res = gc.select(model,
+                                acc,
+                                devices,
+                                hosts,
+                                "vllm",
+                                "1024:1024:8",
+                                image=image)
+                self.assertEqual(res["match"], match.split()[0])
+                self.assertEqual(gc.schema_errors(res, gc.SELECTION_SCHEMA),
+                                 [])
+                if match == "none (skipped)":
+                    self.assertTrue(res["skipped"], res)
+
+    def test_an_unrecommended_unpinned_pick_matches_its_schema(self):
+        entry = _cfg("u", 8, 2)
+        entry["config"]["runnable_as_written"] = "yes"
+        res = gc.select("org/m", "tpu7x", 8, 1, "vllm", configs=[entry])
+        self.assertEqual(res["match"], "exact")
+        for key in ("basis", "basis_detail"):
+            self.assertIsNone(res[key])
+        for key in ("image_digest", "image_ref"):
+            self.assertIsNone(res["deployment"][key])
+        self.assertEqual(gc.schema_errors(res, gc.SELECTION_SCHEMA), [])
+
+    def test_the_schemas_own_examples_match_them(self):
+        for path in (gc.SCHEMA, gc.SELECTION_SCHEMA):
+            examples = self._schema(path)["examples"]
+            self.assertTrue(examples, path.name)
+            for i, example in enumerate(examples):
+                with self.subTest(schema=path.name, example=i):
+                    self.assertEqual(gc.schema_errors(example, path), [])
+
+    def test_the_selection_branches_agree(self):
+        """No $ref in framework's validator, so the selection schema repeats
+        itself: exact and different_image differ only in `match`,
+        `deployment.env` and descriptions, and every pick restates the config
+        schema's enums."""
+
+        def shape(prop):
+            if isinstance(prop, dict):
+                return {
+                    k: shape(v)
+                    for k, v in prop.items() if k != "description"
+                }
+            return prop
+
+        config = self._schema(gc.SCHEMA)["properties"]
+        branches = {
+            b["properties"]["match"]["const"]: b["properties"]
+            for b in self._schema(gc.SELECTION_SCHEMA)["oneOf"]
+        }
+        exact, other = branches["exact"], branches["different_image"]
+        self.assertEqual(set(exact), set(other))
+        for key in set(exact) - {"match", "deployment"}:
+            self.assertEqual(shape(exact[key]), shape(other[key]), key)
+        dep, other_dep = (b["deployment"]["properties"]
+                          for b in (exact, other))
+        self.assertEqual(set(dep), set(other_dep))
+        for key in set(dep) - {"env"}:
+            self.assertEqual(shape(dep[key]), shape(other_dep[key]), key)
+
+        def enum(prop):
+            return set((prop.get("items") or prop)["enum"]) - {None}
+
+        for match in ("exact", "different_image", "compatible"):
+            for key in ("recommended_for", "basis"):
+                self.assertEqual(enum(branches[match][key]), enum(config[key]),
+                                 (match, key))
+        for match in ("exact", "different_image"):
+            self.assertEqual(enum(branches[match]["runnable_as_written"]),
+                             enum(config["runnable_as_written"]), match)
+
+    def test_the_selection_schema_tells_the_matches_apart(self):
+        res = gc.select("zai-org/GLM-5.2-FP8", "tpu7x", 32, 4, "vllm")
+        res["deployment"]["env"] = {"A": "1"}  # compatible carries only TP
+        self.assertNotEqual(gc.schema_errors(res, gc.SELECTION_SCHEMA), [])
+        res = gc.select("zai-org/GLM-5.2-FP8",
+                        "tpu7x",
+                        16,
+                        2,
+                        "vllm",
+                        image="example/other:1")
+        self.assertEqual(res["match"], "different_image")
+        del res["env_carries_over"]  # a file from before env carried over
+        self.assertNotEqual(gc.schema_errors(res, gc.SELECTION_SCHEMA), [])
 
 
 def _model_page_rows() -> list[tuple[dict, list[dict]]]:

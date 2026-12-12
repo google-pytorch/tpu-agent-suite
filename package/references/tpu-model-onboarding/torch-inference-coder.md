@@ -226,10 +226,11 @@ runs without `--max-concurrency-limit`, and its top points may measure
 queueing rather than the server.
 
 **Golden config.** When `<inference_work>/golden_config.json` (preflight's
-Step 2b) has `match` `exact` or `different_image` and the plan's `source` is
-`"golden"` (a plan from a rerun without `--tp` means the check refused the
-golden layout: take nothing from it), its `deployment.engine_args` are the
-golden config's engine arguments, keyed by vLLM's argument names. Copy each
+Step 2b; {{schema:golden-config-selection.json}}) has `match` `exact` or
+`different_image` and the plan's `source` is `"golden"` (a plan from a rerun
+without `--tp` means the check refused the golden layout: take nothing from
+it), its `deployment.engine_args` are the golden config's engine arguments,
+keyed by vLLM's argument names. Copy each
 into the manifest under its own key when its flag appears in the flags file;
 list any whose flag does not in `parallelism.golden_skipped`. They take
 precedence over the values these rules derive, except the user's and the

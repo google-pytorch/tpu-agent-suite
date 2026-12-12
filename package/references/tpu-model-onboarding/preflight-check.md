@@ -127,8 +127,9 @@ default is chosen. The request's other benchmark settings (prefix caching
 off, `ignore_eos`, random inputs) do not choose the config: keep the one
 `select` picked and apply them to its deployment, with
 `enable_prefix_caching: false` when the request turns prefix caching off.
-Never rerun `select`, or add `--objective`, because of them. The file names
-the config (`config_id`, and `page` for `index.py get <page>`) and why it was
+Never rerun `select`, or add `--objective`, because of them. The file
+({{schema:golden-config-selection.json}}, one shape per `match`) names the
+config (`config_id`, and `page` for `index.py get <page>`) and why it was
 picked (`picked_by`). Act on `match`:
 
 | `match` | Action |

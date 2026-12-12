@@ -1,0 +1,1894 @@
+{
+  "glm52-default": {
+    "match": "exact",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [],
+    "config_id": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+    "page": "golden-config-glm-5-2",
+    "picked_by": "recommended default at semianalysis_cc_traces_weka_062126, concurrency 8 (the workload gives no lengths to compare with the request's 8192/1024; concurrency matches)",
+    "recommended_for": [
+      "default",
+      "latency"
+    ],
+    "basis": "same-commit-ranking",
+    "basis_detail": "Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP (the CI layout has no MTP).",
+    "candidates": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": "sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "image_ref": "vllm/vllm-torchtpu@sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "engine_args": {
+        "tensor_parallel_size": 16,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": false,
+        "kv_cache_dtype": "fp8",
+        "max_model_len": 1048576,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 8,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": true,
+        "decode_context_parallel_size": "8",
+        "cp_kv_cache_interleave_size": "4",
+        "block_size": "256",
+        "kv_cache_memory_bytes": "30000000000",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 3
+        },
+        "tool_call_parser": "glm47",
+        "enable_auto_tool_choice": true,
+        "reasoning_parser": "glm45",
+        "safetensors_load_strategy": "prefetch",
+        "prefix_match_unit": "256",
+        "max_logprobs": "0",
+        "scheduler_cls": "vllm_torchtpu.core.prefix_aware_scheduler.PrefixAwareScheduler"
+      },
+      "env": {
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "VLLM_DCP_Q_REPLICATE": "1",
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "2048",
+        "FUSED_MOE_DECODE_KERNEL": "1",
+        "USE_MOE_FUSED_EP_KERNEL": "0",
+        "TPU_MOE_SKIP_PADDED_TOKENS": "1",
+        "TPU_DCP_LSE_MERGE_A2A": "1",
+        "TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS": "64",
+        "TPU_DCP_INDEXER_A2A_MERGE": "0",
+        "TPU_DCP_MLA_TOPK_CAP": "512",
+        "TPU_DCP_MLA_TOPK_CAP_CHUNK": "256",
+        "TPU_SPARSE_MLA_CHUNK_TOKENS": "256",
+        "TPU_STREAMIDX_CHUNK_TOKENS": "1024",
+        "TPU_ROPE_CACHE_TRUNCATE": "1",
+        "VLLM_TPU_FUSED_DRAFT_LOOP": "1",
+        "VLLM_TPU_FAST_TOKEN_SUBSTITUTION": "1",
+        "VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP": "1",
+        "TPU_PREMAPPED_BUFFER_SIZE": "4294967296",
+        "TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES": "4294967296"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "Benchmarked with synthetic MTP acceptance (rejection_sample_method synthetic, synthetic_acceptance_length 2.99), the InferenceX AgentX convention. Real acceptance depends on traffic; the config above uses real rejection sampling.",
+      "max-num-seqs was 8 at concurrency 1-8, as set here, and 16 at concurrency 16, so recommended_workloads lists concurrency 1-8 only; serve concurrency 16 with max-num-seqs 16.",
+      "The env is what the benchmark harness exported; nothing beyond it was tuned. Startup-only precompile flags are left out.",
+      "KV cache fixed at 30 GB (--kv-cache-memory-bytes), the harness default with MTP.",
+      "One run per concurrency point; run-to-run variation on this workload is about 2-5%.",
+      "Checked against the image's source at ec99d51: the TP x DCP8 interleave-4 path for GLM-5.2, the prefix-aware scheduler and --prefix-match-unit are on public main; VLLM_DCP_Q_REPLICATE=1 matches the GLM-5.2 model config default."
+    ],
+    "runnable_as_written": "partial"
+  },
+  "glm52-no-points": {
+    "match": "exact",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [],
+    "config_id": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+    "page": "golden-config-glm-5-2",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default",
+      "latency"
+    ],
+    "basis": "same-commit-ranking",
+    "basis_detail": "Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP (the CI layout has no MTP).",
+    "candidates": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": "sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "image_ref": "vllm/vllm-torchtpu@sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "engine_args": {
+        "tensor_parallel_size": 16,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": false,
+        "kv_cache_dtype": "fp8",
+        "max_model_len": 1048576,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 8,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": true,
+        "decode_context_parallel_size": "8",
+        "cp_kv_cache_interleave_size": "4",
+        "block_size": "256",
+        "kv_cache_memory_bytes": "30000000000",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 3
+        },
+        "tool_call_parser": "glm47",
+        "enable_auto_tool_choice": true,
+        "reasoning_parser": "glm45",
+        "safetensors_load_strategy": "prefetch",
+        "prefix_match_unit": "256",
+        "max_logprobs": "0",
+        "scheduler_cls": "vllm_torchtpu.core.prefix_aware_scheduler.PrefixAwareScheduler"
+      },
+      "env": {
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "VLLM_DCP_Q_REPLICATE": "1",
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "2048",
+        "FUSED_MOE_DECODE_KERNEL": "1",
+        "USE_MOE_FUSED_EP_KERNEL": "0",
+        "TPU_MOE_SKIP_PADDED_TOKENS": "1",
+        "TPU_DCP_LSE_MERGE_A2A": "1",
+        "TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS": "64",
+        "TPU_DCP_INDEXER_A2A_MERGE": "0",
+        "TPU_DCP_MLA_TOPK_CAP": "512",
+        "TPU_DCP_MLA_TOPK_CAP_CHUNK": "256",
+        "TPU_SPARSE_MLA_CHUNK_TOKENS": "256",
+        "TPU_STREAMIDX_CHUNK_TOKENS": "1024",
+        "TPU_ROPE_CACHE_TRUNCATE": "1",
+        "VLLM_TPU_FUSED_DRAFT_LOOP": "1",
+        "VLLM_TPU_FAST_TOKEN_SUBSTITUTION": "1",
+        "VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP": "1",
+        "TPU_PREMAPPED_BUFFER_SIZE": "4294967296",
+        "TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES": "4294967296"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "Benchmarked with synthetic MTP acceptance (rejection_sample_method synthetic, synthetic_acceptance_length 2.99), the InferenceX AgentX convention. Real acceptance depends on traffic; the config above uses real rejection sampling.",
+      "max-num-seqs was 8 at concurrency 1-8, as set here, and 16 at concurrency 16, so recommended_workloads lists concurrency 1-8 only; serve concurrency 16 with max-num-seqs 16.",
+      "The env is what the benchmark harness exported; nothing beyond it was tuned. Startup-only precompile flags are left out.",
+      "KV cache fixed at 30 GB (--kv-cache-memory-bytes), the harness default with MTP.",
+      "One run per concurrency point; run-to-run variation on this workload is about 2-5%.",
+      "Checked against the image's source at ec99d51: the TP x DCP8 interleave-4 path for GLM-5.2, the prefix-aware scheduler and --prefix-match-unit are on public main; VLLM_DCP_Q_REPLICATE=1 matches the GLM-5.2 model config default."
+    ],
+    "runnable_as_written": "partial"
+  },
+  "glm52-latency": {
+    "match": "exact",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [],
+    "config_id": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+    "page": "golden-config-glm-5-2",
+    "picked_by": "recommended for latency at semianalysis_cc_traces_weka_062126, concurrency 8 (the workload gives no lengths to compare with the request's 8192/1024; concurrency matches)",
+    "recommended_for": [
+      "default",
+      "latency"
+    ],
+    "basis": "same-commit-ranking",
+    "basis_detail": "Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP (the CI layout has no MTP).",
+    "candidates": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": "sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "image_ref": "vllm/vllm-torchtpu@sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "engine_args": {
+        "tensor_parallel_size": 16,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": false,
+        "kv_cache_dtype": "fp8",
+        "max_model_len": 1048576,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 8,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": true,
+        "decode_context_parallel_size": "8",
+        "cp_kv_cache_interleave_size": "4",
+        "block_size": "256",
+        "kv_cache_memory_bytes": "30000000000",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 3
+        },
+        "tool_call_parser": "glm47",
+        "enable_auto_tool_choice": true,
+        "reasoning_parser": "glm45",
+        "safetensors_load_strategy": "prefetch",
+        "prefix_match_unit": "256",
+        "max_logprobs": "0",
+        "scheduler_cls": "vllm_torchtpu.core.prefix_aware_scheduler.PrefixAwareScheduler"
+      },
+      "env": {
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "VLLM_DCP_Q_REPLICATE": "1",
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "2048",
+        "FUSED_MOE_DECODE_KERNEL": "1",
+        "USE_MOE_FUSED_EP_KERNEL": "0",
+        "TPU_MOE_SKIP_PADDED_TOKENS": "1",
+        "TPU_DCP_LSE_MERGE_A2A": "1",
+        "TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS": "64",
+        "TPU_DCP_INDEXER_A2A_MERGE": "0",
+        "TPU_DCP_MLA_TOPK_CAP": "512",
+        "TPU_DCP_MLA_TOPK_CAP_CHUNK": "256",
+        "TPU_SPARSE_MLA_CHUNK_TOKENS": "256",
+        "TPU_STREAMIDX_CHUNK_TOKENS": "1024",
+        "TPU_ROPE_CACHE_TRUNCATE": "1",
+        "VLLM_TPU_FUSED_DRAFT_LOOP": "1",
+        "VLLM_TPU_FAST_TOKEN_SUBSTITUTION": "1",
+        "VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP": "1",
+        "TPU_PREMAPPED_BUFFER_SIZE": "4294967296",
+        "TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES": "4294967296"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "Benchmarked with synthetic MTP acceptance (rejection_sample_method synthetic, synthetic_acceptance_length 2.99), the InferenceX AgentX convention. Real acceptance depends on traffic; the config above uses real rejection sampling.",
+      "max-num-seqs was 8 at concurrency 1-8, as set here, and 16 at concurrency 16, so recommended_workloads lists concurrency 1-8 only; serve concurrency 16 with max-num-seqs 16.",
+      "The env is what the benchmark harness exported; nothing beyond it was tuned. Startup-only precompile flags are left out.",
+      "KV cache fixed at 30 GB (--kv-cache-memory-bytes), the harness default with MTP.",
+      "One run per concurrency point; run-to-run variation on this workload is about 2-5%.",
+      "Checked against the image's source at ec99d51: the TP x DCP8 interleave-4 path for GLM-5.2, the prefix-aware scheduler and --prefix-match-unit are on public main; VLLM_DCP_Q_REPLICATE=1 matches the GLM-5.2 model config default."
+    ],
+    "runnable_as_written": "partial"
+  },
+  "glm52-throughput": {
+    "match": "exact",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [],
+    "config_id": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+    "page": "golden-config-glm-5-2",
+    "picked_by": "recommended default (no config is recommended for throughput) at semianalysis_cc_traces_weka_062126, concurrency 8 (the workload gives no lengths to compare with the request's 1024/1024; concurrency is the nearest)",
+    "recommended_for": [
+      "default",
+      "latency"
+    ],
+    "basis": "same-commit-ranking",
+    "basis_detail": "Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP (the CI layout has no MTP).",
+    "candidates": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": "sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "image_ref": "vllm/vllm-torchtpu@sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "engine_args": {
+        "tensor_parallel_size": 16,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": false,
+        "kv_cache_dtype": "fp8",
+        "max_model_len": 1048576,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 8,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": true,
+        "decode_context_parallel_size": "8",
+        "cp_kv_cache_interleave_size": "4",
+        "block_size": "256",
+        "kv_cache_memory_bytes": "30000000000",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 3
+        },
+        "tool_call_parser": "glm47",
+        "enable_auto_tool_choice": true,
+        "reasoning_parser": "glm45",
+        "safetensors_load_strategy": "prefetch",
+        "prefix_match_unit": "256",
+        "max_logprobs": "0",
+        "scheduler_cls": "vllm_torchtpu.core.prefix_aware_scheduler.PrefixAwareScheduler"
+      },
+      "env": {
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "VLLM_DCP_Q_REPLICATE": "1",
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "2048",
+        "FUSED_MOE_DECODE_KERNEL": "1",
+        "USE_MOE_FUSED_EP_KERNEL": "0",
+        "TPU_MOE_SKIP_PADDED_TOKENS": "1",
+        "TPU_DCP_LSE_MERGE_A2A": "1",
+        "TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS": "64",
+        "TPU_DCP_INDEXER_A2A_MERGE": "0",
+        "TPU_DCP_MLA_TOPK_CAP": "512",
+        "TPU_DCP_MLA_TOPK_CAP_CHUNK": "256",
+        "TPU_SPARSE_MLA_CHUNK_TOKENS": "256",
+        "TPU_STREAMIDX_CHUNK_TOKENS": "1024",
+        "TPU_ROPE_CACHE_TRUNCATE": "1",
+        "VLLM_TPU_FUSED_DRAFT_LOOP": "1",
+        "VLLM_TPU_FAST_TOKEN_SUBSTITUTION": "1",
+        "VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP": "1",
+        "TPU_PREMAPPED_BUFFER_SIZE": "4294967296",
+        "TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES": "4294967296"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "Benchmarked with synthetic MTP acceptance (rejection_sample_method synthetic, synthetic_acceptance_length 2.99), the InferenceX AgentX convention. Real acceptance depends on traffic; the config above uses real rejection sampling.",
+      "max-num-seqs was 8 at concurrency 1-8, as set here, and 16 at concurrency 16, so recommended_workloads lists concurrency 1-8 only; serve concurrency 16 with max-num-seqs 16.",
+      "The env is what the benchmark harness exported; nothing beyond it was tuned. Startup-only precompile flags are left out.",
+      "KV cache fixed at 30 GB (--kv-cache-memory-bytes), the harness default with MTP.",
+      "One run per concurrency point; run-to-run variation on this workload is about 2-5%.",
+      "Checked against the image's source at ec99d51: the TP x DCP8 interleave-4 path for GLM-5.2, the prefix-aware scheduler and --prefix-match-unit are on public main; VLLM_DCP_Q_REPLICATE=1 matches the GLM-5.2 model config default."
+    ],
+    "runnable_as_written": "partial"
+  },
+  "glm52-long-context": {
+    "match": "exact",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci: max_model_len 9216 < ISL + OSL 202000; its layout relies on expert parallelism, which does not carry over to another slice",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe: max_model_len 9216 < ISL + OSL 202000; its layout relies on expert parallelism, which does not carry over to another slice"
+    ],
+    "config_id": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+    "page": "golden-config-glm-5-2",
+    "picked_by": "recommended default at semianalysis_cc_traces_weka_062126, concurrency 1 (the workload gives no lengths to compare with the request's 200000/2000; concurrency matches)",
+    "recommended_for": [
+      "default",
+      "latency"
+    ],
+    "basis": "same-commit-ranking",
+    "basis_detail": "Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP (the CI layout has no MTP).",
+    "candidates": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": "sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "image_ref": "vllm/vllm-torchtpu@sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "engine_args": {
+        "tensor_parallel_size": 16,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": false,
+        "kv_cache_dtype": "fp8",
+        "max_model_len": 1048576,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 8,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": true,
+        "decode_context_parallel_size": "8",
+        "cp_kv_cache_interleave_size": "4",
+        "block_size": "256",
+        "kv_cache_memory_bytes": "30000000000",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 3
+        },
+        "tool_call_parser": "glm47",
+        "enable_auto_tool_choice": true,
+        "reasoning_parser": "glm45",
+        "safetensors_load_strategy": "prefetch",
+        "prefix_match_unit": "256",
+        "max_logprobs": "0",
+        "scheduler_cls": "vllm_torchtpu.core.prefix_aware_scheduler.PrefixAwareScheduler"
+      },
+      "env": {
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "VLLM_DCP_Q_REPLICATE": "1",
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "2048",
+        "FUSED_MOE_DECODE_KERNEL": "1",
+        "USE_MOE_FUSED_EP_KERNEL": "0",
+        "TPU_MOE_SKIP_PADDED_TOKENS": "1",
+        "TPU_DCP_LSE_MERGE_A2A": "1",
+        "TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS": "64",
+        "TPU_DCP_INDEXER_A2A_MERGE": "0",
+        "TPU_DCP_MLA_TOPK_CAP": "512",
+        "TPU_DCP_MLA_TOPK_CAP_CHUNK": "256",
+        "TPU_SPARSE_MLA_CHUNK_TOKENS": "256",
+        "TPU_STREAMIDX_CHUNK_TOKENS": "1024",
+        "TPU_ROPE_CACHE_TRUNCATE": "1",
+        "VLLM_TPU_FUSED_DRAFT_LOOP": "1",
+        "VLLM_TPU_FAST_TOKEN_SUBSTITUTION": "1",
+        "VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP": "1",
+        "TPU_PREMAPPED_BUFFER_SIZE": "4294967296",
+        "TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES": "4294967296"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "Benchmarked with synthetic MTP acceptance (rejection_sample_method synthetic, synthetic_acceptance_length 2.99), the InferenceX AgentX convention. Real acceptance depends on traffic; the config above uses real rejection sampling.",
+      "max-num-seqs was 8 at concurrency 1-8, as set here, and 16 at concurrency 16, so recommended_workloads lists concurrency 1-8 only; serve concurrency 16 with max-num-seqs 16.",
+      "The env is what the benchmark harness exported; nothing beyond it was tuned. Startup-only precompile flags are left out.",
+      "KV cache fixed at 30 GB (--kv-cache-memory-bytes), the harness default with MTP.",
+      "One run per concurrency point; run-to-run variation on this workload is about 2-5%.",
+      "Checked against the image's source at ec99d51: the TP x DCP8 interleave-4 path for GLM-5.2, the prefix-aware scheduler and --prefix-match-unit are on public main; VLLM_DCP_Q_REPLICATE=1 matches the GLM-5.2 model config default."
+    ],
+    "runnable_as_written": "partial"
+  },
+  "q35-default": {
+    "match": "exact",
+    "model": "Qwen/Qwen3.5-397B-A17B-FP8",
+    "skipped": [],
+    "config_id": "q35-397b-tpu7x4-vtt-tp1dp8ep-ci",
+    "page": "golden-config-qwen3-5-397b-a17b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default",
+      "throughput"
+    ],
+    "basis": "source-designated",
+    "basis_detail": "vllm-torchtpu docs/deployment/v7x_recipes.md: 'Golden throughput recipe on a single TPU v7x host'; the config file: 'golden parallelism'.",
+    "candidates": [
+      "q35-397b-tpu7x4-vtt-tp1dp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp2dp4ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-recipe"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": null,
+      "image_ref": null,
+      "engine_args": {
+        "quantization": "fp8",
+        "tensor_parallel_size": 1,
+        "data_parallel_size": 8,
+        "enable_expert_parallel": true,
+        "api_server_count": 1,
+        "kv_cache_dtype": "fp8",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 10240,
+        "max_num_batched_tokens": 1024,
+        "max_num_seqs": 64,
+        "gpu_memory_utilization": 0.92,
+        "async_scheduling": true,
+        "enable_prefix_caching": false,
+        "block_size": "256",
+        "language_model_only": true,
+        "limit_mm_per_prompt": {
+          "image": 0,
+          "video": 0
+        },
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "env": {
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "32768",
+        "VLLM_ENGINE_READY_TIMEOUT_S": "7200"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "CI regression baseline, not a curated result. measured_at_commit is the commit that checked the baseline in (#120); the build it measured is not recorded. No public image exists for it. The image above is the public nightly of ec99d51, the commit the config is read at.",
+      "Settings are as of the measured commit 5e9c3edd0 (config, run_benchmarks.sh, pipeline step env). The config file is unchanged at ec99d51 apart from its license header (83702a3). One harness change since then alters the server command - 4a0bf21 (2026-09-23) makes run_benchmarks.sh add --api-server-count=1 when DP > 1, so a run at ec99d51 has one more flag than the measured run. The commit's reason is that, with one frontend per DP rank, the frontends can race loading the model and one dies without binding.",
+      "At 5e9c3edd0 the CI ran the image with run_in_docker.sh, which mounts a host model cache at /local_hf_cache and sets HF_HOME to it; that is storage, not a serving setting, and is left out.",
+      "The CI calls this layout \"golden parallelism\" (config comment).",
+      "The pipeline also forwards CI plumbing variables (FORCE_COLOR, TQDM_MININTERVAL, UV_NO_CACHE, CI_RUNNER and others in .buildkite/kubernetes/common.sh); they do not change serving and are left out.",
+      "--api-server-count=1 is added for the HEAD image: it was not in the measured command. From 4a0bf21 (2026-09-23) the harness adds it for every DP>1 config, so that the per-rank API frontends don't race at startup."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "q35-latency-low": {
+    "match": "exact",
+    "model": "Qwen/Qwen3.5-397B-A17B-FP8",
+    "skipped": [],
+    "config_id": "q35-397b-tpu7x4-vtt-tp8ep-ci",
+    "page": "golden-config-qwen3-5-397b-a17b",
+    "picked_by": "recommended for latency at 8192/1024, concurrency 8 (exact)",
+    "recommended_for": [
+      "latency"
+    ],
+    "basis": "source-designated",
+    "basis_detail": "v7x_recipes.md: TP2 x DP4 or TP8 'for lower per-request latency at smaller concurrencies'. vllm-torchtpu's InferenceX sweep uses TP8 at 8k/1k concurrency 4-16 ('Low concurrency runs TP8_EP').",
+    "candidates": [
+      "q35-397b-tpu7x4-vtt-tp1dp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp2dp4ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-recipe"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": null,
+      "image_ref": null,
+      "engine_args": {
+        "quantization": "fp8",
+        "tensor_parallel_size": 8,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": true,
+        "kv_cache_dtype": "fp8",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 10240,
+        "max_num_batched_tokens": 8192,
+        "max_num_seqs": 512,
+        "gpu_memory_utilization": 0.92,
+        "async_scheduling": true,
+        "enable_prefix_caching": false,
+        "block_size": "256",
+        "language_model_only": true,
+        "limit_mm_per_prompt": {
+          "image": 0,
+          "video": 0
+        },
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "env": {
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "32768",
+        "VLLM_ENGINE_READY_TIMEOUT_S": "7200"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "CI regression baseline, not a curated result. measured_at_commit is the commit that last updated the baseline (#2309); the build it measured is not recorded. No public image exists for it. The image above is the public nightly of ec99d51, the commit the config is read at.",
+      "The row mixes commits. 0821ce32a updated every output and total throughput and the 1k/8k c512 TPOT; the c64 and c256 TPOTs are still the values checked in at 5e9c3edd0 (2026-08-02).",
+      "Both c512 TPOT entries (61.8 ms at 1k/8k, 111.1 ms at 8k/1k) are round values set by hand as regression thresholds (#2309,",
+      "Settings are as of the measured commit 0821ce32a. The config file, the server command run_benchmarks.sh builds for DP=1, and the step env are the same at 5e9c3edd0, 0821ce32a and ec99d51 (the config differs only by its license header, 83702a3).",
+      "The pipeline also forwards CI plumbing variables (FORCE_COLOR, TQDM_MININTERVAL, UV_NO_CACHE, CI_RUNNER and others in .buildkite/kubernetes/common.sh); they do not change serving and are left out."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "q35-latency-high": {
+    "match": "exact",
+    "model": "Qwen/Qwen3.5-397B-A17B-FP8",
+    "skipped": [],
+    "config_id": "q35-397b-tpu7x4-vtt-tp2dp4ep-ci",
+    "page": "golden-config-qwen3-5-397b-a17b",
+    "picked_by": "recommended for latency at 8192/1024, concurrency 128 (exact)",
+    "recommended_for": [
+      "latency"
+    ],
+    "basis": "source-designated",
+    "basis_detail": "v7x_recipes.md: TP2 x DP4 or TP8 'for lower per-request latency at smaller concurrencies'. vllm-torchtpu's InferenceX sweep (scripts/vllm/benchmark/inferencex/qwen3.5/sweep.sh) uses TP2 x DP4 at 8k/1k concurrency 32-256.",
+    "candidates": [
+      "q35-397b-tpu7x4-vtt-tp1dp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp2dp4ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-recipe"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": null,
+      "image_ref": null,
+      "engine_args": {
+        "quantization": "fp8",
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 4,
+        "enable_expert_parallel": true,
+        "api_server_count": 1,
+        "kv_cache_dtype": "fp8",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 10240,
+        "max_num_batched_tokens": 2048,
+        "max_num_seqs": 128,
+        "gpu_memory_utilization": 0.92,
+        "async_scheduling": true,
+        "enable_prefix_caching": false,
+        "block_size": "256",
+        "language_model_only": true,
+        "limit_mm_per_prompt": {
+          "image": 0,
+          "video": 0
+        },
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "env": {
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "32768",
+        "VLLM_ENGINE_READY_TIMEOUT_S": "7200"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "CI regression baseline, not a curated result. measured_at_commit is the commit that checked the baseline in (#120); the build it measured is not recorded. No public image exists for it. The image above is the public nightly of ec99d51, the commit the config is read at.",
+      "The config states this layout is bimodal run to run (~40.6 vs ~45 ms TPOT at 1k/8k c256; c512 throughput swings ~6%), and its perf gate is widened to 8% (PERF_TOLERANCE 0.08). One run cannot show which mode the baseline caught.",
+      "Settings are as of the measured commit 5e9c3edd0 (config, run_benchmarks.sh, pipeline step env). The config file is unchanged at ec99d51 apart from its license header (83702a3). One harness change since then alters the server command - 4a0bf21 (2026-09-23) makes run_benchmarks.sh add --api-server-count=1 when DP > 1, so a run at ec99d51 has one more flag than the measured run. The commit's reason is that, with one frontend per DP rank, the frontends can race loading the model and one dies without binding.",
+      "At 5e9c3edd0 the CI ran the image with run_in_docker.sh, which mounts a host model cache at /local_hf_cache and sets HF_HOME to it; that is storage, not a serving setting, and is left out.",
+      "The pipeline also forwards CI plumbing variables (FORCE_COLOR, TQDM_MININTERVAL, UV_NO_CACHE, CI_RUNNER and others in .buildkite/kubernetes/common.sh); they do not change serving and are left out.",
+      "--api-server-count=1 is added for the HEAD image: it was not in the measured command. From 4a0bf21 (2026-09-23) the harness adds it for every DP>1 config, so that the per-rank API frontends don't race at startup."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "q35-latency-between": {
+    "match": "exact",
+    "model": "Qwen/Qwen3.5-397B-A17B-FP8",
+    "skipped": [],
+    "config_id": "q35-397b-tpu7x4-vtt-tp2dp4ep-ci",
+    "page": "golden-config-qwen3-5-397b-a17b",
+    "picked_by": "recommended for latency at 8192/1024, concurrency 32 (nearest to the request's 8192/1024, concurrency 24)",
+    "recommended_for": [
+      "latency"
+    ],
+    "basis": "source-designated",
+    "basis_detail": "v7x_recipes.md: TP2 x DP4 or TP8 'for lower per-request latency at smaller concurrencies'. vllm-torchtpu's InferenceX sweep (scripts/vllm/benchmark/inferencex/qwen3.5/sweep.sh) uses TP2 x DP4 at 8k/1k concurrency 32-256.",
+    "candidates": [
+      "q35-397b-tpu7x4-vtt-tp1dp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp2dp4ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-recipe"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": null,
+      "image_ref": null,
+      "engine_args": {
+        "quantization": "fp8",
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 4,
+        "enable_expert_parallel": true,
+        "api_server_count": 1,
+        "kv_cache_dtype": "fp8",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 10240,
+        "max_num_batched_tokens": 2048,
+        "max_num_seqs": 128,
+        "gpu_memory_utilization": 0.92,
+        "async_scheduling": true,
+        "enable_prefix_caching": false,
+        "block_size": "256",
+        "language_model_only": true,
+        "limit_mm_per_prompt": {
+          "image": 0,
+          "video": 0
+        },
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "env": {
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "32768",
+        "VLLM_ENGINE_READY_TIMEOUT_S": "7200"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "CI regression baseline, not a curated result. measured_at_commit is the commit that checked the baseline in (#120); the build it measured is not recorded. No public image exists for it. The image above is the public nightly of ec99d51, the commit the config is read at.",
+      "The config states this layout is bimodal run to run (~40.6 vs ~45 ms TPOT at 1k/8k c256; c512 throughput swings ~6%), and its perf gate is widened to 8% (PERF_TOLERANCE 0.08). One run cannot show which mode the baseline caught.",
+      "Settings are as of the measured commit 5e9c3edd0 (config, run_benchmarks.sh, pipeline step env). The config file is unchanged at ec99d51 apart from its license header (83702a3). One harness change since then alters the server command - 4a0bf21 (2026-09-23) makes run_benchmarks.sh add --api-server-count=1 when DP > 1, so a run at ec99d51 has one more flag than the measured run. The commit's reason is that, with one frontend per DP rank, the frontends can race loading the model and one dies without binding.",
+      "At 5e9c3edd0 the CI ran the image with run_in_docker.sh, which mounts a host model cache at /local_hf_cache and sets HF_HOME to it; that is storage, not a serving setting, and is left out.",
+      "The pipeline also forwards CI plumbing variables (FORCE_COLOR, TQDM_MININTERVAL, UV_NO_CACHE, CI_RUNNER and others in .buildkite/kubernetes/common.sh); they do not change serving and are left out.",
+      "--api-server-count=1 is added for the HEAD image: it was not in the measured command. From 4a0bf21 (2026-09-23) the harness adds it for every DP>1 config, so that the per-rank API frontends don't race at startup."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "q35-throughput": {
+    "match": "exact",
+    "model": "Qwen/Qwen3.5-397B-A17B-FP8",
+    "skipped": [],
+    "config_id": "q35-397b-tpu7x4-vtt-tp1dp8ep-ci",
+    "page": "golden-config-qwen3-5-397b-a17b",
+    "picked_by": "recommended for throughput",
+    "recommended_for": [
+      "default",
+      "throughput"
+    ],
+    "basis": "source-designated",
+    "basis_detail": "vllm-torchtpu docs/deployment/v7x_recipes.md: 'Golden throughput recipe on a single TPU v7x host'; the config file: 'golden parallelism'.",
+    "candidates": [
+      "q35-397b-tpu7x4-vtt-tp1dp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp2dp4ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-recipe"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": null,
+      "image_ref": null,
+      "engine_args": {
+        "quantization": "fp8",
+        "tensor_parallel_size": 1,
+        "data_parallel_size": 8,
+        "enable_expert_parallel": true,
+        "api_server_count": 1,
+        "kv_cache_dtype": "fp8",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 10240,
+        "max_num_batched_tokens": 1024,
+        "max_num_seqs": 64,
+        "gpu_memory_utilization": 0.92,
+        "async_scheduling": true,
+        "enable_prefix_caching": false,
+        "block_size": "256",
+        "language_model_only": true,
+        "limit_mm_per_prompt": {
+          "image": 0,
+          "video": 0
+        },
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "env": {
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "32768",
+        "VLLM_ENGINE_READY_TIMEOUT_S": "7200"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "CI regression baseline, not a curated result. measured_at_commit is the commit that checked the baseline in (#120); the build it measured is not recorded. No public image exists for it. The image above is the public nightly of ec99d51, the commit the config is read at.",
+      "Settings are as of the measured commit 5e9c3edd0 (config, run_benchmarks.sh, pipeline step env). The config file is unchanged at ec99d51 apart from its license header (83702a3). One harness change since then alters the server command - 4a0bf21 (2026-09-23) makes run_benchmarks.sh add --api-server-count=1 when DP > 1, so a run at ec99d51 has one more flag than the measured run. The commit's reason is that, with one frontend per DP rank, the frontends can race loading the model and one dies without binding.",
+      "At 5e9c3edd0 the CI ran the image with run_in_docker.sh, which mounts a host model cache at /local_hf_cache and sets HF_HOME to it; that is storage, not a serving setting, and is left out.",
+      "The CI calls this layout \"golden parallelism\" (config comment).",
+      "The pipeline also forwards CI plumbing variables (FORCE_COLOR, TQDM_MININTERVAL, UV_NO_CACHE, CI_RUNNER and others in .buildkite/kubernetes/common.sh); they do not change serving and are left out.",
+      "--api-server-count=1 is added for the HEAD image: it was not in the measured command. From 4a0bf21 (2026-09-23) the harness adds it for every DP>1 config, so that the per-rank API frontends don't race at startup."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "q36-exact": {
+    "match": "exact",
+    "model": "Qwen/Qwen3.6-27B",
+    "skipped": [],
+    "config_id": "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2",
+    "page": "golden-config-qwen3-6-27b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for this model on TPU7x 2x2x1 with vllm-torchtpu.",
+    "candidates": [
+      "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261204-08cbd64-v0.34.0",
+      "image_digest": "sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d",
+      "image_ref": "vllm/vllm-torchtpu@sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d",
+      "engine_args": {
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 4,
+        "kv_cache_dtype": "fp8_e4m3",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 9472,
+        "max_num_batched_tokens": 8192,
+        "max_num_seqs": 384,
+        "gpu_memory_utilization": 0.85,
+        "enable_prefix_caching": false,
+        "language_model_only": true,
+        "dtype": "bfloat16",
+        "block_size": "128",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 2
+        }
+      },
+      "env": {
+        "VLLM_ENGINE_READY_TIMEOUT_S": "3600",
+        "TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS": "false",
+        "VLLM_KV_CACHE_LAYOUT": "HND",
+        "TPU_ROPE_CACHE_ROW_MAJOR": "1",
+        "TPU_TOKEN_BUCKET_LINEAR": "1",
+        "TPU_GDN_QKVZ_KERNEL_LAYOUT": "1",
+        "QUANTIZE_ON_LOAD_PREFIXES": "mlp,self_attn,linear_attn"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "VLLM_ENGINE_READY_TIMEOUT_S=3600 is needed. The server took about 39 minutes to come up, most of it compiling; with vLLM's 600 s default the engine times out before it is ready.",
+      "gpu-memory-utilization 0.85, not the hill-climb's 0.90: at 0.90 this image runs out of HBM during warmup (RuntimeBufferAllocationFailure). The smaller KV cache costs throughput: against the hill-climb's numbers on an earlier image (2,374.8 and 2,474.5 output tok/s per chip), this run is 10.3% lower at concurrency 256 and 3.8% lower at 1024. That earlier image ran 0.90 at 2,397.6 and 2,474.7 when re-run on 2026-12-04.",
+      "One run per concurrency point, both on the same server. At concurrency 1024, 1 of 4096 requests failed (client ServerDisconnectedError); the numbers count the 4095 that completed.",
+      "FP8 weights come from QUANTIZE_ON_LOAD_PREFIXES (per-channel float8_e4m3fn for the mlp, self_attn and linear_attn layers of the BF16 checkpoint); no --quantization flag. The hill-climb measured MMLU-Pro (1,400 questions) at 0.7943 against 0.7907 for BF16, at 0.90 on the earlier image; no accuracy check ran for this page.",
+      "The speculative-config method is \"mtp\", as run; the model card's vLLM example uses \"qwen3_next_mtp\". The server resolved it to the Qwen3_5MTP draft with 2 speculative tokens (engine log), so MTP was on.",
+      "The run passed --revision=1cda14dd71a3f47115850eb790f416f165da1cb5 (the revision in the frontmatter). The config leaves it out so a deployment can serve a local snapshot of that revision.",
+      "Settings not listed are vLLM's defaults on this image; nothing else was passed. Checked against vllm-torchtpu at 08cbd64, the TPU_* and QUANTIZE_ON_LOAD_PREFIXES variables are in src/vllm_torchtpu/envs.py; VLLM_KV_CACHE_LAYOUT is vLLM's own variable, which vllm-torchtpu's compiler reads (src/vllm_torchtpu/compilation/tpu_compiler.py); TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS=false is already the image's default (src/sitecustomize.py)."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "q35-27b-four-chips": {
+    "match": "exact",
+    "model": "Qwen/Qwen3.5-27B",
+    "skipped": [],
+    "config_id": "q35-27b-tpu7x4-vtt-tp2dp4-fp8-mtp3",
+    "page": "golden-config-qwen3-5-27b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for this model on TPU7x 2x2x1 with vllm-torchtpu.",
+    "candidates": [
+      "q35-27b-tpu7x4-vtt-tp2dp4-fp8-mtp3"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261204-08cbd64-v0.34.0",
+      "image_digest": "sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d",
+      "image_ref": "vllm/vllm-torchtpu@sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d",
+      "engine_args": {
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 4,
+        "kv_cache_dtype": "fp8_e4m3",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 9472,
+        "max_num_batched_tokens": 8192,
+        "max_num_seqs": 384,
+        "gpu_memory_utilization": 0.85,
+        "enable_prefix_caching": false,
+        "language_model_only": true,
+        "dtype": "bfloat16",
+        "block_size": "128",
+        "mamba_ssm_cache_dtype": "bfloat16",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 3
+        }
+      },
+      "env": {
+        "VLLM_ENGINE_READY_TIMEOUT_S": "3600",
+        "VLLM_HTTP_TIMEOUT_KEEP_ALIVE": "120",
+        "TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS": "false",
+        "VLLM_KV_CACHE_LAYOUT": "HND",
+        "TPU_ROPE_CACHE_ROW_MAJOR": "1",
+        "TPU_TOKEN_BUCKET_LINEAR": "1",
+        "TPU_GDN_QKVZ_KERNEL_LAYOUT": "1",
+        "QUANTIZE_ON_LOAD_PREFIXES": "mlp,self_attn,linear_attn"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "gpu-memory-utilization 0.85, not the hill-climb's 0.90: at 0.90 this image runs out of HBM during warmup (RuntimeBufferAllocationFailure). At 0.85 the KV cache holds 1,549,289 tokens.",
+      "VLLM_HTTP_TIMEOUT_KEEP_ALIVE=120 is needed. vLLM's default keeps idle HTTP connections for 5 s. A run of this config without it on 2026-12-04 lost 6 of 4096 requests at concurrency 1024 (client ServerDisconnectedError, no server-side error); with it, 0 of 4096 failed. Output throughput matched that run within 0.5% at both concurrencies.",
+      "Throughput against the hill-climb's numbers on an earlier image (2,522.4 and 2,753.9 output tok/s per chip): this run is 9.86% lower at concurrency 256, just inside a 10% tolerance, and 7.57% lower at 1024. The smaller KV cache at 0.85 may explain it; this run does not show that.",
+      "One run per concurrency point, both on the same server; 0 failed requests at either point.",
+      "At concurrency 1024 the server is saturated. TTFT p50 is 35,598.44 ms, mostly queueing; the hill-climb measured 15,534.3 ms at 1024 on its image.",
+      "VLLM_ENGINE_READY_TIMEOUT_S=3600 is needed. The server took 2,220 s to come up; with vLLM's 600 s default the engine times out before it is ready.",
+      "FP8 weights come from QUANTIZE_ON_LOAD_PREFIXES (per-channel float8_e4m3fn for the mlp, self_attn and linear_attn layers of the BF16 checkpoint); no --quantization flag. --mamba-ssm-cache-dtype=bfloat16 overrides the config's float32 linear-attention state. MMLU-Pro (1,400 questions, thinking off) on this image with this config, without VLLM_HTTP_TIMEOUT_KEEP_ALIVE, on 2026-12-04, scored 0.7864 +/- 0.0107 against 0.7957 +/- 0.0106 for BF16 (-0.93 pp). The BF16 baseline is the hill-climb's run (TP4 x DP2, earlier image), not a fresh run on this image. The hill-climb's own FP8 run scored 0.7821 (-1.36 pp).",
+      "The speculative-config method is \"mtp\", as run; the model card's vLLM example uses \"qwen3_next_mtp\". The benchmark client reported a mean acceptance length of 3.66 at concurrency 256 and 3.65 at 1024 (acceptance rate 88.75% and 88.49%), so MTP was on.",
+      "The run passed --revision=81a287ca484a5e71148f5beb7f367bb5286d70f9 (the revision in the frontmatter). The config leaves it out so a deployment can serve a local snapshot of that revision. The run also passed --served-model-name Qwen/Qwen3.5-27B (the model id) and --host 0.0.0.0; the config leaves them out.",
+      "Settings not listed are vLLM's defaults on this image; nothing else was passed. Checked against vllm-torchtpu at 08cbd64, the TPU_* and QUANTIZE_ON_LOAD_PREFIXES variables are in src/vllm_torchtpu/envs.py; VLLM_KV_CACHE_LAYOUT is vLLM's own variable, which vllm-torchtpu's compiler reads (src/vllm_torchtpu/compilation/tpu_compiler.py); TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS=false is already the image's default (src/sitecustomize.py). VLLM_HTTP_TIMEOUT_KEEP_ALIVE and VLLM_ENGINE_READY_TIMEOUT_S are vLLM's own (vllm/envs.py at v0.34.0, the vLLM vllm-torchtpu 08cbd64 pins)."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "q35-27b-one-chip": {
+    "match": "exact",
+    "model": "Qwen/Qwen3.5-27B",
+    "skipped": [],
+    "config_id": "q35-27b-tpu7x1-vtt-tp2-fp8",
+    "page": "golden-config-qwen3-5-27b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for this model on one TPU7x chip with vllm-torchtpu.",
+    "candidates": [
+      "q35-27b-tpu7x1-vtt-tp2-fp8"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261204-08cbd64-v0.34.0",
+      "image_digest": "sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d",
+      "image_ref": "vllm/vllm-torchtpu@sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d",
+      "engine_args": {
+        "quantization": "fp8",
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 1,
+        "kv_cache_dtype": "fp8",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 10240,
+        "max_num_batched_tokens": 8192,
+        "max_num_seqs": 256,
+        "gpu_memory_utilization": 0.85,
+        "enable_prefix_caching": false,
+        "language_model_only": true,
+        "mamba_ssm_cache_dtype": "bfloat16"
+      },
+      "env": {
+        "VLLM_ENGINE_READY_TIMEOUT_S": "3600",
+        "VLLM_HTTP_TIMEOUT_KEEP_ALIVE": "120",
+        "TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS": "false"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "Measured with TP2 on one chip of a tpu7x 2x2x1 host, as the hill-climb ran it, not on a dedicated 1x1x1 slice: the server's pod held the host's 4 chips and used 2 of its 8 devices. The slice above is the footprint the config uses; a 1x1x1 slice was not measured.",
+      "gpu-memory-utilization 0.85, not the default (0.92 on this image: an HBM cap of 87.16 of 94.74 GiB): at the default this image runs out of HBM during warmup (RuntimeBufferAllocationFailure), after allocating a KV cache of 3,084,970 tokens. At 0.85 the KV cache holds 2,753,877 tokens (268.93 requests of 10,240 tokens).",
+      "Operating point: concurrency 256, the max-num-seqs. Concurrency 512 adds 0.6% output throughput: requests above 256 wait in the queue, and TTFT p50 rises to 109,449.46 ms.",
+      "Throughput against the hill-climb's numbers on an earlier image (2,479 and 2,626 output tok/s at concurrency 128 and 256): this run is 14.4% lower at 128 and 9.0% lower at 256. The KV cache is also smaller (2,753,877 tokens against 3,653,632); whether the gap comes from the image or the KV cache is not established.",
+      "One run per concurrency point, all on one server; 0 failed requests at every point.",
+      "FP8 weights come from --quantization fp8, quantized online from the BF16 checkpoint; no QUANTIZE_ON_LOAD_PREFIXES. --kv-cache-dtype fp8 is as run. --mamba-ssm-cache-dtype=bfloat16 overrides the config's float32 linear-attention state. MMLU-Pro (100 questions per subject, 1,400 in all, thinking off) on this image with this config scored 0.7907 +/- 0.0106 against 0.7957 +/- 0.0106 for BF16 (-0.50 pp). The BF16 baseline is the one the 4-chip config uses (the hill-climb's TP4 x DP2 run on an earlier image), not a fresh run on this image.",
+      "Online FP8 weight quantization failed a quality probe in another hill-climb trial with a different config; this config's MMLU-Pro run above passes.",
+      "No MTP and no --speculative-config.",
+      "VLLM_ENGINE_READY_TIMEOUT_S=3600 and VLLM_HTTP_TIMEOUT_KEEP_ALIVE=120 as for the 4-chip config; TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS=false is already the image's default (src/sitecustomize.py). The run passed --data-parallel-size 1, vLLM's default.",
+      "The run passed --revision=81a287ca484a5e71148f5beb7f367bb5286d70f9 (the revision in the frontmatter). The config leaves it out so a deployment can serve a local snapshot of that revision. The run also passed --served-model-name Qwen/Qwen3.5-27B (the model id) and --host 0.0.0.0; the config leaves them out.",
+      "Settings not listed are vLLM's defaults on this image; nothing else was passed."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "g26-exact": {
+    "match": "exact",
+    "model": "google/gemma-4-26B-A4B-it",
+    "skipped": [],
+    "config_id": "g4-26b-a4b-tpu7x4-vtt-tp2dp4-kvfp8",
+    "page": "golden-config-gemma-4-26b-a4b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for this model on TPU7x 2x2x1 with vllm-torchtpu.",
+    "candidates": [
+      "g4-26b-a4b-tpu7x4-vtt-tp2dp4-kvfp8"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261204-08cbd64-v0.34.0",
+      "image_digest": "sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d",
+      "image_ref": "vllm/vllm-torchtpu@sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d",
+      "engine_args": {
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 4,
+        "kv_cache_dtype": "fp8",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 10240,
+        "max_num_seqs": 128,
+        "enable_prefix_caching": false
+      },
+      "env": {
+        "TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS": "false"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "One run per concurrency point, both on the same server. The hill-climb measured 3,051.7 output tok/s per chip at concurrency 256 (mean of 2 runs) on an earlier image; this run is 1.2% below.",
+      "At concurrency 1024, 1 of 4096 requests failed (client ServerDisconnectedError), in the hill-climb too. The numbers count the 4095 that completed.",
+      "No accuracy check ran with the FP8 KV cache. The hill-climb's only quality check was a greedy coherence test (5 of 5 known answers) on the same layout with a BF16 KV cache.",
+      "Weights were served from a copy of the checkpoint at the revision above, under the HF id as the served model name. The config leaves out --revision so a deployment can serve a local snapshot of that revision; to pull from Hugging Face instead, add --revision=4d7ae4984b7db7de8f8457170b3f1a419ee76d52.",
+      "Settings not listed are vLLM's defaults on this image; nothing else was passed.",
+      "TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS=false is already the image's default (vllm-torchtpu src/sitecustomize.py at 08cbd64); it is kept because the run passed it."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "g31-fp8-exact": {
+    "match": "exact",
+    "model": "RedHatAI/gemma-4-31B-it-FP8-Dynamic",
+    "skipped": [],
+    "config_id": "g4-31b-tpu7x4-vtt-fp8-tp2dp4-mm",
+    "page": "golden-config-gemma-4-31b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only vllm-torchtpu config for the FP8 checkpoint on TPU7x 2x2x1.",
+    "candidates": [
+      "g4-31b-tpu7x4-vtt-fp8-tp2dp4-mm"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": null,
+      "image_ref": null,
+      "engine_args": {
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 4,
+        "api_server_count": 1,
+        "kv_cache_dtype": "fp8",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 16384,
+        "max_num_batched_tokens": 8192,
+        "max_num_seqs": 512,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": false,
+        "block_size": "256",
+        "mm_processor_kwargs": {
+          "size": {
+            "longest_edge": 262144,
+            "shortest_edge": 3136
+          }
+        },
+        "disable_chunked_mm_input": true,
+        "additional_config": {
+          "mm-encoder-tp-mode": "data"
+        },
+        "compilation_config": {
+          "cudagraph_mm_encoder": true
+        }
+      },
+      "env": {
+        "VLLM_ENGINE_READY_TIMEOUT_S": "1800"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "Settings are the config and run_benchmarks.sh at the measured commit ef505510c. The baseline JSON is unchanged since then.",
+      "CI regression baseline, built by CI from the measured commit; no public image exists for ef505510c. The image above is the public nightly of ec99d51 (HEAD), a later build than the one measured.",
+      "HEAD (ec99d51) differs: max-num-seqs 512->128 (3b91430, 2026-10-23); encoder_cudagraph_max_* added (186da87, 2026-08-19). HEAD's harness also adds --api-server-count=1 for DP>1. bd01782 (2026-08-18) changed only EVAL_TOLERANCE (accuracy gate, 0.02->0.03), no serve or client setting.",
+      "The ef505510c server command passes --max-num-seqs=512 twice (harness default, then EXTRA_SERVE_ARGS); the Run-it keeps both.",
+      "The server has the vision tower on; the benchmark sends text only (random dataset).",
+      "The CI does not pin a checkpoint revision. d4ab4f5 is the revision at retrieval (last modified 2026-08-13, before the measurement). HF now redirects the CI's id to RedHatAI/gemma-4-31B-it-FP8-dynamic.",
+      "--api-server-count=1 is added for the HEAD image: it was not in the measured command. From 4a0bf21 (2026-09-23) the harness adds it for every DP>1 config, so that the per-rank API frontends don't race at startup."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "dsv4-two-defaults": {
+    "match": "exact",
+    "model": "deepseek-ai/DeepSeek-V4-Flash",
+    "skipped": [],
+    "config_id": "dsv4-flash-tpu7x4-vtt-tp1dp8ep-recipe",
+    "page": "golden-config-deepseek-v4-flash",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for the preview checkpoint on TPU7x 2x2x1.",
+    "candidates": [
+      "dsv4-flash-tpu7x4-vtt-tp1dp8ep-recipe"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:v0.29.0",
+      "image_digest": null,
+      "image_ref": null,
+      "engine_args": {
+        "quantization": "deepseek_v4_fp8",
+        "tensor_parallel_size": 1,
+        "data_parallel_size": 8,
+        "enable_expert_parallel": true,
+        "kv_cache_dtype": "fp8_e4m3",
+        "max_model_len": 9216,
+        "max_num_batched_tokens": 1024,
+        "max_num_seqs": 256,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": false,
+        "trust_remote_code": true,
+        "generation_config": "vllm",
+        "override_generation_config": {
+          "do_sample": false,
+          "temperature": 0.0,
+          "model": "deepseek-ai/DeepSeek-V4-Flash"
+        }
+      },
+      "env": {
+        "MOE_REQUANTIZE_WEIGHT_DTYPE": "fp4",
+        "MOE_REQUANTIZE_BLOCK_SIZE": "512",
+        "TPU_ROPE_CACHE_ROW_MAJOR": "1",
+        "TPU_MOE_HASH_TABLE_ROW_MAJOR": "1",
+        "TORCH_DIST_TIMEOUT": "1200",
+        "VLLM_RPC_TIMEOUT": "1200000",
+        "VLLM_SHM_BROADCAST_TIMEOUT_S": "1200",
+        "VLLM_ENGINE_ITERATION_TIMEOUT_S": "1200",
+        "VLLM_ENGINE_READY_TIMEOUT_S": "3600"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "No concurrency cap: the client sets no --max-concurrency, so all 2048 prompts are sent at once (the output reports peak concurrent requests 2048) against --max-num-seqs 256. Output tok/s is saturated throughput. Mean TTFT 173,418 ms (P99 341,179 ms) is waiting time, so latency is not shown.",
+      "The README presents the numbers as output the client 'will print a table resembling'; it gives no measured date, commit or run count. Treated as one run.",
+      "Not in the Run-it: the GKE manifest's /data volume settings (--download-dir=/data, HF_HOME, TMPDIR, VLLM_CACHE_ROOT, TORCHINDUCTOR_CACHE_DIR under /data, a 500Gi PVC) and the HF token secret. With docker, mount a large disk and set these yourself.",
+      "The recipe does not set --attention-backend, --api-server-count or the CI env vars NEW_MODEL_DESIGN, MODEL_IMPL_TYPE, VLLM_USE_BREAKABLE_CUDAGRAPH, VLLM_USE_AOT_COMPILE; it runs the preview checkpoint on image v0.29.0. Its settings and numbers are its own, not the CI config's.",
+      "The README's prerequisites ask for an HF token with access to the model; the HF API reports the model as not gated (2026-11-24)."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "dsv4-config-checkpoint": {
+    "match": "exact",
+    "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+    "skipped": [],
+    "config_id": "dsv4-flash-tpu7x4-vtt-tp1dp8ep-ci",
+    "page": "golden-config-deepseek-v4-flash",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for the -0731 checkpoint (the official release) on TPU7x 2x2x1.",
+    "candidates": [
+      "dsv4-flash-tpu7x4-vtt-tp1dp8ep-ci"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": null,
+      "image_ref": null,
+      "engine_args": {
+        "quantization": "deepseek_v4_fp8",
+        "tensor_parallel_size": 1,
+        "data_parallel_size": 8,
+        "enable_expert_parallel": true,
+        "api_server_count": 1,
+        "kv_cache_dtype": "fp8_e4m3",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 9216,
+        "max_num_batched_tokens": 1024,
+        "max_num_seqs": 256,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": false,
+        "trust_remote_code": true,
+        "generation_config": "vllm",
+        "override_generation_config": {
+          "do_sample": false,
+          "temperature": 0.0,
+          "model": "deepseek-ai/DeepSeek-V4-Flash-0731"
+        }
+      },
+      "env": {
+        "NEW_MODEL_DESIGN": "1",
+        "MODEL_IMPL_TYPE": "vllm",
+        "MOE_REQUANTIZE_WEIGHT_DTYPE": "fp4",
+        "MOE_REQUANTIZE_BLOCK_SIZE": "512",
+        "TPU_ROPE_CACHE_ROW_MAJOR": "1",
+        "TPU_MOE_HASH_TABLE_ROW_MAJOR": "1",
+        "VLLM_USE_BREAKABLE_CUDAGRAPH": "0",
+        "VLLM_USE_AOT_COMPILE": "0",
+        "VLLM_NO_USAGE_STATS": "1",
+        "VLLM_ENGINE_READY_TIMEOUT_S": "7200",
+        "TPU_DSV4_HONOR_CONTINUE_FINAL_MESSAGE": "1"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "No effective concurrency cap: --max-concurrency 2048 equals --num-prompts 2048, so all prompts arrive at once against --max-num-seqs 256. Output tok/s is saturated throughput; TPOT is measured on a saturated server; TTFT is not recorded in the baseline.",
+      "CI baseline: a regression threshold from an image CI built from the repo, not a curated result. One measured run, no warmup run (BENCHMARK_WARMUP_RUNS is not set for this pipeline step).",
+      "measured_at_commit is the commit that last wrote the baseline JSON (7de7a3f5e, 2026-09-13, which also moved the model to the -0731 checkpoint); the repo does not record the build commit of the run itself.",
+      "Image: no public image exists for 7de7a3f5e (public vllm/vllm-torchtpu tags start 2026-10-14). The Run-it uses the nightly built from ec99d51, the commit of the config file; the numbers came from a CI build of the measured commit. To match, build an image from 7de7a3f5e.",
+      "Settings are those at the measured commit 7de7a3f5e. Changes up to ec99d51, none of which changes the effective serve command: (1) --api-server-count=1 moved from the config's EXTRA_SERVE_ARGS into run_benchmarks.sh, added there for every DP>1 config, in 4a0bf211c9 (2026-09-23); (2) CAPTURE_PROFILE=1 (default), USE_PHASED_PROFILER and PROFILE_GCS_BASE added to the config in 23701f8e07 (2026-09-22); at ec99d51 these make run_benchmarks.sh add --profiler-config.profiler torch, --profiler-config.torch_profiler_dir <results>/profile and --profiler-config.ignore_frontend true, and run_benchmark_once profiles in an extra run after the measured one; the nightly enables it Mon/Wed/Fri only; (3) the license header was added in 83702a31ad (2026-10-19).",
+      "At 7de7a3f5e the config set no CAPTURE_PROFILE and the nightly step (.buildkite/pipeline_perf.yml) set only TPU_ACCELERATOR_TYPE and VLLM_ENGINE_READY_TIMEOUT_S=7200, so the measured run had no profiler and no warmup run. The step at ec99d51 moved to a kube pod and adds TMPDIR=/dev/shm and RAY_TMPDIR=/tmp (CI storage settings, not in the Run-it).",
+      "docs/deployment/v7x_recipes.md (DeepSeek-V4-Flash section) disagrees with this config, which wins: it serves deepseek-ai/DeepSeek-V4-Flash (preview) instead of -0731; omits NEW_MODEL_DESIGN, MODEL_IMPL_TYPE, VLLM_USE_BREAKABLE_CUDAGRAPH, VLLM_USE_AOT_COMPILE, VLLM_NO_USAGE_STATS, VLLM_ENGINE_READY_TIMEOUT_S and TPU_DSV4_HONOR_CONTINUE_FINAL_MESSAGE; omits --attention-backend CUSTOM and --api-server-count=1; its client has no --max-concurrency, --temperature, --seed or --random-range-ratio and adds --skip-chat-template. The doc has no numbers."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "glm52-same-image-docker-io": {
+    "match": "exact",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [],
+    "config_id": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+    "page": "golden-config-glm-5-2",
+    "picked_by": "recommended default at semianalysis_cc_traces_weka_062126, concurrency 8 (the workload gives no lengths to compare with the request's 8192/1024; concurrency matches)",
+    "recommended_for": [
+      "default",
+      "latency"
+    ],
+    "basis": "same-commit-ranking",
+    "basis_detail": "Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP (the CI layout has no MTP).",
+    "candidates": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe"
+    ],
+    "deployment": {
+      "image": "docker.io/vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0",
+      "image_digest": "sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "image_ref": "docker.io/vllm/vllm-torchtpu@sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "engine_args": {
+        "tensor_parallel_size": 16,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": false,
+        "kv_cache_dtype": "fp8",
+        "max_model_len": 1048576,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 8,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": true,
+        "decode_context_parallel_size": "8",
+        "cp_kv_cache_interleave_size": "4",
+        "block_size": "256",
+        "kv_cache_memory_bytes": "30000000000",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 3
+        },
+        "tool_call_parser": "glm47",
+        "enable_auto_tool_choice": true,
+        "reasoning_parser": "glm45",
+        "safetensors_load_strategy": "prefetch",
+        "prefix_match_unit": "256",
+        "max_logprobs": "0",
+        "scheduler_cls": "vllm_torchtpu.core.prefix_aware_scheduler.PrefixAwareScheduler"
+      },
+      "env": {
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "VLLM_DCP_Q_REPLICATE": "1",
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "2048",
+        "FUSED_MOE_DECODE_KERNEL": "1",
+        "USE_MOE_FUSED_EP_KERNEL": "0",
+        "TPU_MOE_SKIP_PADDED_TOKENS": "1",
+        "TPU_DCP_LSE_MERGE_A2A": "1",
+        "TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS": "64",
+        "TPU_DCP_INDEXER_A2A_MERGE": "0",
+        "TPU_DCP_MLA_TOPK_CAP": "512",
+        "TPU_DCP_MLA_TOPK_CAP_CHUNK": "256",
+        "TPU_SPARSE_MLA_CHUNK_TOKENS": "256",
+        "TPU_STREAMIDX_CHUNK_TOKENS": "1024",
+        "TPU_ROPE_CACHE_TRUNCATE": "1",
+        "VLLM_TPU_FUSED_DRAFT_LOOP": "1",
+        "VLLM_TPU_FAST_TOKEN_SUBSTITUTION": "1",
+        "VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP": "1",
+        "TPU_PREMAPPED_BUFFER_SIZE": "4294967296",
+        "TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES": "4294967296"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "Benchmarked with synthetic MTP acceptance (rejection_sample_method synthetic, synthetic_acceptance_length 2.99), the InferenceX AgentX convention. Real acceptance depends on traffic; the config above uses real rejection sampling.",
+      "max-num-seqs was 8 at concurrency 1-8, as set here, and 16 at concurrency 16, so recommended_workloads lists concurrency 1-8 only; serve concurrency 16 with max-num-seqs 16.",
+      "The env is what the benchmark harness exported; nothing beyond it was tuned. Startup-only precompile flags are left out.",
+      "KV cache fixed at 30 GB (--kv-cache-memory-bytes), the harness default with MTP.",
+      "One run per concurrency point; run-to-run variation on this workload is about 2-5%.",
+      "Checked against the image's source at ec99d51: the TP x DCP8 interleave-4 path for GLM-5.2, the prefix-aware scheduler and --prefix-match-unit are on public main; VLLM_DCP_Q_REPLICATE=1 matches the GLM-5.2 model config default."
+    ],
+    "runnable_as_written": "partial"
+  },
+  "glm52-mirror-of-digest": {
+    "match": "exact",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [],
+    "config_id": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+    "page": "golden-config-glm-5-2",
+    "picked_by": "recommended default at semianalysis_cc_traces_weka_062126, concurrency 8 (the workload gives no lengths to compare with the request's 8192/1024; concurrency matches)",
+    "recommended_for": [
+      "default",
+      "latency"
+    ],
+    "basis": "same-commit-ranking",
+    "basis_detail": "Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP (the CI layout has no MTP).",
+    "candidates": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe"
+    ],
+    "deployment": {
+      "image": "us-docker.pkg.dev/example/mirror/vllm-torchtpu@sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "image_digest": "sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "image_ref": "us-docker.pkg.dev/example/mirror/vllm-torchtpu@sha256:77a50a5283f91497c60f80ab1319b68d63e046afd216ea5c02bc0f523f382047",
+      "engine_args": {
+        "tensor_parallel_size": 16,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": false,
+        "kv_cache_dtype": "fp8",
+        "max_model_len": 1048576,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 8,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": true,
+        "decode_context_parallel_size": "8",
+        "cp_kv_cache_interleave_size": "4",
+        "block_size": "256",
+        "kv_cache_memory_bytes": "30000000000",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 3
+        },
+        "tool_call_parser": "glm47",
+        "enable_auto_tool_choice": true,
+        "reasoning_parser": "glm45",
+        "safetensors_load_strategy": "prefetch",
+        "prefix_match_unit": "256",
+        "max_logprobs": "0",
+        "scheduler_cls": "vllm_torchtpu.core.prefix_aware_scheduler.PrefixAwareScheduler"
+      },
+      "env": {
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "VLLM_DCP_Q_REPLICATE": "1",
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "2048",
+        "FUSED_MOE_DECODE_KERNEL": "1",
+        "USE_MOE_FUSED_EP_KERNEL": "0",
+        "TPU_MOE_SKIP_PADDED_TOKENS": "1",
+        "TPU_DCP_LSE_MERGE_A2A": "1",
+        "TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS": "64",
+        "TPU_DCP_INDEXER_A2A_MERGE": "0",
+        "TPU_DCP_MLA_TOPK_CAP": "512",
+        "TPU_DCP_MLA_TOPK_CAP_CHUNK": "256",
+        "TPU_SPARSE_MLA_CHUNK_TOKENS": "256",
+        "TPU_STREAMIDX_CHUNK_TOKENS": "1024",
+        "TPU_ROPE_CACHE_TRUNCATE": "1",
+        "VLLM_TPU_FUSED_DRAFT_LOOP": "1",
+        "VLLM_TPU_FAST_TOKEN_SUBSTITUTION": "1",
+        "VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP": "1",
+        "TPU_PREMAPPED_BUFFER_SIZE": "4294967296",
+        "TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES": "4294967296"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "Benchmarked with synthetic MTP acceptance (rejection_sample_method synthetic, synthetic_acceptance_length 2.99), the InferenceX AgentX convention. Real acceptance depends on traffic; the config above uses real rejection sampling.",
+      "max-num-seqs was 8 at concurrency 1-8, as set here, and 16 at concurrency 16, so recommended_workloads lists concurrency 1-8 only; serve concurrency 16 with max-num-seqs 16.",
+      "The env is what the benchmark harness exported; nothing beyond it was tuned. Startup-only precompile flags are left out.",
+      "KV cache fixed at 30 GB (--kv-cache-memory-bytes), the harness default with MTP.",
+      "One run per concurrency point; run-to-run variation on this workload is about 2-5%.",
+      "Checked against the image's source at ec99d51: the TP x DCP8 interleave-4 path for GLM-5.2, the prefix-aware scheduler and --prefix-match-unit are on public main; VLLM_DCP_Q_REPLICATE=1 matches the GLM-5.2 model config default."
+    ],
+    "runnable_as_written": "partial"
+  },
+  "q36-repo-at-digest": {
+    "match": "exact",
+    "model": "Qwen/Qwen3.6-27B",
+    "skipped": [],
+    "config_id": "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2",
+    "page": "golden-config-qwen3-6-27b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for this model on TPU7x 2x2x1 with vllm-torchtpu.",
+    "candidates": [
+      "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu@sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d",
+      "image_digest": "sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d",
+      "image_ref": "vllm/vllm-torchtpu@sha256:6d7318d7957dbf6ce8bdb63545531f67e928fb207d952df2466472fea40d114d",
+      "engine_args": {
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 4,
+        "kv_cache_dtype": "fp8_e4m3",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 9472,
+        "max_num_batched_tokens": 8192,
+        "max_num_seqs": 384,
+        "gpu_memory_utilization": 0.85,
+        "enable_prefix_caching": false,
+        "language_model_only": true,
+        "dtype": "bfloat16",
+        "block_size": "128",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 2
+        }
+      },
+      "env": {
+        "VLLM_ENGINE_READY_TIMEOUT_S": "3600",
+        "TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS": "false",
+        "VLLM_KV_CACHE_LAYOUT": "HND",
+        "TPU_ROPE_CACHE_ROW_MAJOR": "1",
+        "TPU_TOKEN_BUCKET_LINEAR": "1",
+        "TPU_GDN_QKVZ_KERNEL_LAYOUT": "1",
+        "QUANTIZE_ON_LOAD_PREFIXES": "mlp,self_attn,linear_attn"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "VLLM_ENGINE_READY_TIMEOUT_S=3600 is needed. The server took about 39 minutes to come up, most of it compiling; with vLLM's 600 s default the engine times out before it is ready.",
+      "gpu-memory-utilization 0.85, not the hill-climb's 0.90: at 0.90 this image runs out of HBM during warmup (RuntimeBufferAllocationFailure). The smaller KV cache costs throughput: against the hill-climb's numbers on an earlier image (2,374.8 and 2,474.5 output tok/s per chip), this run is 10.3% lower at concurrency 256 and 3.8% lower at 1024. That earlier image ran 0.90 at 2,397.6 and 2,474.7 when re-run on 2026-12-04.",
+      "One run per concurrency point, both on the same server. At concurrency 1024, 1 of 4096 requests failed (client ServerDisconnectedError); the numbers count the 4095 that completed.",
+      "FP8 weights come from QUANTIZE_ON_LOAD_PREFIXES (per-channel float8_e4m3fn for the mlp, self_attn and linear_attn layers of the BF16 checkpoint); no --quantization flag. The hill-climb measured MMLU-Pro (1,400 questions) at 0.7943 against 0.7907 for BF16, at 0.90 on the earlier image; no accuracy check ran for this page.",
+      "The speculative-config method is \"mtp\", as run; the model card's vLLM example uses \"qwen3_next_mtp\". The server resolved it to the Qwen3_5MTP draft with 2 speculative tokens (engine log), so MTP was on.",
+      "The run passed --revision=1cda14dd71a3f47115850eb790f416f165da1cb5 (the revision in the frontmatter). The config leaves it out so a deployment can serve a local snapshot of that revision.",
+      "Settings not listed are vLLM's defaults on this image; nothing else was passed. Checked against vllm-torchtpu at 08cbd64, the TPU_* and QUANTIZE_ON_LOAD_PREFIXES variables are in src/vllm_torchtpu/envs.py; VLLM_KV_CACHE_LAYOUT is vLLM's own variable, which vllm-torchtpu's compiler reads (src/vllm_torchtpu/compilation/tpu_compiler.py); TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS=false is already the image's default (src/sitecustomize.py)."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "glm52-other-image": {
+    "match": "different_image",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [],
+    "config_id": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+    "page": "golden-config-glm-5-2",
+    "picked_by": "recommended default at semianalysis_cc_traces_weka_062126, concurrency 8 (the workload gives no lengths to compare with the request's 8192/1024; concurrency matches)",
+    "recommended_for": [
+      "default",
+      "latency"
+    ],
+    "basis": "same-commit-ranking",
+    "basis_detail": "Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP (the CI layout has no MTP).",
+    "candidates": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe"
+    ],
+    "deployment": {
+      "image": "example/other:1",
+      "image_digest": null,
+      "image_ref": null,
+      "engine_args": {
+        "tensor_parallel_size": 16,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": false,
+        "kv_cache_dtype": "fp8",
+        "max_model_len": 1048576,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 8,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": true,
+        "decode_context_parallel_size": "8",
+        "cp_kv_cache_interleave_size": "4",
+        "block_size": "256",
+        "kv_cache_memory_bytes": "30000000000",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 3
+        },
+        "tool_call_parser": "glm47",
+        "enable_auto_tool_choice": true,
+        "reasoning_parser": "glm45",
+        "safetensors_load_strategy": "prefetch",
+        "prefix_match_unit": "256",
+        "max_logprobs": "0",
+        "scheduler_cls": "vllm_torchtpu.core.prefix_aware_scheduler.PrefixAwareScheduler"
+      },
+      "env": {
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "VLLM_DCP_Q_REPLICATE": "1",
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "2048",
+        "FUSED_MOE_DECODE_KERNEL": "1",
+        "USE_MOE_FUSED_EP_KERNEL": "0",
+        "TPU_MOE_SKIP_PADDED_TOKENS": "1",
+        "TPU_DCP_LSE_MERGE_A2A": "1",
+        "TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS": "64",
+        "TPU_DCP_INDEXER_A2A_MERGE": "0",
+        "TPU_DCP_MLA_TOPK_CAP": "512",
+        "TPU_DCP_MLA_TOPK_CAP_CHUNK": "256",
+        "TPU_SPARSE_MLA_CHUNK_TOKENS": "256",
+        "TPU_STREAMIDX_CHUNK_TOKENS": "1024",
+        "TPU_ROPE_CACHE_TRUNCATE": "1",
+        "VLLM_TPU_FUSED_DRAFT_LOOP": "1",
+        "VLLM_TPU_FAST_TOKEN_SUBSTITUTION": "1",
+        "VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP": "1",
+        "TPU_PREMAPPED_BUFFER_SIZE": "4294967296",
+        "TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES": "4294967296"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "Benchmarked with synthetic MTP acceptance (rejection_sample_method synthetic, synthetic_acceptance_length 2.99), the InferenceX AgentX convention. Real acceptance depends on traffic; the config above uses real rejection sampling.",
+      "max-num-seqs was 8 at concurrency 1-8, as set here, and 16 at concurrency 16, so recommended_workloads lists concurrency 1-8 only; serve concurrency 16 with max-num-seqs 16.",
+      "The env is what the benchmark harness exported; nothing beyond it was tuned. Startup-only precompile flags are left out.",
+      "KV cache fixed at 30 GB (--kv-cache-memory-bytes), the harness default with MTP.",
+      "One run per concurrency point; run-to-run variation on this workload is about 2-5%.",
+      "Checked against the image's source at ec99d51: the TP x DCP8 interleave-4 path for GLM-5.2, the prefix-aware scheduler and --prefix-match-unit are on public main; VLLM_DCP_Q_REPLICATE=1 matches the GLM-5.2 model config default."
+    ],
+    "runnable_as_written": "partial"
+  },
+  "glm52-other-digest": {
+    "match": "different_image",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [],
+    "config_id": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+    "page": "golden-config-glm-5-2",
+    "picked_by": "recommended default at semianalysis_cc_traces_weka_062126, concurrency 8 (the workload gives no lengths to compare with the request's 8192/1024; concurrency matches)",
+    "recommended_for": [
+      "default",
+      "latency"
+    ],
+    "basis": "same-commit-ranking",
+    "basis_detail": "Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP (the CI layout has no MTP).",
+    "candidates": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe"
+    ],
+    "deployment": {
+      "image": "vllm/vllm-torchtpu@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "image_digest": null,
+      "image_ref": "vllm/vllm-torchtpu@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "engine_args": {
+        "tensor_parallel_size": 16,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": false,
+        "kv_cache_dtype": "fp8",
+        "max_model_len": 1048576,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 8,
+        "gpu_memory_utilization": 0.9,
+        "async_scheduling": true,
+        "enable_prefix_caching": true,
+        "decode_context_parallel_size": "8",
+        "cp_kv_cache_interleave_size": "4",
+        "block_size": "256",
+        "kv_cache_memory_bytes": "30000000000",
+        "speculative_config": {
+          "method": "mtp",
+          "num_speculative_tokens": 3
+        },
+        "tool_call_parser": "glm47",
+        "enable_auto_tool_choice": true,
+        "reasoning_parser": "glm45",
+        "safetensors_load_strategy": "prefetch",
+        "prefix_match_unit": "256",
+        "max_logprobs": "0",
+        "scheduler_cls": "vllm_torchtpu.core.prefix_aware_scheduler.PrefixAwareScheduler"
+      },
+      "env": {
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "VLLM_DCP_Q_REPLICATE": "1",
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "2048",
+        "FUSED_MOE_DECODE_KERNEL": "1",
+        "USE_MOE_FUSED_EP_KERNEL": "0",
+        "TPU_MOE_SKIP_PADDED_TOKENS": "1",
+        "TPU_DCP_LSE_MERGE_A2A": "1",
+        "TPU_DCP_LSE_MERGE_A2A_MAX_TOKENS": "64",
+        "TPU_DCP_INDEXER_A2A_MERGE": "0",
+        "TPU_DCP_MLA_TOPK_CAP": "512",
+        "TPU_DCP_MLA_TOPK_CAP_CHUNK": "256",
+        "TPU_SPARSE_MLA_CHUNK_TOKENS": "256",
+        "TPU_STREAMIDX_CHUNK_TOKENS": "1024",
+        "TPU_ROPE_CACHE_TRUNCATE": "1",
+        "VLLM_TPU_FUSED_DRAFT_LOOP": "1",
+        "VLLM_TPU_FAST_TOKEN_SUBSTITUTION": "1",
+        "VLLM_TPU_DISABLE_EAGLE_BLOCK_DROP": "1",
+        "TPU_PREMAPPED_BUFFER_SIZE": "4294967296",
+        "TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES": "4294967296"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "Benchmarked with synthetic MTP acceptance (rejection_sample_method synthetic, synthetic_acceptance_length 2.99), the InferenceX AgentX convention. Real acceptance depends on traffic; the config above uses real rejection sampling.",
+      "max-num-seqs was 8 at concurrency 1-8, as set here, and 16 at concurrency 16, so recommended_workloads lists concurrency 1-8 only; serve concurrency 16 with max-num-seqs 16.",
+      "The env is what the benchmark harness exported; nothing beyond it was tuned. Startup-only precompile flags are left out.",
+      "KV cache fixed at 30 GB (--kv-cache-memory-bytes), the harness default with MTP.",
+      "One run per concurrency point; run-to-run variation on this workload is about 2-5%.",
+      "Checked against the image's source at ec99d51: the TP x DCP8 interleave-4 path for GLM-5.2, the prefix-aware scheduler and --prefix-match-unit are on public main; VLLM_DCP_Q_REPLICATE=1 matches the GLM-5.2 model config default."
+    ],
+    "runnable_as_written": "partial"
+  },
+  "q35-latency-other-image": {
+    "match": "different_image",
+    "model": "Qwen/Qwen3.5-397B-A17B-FP8",
+    "skipped": [],
+    "config_id": "q35-397b-tpu7x4-vtt-tp8ep-ci",
+    "page": "golden-config-qwen3-5-397b-a17b",
+    "picked_by": "recommended for latency at 8192/1024, concurrency 8 (exact)",
+    "recommended_for": [
+      "latency"
+    ],
+    "basis": "source-designated",
+    "basis_detail": "v7x_recipes.md: TP2 x DP4 or TP8 'for lower per-request latency at smaller concurrencies'. vllm-torchtpu's InferenceX sweep uses TP8 at 8k/1k concurrency 4-16 ('Low concurrency runs TP8_EP').",
+    "candidates": [
+      "q35-397b-tpu7x4-vtt-tp1dp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp2dp4ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-ci",
+      "q35-397b-tpu7x4-vtt-tp8ep-recipe"
+    ],
+    "deployment": {
+      "image": "example/other:1",
+      "image_digest": null,
+      "image_ref": null,
+      "engine_args": {
+        "quantization": "fp8",
+        "tensor_parallel_size": 8,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": true,
+        "kv_cache_dtype": "fp8",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 10240,
+        "max_num_batched_tokens": 8192,
+        "max_num_seqs": 512,
+        "gpu_memory_utilization": 0.92,
+        "async_scheduling": true,
+        "enable_prefix_caching": false,
+        "block_size": "256",
+        "language_model_only": true,
+        "limit_mm_per_prompt": {
+          "image": 0,
+          "video": 0
+        },
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "env": {
+        "USE_MOE_SPARSE_CORE": "1",
+        "ONEHOT_MOE_PERMUTE_THRESHOLD": "32768",
+        "VLLM_ENGINE_READY_TIMEOUT_S": "7200"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "CI regression baseline, not a curated result. measured_at_commit is the commit that last updated the baseline (#2309); the build it measured is not recorded. No public image exists for it. The image above is the public nightly of ec99d51, the commit the config is read at.",
+      "The row mixes commits. 0821ce32a updated every output and total throughput and the 1k/8k c512 TPOT; the c64 and c256 TPOTs are still the values checked in at 5e9c3edd0 (2026-08-02).",
+      "Both c512 TPOT entries (61.8 ms at 1k/8k, 111.1 ms at 8k/1k) are round values set by hand as regression thresholds (#2309,",
+      "Settings are as of the measured commit 0821ce32a. The config file, the server command run_benchmarks.sh builds for DP=1, and the step env are the same at 5e9c3edd0, 0821ce32a and ec99d51 (the config differs only by its license header, 83702a3).",
+      "The pipeline also forwards CI plumbing variables (FORCE_COLOR, TQDM_MININTERVAL, UV_NO_CACHE, CI_RUNNER and others in .buildkite/kubernetes/common.sh); they do not change serving and are left out."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "g26-other-image": {
+    "match": "different_image",
+    "model": "google/gemma-4-26B-A4B-it",
+    "skipped": [],
+    "config_id": "g4-26b-a4b-tpu7x4-vtt-tp2dp4-kvfp8",
+    "page": "golden-config-gemma-4-26b-a4b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for this model on TPU7x 2x2x1 with vllm-torchtpu.",
+    "candidates": [
+      "g4-26b-a4b-tpu7x4-vtt-tp2dp4-kvfp8"
+    ],
+    "deployment": {
+      "image": "example/other@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "image_digest": null,
+      "image_ref": "example/other@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "engine_args": {
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 4,
+        "kv_cache_dtype": "fp8",
+        "attention_backend": "CUSTOM",
+        "max_model_len": 10240,
+        "max_num_seqs": 128,
+        "enable_prefix_caching": false
+      },
+      "env": {
+        "TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS": "false"
+      }
+    },
+    "env_carries_over": true,
+    "caveats": [
+      "One run per concurrency point, both on the same server. The hill-climb measured 3,051.7 output tok/s per chip at concurrency 256 (mean of 2 runs) on an earlier image; this run is 1.2% below.",
+      "At concurrency 1024, 1 of 4096 requests failed (client ServerDisconnectedError), in the hill-climb too. The numbers count the 4095 that completed.",
+      "No accuracy check ran with the FP8 KV cache. The hill-climb's only quality check was a greedy coherence test (5 of 5 known answers) on the same layout with a BF16 KV cache.",
+      "Weights were served from a copy of the checkpoint at the revision above, under the HF id as the served model name. The config leaves out --revision so a deployment can serve a local snapshot of that revision; to pull from Hugging Face instead, add --revision=4d7ae4984b7db7de8f8457170b3f1a419ee76d52.",
+      "Settings not listed are vLLM's defaults on this image; nothing else was passed.",
+      "TORCH_TPU_INTERNAL_MATERIALIZE_COLLECTIVE_TENSORS=false is already the image's default (vllm-torchtpu src/sitecustomize.py at 08cbd64); it is kept because the run passed it."
+    ],
+    "runnable_as_written": "yes"
+  },
+  "glm52-bigger-slice": {
+    "match": "compatible",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx: its layout relies on expert parallelism, which does not carry over to another slice",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci: its layout relies on expert parallelism, which does not carry over to another slice",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe: its layout relies on expert parallelism, which does not carry over to another slice"
+    ],
+    "config_id": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+    "page": "golden-config-glm-5-2",
+    "picked_by": "recommended default at semianalysis_cc_traces_weka_062126, concurrency 8 (the workload gives no lengths to compare with the request's 1024/1024; concurrency matches)",
+    "recommended_for": [
+      "default",
+      "latency"
+    ],
+    "basis": "same-commit-ranking",
+    "basis_detail": "Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP (the CI layout has no MTP).",
+    "candidates": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx"
+    ],
+    "reason": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx is for 2x2x2 (16 devices); only its TP carries over",
+    "deployment": {
+      "engine_args": {
+        "tensor_parallel_size": 16
+      }
+    }
+  },
+  "q36-bigger-slice": {
+    "match": "compatible",
+    "model": "Qwen/Qwen3.6-27B",
+    "skipped": [],
+    "config_id": "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2",
+    "page": "golden-config-qwen3-6-27b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for this model on TPU7x 2x2x1 with vllm-torchtpu.",
+    "candidates": [
+      "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2"
+    ],
+    "reason": "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2 is for 2x2x1 (8 devices); only its TP carries over",
+    "deployment": {
+      "engine_args": {
+        "tensor_parallel_size": 2
+      }
+    }
+  },
+  "g26-smaller-slice": {
+    "match": "compatible",
+    "model": "google/gemma-4-26B-A4B-it",
+    "skipped": [],
+    "config_id": "g4-26b-a4b-tpu7x4-vtt-tp2dp4-kvfp8",
+    "page": "golden-config-gemma-4-26b-a4b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for this model on TPU7x 2x2x1 with vllm-torchtpu.",
+    "candidates": [
+      "g4-26b-a4b-tpu7x4-vtt-tp2dp4-kvfp8"
+    ],
+    "reason": "g4-26b-a4b-tpu7x4-vtt-tp2dp4-kvfp8 is for 2x2x1 (8 devices); only its TP carries over",
+    "deployment": {
+      "engine_args": {
+        "tensor_parallel_size": 2
+      }
+    }
+  },
+  "q35-27b-between-slices": {
+    "match": "compatible",
+    "model": "Qwen/Qwen3.5-27B",
+    "skipped": [],
+    "config_id": "q35-27b-tpu7x1-vtt-tp2-fp8",
+    "page": "golden-config-qwen3-5-27b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for this model on one TPU7x chip with vllm-torchtpu.",
+    "candidates": [
+      "q35-27b-tpu7x4-vtt-tp2dp4-fp8-mtp3",
+      "q35-27b-tpu7x1-vtt-tp2-fp8"
+    ],
+    "reason": "q35-27b-tpu7x1-vtt-tp2-fp8 is for 1x1x1 (2 devices); only its TP carries over",
+    "deployment": {
+      "engine_args": {
+        "tensor_parallel_size": 2
+      }
+    }
+  },
+  "g31-fp8-too-short": {
+    "match": "compatible",
+    "model": "RedHatAI/gemma-4-31B-it-FP8-Dynamic",
+    "skipped": [],
+    "config_id": "g4-31b-tpu7x4-vtt-fp8-tp2dp4-mm",
+    "page": "golden-config-gemma-4-31b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only vllm-torchtpu config for the FP8 checkpoint on TPU7x 2x2x1.",
+    "candidates": [
+      "g4-31b-tpu7x4-vtt-fp8-tp2dp4-mm"
+    ],
+    "reason": "g4-31b-tpu7x4-vtt-fp8-tp2dp4-mm is max_model_len 16384 < ISL + OSL 101000; only its TP carries over",
+    "deployment": {
+      "engine_args": {
+        "tensor_parallel_size": 2
+      }
+    }
+  },
+  "glm52-wrong-hosts": {
+    "match": "compatible",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx: its layout relies on expert parallelism, which does not carry over to another slice",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci: its layout relies on expert parallelism, which does not carry over to another slice",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe: its layout relies on expert parallelism, which does not carry over to another slice"
+    ],
+    "config_id": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx",
+    "page": "golden-config-glm-5-2",
+    "picked_by": "recommended default at semianalysis_cc_traces_weka_062126, concurrency 8 (the workload gives no lengths to compare with the request's 8192/1024; concurrency matches)",
+    "recommended_for": [
+      "default",
+      "latency"
+    ],
+    "basis": "same-commit-ranking",
+    "basis_detail": "Measured for this page on the same image, slice and AgentX workload as the CI layout: 5-14x its p90 interactivity and 2.6-4.7 s p90 TTFT against 37-62 s. The margin combines the layout and MTP (the CI layout has no MTP).",
+    "candidates": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx"
+    ],
+    "reason": "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx is for 2x2x2 (16 devices); only its TP carries over",
+    "deployment": {
+      "engine_args": {
+        "tensor_parallel_size": 16
+      }
+    }
+  },
+  "q36-too-long-lends-tp": {
+    "match": "compatible",
+    "model": "Qwen/Qwen3.6-27B",
+    "skipped": [],
+    "config_id": "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2",
+    "page": "golden-config-qwen3-6-27b",
+    "picked_by": "recommended default",
+    "recommended_for": [
+      "default"
+    ],
+    "basis": "only-option",
+    "basis_detail": "The only config for this model on TPU7x 2x2x1 with vllm-torchtpu.",
+    "candidates": [
+      "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2"
+    ],
+    "reason": "q36-27b-tpu7x4-vtt-tp2dp4-fp8-mtp2 is max_model_len 9472 < ISL + OSL 2001000; only its TP carries over",
+    "deployment": {
+      "engine_args": {
+        "tensor_parallel_size": 2
+      }
+    }
+  },
+  "q35-ep-only-elsewhere": {
+    "match": "none",
+    "model": "Qwen/Qwen3.5-397B-A17B-FP8",
+    "skipped": [
+      "q35-397b-tpu7x4-vtt-tp1dp8ep-ci: its layout relies on expert parallelism, which does not carry over to another slice",
+      "q35-397b-tpu7x4-vtt-tp2dp4ep-ci: its layout relies on expert parallelism, which does not carry over to another slice",
+      "q35-397b-tpu7x4-vtt-tp8ep-ci: its layout relies on expert parallelism, which does not carry over to another slice",
+      "q35-397b-tpu7x4-vtt-tp8ep-recipe: its layout relies on expert parallelism, which does not carry over to another slice"
+    ],
+    "reason": "no full vllm-torchtpu config for Qwen/Qwen3.5-397B-A17B-FP8 on tpu7x with 16 devices; see skipped"
+  },
+  "q35-odd-devices": {
+    "match": "none",
+    "model": "Qwen/Qwen3.5-397B-A17B-FP8",
+    "skipped": [
+      "q35-397b-tpu7x4-vtt-tp1dp8ep-ci: its layout relies on expert parallelism, which does not carry over to another slice",
+      "q35-397b-tpu7x4-vtt-tp2dp4ep-ci: its layout relies on expert parallelism, which does not carry over to another slice",
+      "q35-397b-tpu7x4-vtt-tp8ep-ci: its layout relies on expert parallelism, which does not carry over to another slice",
+      "q35-397b-tpu7x4-vtt-tp8ep-recipe: its layout relies on expert parallelism, which does not carry over to another slice"
+    ],
+    "reason": "no full vllm-torchtpu config for Qwen/Qwen3.5-397B-A17B-FP8 on tpu7x with 3 devices; see skipped"
+  },
+  "glm52-zero-devices": {
+    "match": "none",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [
+      "glm52-fp8-tpu7x8-vtt-tp16dcp8-mtp3-agentx: slice 2x2x2 and TP 16 do not fit 0 devices",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-agentx: its layout relies on expert parallelism, which does not carry over to another slice",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-ci: its layout relies on expert parallelism, which does not carry over to another slice",
+      "glm52-fp8-tpu7x8-vtt-tp1dp16ep-recipe: its layout relies on expert parallelism, which does not carry over to another slice"
+    ],
+    "reason": "no full vllm-torchtpu config for zai-org/GLM-5.2-FP8 on tpu7x with 0 devices; see skipped"
+  },
+  "g31-bf16-not-the-checkpoint": {
+    "match": "none",
+    "model": "google/gemma-4-31B-it",
+    "skipped": [],
+    "reason": "no full vllm-torchtpu config for google/gemma-4-31B-it on tpu7x with 8 devices"
+  },
+  "glm52-alias-is-not-an-id": {
+    "match": "none",
+    "model": "GLM-5.2",
+    "skipped": [],
+    "reason": "no full vllm-torchtpu config for GLM-5.2 on tpu7x with 16 devices"
+  },
+  "glm52-on-v6e": {
+    "match": "none",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [],
+    "reason": "no full vllm-torchtpu config for zai-org/GLM-5.2-FP8 on v6e with 16 devices"
+  },
+  "glm52-unknown-accelerator": {
+    "match": "none",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [],
+    "reason": "no full vllm-torchtpu config for zai-org/GLM-5.2-FP8 on gpu-h100 with 16 devices"
+  },
+  "llama-no-vllm-torchtpu-config": {
+    "match": "none",
+    "model": "meta-llama/Llama-3.3-70B-Instruct",
+    "skipped": [],
+    "reason": "no full vllm-torchtpu config for meta-llama/Llama-3.3-70B-Instruct on v6e with 8 devices"
+  },
+  "q3-32b-tpu-inference-only": {
+    "match": "none",
+    "model": "Qwen/Qwen3-32B",
+    "skipped": [],
+    "reason": "no full vllm-torchtpu config for Qwen/Qwen3-32B on tpu7x with 2 devices"
+  },
+  "glm52-sglang": {
+    "match": "none",
+    "model": "zai-org/GLM-5.2-FP8",
+    "skipped": [],
+    "reason": "no golden configs for engine sglang"
+  },
+  "unknown-model": {
+    "match": "none",
+    "model": "org/no-such-model",
+    "skipped": [],
+    "reason": "no full vllm-torchtpu config for org/no-such-model on tpu7x with 8 devices"
+  }
+}

@@ -33,6 +33,11 @@ command or engine args.
 Only the model index, `pages/golden-configs.md`, is generated, from the
 model pages' frontmatter and config slices.
 
+A config block's shape is `schemas/golden-config.json`, which `check`
+validates every block against; what `select` writes is
+`schemas/golden-config-selection.json`. Change a field in the schema, this
+module and the pages together.
+
     golden_configs.py check            # every model page and the index
     golden_configs.py render-index     # rewrite pages/golden-configs.md
     golden_configs.py select --model zai-org/GLM-5.2-FP8 --accelerator tpu7x \\
@@ -64,6 +69,10 @@ PAGE_DIR = KB_DIR / "pages"
 TABLE = KB_DIR / "index" / "golden-configs.jsonl"
 INDEX_PAGE = PAGE_DIR / "golden-configs.md"
 MODEL_PAGE_GLOB = "golden-config-*.md"
+# One config block's shape, and what `select` writes: the contracts between
+# the pages, this module and the onboarding agent that reads its output.
+SCHEMA = PACKAGE_DIR / "schemas" / "golden-config.json"
+SELECTION_SCHEMA = PACKAGE_DIR / "schemas" / "golden-config-selection.json"
 
 
 @functools.cache
@@ -119,13 +128,6 @@ CHIPS = {
     },
 }
 
-SOURCE_KINDS = {
-    "published-recipe", "ci-baseline", "third-party-benchmark",
-    "suite-measurement"
-}
-VERIFICATION = {"source-checked", "reproduced"}
-RUNNABLE = {"yes", "partial", "no"}
-COMPLETENESS = {"full", "partial"}
 FRONT_KEYS = ("entry", "keyword", "url", "authority", "retrieved",
               "source_updated", "generator", "model", "architecture")
 MODEL_KEYS = ("hf_id", "hf_revision", "family", "license", "gated")
@@ -133,8 +135,6 @@ MODEL_KEYS = ("hf_id", "hf_revision", "family", "license", "gated")
 # `model` key in neither tuple is an error.
 MODEL_OPTIONAL = ("aliases", "version", "size", "release_date")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-CONFIG_KEYS = ("id", "slice", "backend", "completeness", "source",
-               "runnable_as_written", "verification_state")
 WORKLOAD_KEYS = ("tool", "dataset", "isl", "osl")
 
 # Backends whose Run-it command this module can render, and the image flags
@@ -168,16 +168,12 @@ VLLM_FLAGS = (
         False: "--no-enable-prefix-caching"
     }),
 )
-TUNABLE_KEYS = {k for k, _ in VLLM_FLAGS} | {"args"}
-RECOMMENDED = {"default", "throughput", "latency"}
 # Recommendations that may repeat within a model, checkpoint, slice and
 # backend when each names the workloads it is for (`recommended_workloads`).
 OBJECTIVES = {"throughput", "latency"}
 # A recommended workload: the concurrencies it is recommended at, and
 # optionally the ISL and OSL (absent: any) and a dataset name (for readers).
 WORKLOAD_FIELDS = {"isl", "osl", "concurrency", "dataset"}
-BASES = {"source-designated", "same-commit-ranking", "only-option"}
-REQUIRED_KEYS = {"quantization", "args", "env"}
 
 FENCE = re.compile(r"^```(\w*)\n(.*?)^```", re.M | re.S)
 
@@ -306,10 +302,34 @@ def _number(cell: str) -> float | None:
         return None
 
 
+def _validate_instance():
+    """framework's JSON Schema validator: the package's own framework in a
+    build, the repository's in the repository."""
+    for root in (PACKAGE_DIR, PACKAGE_DIR.parent):
+        if (root / "framework").is_dir():
+            if str(root) not in sys.path:
+                sys.path.insert(0, str(root))
+            break
+    from framework import utils  # pylint: disable=import-outside-toplevel
+    return utils.validate_instance
+
+
+def schema_errors(instance: dict, schema: pathlib.Path = SCHEMA) -> list[str]:
+    """`instance`'s errors against `schema`; YAML dates count as ISO
+    strings."""
+    data = json.loads(json.dumps(instance, default=str))
+    return _validate_instance()(data, json.loads(schema.read_text()))
+
+
 def check_config(front: dict, item: dict) -> list[str]:
+    """One config block: its shape (SCHEMA), then the rules across fields."""
     cfg = item["config"]
     where = f"config {cfg.get('id', '?')}"
-    errs = [f"{where}: missing `{k}`" for k in CONFIG_KEYS if k not in cfg]
+    errs = [
+        f"{where}: {e}" + ("; put other flags in `args`" if re.match(
+            r"\$/(tunable|required)/[^/]+: additional property", e) else "")
+        for e in schema_errors(cfg)
+    ]
     if errs:
         return errs
     if "scope" in cfg:
@@ -321,9 +341,12 @@ def check_config(front: dict, item: dict) -> list[str]:
             errs.append(f"{where}: scope model_family {stated!r} is not the "
                         f"page's family {family!r}")
     sl = cfg["slice"]
-    chip = CHIPS.get(sl.get("chip_gen"))
+    chip = CHIPS.get(sl["chip_gen"])
+    # The schema's chip_gen enum is CHIPS (ContractTest), so this only fires
+    # if the two drift apart.
     if chip is None:
-        errs.append(f"{where}: unknown chip_gen {sl.get('chip_gen')!r}")
+        errs.append(f"{where}: no devices-per-chip entry for chip_gen "
+                    f"{sl['chip_gen']!r} in CHIPS")
     else:
         chips = sl.get("chips")
         dims = [
@@ -340,34 +363,19 @@ def check_config(front: dict, item: dict) -> list[str]:
             errs.append(f"{where}: {chips} chips need at least "
                         f"{math.ceil(chips / chip['chips_per_host'])} hosts")
     src = cfg["source"]
-    if src.get("kind") not in SOURCE_KINDS:
-        errs.append(f"{where}: source kind {src.get('kind')!r}")
-    elif src["kind"] == "third-party-benchmark":
+    if src["kind"] == "third-party-benchmark":
         if not (src.get("url") and src.get("retrieved")):
             errs.append(f"{where}: a third-party source needs url and "
                         "retrieved")
     elif not (src.get("repo") and src.get("sha")):
         errs.append(f"{where}: source needs repo and sha")
-    if cfg["verification_state"] not in VERIFICATION:
-        errs.append(f"{where}: verification_state "
-                    f"{cfg['verification_state']!r}")
-    if cfg["runnable_as_written"] not in RUNNABLE:
-        errs.append(f"{where}: runnable_as_written "
-                    f"{cfg['runnable_as_written']!r}")
-    elif cfg["runnable_as_written"] != "yes" and not cfg.get("reason"):
+    if cfg["runnable_as_written"] != "yes" and not cfg.get("reason"):
         errs.append(f"{where}: runnable_as_written "
                     f"{cfg['runnable_as_written']} needs a reason")
-    if cfg["completeness"] not in COMPLETENESS:
-        errs.append(f"{where}: completeness {cfg['completeness']!r}")
-    elif cfg["completeness"] == "full":
+    if cfg["completeness"] == "full":
         for key in ("image", "required", "tunable"):
             if key not in cfg:
                 errs.append(f"{where}: a full config needs `{key}`")
-        extra = set(cfg.get("tunable") or {}) - TUNABLE_KEYS
-        extra |= set(cfg.get("required") or {}) - REQUIRED_KEYS
-        if extra:
-            errs.append(f"{where}: unknown settings {sorted(extra)}; put "
-                        "other flags in `args`")
         if cfg["backend"] not in VLLM_BACKENDS:
             errs.append(f"{where}: no Run-it renderer for backend "
                         f"{cfg['backend']}; mark it partial")
@@ -384,14 +392,9 @@ def check_config(front: dict, item: dict) -> list[str]:
     errs += _check_values(where, cfg)
     errs += _check_fit(where, cfg, item["workloads"])
     rec = cfg.get("recommended_for") or []
-    if set(rec) - RECOMMENDED:
-        errs.append(f"{where}: recommended_for takes {sorted(RECOMMENDED)}")
-    if rec and cfg.get("basis") not in BASES:
-        errs.append(f"{where}: recommended_for needs a basis from "
-                    f"{sorted(BASES)}")
-    if rec and not cfg.get("basis_detail"):
-        errs.append(f"{where}: recommended_for needs a basis_detail saying "
-                    "what the basis is")
+    if rec and not (cfg.get("basis") and cfg.get("basis_detail")):
+        errs.append(f"{where}: recommended_for needs a basis and a "
+                    "basis_detail saying what the basis is")
     if rec and cfg.get("completeness") != "full":
         errs.append(f"{where}: only a full config can be recommended")
     rw = cfg.get("recommended_workloads")
