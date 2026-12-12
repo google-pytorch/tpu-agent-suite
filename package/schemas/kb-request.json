@@ -7,7 +7,7 @@
   "properties": {
     "query": {
       "type": "string",
-      "description": "What the caller needs to know, in its own words."
+      "description": "The key terms to look up (a keyword, several of them, or the path of a page), or a question naming them; number the questions of a multi-part request. tpu-knowledge-base extracts the keys itself. It cannot see the caller's context, so name every term the answer turns on."
     },
     "entry_id": {
       "type": "string",

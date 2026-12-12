@@ -251,12 +251,12 @@ prompt that is MoE routing and MXFP4 support on that accelerator in one
 request, not two.
 
 ```json
-{"query": "<the facts, as numbered questions>"}
+{"query": "<the facts, as numbered questions naming their key terms>"}
 ```
 
 Use the answers to state constraints instead of asking about them: "MXFP4
 isn't supported, so this runs as a bf16 upcast" is a line in the plan, with
-provenance's citation, not a question. A fact provenance answers only
+`tpu-knowledge-base`'s citation, not a question. A fact `tpu-knowledge-base` answers only
 provisionally, or not at all, stays `unknown`; it becomes a check for
 preflight, not a guess and not a user question.
 
@@ -288,7 +288,7 @@ only when that default would be wrong or matter:
 | :--- | :--- | :--- |
 | Which model | the user gave a loose name rather than `org/name` | your reading of the name, linked |
 | Base or instruct | both exist for the family and size | the instruct variant, for inference |
-| Quantized weights or bf16 | the checkpoint is quantized and provenance did not settle support | load as shipped; dequantize only if that fails |
+| Quantized weights or bf16 | the checkpoint is quantized and `tpu-knowledge-base` did not settle support | load as shipped; dequantize only if that fails |
 | Context length and batch that matter | the model's maximum context changes the memory fit or the user will measure | a short context (2048) and batch 1 |
 | Verify and tear down, or keep serving | the user said serve, deploy or endpoint, or it is unclear | verify, then tear down |
 | Engine | the user specifically requested native PyTorch or custom_fastapi | vLLM (with automatic fallback to custom_fastapi for non-LLMs/unsupported models) |
@@ -309,7 +309,7 @@ Show the user the plan, and put the questions to them with
 {{built-in:ask_user_question}} in the same turn. The plan:
 
 - The ask in one sentence, in the user's terms.
-- What is already known, with provenance's citations, leading with anything
+- What is already known, with `tpu-knowledge-base`'s citations, leading with anything
   that blocks or constrains the run, and the TPU the probe found.
 - The steps in order, each naming the specialist that owns it and what it
   returns, starting with tpu-model-onboarding's preflight and what it will check.
@@ -352,7 +352,7 @@ ending the turn ends the run. What happens then depends on section 4:
   A guessed answer to a choice only the user can make is the expensive mistake
   this reference exists to prevent.
 
-If provenance's answers show the ask cannot run here -- the runtime does not
+If `tpu-knowledge-base`'s answers show the ask cannot run here -- the runtime does not
 support the model at all -- say so with the citation and stop. Do not plan
 around it, and do not ask questions whose answers cannot change it.
 

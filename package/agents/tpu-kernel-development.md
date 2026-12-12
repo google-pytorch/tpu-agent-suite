@@ -349,7 +349,7 @@ the `prompt` only for what the fields do not carry.
     3.  Ask {{agent:tpu-knowledge-base}}:
 
         ```json
-        {"query": "Is there a public tokamax function for <op> (tokamax-public-api), and does its implementation= include a TPU kernel (a mosaic* value) according to its tokamax-<op>-api entry? Give the call signature and the implementation value to pass. If it is not public, does tokamax-experimental or tokamax-experimental-tpu list a TPU kernel for it? Name the module and the URL.", "run_id": "<run_id>"}
+        {"query": "1. Is there a public tokamax function for <op> (tokamax-public-api)? 2. Does its implementation= include a TPU kernel (a mosaic* value) according to its tokamax-<op>-api entry? Give the call signature and the implementation value to pass. 3. If it is not public, does tokamax-experimental or tokamax-experimental-tpu list a TPU kernel for it? Name the module and the URL.", "run_id": "<run_id>"}
         ```
 
     4.  Act on the answer:
