@@ -374,7 +374,7 @@
           "report": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-performance-optimization/j-8f2c/candidates/1-moe-dispatch.md",
           "hypotheses": [
             {
-              "lever": "XLA_FLAGS=--xla_tpu_enable_async_all_to_all=true",
+              "lever": "LIBTPU_INIT_ARGS=--xla_tpu_enable_async_all_to_all=true",
               "route": "flag-env",
               "claim": "the all-to-all waits 2.6 ms per step behind the shared expert; async lets them overlap",
               "expected_gain_pct": 3.0,
@@ -442,7 +442,7 @@
           "neighbours": [],
           "hypotheses": [
             {
-              "lever": "XLA_FLAGS=--xla_tpu_enable_async_all_to_all=true",
+              "lever": "LIBTPU_INIT_ARGS=--xla_tpu_enable_async_all_to_all=true",
               "route": "flag-env",
               "claim": "the all-to-all waits 2.6 ms per step behind the shared expert; async lets them overlap",
               "expected_gain_pct": 3.0,

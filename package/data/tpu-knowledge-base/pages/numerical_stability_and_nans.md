@@ -208,19 +208,17 @@ Empirical timings collected over 50 warm steps on TPU v7:
 
 ---
 
-### Hardware-Level Trapping: Zero-Host-Overhead NaN/Inf Detection
+### Compiler-Level Trapping: NaN/Inf Detection Flags
 
-When hunting an elusive NaN that emerges deep into a training run, avoid modifying Python training loops with synchronous assertions. Instead, enable hardware-level traps via the runtime initialization driver:
+When hunting an elusive NaN that emerges deep into a training run, avoid modifying Python training loops with synchronous assertions. Instead, enable XLA's NaN/Inf traps. These two flags are registered by open-source XLA, which describes them as triggering an error during execution on TPU when a NaN or Inf value is detected, so they go in `XLA_FLAGS` (unlike most `xla_tpu_*` flags, which belong in `LIBTPU_INIT_ARGS`).[^xla-debug-flags] No public source shows whether `LIBTPU_INIT_ARGS` also accepts them. Set the variable before `import torch`: torch_tpu reads it once, when the backend initializes.[^tt-env-lock] See `index.py get torch-tpu-xla-flags` for the channel rule.
 
 ```bash
-# Instructs the XLA compiler to instrument HLO kernels with hardware check instructions
-export LIBTPU_INIT_ARGS="--xla_tpu_detect_nan=true --xla_tpu_detect_inf=true"
+export XLA_FLAGS="--xla_tpu_detect_nan=true --xla_tpu_detect_inf=true"
 ```
 
-#### How It Works Under the Hood
-* When enabled, the compiler instruments every fused HLO kernel with hardware assertion instructions that evaluate results in VPU vector registers.
-* The moment a `NaN` or `Inf` is generated, the TPU hardware triggers an immediate interrupt, halting execution at the exact operation that produced the anomaly.
-* The driver dumps the exact HLO instruction name, tensor shape, and source line mapping to the runtime log, pinpointing the faulty operator with zero Python-level host synchronization overhead during healthy execution steps.
+#### What Is Known About the Traps
+* Open-source XLA's help text is the only public description: "Trigger error on execution on TPU if a NAN value is detected", and the same for INF.[^xla-debug-flags] How the check is implemented, what the error reports and what it costs per step are not published.
+* Unverified on torch_tpu: nobody has confirmed for this page that the traps fire when set through torch_tpu's `XLA_FLAGS` (for example, `x / 0` under the flag). Check that with a single process before relying on them.
 
 ---
 
@@ -228,7 +226,7 @@ export LIBTPU_INIT_ARGS="--xla_tpu_detect_nan=true --xla_tpu_detect_inf=true"
 
 Follow this operational checklist to ensure numerical stability and peak accelerator throughput during TPU training:
 
-*   **Compiler-Level Hardware Traps:** For diagnostic runs, use `LIBTPU_INIT_ARGS="--xla_tpu_detect_nan=true --xla_tpu_detect_inf=true"` to catch non-finite values at the hardware instruction level with zero Python overhead.
+*   **Compiler-Level NaN/Inf Traps (unverified on torch_tpu):** For diagnostic runs, try `XLA_FLAGS="--xla_tpu_detect_nan=true --xla_tpu_detect_inf=true"`. Open-source XLA says only that they raise an error on execution on TPU when a NaN or Inf value is detected; whether they fire through torch_tpu has not been confirmed, so test them with a single process first.
 *   **Custom Loss Upcasting:** Upcast activations to `torch.float32` for all ratio, division, and reduction losses (Dice loss, IoU, contrastive losses) before evaluating mathematical operations, then cast the scalar loss back to the input dtype.
 *   **Canonical Cross-Entropy:** Always use `torch.nn.functional.cross_entropy` or `F.log_softmax`. Never decompose cross-entropy into manual `-sum(p * log(softmax(x) + eps))`, which flushes extreme logits and freezes gradients.
 *   **Normalization Preservation:** Keep variance and mean reductions in FP32 accumulators inside RMSNorm and LayerNorm layers before casting back to BFloat16 or FP8.
@@ -314,3 +312,6 @@ assert torch.isfinite(sanitized_norm).all(), "Sanitized gradient norm must be fi
 for p in test_layers.parameters():
   assert torch.isfinite(p.grad).all(), "All parameter gradients must be finite after quarantine"
 ```
+
+[^xla-debug-flags]: openxla/xla@5715a22f `xla/debug_options_flags.cc:2110-2119`.
+[^tt-env-lock]: google-pytorch/torch_tpu@3c409572 `docs/api_reference.md:288-291`.
