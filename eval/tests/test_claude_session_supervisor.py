@@ -114,6 +114,15 @@ class ClaudeSessionSupervisorTest(unittest.TestCase):
         self.assertIn("--no-session-persistence",
                       self.args_log.read_text(encoding="utf-8"))
 
+    def test_plugin_subcommand_passes_through_without_creating_project(self):
+        self._run(["plugin", "marketplace", "add", "x"], self.workspace)
+
+        self.assertEqual(self._project_dirs(), [])
+        self.assertEqual(
+            self.args_log.read_text(encoding="utf-8").splitlines(),
+            ["plugin marketplace add x"],
+        )
+
     def test_session_is_tagged_where_claude_saved_it(self):
         stray = self.projects / _slug(self.root / "knowledge-base-kwa2f3og")
         stray.mkdir()

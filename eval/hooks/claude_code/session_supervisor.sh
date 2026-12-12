@@ -50,9 +50,9 @@ if [ ! -x "$REAL_CLAUDE" ]; then
   exit 1
 fi
 
-# 1. Pass through version and inspection commands directly
+# 1. Pass through version, inspection, and plugin management commands directly
 case "${1:-}" in
-  --version|-v|--help|help) exec "$REAL_CLAUDE" "$@" ;;
+  --version|-v|--help|help|plugin) exec "$REAL_CLAUDE" "$@" ;;
 esac
 
 # A `claude` started from inside the session (tpu-knowledge-base's summarising

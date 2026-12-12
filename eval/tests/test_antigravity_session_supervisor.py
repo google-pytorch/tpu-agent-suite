@@ -805,6 +805,31 @@ class TestAntigravitySessionSupervisorCompletion(unittest.TestCase):
                 stream_text = stream_path.read_text(encoding="utf-8")
                 self.assertIn('"event":"result"', stream_text)
 
+    def test_plugin_subcommand_passes_through_without_supervision(
+            self) -> None:
+        args_file = self.root / "plugin_args.txt"
+        cli = self.root / "fake-cli-plugin"
+        cli.write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "%s\\n" "$*" > {shlex.quote(str(args_file))}\n'
+            'echo "tpu-agent-suite"\n',
+            encoding="utf-8",
+        )
+        cli.chmod(0o755)
+        done = subprocess.run(
+            ["bash", str(_SUPERVISOR), "plugin", "list"],
+            cwd=self.workspace,
+            env=self._make_env(cli, quiescence_sec=0),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(
+            args_file.read_text(encoding="utf-8").strip(), "plugin list")
+        self.assertFalse((self.logs_dir / "antigravity-stream.jsonl").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

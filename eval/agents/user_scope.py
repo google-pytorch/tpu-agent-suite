@@ -159,3 +159,65 @@ class UserScopeAntigravityCli(AntigravityCli):
             "$HOME/.gemini", "$HOME/.gemini/config")
         return _then(f"{install_command()} && {seen}",
                      super()._build_register_skills_command())
+
+
+def plugin_install_command() -> str:
+    """Install the compiled bundle via native `installer.py install-plugin`.
+
+    Unlike legacy `install_command()`, this does not run `pip install` into
+    system Python or write `--scope user` files/CLAUDE.md/AGENTS.md directly:
+    `install-plugin` cleans up legacy files, copies the bundle into a stable
+    plugin directory, provisions the private `~/.tpu-agent-suite/venvs/` host
+    environment, and registers the native harness plugin, then applies the
+    default compute profile so the session starts configured.
+    """
+    runtime = (
+        'rt=$(ls -d "$HOME"/.tpu-agent-suite/packages/*/framework/runtime.py'
+        ' | head -1)')
+    return ('export PATH="$HOME/.local/bin:$PATH"'
+            f" && python3 {DIST}/framework/installer.py install-plugin {DIST}"
+            f" && {runtime}"
+            ' && python3 "$rt" compute'
+            ' --package "$(basename "$(dirname "$(dirname "$rt")")")"'
+            f" setup apply --profile default --answers {ANSWERS}"
+            ' --workspace "$HOME"')
+
+
+def plugin_install_record(record: str, version: str, list_cmd: str, *listed:
+                          str) -> str:
+    """Shell that writes, beside the trial's logs, what the plugin install
+    left for the session: harness version, plugin directories, and `plugin
+    list` output.
+    """
+    dirs = " ".join(f'"{d}"' for d in listed)
+    return ('{ { echo "HOME=$HOME user=$(id -un)";'
+            f" {version};"
+            f" ls -la {dirs};"
+            f" {list_cmd}; }}"
+            f" > {record} 2>&1 || true; }}")
+
+
+class NativePluginClaudeCode(ClaudeCode):
+    """Claude Code after a native `install-plugin` install."""
+
+    def _build_register_skills_command(self) -> str | None:
+        seen = plugin_install_record(
+            (self.environment_logs_dir / "user-scope-install.txt").as_posix(),
+            "claude --version", "claude plugin list", "$HOME/.claude",
+            "$CLAUDE_CONFIG_DIR", "$CLAUDE_CONFIG_DIR/plugins",
+            "$HOME/.tpu-agent-suite/plugins")
+        return _then(f"{plugin_install_command()} && {seen}",
+                     super()._build_register_skills_command())
+
+
+class NativePluginAntigravityCli(AntigravityCli):
+    """Antigravity CLI after a native `install-plugin` install."""
+
+    def _build_register_skills_command(self) -> str | None:
+        seen = plugin_install_record(
+            (self.environment_logs_dir / "user-scope-install.txt").as_posix(),
+            '"$HOME/.local/bin/agy" --version',
+            '"$HOME/.local/bin/agy" plugin list', "$HOME/.gemini",
+            "$HOME/.gemini/config/plugins", "$HOME/.tpu-agent-suite/plugins")
+        return _then(f"{plugin_install_command()} && {seen}",
+                     super()._build_register_skills_command())

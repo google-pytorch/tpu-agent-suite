@@ -64,8 +64,8 @@ if [ ! -x "$REAL_AGY" ]; then
   exit 1
 fi
 
-# 1. Pass through inspection commands directly
-if [[ "$1" == "--version" || "$1" == "models" || "$1" == "agents" ]]; then
+# 1. Pass through inspection and plugin-management commands directly
+if [[ "$1" == "--version" || "$1" == "models" || "$1" == "agents" || "$1" == "plugin" ]]; then
   exec "$REAL_AGY" "$@"
 fi
 

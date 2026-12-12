@@ -129,8 +129,10 @@ class TestUserScopeAgents(unittest.TestCase):
         # One per harness, and Codex's CODEX_HOME variant; an empty glob
         # would pass without checking any.
         self.assertEqual([
-            "agy/user-scope.yaml", "claude-code/user-scope.yaml",
-            "codex/user-scope-codex-home.yaml", "codex/user-scope.yaml"
+            "agy/user-scope-plugin.yaml", "agy/user-scope.yaml",
+            "claude-code/user-scope-plugin.yaml",
+            "claude-code/user-scope.yaml", "codex/user-scope-codex-home.yaml",
+            "codex/user-scope.yaml"
         ], [f"{path.parent.name}/{path.name}" for path in configs])
         for path in configs:
             with self.subTest(config=str(path)):
@@ -139,6 +141,40 @@ class TestUserScopeAgents(unittest.TestCase):
                 self.assertEqual(module, user_scope.__name__)
                 self.assertTrue(hasattr(user_scope, cls))
                 self.assertNotIn("name", agent)  # a name wins over the path
+
+    def test_native_plugin_agents_use_install_plugin_without_manual_pip(
+            self) -> None:
+        expected_list = {
+            "NativePluginClaudeCode": "claude plugin list",
+            "NativePluginAntigravityCli": '"$HOME/.local/bin/agy" plugin list',
+        }
+        for name, list_cmd in expected_list.items():
+            with self.subTest(agent=name):
+                command = self._command(name)
+                self.assertIn('export PATH="$HOME/.local/bin:$PATH"', command)
+                self.assertIn(
+                    f"{USER_SCOPE_DIST}/framework/installer.py install-plugin"
+                    f" {USER_SCOPE_DIST}", command)
+                self.assertNotIn("pip install", command)
+                self.assertNotIn("cp ", command)
+                self.assertIn(f"--answers {USER_SCOPE_ANSWERS}", command)
+                self.assertIn("user-scope-install.txt", command)
+                self.assertIn(list_cmd, command)
+
+    def test_plugin_install_record_logs_version_dirs_and_plugin_list(
+            self) -> None:
+        from eval.agents import user_scope
+        tmp = Path(self.tmp.name)
+        record = tmp / "record.txt"
+        subprocess.run([
+            "bash", "-c",
+            user_scope.plugin_install_record(str(record), "echo v1",
+                                             "echo tpu-agent-suite", str(tmp))
+        ],
+                       check=True)
+        text = record.read_text()
+        self.assertIn("v1", text)
+        self.assertIn("tpu-agent-suite", text)
 
 
 class TestMemoryLoadedExpectations(unittest.TestCase):
