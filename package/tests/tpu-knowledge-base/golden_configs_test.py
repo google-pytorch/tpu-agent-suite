@@ -20,6 +20,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -1019,6 +1020,31 @@ class RegistryTest(unittest.TestCase):
                 (scope, errs))
 
 
+def _model_page_rows() -> list[tuple[dict, list[dict]]]:
+    """Each model page's golden-configs.jsonl row, with the page's configs."""
+    pages = {p.name: p for p in gc.PAGE_DIR.glob(gc.MODEL_PAGE_GLOB)}
+    found = []
+    for line in gc.TABLE.read_text("utf-8").splitlines():
+        row = json.loads(line) if line.strip() else {}
+        page = pages.get(row.get("page"))
+        if page:
+            found.append((row, gc.parse_page(page.read_text("utf-8"))[1]))
+    return found
+
+
+def _row_text(row: dict) -> list[tuple[str, str]]:
+    """A row's text fields, each keyword on its own. Not its `scope`: the
+    tag says what the row is about, for the blackout to read."""
+    out = []
+    for key, value in row.items():
+        if key == "scope":
+            continue
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, str):
+                out.append((key, item))
+    return out
+
+
 class ShippedPagesTest(unittest.TestCase):
 
     def test_every_golden_config_page_and_the_index_check_clean(self):
@@ -1032,6 +1058,54 @@ class ShippedPagesTest(unittest.TestCase):
             scope = item["config"].get("scope") or {}
             self.assertEqual(scope.get("model_family"), "glm")
             self.assertEqual(scope.get("model_ids"), ["zai-org/GLM-5.2-FP8"])
+
+    def test_model_page_rows_carry_no_config_details(self):
+        # A model page's row follows the page: a blackout that keeps the
+        # page and removes its configs (new_tpu, incremental) keeps the row
+        # as written. So the row describes the model, and the slice (3D or
+        # 2D topology, chip count, VM name), layout, concurrency and
+        # throughput stay on the page, in every field the row carries
+        # (summary, keywords, verified_from, note).
+        details = re.compile(
+            r"\b[TDE]P ?\d|\b\d+x\d+(?:x\d+)?\b|\b\d+ chips?\b|"
+            r"\b(?:v\d+[a-z]+|tpu\d+x)-\d+\b|concurrency \d+|\bc\d{3,4}\b|"
+            r"tok/s", re.IGNORECASE)
+        model_rows = _model_page_rows()
+        self.assertGreater(len(model_rows), 20)
+        for row, _ in model_rows:
+            for field, text in _row_text(row):
+                found = details.findall(text)
+                self.assertEqual(found, [], f"{row['id']}.{field}")
+
+    def test_model_page_rows_name_no_config_sources(self):
+        # Nor where the configs came from: a CI script or baseline, a
+        # measured commit, a nightly image, a recipe, a settings check,
+        # third-party results, the workload or the TPU generation a config
+        # ran on, or the page's config ids and images. verified_from names
+        # the model's own sources (its Hugging Face card) and leaves each
+        # config's sources to the page.
+        sources = re.compile(
+            r"scripts/|baseline|run_benchmarks|\.buildkite|\.sh\b|"
+            r"measured|nightly|recipes?\b|cookbook|InferenceX|agentic|"
+            r"\b(?:vllm-torchtpu|tpu-inference|sglang-jax|vllm)@|"
+            r"ironwood|trillium|tpu7x|\bv\d+[epx]\b|\bv\d+\.\d+\.\d+",
+            re.IGNORECASE)
+        model_rows = _model_page_rows()
+        self.assertGreater(len(model_rows), 20)
+        for row, configs in model_rows:
+            names = set()
+            for item in configs:
+                cfg = item["config"]
+                names.add(cfg["id"])
+                if cfg.get("image"):
+                    tag = cfg["image"].rsplit(":", 1)[-1]
+                    names.add(cfg["image"])
+                    names.update(re.findall(r"[0-9a-f]{7,}", tag))
+            for field, text in _row_text(row):
+                where = f"{row['id']}.{field}"
+                self.assertEqual(sources.findall(text), [], where)
+                self.assertEqual(sorted(n for n in names if n in text), [],
+                                 where)
 
     def test_the_index_renders_from_a_page(self):
         with tempfile.TemporaryDirectory() as tmp:

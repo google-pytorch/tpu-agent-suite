@@ -51,16 +51,25 @@ architecture:
 
 # Golden configs: DeepSeek-V4-Flash
 
+<!-- kb-scope kind=measured_result model_ids=deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Flash-0731 tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 Published serving configs for DeepSeek-V4-Flash on TPU v7x (one host, 4
 chips) with the vLLM-TorchTPU backend: one vllm-torchtpu CI baseline and one
 tpu-recipes recipe. Both measure one 8k/1k throughput burst.
+
+<!-- kb-scope-generic
+Serving configs for this model (MoE, hybrid compressed sparse attention, FP8
+weights with FP4 experts). This page may hold only some of its configs, or none.
+-->
+
+<!-- /kb-scope -->
 
 ## Model
 
 | Field | Value |
 | :--- | :--- |
 | HF id (page) | `deepseek-ai/DeepSeek-V4-Flash` @ `60d8d70` (preview release, not gated, MIT) |
-| HF id (CI config) | `deepseek-ai/DeepSeek-V4-Flash-0731` @ `7872f01` (official release, not gated, MIT) |
+| HF id (official release) | `deepseek-ai/DeepSeek-V4-Flash-0731` @ `7872f01` (not gated, MIT) |
 | Kind | MoE, 256 routed experts, top-6, 1 shared expert, expert FFN 2048 |
 | Layers / hidden | 43 / 4096 |
 | Attention | Hybrid CSA + HCA (card); 64 query heads, 1 KV head, head dim 512, sliding window 128, q/o LoRA rank 1024 |
@@ -70,10 +79,21 @@ tpu-recipes recipe. Both measure one 8k/1k throughput burst.
 | Context | 1,048,576 (`max_position_embeddings`) |
 | Weights | FP8 e4m3, 128x128 blocks, dynamic activations, ue8m0 scales; MoE experts FP4 (card: "FP4 + FP8 Mixed") |
 
-- The CI checkpoint `DeepSeek-V4-Flash-0731` "supersed[es] the preview
+- The official release `DeepSeek-V4-Flash-0731` "supersed[es] the preview
   version" and "comes with a speculative decoding module attached" (its card).
   Its config.json adds `dspark_*` keys and two more `compress_ratios` entries
-  (46). Neither CI nor tpu-recipes enables speculative decoding.
+  (46).
+
+<!-- kb-scope kind=measured_result model_ids=deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Flash-0731 tpu_gen=tpu7x engine=vllm-torchtpu -->
+
+- Neither CI nor tpu-recipes enables speculative decoding.
+
+<!-- kb-scope-generic
+- Whether a config enables speculative decoding is in its engine args.
+-->
+
+<!-- /kb-scope -->
+
 - Links:
   [card @60d8d70](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash/blob/60d8d70770c6776ff598c94bb586a859a38244f1/README.md),
   [config.json @60d8d70](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash/blob/60d8d70770c6776ff598c94bb586a859a38244f1/config.json),
@@ -85,12 +105,23 @@ tpu-recipes recipe. Both measure one 8k/1k throughput burst.
 
 ## Prerequisites
 
+<!-- kb-scope kind=recipe model_ids=deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Flash-0731 tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - One TPU v7x host, topology 2x2x1 (4 chips, 8 devices; `tpu7x-standard-4t`).
   See `index.py get hw-tpu-7x`, `index.py get vllm-torchtpu-tpu-setup` (TPU
   VM) or `index.py get tpus-in-gke` (GKE).
+
+<!-- kb-scope-generic
+- A TPU slice sized for the config you run (each config block states its slice).
+  See `index.py get hw-tpu-7x`, `index.py get vllm-torchtpu-tpu-setup` (TPU
+  VM) or `index.py get tpus-in-gke` (GKE).
+-->
+
+<!-- /kb-scope -->
+
 - Docker and the `vllm/vllm-torchtpu` image: `index.py get vllm-torchtpu-docker`.
 - No HF token: both checkpoints are not gated (HF API, 2026-11-24).
-- Disk for the checkpoint and caches: tpu-recipes requests a 500Gi volume.
+- Disk for the checkpoint and caches: tpu-recipes requests a 500Gi volume. <!-- kb-scope kind=measured_result model_ids=deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Flash-0731 tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-11-04 -->
 - Background: `index.py get vllm-torchtpu-quantization` (`deepseek_v4_fp8`,
   `MOE_REQUANTIZE_*`), `index.py get vllm-torchtpu-benchmarking`
   (`run_benchmarks.sh`), `index.py get vllm-torchtpu-v7x-recipes`.
@@ -103,6 +134,7 @@ tpu-recipes recipe. Both measure one 8k/1k throughput burst.
 id: dsv4-flash-tpu7x4-vtt-tp1dp8ep-ci
 slice: {chip_gen: tpu7x, topology: 2x2x1, chips: 4, devices: 8, hosts: 1}
 backend: vllm-torchtpu
+scope: {kind: golden_config, model_family: deepseek, model_ids: [deepseek-ai/DeepSeek-V4-Flash-0731], tpu_gen: [tpu7x], engine: [vllm-torchtpu], knowledge_date: '2026-09-13'}
 completeness: full
 image: vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0
 hf_id: deepseek-ai/DeepSeek-V4-Flash-0731
@@ -244,6 +276,7 @@ tok/s 51,378.
 id: dsv4-flash-tpu7x4-vtt-tp1dp8ep-recipe
 slice: {chip_gen: tpu7x, topology: 2x2x1, chips: 4, devices: 8, hosts: 1}
 backend: vllm-torchtpu
+scope: {kind: golden_config, model_family: deepseek, model_ids: [deepseek-ai/DeepSeek-V4-Flash], tpu_gen: [tpu7x], engine: [vllm-torchtpu], knowledge_date: '2026-11-04'}
 completeness: full
 image: vllm/vllm-torchtpu:v0.29.0
 required:
@@ -355,16 +388,34 @@ were fixed); total tok/s 48,429.
 
 ## Which config for which use case
 
+<!-- kb-scope kind=measured_result model_ids=deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Flash-0731 tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 No ranking: the two configs come from different sources, run different
 checkpoints (`-0731` vs the preview) and images, so the ranking rules allow no
 comparison.
+
+<!-- kb-scope-generic
+No ranking is possible from the configs on this page.
+-->
+
+<!-- /kb-scope -->
 
 ## Metrics
 
 - Output tok/s: `output_token_throughput` from `vllm bench serve` (CI: the
   baseline JSON; tpu-recipes: "Output token throughput (tok/s)" in the
   printed result). Whole slice.
+
+<!-- kb-scope kind=recipe model_ids=deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Flash-0731 tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - Per chip: output tok/s / 4 chips.
+
+<!-- kb-scope-generic
+- Per chip: output tok/s / the slice's chips.
+-->
+
+<!-- /kb-scope -->
+
 - Median TPOT (ms): `median_tpot_ms` in the CI baseline JSON (time per output
   token, excluding the first).
 - Total tok/s (notes only): `total_token_throughput`, input plus output tokens
@@ -373,6 +424,8 @@ comparison.
 ## Sources
 
 Retrieved 2026-11-24.
+
+<!-- kb-scope kind=measured_result model_ids=deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Flash-0731 tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-09-13 -->
 
 - vllm-torchtpu CI (CI baseline), `vllm-project/vllm-torchtpu@ec99d51`:
   - [`scripts/vllm/benchmarking/configs/deepseek-v4-flash-dp8-ep.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/scripts/vllm/benchmarking/configs/deepseek-v4-flash-dp8-ep.sh)
@@ -388,20 +441,45 @@ Retrieved 2026-11-24.
   [`configs/deepseek-v4-flash-dp8-ep.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/7de7a3f5e1/scripts/vllm/benchmarking/configs/deepseek-v4-flash-dp8-ep.sh),
   [`run_benchmarks.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/7de7a3f5e1/scripts/vllm/benchmarking/run_benchmarks.sh),
   [`.buildkite/pipeline_perf.yml`](https://github.com/vllm-project/vllm-torchtpu/blob/7de7a3f5e1/.buildkite/pipeline_perf.yml).
+- Docker Hub: `vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0` exists (2026-11-24).
+
+<!-- kb-scope-generic
+- vllm-torchtpu CI harness, `vllm-project/vllm-torchtpu@ec99d51`:
+  - [`scripts/vllm/benchmarking/run_benchmarks.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/scripts/vllm/benchmarking/run_benchmarks.sh)
+    (`start_vllm_server`, `run_benchmark_once`)
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=measured_result model_ids=deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Flash-0731 tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-11-04 -->
+
 - vllm-torchtpu doc (published recipe, doc; no numbers):
   [`docs/deployment/v7x_recipes.md`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/docs/deployment/v7x_recipes.md),
   DeepSeek-V4-Flash section (added in b185118d8d, 2026-11-03).
 - tpu-recipes (published recipe), `AI-Hypercomputer/tpu-recipes@09a37a1`:
   [`inference/ironwood/vLLM/vLLM-TorchTPU/DeepSeek-V4-Flash/`](https://github.com/AI-Hypercomputer/tpu-recipes/tree/09a37a1d71102be1978f57a24ecd8ebe5a5aa272/inference/ironwood/vLLM/vLLM-TorchTPU/DeepSeek-V4-Flash)
   (`README.md`, `deepseek_v4_flash-server.yaml`).
+
+<!-- /kb-scope -->
+
 - Hugging Face API (`https://huggingface.co/api/models/<id>`):
   `deepseek-ai/DeepSeek-V4-Flash` sha `60d8d70770c6776ff598c94bb586a859a38244f1`,
   `deepseek-ai/DeepSeek-V4-Flash-0731` sha `7872f01b1d1fe23eabc4c98b48bffcef5a386062`;
   both `gated: false`, license MIT.
-- Docker Hub: `vllm/vllm-torchtpu:v0.29.0` and
-  `vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0` exist (2026-11-24).
+<!-- kb-scope kind=measured_result model_ids=deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Flash-0731 tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-11-04 -->
+
+- Docker Hub: `vllm/vllm-torchtpu:v0.29.0` exists (2026-11-24).
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=recipe model_ids=deepseek-ai/DeepSeek-V4-Pro tpu_gen=tpu7x engine=vllm-torchtpu -->
+
 - Related model, not covered on this page: DeepSeek-V4-Pro
   (`deepseek-ai/DeepSeek-V4-Pro-0813`) has a multi-host CI baseline on v7x
   2x2x2 (8 chips, 2 hosts), TP1 DP16 EP, in the same repo:
   `scripts/vllm/benchmarking/configs/deepseek-v4-pro-dp16-ep.sh` and
   `baselines/perf/deepseek-v4-pro-dp16-ep.baseline.json`.
+
+<!-- /kb-scope -->
+
+- Release date: neither card states one (`deepseek-ai/DeepSeek-V4-Flash` @ 60d8d70, `-0731` @ 7872f01, checked 2026-12-08), so `release_date` is left out.

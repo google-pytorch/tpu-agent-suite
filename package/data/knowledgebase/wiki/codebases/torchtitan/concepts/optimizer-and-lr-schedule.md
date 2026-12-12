@@ -172,7 +172,7 @@ Legend:
   parallelizing the model and stores the result as its `optimizers`. The RL policy trainer has its
   own `optimizer` field with the same type.
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,deepseek-ai/DeepSeek-V3,deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Pro,moonshotai/Kimi-K2.7-Code,moonshotai/Kimi-K3 -->
 
 - [`register_moe_load_balancing_hook`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L449 "torchtitan/components/optimizer/optimizer#register_moe_load_balancing_hook")
   is reached as the model spec's post-optimizer-build function for MoE models (Qwen3 and its
@@ -181,9 +181,9 @@ Legend:
 
 <!-- kb-scope-generic
 - [`register_moe_load_balancing_hook`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L449 "torchtitan/components/optimizer/optimizer#register_moe_load_balancing_hook")
-  is reached as the model spec's post-optimizer-build function for MoE models (DeepSeek-V3/V4,
-  GPT-OSS, Kimi and others); dense models leave that slot empty.
-  DeepSeek-V3 wraps it in its own function that also registers an aux-loss zeroing hook.
+  is reached as the model spec's post-optimizer-build function for MoE models (GPT-OSS
+  and others); dense models leave that slot empty.
+  One model wraps it in its own function that also registers an aux-loss zeroing hook.
 -->
 
 <!-- /kb-scope -->

@@ -1,0 +1,20 @@
+{
+  "edits": [
+    {
+      "target": "- The recipe does not set --attention-backend, --api-server-count or the CI env vars NEW_MODEL_DESIGN,\n  MODEL_IMPL_TYPE, VLLM_USE_BREAKABLE_CUDAGRAPH, VLLM_USE_AOT_COMPILE; it runs the preview checkpoint\n  on image v0.29.0. Its settings and numbers are its own, not the CI config's.\n",
+      "replacement": "- The recipe runs the preview checkpoint on image v0.29.0.\n"
+    },
+    {
+      "target": "`vllm bench serve` (CI: the\n  baseline JSON; tpu-recipes: \"Output token throughput (tok/s)\" in the\n  printed result).",
+      "replacement": "`vllm bench serve` (tpu-recipes: \"Output token throughput (tok/s)\" in the\n  printed result)."
+    },
+    {
+      "target": "- Median TPOT (ms): `median_tpot_ms` in the CI baseline JSON (time per output\n  token, excluding the first).\n",
+      "replacement": ""
+    },
+    {
+      "target": "<!-- kb-scope kind=measured_result model_ids=deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Flash-0731 tpu_gen=tpu7x engine=vllm-torchtpu knowledge_date=2026-09-13 -->\n\n- vllm-torchtpu CI (CI baseline), `vllm-project/vllm-torchtpu@ec99d51`:\n  - [`scripts/vllm/benchmarking/configs/deepseek-v4-flash-dp8-ep.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/scripts/vllm/benchmarking/configs/deepseek-v4-flash-dp8-ep.sh)\n  - [`scripts/vllm/benchmarking/baselines/perf/deepseek-v4-flash-dp8-ep.baseline.json`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/scripts/vllm/benchmarking/baselines/perf/deepseek-v4-flash-dp8-ep.baseline.json)\n    (last changed in [7de7a3f5e](https://github.com/vllm-project/vllm-torchtpu/commit/7de7a3f5e1), 2026-09-13)\n  - [`scripts/vllm/benchmarking/run_benchmarks.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/scripts/vllm/benchmarking/run_benchmarks.sh)\n    (`start_vllm_server`, `run_benchmark_once`)\n  - [`.buildkite/pipeline_perf.yml`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/.buildkite/pipeline_perf.yml)\n    (nightly step on `tpu7x-standard-4t/2x2x1`) and\n    [`.buildkite/kubernetes/benchmark_with_profile.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/.buildkite/kubernetes/benchmark_with_profile.sh)\n- The CI config's settings, read at the measured commit\n  `vllm-project/vllm-torchtpu@7de7a3f5e1`:\n  [`configs/deepseek-v4-flash-dp8-ep.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/7de7a3f5e1/scripts/vllm/benchmarking/configs/deepseek-v4-flash-dp8-ep.sh),\n  [`run_benchmarks.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/7de7a3f5e1/scripts/vllm/benchmarking/run_benchmarks.sh),\n  [`.buildkite/pipeline_perf.yml`](https://github.com/vllm-project/vllm-torchtpu/blob/7de7a3f5e1/.buildkite/pipeline_perf.yml).\n- Docker Hub: `vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0` exists (2026-11-24).\n\n<!-- kb-scope-generic\n- vllm-torchtpu CI harness, `vllm-project/vllm-torchtpu@ec99d51`:\n  - [`scripts/vllm/benchmarking/run_benchmarks.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/scripts/vllm/benchmarking/run_benchmarks.sh)\n    (`start_vllm_server`, `run_benchmark_once`)\n-->\n\n<!-- /kb-scope -->",
+      "replacement": "- vllm-torchtpu CI harness, `vllm-project/vllm-torchtpu@ec99d51`:\n  - [`scripts/vllm/benchmarking/run_benchmarks.sh`](https://github.com/vllm-project/vllm-torchtpu/blob/ec99d51ad9275b1e26f3a21ca52be083c5ac7987/scripts/vllm/benchmarking/run_benchmarks.sh)\n    (`start_vllm_server`, `run_benchmark_once`)"
+    }
+  ]
+}

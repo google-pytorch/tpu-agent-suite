@@ -8,6 +8,8 @@ generated: {by: wikify/0.4.0, at: 2026-10-02T23:59:32Z}
 ---
 # KDA intra-chunk WY solve: finite Neumann inversion on the MXU
 
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 ## Definition
 Inside one chunk, the delta rule still has a recurrence over positions: each token's write
 depends on the state left by earlier tokens in the same chunk. Following the Kimi Linear paper
@@ -22,6 +24,25 @@ propagate the state. `Aqk = Tril((Gamma * q~)(K-)^T)` comes out of the same stac
 `(I + L)^-1 = (I + J)^-1 P`, where `(I + J)^-1` is another finite Neumann series. Both series
 are evaluated by doubling. "In exact arithmetic, this expansion is an equivalent inverse ... it
 is not a truncation of an infinite series."
+
+<!-- kb-scope-generic
+## Definition
+Inside one chunk, the delta rule still has a recurrence over positions: each token's write
+depends on the state left by earlier tokens in the same chunk. Following the paper that introduced KDA
+(Eq. 6-7), the forward design doc rewrites that recurrence as one unit lower-triangular system.
+`L = StrictTril(D_beta K+ (K-)^T)`, where `K+ = Gamma * K` and `K- = K / Gamma`. The doc then
+solves `A = (I + L)^-1` and applies it to all right-hand sides at once:
+`[U W A] = A [D_beta V, D_beta K+, I]`. `W` and `U` are the compact "WY" factors that later
+propagate the state. `Aqk = Tril((Gamma * q~)(K-)^T)` comes out of the same stacked matmul as
+`L`. The TPU-specific part is how `(I + L)^-1` is computed for bfloat16. `L` is split into its
+8 x 8 block-diagonal part `L_d` and the cross-block remainder `F`. Then
+`P = (I + L_d)^-1 = sum_{p=0..7} (-L_d)^p` (exact, because `L_d^8 = 0`), `J = P F`, and
+`(I + L)^-1 = (I + J)^-1 P`, where `(I + J)^-1` is another finite Neumann series. Both series
+are evaluated by doubling. "In exact arithmetic, this expansion is an equivalent inverse ... it
+is not a truncation of an infinite series."
+-->
+
+<!-- /kb-scope -->
 
 ## In tokamax (grounded)
 - [`_fused_gate_intra_kernel`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/kda/pallas_mosaic_tpu_fwd_kernel.py#L589 "tokamax/_src/ops/experimental/kda/pallas_mosaic_tpu_fwd_kernel#_fused_gate_intra_kernel")
@@ -53,9 +74,21 @@ is not a truncation of an infinite series."
   `exp2`, so masked positions cannot produce `inf * 0 = NaN`.
 
 ## Connections
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 - Code concepts: [kimi-delta-attention](../concepts/kimi-delta-attention.md) (Stage 1+2 in
   code), [mosaic-tpu-helpers](../concepts/mosaic-tpu-helpers.md) (dot precision on TPU),
   [gated-delta-rule](../concepts/gated-delta-rule.md) (a sibling delta-rule kernel).
+
+<!-- kb-scope-generic
+- Code concepts: the KDA code concept page (Stage 1+2 in
+  code), [mosaic-tpu-helpers](../concepts/mosaic-tpu-helpers.md) (dot precision on TPU),
+  [gated-delta-rule](../concepts/gated-delta-rule.md) (a sibling delta-rule kernel).
+-->
+
+<!-- /kb-scope -->
+
 - Module catalogs: [module map](../catalog/index.md).
 - Related doc-concepts: [kda-chunked-forward-pipeline](kda-chunked-forward-pipeline.md),
   [kda-chunked-backward-fusion](kda-chunked-backward-fusion.md).

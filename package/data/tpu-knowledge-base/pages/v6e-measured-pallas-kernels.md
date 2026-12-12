@@ -329,10 +329,21 @@ Only 32 candidates per tile were tested.
 
 ### Paged latent attention for decode: cache size first, then page size
 
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V2,deepseek-ai/DeepSeek-V3 -->
+
 The decode step served 32 sequences with 32 query heads, a DeepSeek-style
 compressed latent of width 512 plus a rotary part of width 64, from a paged
 cache whose pages were scattered at random through HBM, at 2048 and 4096
 tokens of context.
+
+<!-- kb-scope-generic
+The decode step served 32 sequences with 32 query heads, a
+compressed latent of width 512 plus a rotary part of width 64, from a paged
+cache whose pages were scattered at random through HBM, at 2048 and 4096
+tokens of context.
+-->
+
+<!-- /kb-scope -->
 
 - **Caching the compressed latent** instead of full per-head keys and
   values is the big win, whether the attention is written in XLA,

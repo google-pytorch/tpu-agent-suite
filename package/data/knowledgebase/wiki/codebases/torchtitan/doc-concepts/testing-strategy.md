@@ -71,6 +71,9 @@ the full post-merge suite.
   [flux-model](flux-model.md)).
 
 ## Why it matters / when it applies
+
+<!-- kb-scope kind=model_card model_ids=moonshotai/Kimi-K3 -->
+
 Most TorchTitan bugs appear only when features are combined (FSDP x TP x CP x PP x EP x compile x
 checkpoint resume), so the integration matrix, not the unit tests, is the main gate. The README
 splits the work by PG mode: Fake-PG runs check that a feature combination "configure[s],
@@ -80,7 +83,20 @@ enabled A10G tests with no overlap. Post-merge, six-hourly schedules and the `ci
 the full suites with Real PG. The `ciflow/h100.8` and `ciflow/b200` labels opt into the hardware
 lanes; B200 also runs on `main` pushes that touch Kimi K3.
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope-generic
+Most TorchTitan bugs appear only when features are combined (FSDP x TP x CP x PP x EP x compile x
+checkpoint resume), so the integration matrix, not the unit tests, is the main gate. The README
+splits the work by PG mode: Fake-PG runs check that a feature combination "configure[s],
+transform[s], and complete[s] training", and Real-PG runs also cover real collectives and
+distributed state. On pull requests the Fake-PG lane and the `real_pg_required` lane partition the
+enabled A10G tests with no overlap. Post-merge, six-hourly schedules and the `ciflow/8gpu` label run
+the full suites with Real PG. The `ciflow/h100.8` and `ciflow/b200` labels opt into the hardware
+lanes; B200 also runs on `main` pushes that touch one of the model packages.
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Pro,moonshotai/Kimi-K2.5 -->
 
 Fake-PG goldens have limits that the README states plainly. They guard FakeProcessGroup's
 "deterministic synthetic numerical contract". They do not validate remote-rank values or EP load
@@ -98,9 +114,9 @@ Fake-PG goldens have limits that the README states plainly. They guard FakeProce
 "deterministic synthetic numerical contract". They do not validate remote-rank values or EP load
 balance, and a golden "does not establish that the simulated gradients are numerically
 representative". Some cases carry no golden and give end-to-end coverage only: a hybrid-attention MoE
-(A10G Real-PG not bitwise deterministic), DeepSeek V4 FSDP 2 x TP 2, EP 2 (Real-PG only: under Fake PG
+(A10G Real-PG not bitwise deterministic), a compressed-attention MoE with FSDP 2 x TP 2, EP 2 (Real-PG only: under Fake PG
 its sequence-parallel collectives return outputs aliasing their inputs and grad_norm explodes at
-step 1), and Kimi K2.5 DistMuon FSDP+EP (the multimodal bicubic-upsampling CUDA backward is
+step 1), and a multimodal MoE with DistMuon FSDP+EP (the multimodal bicubic-upsampling CUDA backward is
 nondeterministic). Adding a feature means adding a config in `torchtitan_recipes/tests/` plus an
 `OverrideDefinitions` entry that names it, and marking it `use_real_pg=True` if it checkpoints, uses
 PP or otherwise needs real collectives.

@@ -59,6 +59,8 @@ latency-bound sharding headroom.
 
 ## The same ratio, other denominators
 
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3 -->
+
 | Where the weights (or activations) cross | Threshold | Example |
 |---|---|---|
 | HBM → MXU, single chip | `B > β·α_hbm` | 240 bf16 v5e; **120** with int8 weights + bf16 FLOPs; 240 again with int8×int8 ([scaling-book, Part 1](../sources/2025-scaling-book-roofline.md), [scaling-book, Part 8](../sources/2025-scaling-book-applied-inference.md)) |
@@ -69,6 +71,21 @@ latency-bound sharding headroom.
 | DCN, data parallel across slices | `B/slice > C/W_dcn` | ~73k tokens per v5p slice ([scaling-book, Part 5](../sources/2025-scaling-book-training.md)) |
 | MoE (HBM) | `B > β·α_hbm·E/k` | 3,840 for DeepSeek-V3 int8 on v5e ([scaling-book, Part 4](../sources/2025-scaling-book-transformers.md)) |
 | Per-example weights (`int8[B,D,F]`) | never — intensity ≈ 2 | always comms-bound ([scaling-book, Part 1](../sources/2025-scaling-book-roofline.md)) |
+
+<!-- kb-scope-generic
+| Where the weights (or activations) cross | Threshold | Example |
+|---|---|---|
+| HBM → MXU, single chip | `B > β·α_hbm` | 240 bf16 v5e; **120** with int8 weights + bf16 FLOPs; 240 again with int8×int8 ([scaling-book, Part 1](../sources/2025-scaling-book-roofline.md), [scaling-book, Part 8](../sources/2025-scaling-book-applied-inference.md)) |
+| VMEM-resident weights | `B ≳ 10–20` | ~22× HBM bandwidth ([vmem](vmem.md)) |
+| ICI, data parallel / FSDP | `B/X > α_ici / M_X` | 2,550 (1 axis) / 850 (3 axes) on v5p ([scaling-book, Part 5](../sources/2025-scaling-book-training.md)) |
+| ICI, tensor parallel | `Y < M_Y·F/α_ici` | 8–16 way on v5p ([scaling-book, Part 5](../sources/2025-scaling-book-training.md)) |
+| ICI, 2-chip sharded matmul | `D > 2·C/W_ici` | `D > 8,755` on v5e — depends on `D`, not `B` ([scaling-book, Part 1](../sources/2025-scaling-book-roofline.md)) |
+| DCN, data parallel across slices | `B/slice > C/W_dcn` | ~73k tokens per v5p slice ([scaling-book, Part 5](../sources/2025-scaling-book-training.md)) |
+| MoE (HBM) | `B > β·α_hbm·E/k` | `120·E/k` tokens with int8 weights on v5e ([scaling-book, Part 4](../sources/2025-scaling-book-transformers.md)) |
+| Per-example weights (`int8[B,D,F]`) | never — intensity ≈ 2 | always comms-bound ([scaling-book, Part 1](../sources/2025-scaling-book-roofline.md)) |
+-->
+
+<!-- /kb-scope -->
 
 ## Where it bites
 

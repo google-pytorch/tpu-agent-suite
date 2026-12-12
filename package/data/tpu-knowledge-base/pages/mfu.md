@@ -25,11 +25,23 @@ scaling-book, Part 5 (`index.py get scaling-book-training`)).
   (scaling-book, Part 6 (`index.py get scaling-book-applied-training`)).
 - With block rematerialization the forward pass is repeated, so budget ~`8ND` instead of
   `6ND` (gradient-checkpointing (`index.py get concept-gradient-checkpointing`)).
+
+<!-- kb-scope kind=measured_result model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - Inverse use: reported compute reveals achieved utilization — DeepSeek-V3's 2.79M H800
   hours for 14.8T tokens on 37B activated parameters imply ~22% FLOPs utilization of the 1.513e15 FP8 peak the book divides by
   (`6 · 37e9 · 14.8e12` over `2.79e6 h · 3600 · 1.513e15`); a different peak (another H800
   variant, or bf16) changes the figure
   (scaling-book, Part 4 (`index.py get scaling-book-transformers`)).
+
+<!-- kb-scope-generic
+- Inverse use: reported compute reveals achieved utilization: `6 · N_active · tokens`
+  over `chip-hours · 3600 · peak FLOP/s`; the peak divided by (chip variant, FP8 or
+  bf16) changes the figure
+  (scaling-book, Part 4 (`index.py get scaling-book-transformers`)).
+-->
+
+<!-- /kb-scope -->
 
 ## What caps it
 

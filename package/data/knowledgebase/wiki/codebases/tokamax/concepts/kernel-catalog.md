@@ -262,10 +262,25 @@ list yet.
 - [op-framework](op-framework.md): the `Op` / `BoundArguments` mechanism every row shares.
 - [autotuning](autotuning.md) and [benchmarking-and-serialization](benchmarking-and-serialization.md): how configs are chosen and kernels timed.
 - [mosaic-tpu-helpers](mosaic-tpu-helpers.md): shared Pallas Mosaic TPU utilities.
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 - TPU op pages: [dot-product-attention](dot-product-attention.md), [splash-attention](splash-attention.md),
   [ragged-dot-gmm](ragged-dot-gmm.md), [gmm-v2](gmm-v2.md), [fused-moe](fused-moe.md),
   [ragged-gather-reduce](ragged-gather-reduce.md), [batched-ragged-paged-attention](batched-ragged-paged-attention.md),
   [multi-head-latent-attention](multi-head-latent-attention.md), [kimi-delta-attention](kimi-delta-attention.md),
   [gated-delta-rule](gated-delta-rule.md), [linear-softmax-cross-entropy](linear-softmax-cross-entropy.md),
   [tpu-topk](tpu-topk.md).
+
+<!-- kb-scope-generic
+- TPU op pages: [dot-product-attention](dot-product-attention.md), [splash-attention](splash-attention.md),
+  [ragged-dot-gmm](ragged-dot-gmm.md), [gmm-v2](gmm-v2.md), [fused-moe](fused-moe.md),
+  [ragged-gather-reduce](ragged-gather-reduce.md), [batched-ragged-paged-attention](batched-ragged-paged-attention.md),
+  [multi-head-latent-attention](multi-head-latent-attention.md), the KDA op page,
+  [gated-delta-rule](gated-delta-rule.md), [linear-softmax-cross-entropy](linear-softmax-cross-entropy.md),
+  [tpu-topk](tpu-topk.md).
+-->
+
+<!-- /kb-scope -->
+
 - [torch-tpu-bridge](torch-tpu-bridge.md): calling the TPU kernels from PyTorch.

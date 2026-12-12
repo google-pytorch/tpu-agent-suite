@@ -105,6 +105,9 @@ technique. The guide does not mention three behaviours visible in the code:
   signature reuse the registry entry.
 
 ## Case study: register-level fusion (quantize and pack in one kernel)
+
+<!-- kb-scope kind=model_card model_ids=deepseek-ai/DeepSeek-V3 -->
+
 "Custom Ops via Pallas" is the advanced follow-up. It is about performance: Pallas, "like the
 Triton CUDA kernel", gives control of the TPU memory hierarchy (HBM, VMEM, registers). The
 example is inspired by DeepSeek V3's `act_quant` Triton kernel, which quantizes activations
@@ -118,6 +121,24 @@ two outputs (`packed`, `scale`), declared as a tuple of `jax.ShapeDtypeStruct` i
 [`jax_op`](https://github.com/google-pytorch/torch_tpu/blob/6d2a45754bdb52743883f75fbf753408345f6d1b/src/torch_tpu/_internal/pallas/pallas.py#L1547 "src/torch_tpu/_internal/pallas/pallas#jax_op")
 wrap (`"testing_op::quant_and_pack"`) is pure PyTorch. For a row `[-7, 7, 1, -1] * 8` the
 expected results are `scale == 4.0` and `packed == 0x66666666`.
+
+<!-- kb-scope-generic
+"Custom Ops via Pallas" is the advanced follow-up. It is about performance: Pallas, "like the
+Triton CUDA kernel", gives control of the TPU memory hierarchy (HBM, VMEM, registers). The
+example is inspired by an open MoE model's `act_quant` Triton kernel, which quantizes activations
+blockwise to fp8 with an f32 scale per block. A composition-based version needs two passes, one
+to binarize and one to pack bits. That writes the binarized tensor to HBM "only to read them
+back immediately for packing", which "creates a severe memory bottleneck". The Pallas version
+loads the activations once, computes the scale (`mean(|x|)`), turns signs into bits, shifts and
+sums them into a `uint32` per row "entirely within the TPU registers", and writes once. It has
+two outputs (`packed`, `scale`), declared as a tuple of `jax.ShapeDtypeStruct` in
+`pl.pallas_call`. Everything after the
+[`jax_op`](https://github.com/google-pytorch/torch_tpu/blob/6d2a45754bdb52743883f75fbf753408345f6d1b/src/torch_tpu/_internal/pallas/pallas.py#L1547 "src/torch_tpu/_internal/pallas/pallas#jax_op")
+wrap (`"testing_op::quant_and_pack"`) is pure PyTorch. For a row `[-7, 7, 1, -1] * 8` the
+expected results are `scale == 4.0` and `packed == 0x66666666`.
+-->
+
+<!-- /kb-scope -->
 
 The method the page recommends, whatever the kernel:
 - Write the unoptimized baseline in plain PyTorch first. It sets the performance bar and is the

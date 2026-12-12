@@ -297,17 +297,34 @@ Legend:
 
 ## Open questions
 
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 - `GDNConfig.is_kda` and the KDA branch of `triangular_block_size` read an `attention_mode`
   attribute that `GDNConfig` does not define at this pin, so the KDA path is unreachable here; it
   may be prepared for a future KDA mode of this kernel (compare
   [Kimi Delta Attention](./kimi-delta-attention.md), which is a separate op).
+
+<!-- kb-scope-generic
+- `GDNConfig.is_kda` and the KDA branch of `triangular_block_size` read an `attention_mode`
+  attribute that `GDNConfig` does not define at this pin, so the KDA path is unreachable here; it
+  may be prepared for a future KDA mode of this kernel (tokamax also has a separate
+  chunked delta-rule linear-attention op).
+-->
+
+<!-- /kb-scope -->
+
 - `num_buffers` is fixed at 2 and `use_lookahead=False`; no deeper pipelining was found or tuned.
 - No torch_tpu wrapper for this op was found under `tokamax/experimental/torch_tpu/ops/`.
 
 ## See also
 
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 - [Kimi Delta Attention](./kimi-delta-attention.md) - the training-side chunked delta-rule op with a
   custom VJP.
+
+<!-- /kb-scope -->
+
 - [Op framework](./op-framework.md) - `Op`, configs, `supported_on`.
 - [Autotuning](./autotuning.md) - how `_get_autotuning_configs` candidates are benchmarked.
 - [Benchmarking and serialization](./benchmarking-and-serialization.md) - `ArgSpec` workloads.

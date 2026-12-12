@@ -20,6 +20,7 @@ sources:
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v4/__init__.py, title: torchtitan/models/deepseek_v4/__init__.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/gpt_oss/__init__.py, title: torchtitan/models/gpt_oss/__init__.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/qwen3/__init__.py, title: torchtitan/experiments/tpu/qwen3/__init__.py}
+scope: {kind: guide, model_ids: [deepseek-ai/DeepSeek-V3, moonshotai/Kimi-K3]}
 ---
 # Model definitions: shared building blocks and the model zoo
 
@@ -152,6 +153,8 @@ Legend:
   is now only `dim`, `hidden_dim`, `num_experts`: the token dispatcher moved out to a sibling inside
   `RoutedExperts`, so "each can be overridden independently".
 
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3 -->
+
 > [!inferred]
 > The pieces not in this page's symbol set work as follows (from `torchtitan/models/common`):
 > `Decoder` is the base for all language models and owns `tok_embeddings`, a `ModuleDict` of layers
@@ -174,6 +177,32 @@ Legend:
 > checks TP divides both head counts, EP divides every MoE's `num_experts`, rejects weight tying with
 > PP, and rewrites token-dispatcher configs for EP.
 
+<!-- kb-scope-generic
+> [!inferred]
+> The pieces not in this page's symbol set work as follows (from `torchtitan/models/common`):
+> `Decoder` is the base for all language models and owns `tok_embeddings`, a `ModuleDict` of layers
+> keyed `"0".."N-1"`, a final RMSNorm and an `lm_head` `Linear`; its forward computes Splash-style
+> `segment_ids` once from `positions` ("each layer is its own activation-checkpoint region") and passes
+> `(h, attention_masks, positions, segment_ids)` to every layer, and can skip the LM head for the
+> chunked loss. Its `preprocess_inputs` now builds the flex/varlen masks (only when the first
+> full-attention layer's backend is flex or varlen), CP-shards the batch and annotates spmd_types.
+> `TransformerBlock` is pre-norm: `x + attn(norm(x))`, then `x + ffn_or_moe(norm(x))`.
+> `FeedForward` is SwiGLU, `w2(silu(w1 x) * w3 x)`, with the Llama-style hidden size
+> `round_up(ffn_multiplier * 8 dim / 3, multiple_of)`. `MoE` = `TokenChoiceTopKRouter` (gate is a
+> `RouterGateLinear` with FP32 output and backward GEMMs; sigmoid, softmax or `sqrtsoftplus` scores;
+> optional node-limited group routing; top-k with `sorted=True` for TorchTPU kernel compatibility;
+> optional renormalization and route scale) + `RoutedExperts` (token dispatcher + `GroupedExperts`) +
+> optional shared-expert FFN. Load balancing is auxiliary-loss-free through an `expert_bias_E` buffer
+> updated outside the forward, and/or an aux loss configured on `router.aux_loss`
+> (`MoELoadBalanceAuxLoss` sequence- or batch-wise, mutually exclusive with the bias; or
+> `MicrobatchWiseLoadBalanceLoss`, which can be combined with the bias). `Embedding` is
+> vocab-parallel when it has a TP group, masking out-of-shard ids. `Decoder.Config.update_from_config`
+> checks TP divides both head counts, EP divides every MoE's `num_experts`, rejects weight tying with
+> PP, and rewrites token-dispatcher configs for EP.
+-->
+
+<!-- /kb-scope -->
+
 ## Entry points
 - A model directory's `model_registry(flavor, seq_len=..., attn_backend=..., converters=...)` looks
   up a `(flavor function, max_context_length)` pair such as
@@ -192,7 +221,7 @@ Legend:
   model's `preprocess_inputs`, which asks for attention masks only when the first full-attention
   layer's inner attention is flex or varlen.
 
-<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 model_ids=deepseek-ai/DeepSeek-V3 -->
 
 - The TPU lane reuses the same builders with its own small configs and backends, for example
   [`_testmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/__init__.py#L12 "torchtitan/experiments/tpu/llama3/__init__#_testmodel")
@@ -208,9 +237,7 @@ Legend:
 <!-- kb-scope-generic
 - The TPU lane reuses the same builders with its own small configs and backends, for example
   [`_testmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/__init__.py#L12 "torchtitan/experiments/tpu/llama3/__init__#_testmodel")
-  for Llama 3, and [`_testmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/deepseek_v3/__init__.py#L17 "torchtitan/experiments/tpu/deepseek_v3/__init__#_testmodel")
-  / [`_testmodel_moe`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/deepseek_v3/__init__.py#L77 "torchtitan/experiments/tpu/deepseek_v3/__init__#_testmodel_moe")
-  for DeepSeek-V3. The TPU Llama 3 registry builds the upstream 1B/8B/70B/405B flavors with `"sdpa"`
+  for Llama 3, and small dense and MoE test configs for other models. The TPU Llama 3 registry builds the upstream 1B/8B/70B/405B flavors with `"sdpa"`
   at each flavor's full context length (the registry docstring explains this reproduces the
   pre-rebase callable after upstream made `seq_len` required). A TPU 8B config differs from upstream's
   by `fuse_qkv=False` "to avoid running attention projection GEMMs as a single fused block on TPU".
@@ -382,9 +409,11 @@ are not imported by either.
 
 <!-- /kb-scope -->
 
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3 -->
+
 **DeepSeek-V3 (MLA + fine-grained MoE, optional MTP).** Attention is Multi-head Latent Attention,
 built by [`make_mla_attention_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/__init__.py#L85 "torchtitan/models/deepseek_v3/__init__#make_mla_attention_config")
-("Build a fully-specified DeepSeek V3 MLA ``Attention.Config``", now public so Kimi reuses it):
+("Build a fully-specified DeepSeek V3 MLA ``Attention.Config``"):
 queries go through a low-rank `wq_a -> RMSNorm -> wq_b` bottleneck when `q_lora_rank > 0` (direct
 `wq` when it is 0), keys and values are compressed by `wkv_a` to a `kv_lora_rank` latent plus a
 shared RoPE key, normalized, and expanded by `wkv_b`; the query/key head dim is
@@ -400,6 +429,16 @@ the last decoder layer; see the directory's `MTP.md`). Smaller flavors:
 [`_debugmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/__init__.py#L332 "torchtitan/models/deepseek_v3/__init__#_debugmodel"),
 and an upstream [`_testmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/__init__.py#L635 "torchtitan/models/deepseek_v3/__init__#_testmodel")
 (`dim=16`, 2 layers, 4 experts); all have a 16384 maximum context.
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K2.5,moonshotai/Kimi-K2.6,moonshotai/Kimi-K2.7-Code -->
+
+`make_mla_attention_config` is now public so Kimi reuses it.
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Pro -->
 
 **DeepSeek-V4 (compressed sparse attention, hyper-connections, MTP).** New in this pin.
 [`_make_v4_attn_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v4/__init__.py#L172 "torchtitan/models/deepseek_v4/__init__#_make_v4_attn_config")
@@ -420,17 +459,38 @@ appends MTP blocks with their own `e_proj`/`h_proj` linears and depth-scaled ini
 is the smoke-test flavor. The README warns that "Checkpoint compatibility and larger-scale
 convergence validation should be verified before using the larger configs for production training."
 
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-K2.5,moonshotai/Kimi-K2.6,moonshotai/Kimi-K2.7-Code,deepseek-ai/DeepSeek-V3 -->
+
 **Kimi K2.5 / K2.6 / K2.7 (`kimi_k2_7`: DeepSeek-V3 decoder + vision).** The README: a
 "**DeepSeek-V3-style** decoder (Multi-head Latent Attention + Mixture-of-Experts) with a
 **MoonViT3d** vision encoder", projected vision embeddings scattered into the text sequence.
 [`_kimi_k2_5`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/__init__.py#L410 "torchtitan/models/kimi_k2_7/__init__#_kimi_k2_5")
 is the "Architecture shared by Kimi K2.5, K2.6, and K2.7-Code: a ~1T-total / ~32B-active
 DeepSeekV3-style text tower (384 routed experts, top-8)" at `dim=7168`, 61 layers, 64 heads.
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-VL-A3B-Instruct,moonshotai/Kimi-K2-Instruct,deepseek-ai/DeepSeek-V3 -->
+
 [`_moonlight_16b_a3b_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/__init__.py#L295 "torchtitan/models/kimi_k2_7/__init__#_moonlight_16b_a3b_config")
 is the "Shared Moonshot 16B-A3B DeepSeekV3 text tower" behind the Moonlight and Kimi-VL flavors
 (no q-LoRA, 64 experts top-6), and
 [`_debugmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/__init__.py#L219 "torchtitan/models/kimi_k2_7/__init__#_debugmodel")
 is the CI flavor. Recipes use DistMuon with the Kimi K2 QK-clipping update.
+
+<!-- kb-scope-generic
+[`_moonlight_16b_a3b_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/__init__.py#L295 "torchtitan/models/kimi_k2_7/__init__#_moonlight_16b_a3b_config")
+is the shared 16B-A3B text tower behind the smaller flavors
+(no q-LoRA, 64 experts top-6), and
+[`_debugmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/__init__.py#L219 "torchtitan/models/kimi_k2_7/__init__#_debugmodel")
+is the CI flavor. Recipes use DistMuon with a QK-clipping update.
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-K3 -->
 
 **Kimi K3 (`kimi_k3`: hybrid KDA + MLA, LatentMoE).** The README: "69 KDA layers and 24 Gated MLA
 layers", "Stable LatentMoE selects 16 of 896 experts per token", SiTU-GLU activation, MoonViT-V2
@@ -440,6 +500,8 @@ the routed experts (a SiTU subclass of the shared grouped experts) and the token
 the latent width ("the dispatcher buffers size by latent_dim, not model dim"), and the result is
 normalized and projected back up, while shared experts run at full `dim`. Only FSDP2/HSDP is listed
 as supported.
+
+<!-- /kb-scope -->
 
 **GPT-OSS (MoE with sinks and sliding windows).** [`_make_gptoss_attn_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/gpt_oss/__init__.py#L70 "torchtitan/models/gpt_oss/__init__#_make_gptoss_attn_config")
 ("Build a fully-specified GPT-OSS Attention.Config for a single layer") adds biases on every
@@ -484,7 +546,7 @@ and a new tiny [`_flux_test`](https://github.com/google-pytorch/torchtitan/blob/
 (`hidden_size=256`, 2 heads). It still reuses the shared [`Linear`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/linear.py#L31 "torchtitan/models/common/linear#Linear")
 and config machinery, which is how MXFP8 conversion applies to it.
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,deepseek-ai/DeepSeek-V3,deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Pro,moonshotai/Kimi-K3 -->
 
 > [!inferred]
 > **Shapes on the TPU MXU.** The MXU is a 128x128 (v5e) or 256x256 (v6e, v7) systolic array, so GEMM
@@ -511,18 +573,18 @@ and config machinery, which is how MXFP8 conversion applies to it.
 > **Shapes on the TPU MXU.** The MXU is a 128x128 (v5e) or 256x256 (v6e, v7) systolic array, so GEMM
 > dimensions that are multiples of 128 (ideally 256) avoid padding waste. Llama 3 is well
 > aligned: head dim 128, hidden sizes 14336 / 28672 / 53248.
-> Weak spots: DeepSeek-V3's 192-wide query/key heads (and 64-wide RoPE part) under MLA, GPT-OSS's
+> Weak spots: MLA's 192-wide query/key heads (and 64-wide RoPE part), GPT-OSS's
 > `dim=2880` (22.5 x 128) with 64-wide heads, and small per-expert token groups in fine-grained MoE
-> (256 experts top-8 in DeepSeek-V3, 896 experts top-16 in Kimi K3), where each expert's GEMM has few
-> rows; Kimi K3's latent MoE narrows the expert GEMMs to `latent_dim`. On TPU, `torch._grouped_mm`
+> (hundreds of experts with top-8 or more), where each expert's GEMM has few
+> rows; a latent MoE narrows the expert GEMMs to `latent_dim`. On TPU, `torch._grouped_mm`
 > has to lower to a ragged/grouped dot, and the TPU recipes build models with `attn_backend="sdpa"`
 > because FlexAttention compiles through inductor/Triton and varlen needs CUDA FlashAttention; the
 > SDPA call is then served by the TPU's overrideable (Splash) path, which still expects `[B, L]`
 > inputs and so depends on the unflatten shim. `ComplexRoPE`'s complex arithmetic cannot be traced
 > inside a scan on TPU (a TPU test asserts the `view_as_complex_copy` failure), so the TPU recipes
-> override it with a real-arithmetic equivalent. GPT-OSS's sliding windows and sinks, DeepSeek-V4's
+> override it with a real-arithmetic equivalent. GPT-OSS's sliding windows and sinks,
 > compressed sparse attention, Muse Glimmer's per-layer windows (flex or varlen only), and linear-attention
-> layers such as Kimi K3's KDA (some linear-attention kernels now come from `attn_gym.linear`,
+> layers (some linear-attention kernels now come from `attn_gym.linear`,
 > with a CUDA-only varlen causal conv) are the parts with no obvious TPU kernel in the upstream model code;
 > the TPU experiment tree does carry its own `muse_glimmer` package.
 -->
@@ -586,7 +648,7 @@ and config machinery, which is how MXFP8 conversion applies to it.
 
 ## Open questions
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Pro,moonshotai/Kimi-K3 -->
 
 - `Decoder`, `TransformerBlock`, `FeedForward`, `MoE`, `RoutedExperts`, `TokenChoiceTopKRouter`,
   `RouterGateLinear`, `Embedding`, `CosSinRoPE`, the inner-attention classes and the per-model
@@ -597,7 +659,7 @@ and config machinery, which is how MXFP8 conversion applies to it.
 <!-- kb-scope-generic
 - `Decoder`, `TransformerBlock`, `FeedForward`, `MoE`, `RoutedExperts`, `TokenChoiceTopKRouter`,
   `RouterGateLinear`, `Embedding`, `CosSinRoPE`, the inner-attention classes and the per-model
-  attention classes (MLA, DeepSeek-V4 sparse attention, GPT-OSS, Kimi K3 KDA, Muse Glimmer,
+  attention classes (MLA, compressed sparse attention, GPT-OSS, linear attention, Muse Glimmer,
   Flux blocks) are not in this page's symbol set; their behavior is described from source in the
   inferred blocks and would each merit citable coverage.
 -->

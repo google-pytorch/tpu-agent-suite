@@ -9,13 +9,27 @@ human_reviewed: true
 aliases: ["EP", "mixture of experts", "MoE", "expert sharding"]
 ---
 
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3 -->
+
 A mixture-of-experts layer replaces one dense MLP with `E` experts of which each token
 activates `k` (sparsity `E/k`, typically 8–64; DeepSeek-V3 has `E = 256, k = 8`).
 Parameters grow `O(E)` while FLOPs per token grow only `k×`, which changes every roofline
 in this wiki by the factor `E/k`, and routing adds two AllToAlls per layer
 (scaling-book, Part 4 (`index.py get scaling-book-transformers`)).
 
+<!-- kb-scope-generic
+A mixture-of-experts layer replaces one dense MLP with `E` experts of which each token
+activates `k` (sparsity `E/k`, typically 8–64).
+Parameters grow `O(E)` while FLOPs per token grow only `k×`, which changes every roofline
+in this wiki by the factor `E/k`, and routing adds two AllToAlls per layer
+(scaling-book, Part 4 (`index.py get scaling-book-transformers`)).
+-->
+
+<!-- /kb-scope -->
+
 ## Rooflines shift by E/k
+
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3 -->
 
 - **HBM critical batch**: each weight matrix loads `E·D·F` bytes for `2·k·B·D·F` FLOPs, so
   compute-bound needs `k·B/E > β·α_hbm` (`β` = bits per parameter / bits per activation, ½
@@ -23,6 +37,18 @@ in this wiki by the factor `E/k`, and routing adds two AllToAlls per layer
   i.e. `B > 120·E/k` tokens with int8 weights on v5e — 3,840 for DeepSeek-V3, "a remarkably large batch at generation time"
   (scaling-book, Part 4 (`index.py get scaling-book-transformers`),
   scaling-book, Part 7 (`index.py get scaling-book-inference`)).
+
+<!-- kb-scope-generic
+- **HBM critical batch**: each weight matrix loads `E·D·F` bytes for `2·k·B·D·F` FLOPs, so
+  compute-bound needs `k·B/E > β·α_hbm` (`β` = bits per parameter / bits per activation, ½
+  for int8 weights with bf16 FLOPs; critical-batch-size (`index.py get concept-critical-batch-size`)),
+  i.e. `B > 120·E/k` tokens with int8 weights on v5e, thousands of tokens for a sparse MoE
+  (scaling-book, Part 4 (`index.py get scaling-book-transformers`),
+  scaling-book, Part 7 (`index.py get scaling-book-inference`)).
+-->
+
+<!-- /kb-scope -->
+
 - **Data-parallel / FSDP threshold** inflates the same way: `B/X > (E/k) · C/W`
   (e.g. 32 × 2,475 ≈ 79k tokens per GPU for a `k=4, E=128` model)
   (scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
@@ -41,11 +67,23 @@ small v6e slices rather than budget it at ¼ (`index.py get v6e-measured-collect
 `k` of `N` non-empty shards, cutting cost by ~`min(k/N, 1)`
 (scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
 
+<!-- kb-scope kind=recipe model_ids=deepseek-ai/DeepSeek-V3 -->
+
 On GPUs, `T_math = 4·B·k·D·F / (Z·C)` against `T_comms ≈ 4·B·D·(Z−8)/(W·Z) · min(8k/Z, 1)`
 gives two viable regimes: small EP (≈2 nodes) with small `F`, or `F > 8·C/W_node` with EP up
 to `E` nodes; DeepSeek-V3 (small `F`) chose 64-way EP over 8 nodes
 (scaling-book, Part 12 (`index.py get scaling-book-gpus`)). The TPU-pod analogue — how far EP can
 span over ICI on v6e/TPU7x — is not stated by the book *(gap; needs a source)*.
+
+<!-- kb-scope-generic
+On GPUs, `T_math = 4·B·k·D·F / (Z·C)` against `T_comms ≈ 4·B·D·(Z−8)/(W·Z) · min(8k/Z, 1)`
+gives two viable regimes: small EP (≈2 nodes) with small `F`, or `F > 8·C/W_node` with EP up
+to `E` nodes
+(scaling-book, Part 12 (`index.py get scaling-book-gpus`)). The TPU-pod analogue — how far EP can
+span over ICI on v6e/TPU7x — is not stated by the book *(gap; needs a source)*.
+-->
+
+<!-- /kb-scope -->
 
 ## Implementation sketch (JAX)
 

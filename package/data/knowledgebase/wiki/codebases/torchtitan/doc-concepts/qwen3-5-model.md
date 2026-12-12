@@ -113,10 +113,15 @@ sharding, parallelization and state-dict adapter keep their Qwen3.5 names.
   [state-dict-adapters](../concepts/state-dict-adapters.md),
   [torchtpu-backend](../concepts/torchtpu-backend.md).
 - Module catalogs: [module map](../catalog/index.md).
+
+<!-- kb-scope kind=guide model_ids=moonshotai/Kimi-K2-Instruct,moonshotai/Kimi-K3 -->
+
 - Related doc-concepts: [qwen3-model](qwen3-model.md), [model-registry](model-registry.md),
   [kimi-k2-7-model](kimi-k2-7-model.md), [kimi-k3-model](kimi-k3-model.md),
   [checkpoint-conversion](checkpoint-conversion.md),
   [model-authoring-conventions](model-authoring-conventions.md).
+
+<!-- /kb-scope -->
 
 ## Source
 Extracted from `torchtitan/models/qwen3_5/README.md` (kept in place); the Qwen3.6 / Qwen3.8 section

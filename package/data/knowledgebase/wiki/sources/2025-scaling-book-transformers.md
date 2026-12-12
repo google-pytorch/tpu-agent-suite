@@ -28,9 +28,19 @@ checkpointing policies, KV-cache size, and an appendix on how Flash Attention wo
 
 ## Residue (not extracted)
 
+<!-- kb-scope kind=measured_result model_ids=deepseek-ai/DeepSeek-V3 -->
+
 Eight worked problems (param counts, KV sizes, GQA intensity, remat FLOPs, DeepSeek-V3
 MFU, MoE critical batch). Two conclusions lifted: DeepSeek-V3's reported training implies
 ~22% FLOPs utilization; an MoE with int8 weights needs `B > 120·E/k` tokens.
+
+<!-- kb-scope-generic
+Eight worked problems (param counts, KV sizes, GQA intensity, remat FLOPs,
+MFU, MoE critical batch). Two conclusions lifted: a reported training run's compute implies its
+FLOPs utilization; an MoE with int8 weights needs `B > 120·E/k` tokens.
+-->
+
+<!-- /kb-scope -->
 
 ## Connections
 

@@ -1,0 +1,16 @@
+{
+  "edits": [
+    {
+      "target": "| Kimi delta attention (`mosaic_tpu`, via `mosaic`) |",
+      "replacement": "| KDA (`mosaic_tpu`, via `mosaic`) |"
+    },
+    {
+      "target": "See [kimi-delta-attention](kimi-delta-attention.md). |",
+      "replacement": "See [chunked-kda](kimi-delta-attention.md). |"
+    },
+    {
+      "target": "| Kimi delta attention | `mosaic_tpu`, `xla`, `xla_chunked` |",
+      "replacement": "| KDA | `mosaic_tpu`, `xla`, `xla_chunked` |"
+    }
+  ]
+}

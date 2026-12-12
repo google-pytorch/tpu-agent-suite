@@ -20,10 +20,21 @@ sources:
   - {resource: https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/kda/utils.py, title: tokamax/_src/ops/experimental/kda/utils.py}
   - {resource: https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/kda/cp_utils.py, title: tokamax/_src/ops/experimental/kda/cp_utils.py}
   - {resource: https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/kda/pallas_mosaic_tpu_types.py, title: tokamax/_src/ops/experimental/kda/pallas_mosaic_tpu_types.py}
+scope: {kind: guide, model_ids: [moonshotai/Kimi-Linear-48B-A3B-Instruct]}
 ---
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 # Kimi Delta Attention (chunked KDA) on TPU
 
+<!-- kb-scope-generic
+# Chunked KDA (gated delta-rule linear attention) on TPU
+-->
+
+<!-- /kb-scope -->
+
 ## Overview
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
 
 Kimi Delta Attention (KDA) is the recurrent linear-attention mixer of Kimi Linear: instead of
 token-token scores it keeps one fixed `K x V` state per (batch, head, segment), updated by a
@@ -38,6 +49,24 @@ backends share one `Op` contract - [`KimiDeltaAttention`](https://github.com/ope
 [`PallasMosaicTpuKimiDeltaAttention`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/kda/pallas_mosaic_tpu.py#L192 "tokamax/_src/ops/experimental/kda/pallas_mosaic_tpu#PallasMosaicTpuKimiDeltaAttention") (two fused Pallas forward
 kernels plus a three-kernel custom VJP) - and the API walks the requested backends in order (by default `mosaic` then `xla`), falling back on
 `NotImplementedError`.
+
+<!-- kb-scope-generic
+KDA is a recurrent linear-attention mixer: instead of
+token-token scores it keeps one fixed `K x V` state per (batch, head, segment), updated by a
+gated delta rule with a per-key-channel decay. The public `kimi_delta_attention` docstring calls
+it "a recurrent linear attention module" whose dense `"xla"` recurrence "serves as the reference
+contract for chunk-wise implementations". The key design idea of the TPU backend is the chunked
+form from the authors' design doc: split time into chunks of 64, turn the intra-chunk sequential
+dependency into a unit lower-triangular solve done as batched matmuls on the MXU (the "WY
+representation"), and carry only the `K x V` state across chunks inside a VMEM scratch. Three
+backends share one `Op` contract - [`KimiDeltaAttention`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/kda/base.py#L72 "tokamax/_src/ops/experimental/kda/base#KimiDeltaAttention") (dense reference),
+`XlaChunkedKimiDeltaAttention` (pure-JAX chunked, lowered by XLA) and
+[`PallasMosaicTpuKimiDeltaAttention`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/kda/pallas_mosaic_tpu.py#L192 "tokamax/_src/ops/experimental/kda/pallas_mosaic_tpu#PallasMosaicTpuKimiDeltaAttention") (two fused Pallas forward
+kernels plus a three-kernel custom VJP) - and the API walks the requested backends in order (by default `mosaic` then `xla`), falling back on
+`NotImplementedError`.
+-->
+
+<!-- /kb-scope -->
 
 ## Diagram
 
@@ -276,9 +305,20 @@ Legend:
   annotated alias that serializes it to `None` in JSON so the runtime mesh never enters op
   metadata.
 - [`Output`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/kda/base.py#L36 "tokamax/_src/ops/experimental/kda/base#Output.Output") - `(output [H, B, T, V], final_state [B, N, H, K, V] | None)`.
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 - [`_kimi_linear_48b_a3b_spec`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/kda/arg_specs.py#L51 "tokamax/_src/ops/experimental/kda/arg_specs#_kimi_linear_48b_a3b_spec") - the benchmark/autotune workloads,
   shaped after Kimi-Linear-48B-A3B: 32 heads, head dim 128, bf16, batch 1, fused gate with
   `lower_bound=-5.0`, q/k L2 norm, optionally packed segments.
+
+<!-- kb-scope-generic
+- [`_kimi_linear_48b_a3b_spec`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/kda/arg_specs.py#L51 "tokamax/_src/ops/experimental/kda/arg_specs#_kimi_linear_48b_a3b_spec") - the benchmark/autotune workloads,
+  shaped after a production hybrid linear-attention model: bf16, fused gate with
+  `lower_bound=-5.0`, q/k L2 norm, optionally packed segments.
+-->
+
+<!-- /kb-scope -->
 
 ## Dynamics (design intent)
 

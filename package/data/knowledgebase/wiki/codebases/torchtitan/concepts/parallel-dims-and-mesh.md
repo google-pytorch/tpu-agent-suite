@@ -142,6 +142,9 @@ Legend:
   and [`parallel_dims`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/train_minimal.py#L113 "torchtitan/experiments/tpu/train_minimal#TrainerMinimal.parallel_dims").
 - [`world_mesh`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/parallel_dims.py#L592 "torchtitan/distributed/parallel_dims#ParallelDims.world_mesh")
   is a lazy property: the first read calls `build_mesh`. The TPU minimal trainer reads it just to log it.
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - [`get_optional_mesh`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/parallel_dims.py#L367 "torchtitan/distributed/parallel_dims#ParallelDims.get_optional_mesh")
   is the query every consumer uses, and it also triggers `build_mesh` if nothing has been built.
   Consumers include the model parallelize functions ([`parallelize_llama`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/parallelize.py#L23 "torchtitan/models/llama3/parallelize#parallelize_llama"),
@@ -150,6 +153,8 @@ Legend:
   the per-module sharding pass [`Module.parallelize`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/module.py#L279 "torchtitan/protocols/module#Module.parallelize"),
   which those functions call with the same object (each `ShardingConfig` field resolves its mesh
   through `resolve_mesh`), and pipeline splitting ([`pipeline_llm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/pipeline_parallel.py#L65 "torchtitan/distributed/pipeline_parallel#pipeline_llm")).
+
+<!-- /kb-scope -->
 
 <!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
 

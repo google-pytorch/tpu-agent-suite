@@ -5,20 +5,42 @@ provenance: doc
 source: torchtitan/models/kimi_k2_7/README.md
 updated: 2026-10-15
 generated: {by: wikify/0.4.1, at: 2026-10-15T04:24:09Z}
+scope: {kind: arch_spec, model_ids: [moonshotai/Kimi-K2.5, moonshotai/Kimi-K2.6, moonshotai/Kimi-K2.7-Code, deepseek-ai/DeepSeek-V3, moonshotai/Kimi-K2-Instruct]}
 ---
 # Kimi K2.7 model family
 
 ## Definition
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-K2.5,moonshotai/Kimi-K2.7-Code,deepseek-ai/DeepSeek-V3 -->
+
 The `kimi_k2_7` README covers Kimi K2.5, K2.6 and K2.7-Code, which "share an architecture that pairs
 a **DeepSeek-V3-style** decoder (Multi-head Latent Attention + Mixture-of-Experts) with a
 **MoonViT3d** vision encoder". The encoder uses a linear patch embedding, learnable 2D spatial
 position embeddings (plus a sinusoidal temporal term for video), 2D RoPE, pre-norm blocks, a temporal
 mean-pool with 2x2 spatial merge and a 2-layer MLP projector; projected vision embeddings are
-scattered into the text sequence at runs of the shared media placeholder token. Variants are a debug
-model, moonlight-16B-A3B (text only), Kimi-VL-A3B and Kimi-K2.5 (`dim=7168`, 61 layers, 384 experts
-top-8). All recipes train with DistMuon plus the **QK clipping** update from the Kimi K2 technical
+scattered into the text sequence at runs of the shared media placeholder token.
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-K2.5,moonshotai/Kimi-VL-A3B-Instruct -->
+
+Variants are a debug model, moonlight-16B-A3B (text only), Kimi-VL-A3B and Kimi-K2.5 (`dim=7168`,
+61 layers, 384 experts top-8).
+
+<!-- kb-scope-generic
+Variants are a debug model, a 16B-A3B text-only model, a small vision-language model and the 1T
+model (`dim=7168`, 61 layers, 384 experts top-8).
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-K2-Instruct -->
+
+All recipes train with DistMuon plus the **QK clipping** update from the Kimi K2 technical
 report (`threshold=100.0`, `alpha=0.5`). Parallelism: FSDP/HSDP, EP and PP are supported; TP exists
 in the model but DistMuon recipes reject it; CP, video training and INT4 checkpoint loading are TODO.
+
+<!-- /kb-scope -->
 
 ## In torchtitan (grounded)
 
@@ -46,6 +68,8 @@ in the model but DistMuon recipes reject it; CP, video training and INT4 checkpo
 
 <!-- /kb-scope -->
 
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-K2.5,moonshotai/Kimi-K2.7-Code,moonshotai/Kimi-VL-A3B-Instruct -->
+
 - **Naming.** The directory and `MODULE` are `kimi_k2_7`, but the code keeps K2.5 names: the
   `ModelSpec` is named `kimi_k2_5`, flavors live in
   [`kimi_k2_5_configs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/__init__.py#L498 "torchtitan/models/kimi_k2_7/__init__#kimi_k2_5_configs") (`debugmodel`, `moonlight-16B-A3B`,
@@ -54,6 +78,15 @@ in the model but DistMuon recipes reject it; CP, video training and INT4 checkpo
   [`moonlight_16b_a3b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/config_registry.py#L133 "torchtitan/models/kimi_k2_7/config_registry#moonlight_16b_a3b"),
   [`kimi_vl_a3b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/config_registry.py#L176 "torchtitan/models/kimi_k2_7/config_registry#kimi_vl_a3b") and
   [`kimi_k2_5`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/config_registry.py#L222 "torchtitan/models/kimi_k2_7/config_registry#kimi_k2_5").
+
+<!-- kb-scope-generic
+- **Naming.** The directory and `MODULE` name follow the newest release, but the code keeps an
+  earlier release's names for the `ModelSpec`, its flavor registry (a debug model, a 16B-A3B
+  text-only model, a small vision-language model and the 1T model) and its recipes.
+-->
+
+<!-- /kb-scope -->
+
 - **QK clipping.** Every MLA layer's inner attention is a
   [`QKClipFlexInnerAttention`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/qk_clip.py#L27 "torchtitan/models/kimi_k2_7/qk_clip#QKClipFlexInnerAttention"), which asks FlexAttention for the
   per-head maximum score on each training forward (microbatches, PP stages and AC recompute included);
@@ -83,6 +116,8 @@ in the model but DistMuon recipes reject it; CP, video training and INT4 checkpo
   encoder on the first stage. CI runs
   [`kimi_k2_5_debugmodel_muon_fsdp2_pp2_ep2`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan_recipes/tests/models.py#L380 "torchtitan_recipes/tests/models#kimi_k2_5_debugmodel_muon_fsdp2_pp2_ep2") and
   [`kimi_k2_5_debugmodel_muon_fsdp8_ep8`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan_recipes/tests/models.py#L402 "torchtitan_recipes/tests/models#kimi_k2_5_debugmodel_muon_fsdp8_ep8").
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-K2.5,moonshotai/Kimi-K2.7-Code,moonshotai/Kimi-K2-Instruct,moonshotai/Kimi-VL-A3B-Instruct,deepseek-ai/DeepSeek-V3 -->
+
 - **Checkpoints and numerics.** [`KimiK25StateDictAdapter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/state_dict_adapter.py#L31 "torchtitan/models/kimi_k2_7/state_dict_adapter#KimiK25StateDictAdapter")
   inherits the DeepSeek-V3 FP8 block-scale path, which is why the released INT4 group-quantized 1T
   checkpoints cannot be loaded yet (the 1T config trains from scratch). The HF comparison
@@ -91,6 +126,18 @@ in the model but DistMuon recipes reject it; CP, video training and INT4 checkpo
   match, and KL 5.3e-4 when routing is pinned to HF's choices (a diagnostic, "not a normal end-to-end
   parity result"). Logits are bit-identical across no-parallel / FSDP / FSDP+EP and within bf16
   tolerance with TP+SP.
+
+<!-- kb-scope-generic
+- **Checkpoints and numerics.** The state-dict adapter inherits an FP8 block-scale path, which is
+  why the released INT4 group-quantized 1T checkpoints cannot be loaded yet (the 1T config trains
+  from scratch). The HF comparison script covers a smaller compatibility flavor, not the 1T
+  checkpoints, and pinning routing to HF's choices is a diagnostic, "not a normal end-to-end parity
+  result". Logits are bit-identical across no-parallel / FSDP / FSDP+EP and within bf16 tolerance
+  with TP+SP.
+-->
+
+<!-- /kb-scope -->
+
 
 ## Why it matters / when it applies
 There is no TPU package for this family, and two of its defining pieces depend on GPU-only paths:
@@ -128,9 +175,14 @@ of other multimodal models.
   [torch-compile-integration](../concepts/torch-compile-integration.md),
   [torchtpu-backend](../concepts/torchtpu-backend.md).
 - Module catalogs: [module map](../catalog/index.md).
+
+<!-- kb-scope kind=guide model_ids=moonshotai/Kimi-K3 -->
+
 - Related doc-concepts: [deepseek-v3-model](deepseek-v3-model.md), [kimi-k3-model](kimi-k3-model.md),
   [flexshard-dist-muon](flexshard-dist-muon.md), [qwen3-5-model](qwen3-5-model.md),
   [checkpoint-conversion](checkpoint-conversion.md), [model-registry](model-registry.md).
+
+<!-- /kb-scope -->
 
 ## Source
 Extracted from `torchtitan/models/kimi_k2_7/README.md` (kept in place).

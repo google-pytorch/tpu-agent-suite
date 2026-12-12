@@ -92,8 +92,13 @@ TODO has no dedicated recipe in this checkout.
   [torchtpu-backend](../concepts/torchtpu-backend.md),
   [metrics-and-observability](../concepts/metrics-and-observability.md).
 - Module catalogs: [module map](../catalog/index.md).
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - Related doc-concepts: [model-registry](model-registry.md), [qwen3-5-model](qwen3-5-model.md),
   [deepseek-v3-model](deepseek-v3-model.md), [tpu-training-recipes](tpu-training-recipes.md).
+
+<!-- /kb-scope -->
 
 ## Source
 Extracted from `torchtitan/models/qwen3/README.md` (kept in place).

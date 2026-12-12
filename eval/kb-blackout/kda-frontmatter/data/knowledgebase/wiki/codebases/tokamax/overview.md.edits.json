@@ -1,0 +1,8 @@
+{
+  "edits": [
+    {
+      "target": "[kimi-delta-attention](concepts/kimi-delta-attention.md)",
+      "replacement": "[chunked-kda](concepts/kimi-delta-attention.md)"
+    }
+  ]
+}

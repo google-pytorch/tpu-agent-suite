@@ -265,9 +265,20 @@ token, `N = T x K` routed rows, `E` global experts, `R` rows actually received,
 > the permutation into destination indices rather than a separate gather.
 
 ## Edge cases
+
+<!-- kb-scope kind=recipe model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - The DeepSeek-V3 recipes that select `minimal_async_ep` set every parallel degree to 1,
   including EP; since the validator raises when EP = 1, the EP degree must be overridden at
   launch.
+
+<!-- kb-scope-generic
+- A recipe that selects `minimal_async_ep` with every parallel degree at 1, including EP,
+  fails the validator (it raises when EP = 1), so the EP degree must be overridden at launch.
+-->
+
+<!-- /kb-scope -->
+
 - Only `bfloat16` and `float32` hidden rows are supported by the copy kernel; the dtype comes
   from `mixed_precision_param`, not from the activations.
 - `num_max_tokens_per_rank` defaults to the training microbatch's per-rank token count; a

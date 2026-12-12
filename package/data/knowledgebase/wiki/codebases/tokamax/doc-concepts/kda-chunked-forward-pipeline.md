@@ -8,6 +8,8 @@ generated: {by: wikify/0.4.0, at: 2026-10-02T23:59:32Z}
 ---
 # KDA chunked forward: four semantic stages in two fused TPU kernels
 
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 ## Definition
 The KDA forward design doc describes Kimi Delta Attention as compressing history into a fixed
 `K x V` state per batch element and head. "Queries read from that state, keys and values update
@@ -20,6 +22,23 @@ four semantic stages:
    (`w`, `u`, `kg`, `Aqk`, `Akk`).
 3. State propagation across chunks.
 4. Output: the read of the pre-chunk state plus the causal intra-chunk contribution.
+
+<!-- kb-scope-generic
+## Definition
+The KDA forward design doc describes KDA as compressing history into a fixed
+`K x V` state per batch element and head. "Queries read from that state, keys and values update
+it through the delta rule, and a per-channel gate controls the forgetting rate of each key
+channel." A token-by-token recurrence `S_0 -> S_1 -> ... -> S_T` has almost no time
+parallelism. The delivered design instead cuts the sequence into chunks of `C = 64` and computes
+four semantic stages:
+1. Gate activation and chunk-local cumulative decay (`g_cumsum`, kept in log2 space).
+2. The intra-chunk solve, which removes the delta rule's sequential dependency inside a chunk
+   (`w`, `u`, `kg`, `Aqk`, `Akk`).
+3. State propagation across chunks.
+4. Output: the read of the pre-chunk state plus the causal intra-chunk contribution.
+-->
+
+<!-- /kb-scope -->
 
 The stages "describe mathematical dependencies, not four mandatory kernel dispatches".
 Stages 1+2 run as one Pallas kernel and Stages 3+4 as another. The only HBM boundary left
@@ -85,9 +104,21 @@ can sit there (see [kda-context-parallel-state-summaries](kda-context-parallel-s
   and a non-positive pre-activated gate (`alpha` in `(0, 1]`).
 
 ## Connections
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 - Code concepts: [kimi-delta-attention](../concepts/kimi-delta-attention.md) (the full code
   walkthrough), [gated-delta-rule](../concepts/gated-delta-rule.md) (the related GDN serving
   kernel), [op-framework](../concepts/op-framework.md), [kernel-catalog](../concepts/kernel-catalog.md).
+
+<!-- kb-scope-generic
+- Code concepts: the KDA code concept page (the full code
+  walkthrough), [gated-delta-rule](../concepts/gated-delta-rule.md) (the related GDN serving
+  kernel), [op-framework](../concepts/op-framework.md), [kernel-catalog](../concepts/kernel-catalog.md).
+-->
+
+<!-- /kb-scope -->
+
 - Module catalogs: [module map](../catalog/index.md).
 - Related doc-concepts: [kda-wy-triangular-solve](kda-wy-triangular-solve.md),
   [kda-variable-length-alignment](kda-variable-length-alignment.md),

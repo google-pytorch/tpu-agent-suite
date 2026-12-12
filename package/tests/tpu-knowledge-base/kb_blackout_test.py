@@ -1777,5 +1777,367 @@ class ShippedLlamaNewTpuTest(unittest.TestCase):
         self.assertIn("golden-config-llama-3-3-70b", rows)
 
 
+def _prose_mentions(root: pathlib.Path,
+                    pattern: re.Pattern) -> dict[str, list]:
+    """Like `_mentions`, on each line with code spans, link targets and URLs
+    blanked and lowercase path or identifier parts skipped, as `verify`
+    does: `deepseek_v3` in a package list or a code span is code knowledge
+    (D6), not a name in prose. A tag is metadata, not text: a `kb-scope`
+    marker and a frontmatter `scope:` line (a `kind: guide` tag stays) are
+    not searched. The wikify configs under `config/` are not edited by
+    `apply` (they are not page trees)."""
+    found = {}
+    for p in sorted((root / "data").rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if (not p.is_file() or "/catalog/" in rel
+                or rel.startswith("data/knowledgebase/config/")
+                or p.suffix not in kb_blackout.MENTION_TEXT):
+            continue
+        text = p.read_bytes().decode("utf-8", "ignore")
+        for n, line in enumerate(text.splitlines(), 1):
+            line = kb_scope.OPEN.sub("", line)
+            if re.match(r"^scope:\s", line):
+                continue
+            free = kb_blackout._code_free(line)  # pylint: disable=protected-access
+            if any(not kb_blackout._code_name(free, m)  # pylint: disable=protected-access
+                   for m in pattern.finditer(free)):
+                found.setdefault(rel, []).append(n)
+    return found
+
+
+def _family(family: str, letter: str) -> re.Pattern:
+    """`family` as a word, alone or with its version ("DeepSeek",
+    "DeepSeek V3", "Kimi K2.5"). A run-together code name
+    (`parallelize_deepseekv3`) is not a name."""
+    return re.compile(
+        rf"(?<![/\w`]){family}(?:[- ]{letter}\d(?:\.\d)?)?(?![\w/`])", re.I)
+
+
+TOKAMAX = "data/knowledgebase/wiki/codebases/tokamax"
+TORCHTITAN = "data/knowledgebase/wiki/codebases/torchtitan"
+DSV4F = "deepseek-ai/DeepSeek-V4-Flash"
+DSV41F = "deepseek-ai/DeepSeek-V4.1-Flash"
+DS_STEMS = ("deepseek-v2-lite", "deepseek-v3", "deepseek-r1",
+            "deepseek-v4-flash", "deepseek-v4-pro", "deepseek-v4-1-flash")
+KIMI_STEMS = ("kimi-k2", "kimi-k2-5", "kimi-k2-6", "kimi-k2-7", "kimi-k3",
+              "kimi-linear-48b-a3b", "kimi-vl-a3b")
+
+
+class ShippedDeepSeekNewFamilyTest(unittest.TestCase):
+    """The whole DeepSeek family held out."""
+
+    def test_no_deepseek_model_is_left(self):
+        plan = kb_blackout.build_plan(
+            {
+                "mode": "new_family",
+                "family": "deepseek"
+            }, _PACKAGE)
+        for stem in DS_STEMS:
+            self.assertIn(f"{PAGES}/golden-config-{stem}.md",
+                          plan["remove_paths"])
+        self.assertIn(f"{PAGES}/arch-spec-deepseek-v3-671b.md",
+                      plan["remove_paths"])
+        root = _staged(self, plan)
+        self.assertEqual(
+            _prose_mentions(root,
+                            kb_scope.mention_pattern(plan["search_terms"])),
+            {})
+        # Nor a bare family name ("DeepSeek", "DeepSeek V3", "DeepSeek-style").
+        self.assertEqual(_prose_mentions(root, _family("deepseek", "v")), {})
+        for kept in ("golden-config-qwen3-32b.md", "golden-config-kimi-k3.md"):
+            self.assertTrue((root / PAGES / kept).is_file(), kept)
+        page = (root / PAGES / "expert-parallelism.md").read_text("utf-8")
+        self.assertIn("`B > 120·E/k` tokens with int8 weights", page)
+        # The tokamax MLA page stays, in its generic form (body markers and
+        # the `mla-frontmatter` hand patch for its frontmatter).
+        mla = (root / TOKAMAX / "concepts/multi-head-latent-attention.md")
+        self.assertIn("MLA (multi-head latent attention)", mla.read_text())
+        # The Kimi-VL text tower ("DeepSeekV3", which no name pattern
+        # matches) takes its generic copy.
+        defs = (root / TORCHTITAN /
+                "concepts/model-definitions.md").read_text()
+        self.assertNotIn("DeepSeekV3", defs)
+        self.assertIn("is the shared 16B-A3B text tower behind the smaller",
+                      defs)
+        # DeepSeek-V3's MXFP8 save policy goes; the Llama 3 one stays.
+        mxfp8 = (root / TORCHTITAN /
+                 "doc-concepts/mxfp8-training.md").read_text()
+        for gone in ("deepseek_v3_mxfp8_linear_converter_config",
+                     "attention.wkv_b"):
+            self.assertNotIn(gone, mxfp8)
+        self.assertIn("llama3_mxfp8_linear_converter_config", mxfp8)
+        # So do its float8 recipe and that recipe's converter settings; the
+        # Llama 3 recipes stay.
+        float8 = (root / TORCHTITAN /
+                  "doc-concepts/float8-training.md").read_text()
+        for gone in ("deepseek_v3_671b_float8",
+                     'filter_fqns=["lm_head", "router.gate"]'):
+            self.assertNotIn(gone, float8)
+        for kept in ("is one of the recipes that ship with float8",
+                     "llama3_debugmodel_float8_emulate_lora"):
+            self.assertIn(kept, float8)
+
+
+def _assert_overview_keeps_kda(test, root):
+    """The tokamax overview's diagram legend and task table keep their KDA
+    lines, relabelled by `kda-frontmatter`, as the diagram and the KDA pages
+    stay."""
+    text = (root / TOKAMAX / "overview.md").read_text("utf-8")
+    test.assertIn("- `KDA` - [chunked-kda](concepts/kimi-delta-attention.md)",
+                  text)
+    test.assertIn(
+        "| Change or debug the KDA kernels | "
+        "[chunked-kda](concepts/kimi-delta-attention.md) |", text)
+    test.assertNotIn("[kimi-delta-attention](", text)
+
+
+class ShippedKimiNewFamilyTest(unittest.TestCase):
+    """The whole Kimi family held out."""
+
+    def test_no_kimi_model_is_left(self):
+        plan = kb_blackout.build_plan({
+            "mode": "new_family",
+            "family": "kimi"
+        }, _PACKAGE)
+        for stem in KIMI_STEMS:
+            self.assertIn(f"{PAGES}/golden-config-{stem}.md",
+                          plan["remove_paths"])
+        self.assertIn(f"{PAGES}/arch-spec-kimi-k3.md", plan["remove_paths"])
+        root = _staged(self, plan)
+        self.assertEqual(
+            _prose_mentions(root,
+                            kb_scope.mention_pattern(plan["search_terms"])),
+            {})
+        self.assertEqual(_prose_mentions(root, _family("kimi", "k")), {})
+        self.assertTrue(
+            (root / PAGES / "golden-config-deepseek-v4-flash.md").is_file())
+        # The KDA concept and design pages stay, in their generic form; the
+        # `kda-frontmatter` hand patch renames the concept page's row.
+        kda = (root / TOKAMAX / "concepts/kimi-delta-attention.md").read_text()
+        self.assertIn("title: Chunked KDA", kda)
+        self.assertEqual(
+            len(list((root / TOKAMAX / "doc-concepts").glob("kda-*.md"))), 6)
+        ids = {r["id"] for _, r in kb_blackout._read_rows(root)}  # pylint: disable=protected-access
+        self.assertIn("kb-tokamax-concepts-chunked-kda", ids)
+        # The kernel catalog still lists the Mosaic TPU KDA kernels and
+        # their dispatch, relabelled KDA, as the kept KDA page describes.
+        catalog = (root / TOKAMAX / "concepts/kernel-catalog.md").read_text()
+        for kept in ("| KDA (`mosaic_tpu`, via `mosaic`) |",
+                     "PallasMosaicTpuKimiDeltaAttentionVjp",
+                     "| KDA | `mosaic_tpu`, `xla`, `xla_chunked` |"):
+            self.assertIn(kept, catalog)
+        self.assertNotIn("Kimi delta attention", catalog)
+        # The TPU-only op list keeps its KDA bullet, relabelled.
+        ops = (root / TOKAMAX /
+               "doc-concepts/supported-ops-and-hardware.md").read_text()
+        self.assertIn("\n- KDA: [`kimi_delta_attention`]", ops)
+        _assert_overview_keeps_kda(self, root)
+        # DeepSeek-V3 is another family's: its architecture stays, without
+        # the line on Kimi reusing its MLA config.
+        defs = (root / TORCHTITAN /
+                "concepts/model-definitions.md").read_text()
+        self.assertIn(
+            "**DeepSeek-V3 (MLA + fine-grained MoE, optional MTP).**", defs)
+        self.assertIn("256 routed experts plus one shared expert", defs)
+        self.assertNotIn("now public so Kimi reuses it", defs)
+
+
+class ShippedDeepSeekNewVersionTest(unittest.TestCase):
+    """DeepSeek-V4.1-Flash as a new version: older DeepSeek content stays."""
+
+    def test_only_v41_goes(self):
+        plan = kb_blackout.build_plan(
+            {
+                "mode": "new_version",
+                "family": "deepseek",
+                "model_id": DSV41F
+            }, _PACKAGE)
+        self.assertEqual(plan["remove_paths"],
+                         [f"{PAGES}/golden-config-deepseek-v4-1-flash.md"])
+        self.assertEqual(plan["remove_rows"],
+                         ["golden-config-deepseek-v4-1-flash"])
+        # MaxText's row names the versions it implemented when it was
+        # verified, which predate V4.1-Flash.
+        self.assertEqual(plan["replace_rows"], [])
+        root = _staged(self, plan)
+        self.assertEqual(
+            _mentions(root, re.compile(r"deepseek[-_ ]?v4\.1", re.I)), {})
+        for kept in ("golden-config-deepseek-v4-flash.md",
+                     "golden-config-deepseek-v4-pro.md",
+                     "golden-config-deepseek-v3.md"):
+            self.assertTrue((root / PAGES / kept).is_file(), kept)
+        # DeepSeek-V3 is older: the sections that name it stay as written.
+        defs = (root / TORCHTITAN /
+                "concepts/model-definitions.md").read_text()
+        self.assertIn("Shared Moonshot 16B-A3B DeepSeekV3 text tower", defs)
+        mxfp8 = (root / TORCHTITAN /
+                 "doc-concepts/mxfp8-training.md").read_text()
+        self.assertIn("deepseek_v3_mxfp8_linear_converter_config", mxfp8)
+
+
+DSV4F_CI = "dsv4-flash-tpu7x4-vtt-tp1dp8ep-ci"
+DSV4F_RECIPE = "dsv4-flash-tpu7x4-vtt-tp1dp8ep-recipe"
+
+
+class ShippedDeepSeekV4FlashTest(unittest.TestCase):
+    """DeepSeek-V4-Flash on a new TPU, and incremental from either config."""
+
+    def assert_row_is_generic(self, root):
+        """The page's golden-configs row follows the page, not its own tag,
+        so it stays: its summary names none of the configs' slice, layout,
+        quantization settings or concurrency, and its verified_from none of
+        their sources (the CI script, its measured commit, the recipe)."""
+        rows = {
+            r["id"]: r
+            for _, r in kb_blackout._read_rows(root)  # pylint: disable=protected-access
+        }
+        row = rows["golden-config-deepseek-v4-flash"]
+        for gone in ("TP1", "DP8", "2x2x1", "2048", "4 chips", "v7x",
+                     "concurrency", "fp8_e4m3", "W4A8"):
+            self.assertNotIn(gone, row["summary"])
+        for gone in ("deepseek-v4-flash-dp8-ep", "7de7a3f5e", "ec99d51",
+                     "tpu-recipes", "v7x_recipes", "ironwood"):
+            self.assertNotIn(gone, row["verified_from"])
+        self.assertNotIn("deepseek-v4-flash-dp8-ep", row["keywords"])
+        self.assertIn("deepseek-ai/DeepSeek-V4-Flash-0731", row["keywords"])
+
+    def incremental_page(self, start, removed):
+        plan = kb_blackout.build_plan(
+            {
+                "mode": "incremental",
+                "family": "deepseek",
+                "model_id": DSV4F,
+                "tpu_gen": "tpu7x",
+                "start_from": start
+            }, _PACKAGE)
+        self.assertEqual(
+            [b["config_id"] for b in plan["remove_golden_blocks"]], [removed])
+        root = _staged(self, plan)
+        self.assert_row_is_generic(root)
+        page = (root / PAGES /
+                "golden-config-deepseek-v4-flash.md").read_text("utf-8")
+        self.assertIn(f"id: {start}", page)
+        self.assertIn("No ranking is possible from the configs", page)
+        self.assertNotIn("one vllm-torchtpu CI baseline", page)
+        # Neither start shows what the other config enables.
+        self.assertNotIn("Neither CI nor tpu-recipes", page)
+        self.assertIn("Whether a config enables speculative decoding", page)
+        return page
+
+    def test_new_tpu_keeps_the_model_card_only(self):
+        plan = kb_blackout.build_plan(
+            {
+                "mode": "new_tpu",
+                "family": "deepseek",
+                "model_id": DSV4F,
+                "tpu_gen": "tpu7x"
+            }, _PACKAGE)
+        self.assertEqual(plan["remove_paths"], [])
+        self.assertEqual(
+            sorted(b["config_id"] for b in plan["remove_golden_blocks"]), [
+                "dsv4-flash-tpu7x4-vtt-tp1dp8ep-ci",
+                "dsv4-flash-tpu7x4-vtt-tp1dp8ep-recipe"
+            ])
+        root = _staged(self, plan)
+        self.assert_row_is_generic(root)
+        page = (root / PAGES /
+                "golden-config-deepseek-v4-flash.md").read_text("utf-8")
+        self.assertIn("hf_id: deepseek-ai/DeepSeek-V4-Flash", page)
+        # The DeepSeek-V4-Pro Sources bullet is another model's and stays,
+        # with its tag.
+        for gone in ("2x2x1 (4 chips", "5,709", "500Gi", "v0.29.0",
+                     "HF id (CI config)", "Neither CI nor tpu-recipes",
+                     "The CI checkpoint"):
+            self.assertNotIn(gone, page)
+        self.assertIn("| HF id (official release) |", page)
+        self.assertIn("Whether a config enables speculative decoding", page)
+
+    def test_incremental_serves_only_the_start_config(self):
+        page = self.incremental_page(DSV4F_CI, DSV4F_RECIPE)
+        # The recipe config's sources go with it: its repo, its doc
+        # section, its image and its volume size.
+        for gone in ("5,381", "one tpu-recipes recipe",
+                     "No ranking: the two configs", "tpu-recipes@09a37a1",
+                     "b185118d8d", "v0.29.0", "500Gi"):
+            self.assertNotIn(gone, page)
+        # The CI config keeps its own sources.
+        for kept in ("deepseek-v4-flash-dp8-ep.baseline.json", "7de7a3f5e",
+                     "nightly-20261124-ec99d51-v0.33.0"):
+            self.assertIn(kept, page)
+
+    def test_incremental_from_the_recipe_serves_only_the_recipe(self):
+        page = self.incremental_page(DSV4F_RECIPE, DSV4F_CI)
+        # The CI config's script, baseline, measured commit, image,
+        # checkpoint ranking and settings go (tags and the
+        # `dsv4-flash-recipe-start` hand patch).
+        for gone in ("deepseek-v4-flash-dp8-ep", "7de7a3f5e", "5,709",
+                     "`-0731` vs the preview", "nightly-20261124",
+                     "HF id (CI config)", "CI baseline JSON",
+                     "NEW_MODEL_DESIGN"):
+            self.assertNotIn(gone, page)
+        # The recipe keeps its own sources: the v7x_recipes.md doc, the
+        # tpu-recipes repo, its image and its volume size.
+        for kept in ("docs/deployment/v7x_recipes.md", "tpu-recipes@09a37a1",
+                     "Docker Hub: `vllm/vllm-torchtpu:v0.29.0`", "500Gi"):
+            self.assertIn(kept, page)
+
+    def test_the_recipe_start_patch_follows_an_alias(self):
+        # The hand patch matches on start_from, not the spelling of the
+        # model, so a spec naming the -0731 alias still applies it.
+        plan = kb_blackout.build_plan(
+            {
+                "mode": "incremental",
+                "family": "deepseek",
+                "model_id": "deepseek-ai/DeepSeek-V4-Flash-0731",
+                "tpu_gen": "tpu7x",
+                "start_from": DSV4F_RECIPE
+            }, _PACKAGE)
+        self.assertIn("dsv4-flash-recipe-start",
+                      {h["patch"]
+                       for h in plan.get("hand_edits", [])})
+        page = (_staged(self, plan) / PAGES /
+                "golden-config-deepseek-v4-flash.md").read_text("utf-8")
+        for gone in ("deepseek-v4-flash-dp8-ep", "7de7a3f5e",
+                     "CI baseline JSON", "NEW_MODEL_DESIGN"):
+            self.assertNotIn(gone, page)
+
+    def test_new_tpu_drops_the_v7x_recipes_row(self):
+        plan = kb_blackout.build_plan(
+            {
+                "mode": "new_tpu",
+                "family": "deepseek",
+                "model_id": DSV4F,
+                "tpu_gen": "tpu7x"
+            }, _PACKAGE)
+        self.assertIn("vllm-torchtpu-v7x-recipes", plan["remove_rows"])
+
+
+class ShippedKimiNewVersionTest(unittest.TestCase):
+    """Kimi-K3 as a new version: the older K2.x facts stay."""
+
+    def test_k2_architecture_survives(self):
+        plan = kb_blackout.build_plan(
+            {
+                "mode": "new_version",
+                "family": "kimi",
+                "model_id": "moonshotai/Kimi-K3"
+            }, _PACKAGE)
+        root = _staged(self, plan)
+        defs = (root / "data/knowledgebase/wiki/codebases/torchtitan/"
+                "concepts/model-definitions.md").read_text("utf-8")
+        self.assertIn("Architecture shared by Kimi K2.5, K2.6, and K2.7-Code",
+                      defs)
+        self.assertNotIn("Kimi-VL", defs)
+        k27 = (root / "data/knowledgebase/wiki/codebases/torchtitan/"
+               "doc-concepts/kimi-k2-7-model.md").read_text("utf-8")
+        self.assertIn("share an architecture that pairs", k27)
+        self.assertIn("QK clipping", k27)
+        # Kimi-Linear is held out too: the TPU-only op list keeps KDA.
+        ops = (root / "data/knowledgebase/wiki/codebases/tokamax/"
+               "doc-concepts/supported-ops-and-hardware.md").read_text("utf-8")
+        self.assertIn("\n- KDA: [`kimi_delta_attention`]", ops)
+        _assert_overview_keeps_kda(self, root)
+
+
 if __name__ == "__main__":
     unittest.main()

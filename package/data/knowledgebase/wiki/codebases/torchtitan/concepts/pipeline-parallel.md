@@ -349,7 +349,7 @@ Legend:
 
 ## Recent changes
 
-<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,moonshotai/Kimi-K2.7-Code -->
 
 - `fa627bf2` updates TorchTitan from upstream `d771abb0`; for PP it brings the explicit
   `parallelism.num_pp_microbatches` count (replacing the batch-size / microbatch-size
@@ -364,7 +364,7 @@ Legend:
   derivation inside `_build_pipeline_schedule`), trainer-side microbatch splitting into
   `arg_mbs` / `kwarg_mbs` / `target_mbs`, and the shared `pipeline_with_first_stage_modules`
   wrapper, which replaces a model-specific PP function and is also registered by newly
-  added models such as Kimi K2.7 and Muse Glimmer.
+  added models such as Muse Glimmer.
 -->
 
 <!-- /kb-scope -->

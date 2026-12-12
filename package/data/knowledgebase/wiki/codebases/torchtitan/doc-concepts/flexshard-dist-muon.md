@@ -51,6 +51,9 @@ not provide.
 - **Optimizer registry.** The optimizer component registers the name `"DistMuon"` to
   `build_dist_muon`, and per-optimizer factory arguments flow through
   [`optimizer_factory_kwargs_by_name`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/optimizer/optimizer.py#L132 "torchtitan/components/optimizer/optimizer#OptimizersContainer.Config.optimizer_factory_kwargs_by_name").
+
+<!-- kb-scope kind=model_card model_ids=moonshotai/Kimi-K2.5,moonshotai/Kimi-VL-A3B-Instruct -->
+
 - **Kimi integration.** [`_dist_muon_optimizer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/config_registry.py#L294 "torchtitan/models/kimi_k2_7/config_registry#_dist_muon_optimizer") is the shared optimizer config of the
   Kimi-family, Kimi-VL and Moonlight recipes ([`kimi_k2_5`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/config_registry.py#L222 "torchtitan/models/kimi_k2_7/config_registry#kimi_k2_5"), [`kimi_vl_a3b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/config_registry.py#L176 "torchtitan/models/kimi_k2_7/config_registry#kimi_vl_a3b"),
   [`moonlight_16b_a3b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/config_registry.py#L133 "torchtitan/models/kimi_k2_7/config_registry#moonlight_16b_a3b")). A regex param group sends attention projections, dense MLP
@@ -61,6 +64,20 @@ not provide.
   Buckets keep layer 0 (large dense MLP) alone and pair subsequent MoE layers, with routed
   experts in their own bucket. [`_KimiTrainerConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/config_registry.py#L519 "torchtitan/models/kimi_k2_7/config_registry#_KimiTrainerConfig") rejects
   `tensor_parallel_degree > 1` because TP can produce unsupported `_StridedShard` layouts.
+
+<!-- kb-scope-generic
+- **Model recipe integration.** One model family's recipes share a DistMuon optimizer config. A
+  regex param group sends attention projections, dense MLP `w1/w2/w3`, routed-expert stacks, shared
+  experts and the router gate to DistMuon and everything else (embeddings, norms, biases, LM head,
+  vision tower) to AdamW. Layouts:
+  `Owned` on the `dp_shard` axis for most matrices, per-head `BlockShard` for the query and
+  key/value up-projections (block size = head dim), and a per-expert layout for routed experts.
+  Buckets keep layer 0 (large dense MLP) alone and pair subsequent MoE layers, with routed
+  experts in their own bucket. The recipes' trainer config rejects
+  `tensor_parallel_degree > 1` because TP can produce unsupported `_StridedShard` layouts.
+-->
+
+<!-- /kb-scope -->
 
 ## Why it matters / when it applies
 Muon-style optimizers operate on whole matrices, which conflicts with FSDP's flat row shards;
@@ -83,10 +100,24 @@ collectives.
   [parallel-dims-and-mesh](../concepts/parallel-dims-and-mesh.md),
   [checkpointing](../concepts/checkpointing.md),
   [model-definitions](../concepts/model-definitions.md).
+
+<!-- kb-scope kind=model_card model_ids=moonshotai/Kimi-K2.5,moonshotai/Kimi-VL-A3B-Instruct -->
+
 - Module catalogs: [module map](../catalog/index.md) (`distributed/flex_shard/*`,
   `models/kimi_k2_7/config_registry`).
+
+<!-- kb-scope-generic
+- Module catalogs: [module map](../catalog/index.md) (`distributed/flex_shard/*`).
+-->
+
+<!-- /kb-scope -->
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - Related doc-concepts: [distributed-conventions](distributed-conventions.md),
   [deepseek-v3-model](deepseek-v3-model.md).
+
+<!-- /kb-scope -->
 
 ## Source
 Extracted from `torchtitan/distributed/flex_shard/README.md` (kept in place).

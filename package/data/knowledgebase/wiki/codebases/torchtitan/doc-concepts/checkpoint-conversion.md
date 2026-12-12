@@ -5,6 +5,7 @@ provenance: doc
 source: scripts/checkpoint_conversion/README.md
 updated: 2026-10-15
 generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
+scope: {kind: guide, model_ids: [deepseek-ai/DeepSeek-V3, moonshotai/Kimi-K3]}
 ---
 # Checkpoint conversion HF <-> TorchTitan DCP, and how to verify it
 
@@ -63,7 +64,7 @@ README gives two checks, in increasing strength:
   which consolidates with the `torch_checkpointing` library's
   `consolidate_hf_safetensors_checkpoint` in a pre-finalize callback.
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,moonshotai/Kimi-VL-A3B-Instruct,moonshotai/Kimi-K3 -->
 
 - **Numerical tests.** `numerical_tests_example.py` holds the KL test for Llama 3.
   `numerical_tests_qwen3_5.py` adds top-k agreement and image inputs for Qwen 3.5, and
@@ -77,11 +78,10 @@ README gives two checks, in increasing strength:
 <!-- kb-scope-generic
 - **Numerical tests.** `numerical_tests_example.py` holds the KL test for Llama 3;
   other model-specific scripts add top-k agreement, image inputs and cross-parallelism logit
-  checks. New at this pin, `numerical_tests_kimi.py` (Kimi-VL) and
-  `numerical_tests_kimi_k3.py` (Kimi K3) run the released HF model and TorchTitan in one process
-  on the same text+image prompt and compare last-token logits, covering preprocessing, vision
-  encoder, projector and decoder; the Kimi-VL script calls `--dtype float32` "the correctness
-  gate".
+  checks. New at this pin, two multimodal scripts run the released HF model and TorchTitan in
+  one process on the same text+image prompt and compare last-token logits, covering
+  preprocessing, vision encoder, projector and decoder; one of them calls `--dtype float32` "the
+  correctness gate".
 -->
 
 <!-- /kb-scope -->
@@ -134,7 +134,7 @@ avoids the export path entirely. See [torchtpu-backend](../concepts/torchtpu-bac
 
 <!-- /kb-scope -->
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,moonshotai/Kimi-VL-A3B-Instruct,moonshotai/Kimi-K3 -->
 
 > [!warning] Doc vs code
 > - The README does not mention the Qwen 3.5 or Kimi numerical tests in this directory.
@@ -144,7 +144,7 @@ avoids the export path entirely. See [torchtpu-backend](../concepts/torchtpu-bac
 
 <!-- kb-scope-generic
 > [!warning] Doc vs code
-> - The README does not mention the newer model-specific numerical tests (Kimi among them) in
+> - The README does not mention the newer model-specific numerical tests in
 >   this directory.
 > - (Fixed at this pin: the README now names `numerical_tests_example.py` correctly and points
 >   the greedy-decode check at `experiments/rl/generate.py` instead of the missing

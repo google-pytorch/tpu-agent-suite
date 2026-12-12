@@ -54,6 +54,8 @@ Legend:
 
 The TPU kernels, grouped by the model layer they serve:
 
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 ```mermaid
 flowchart LR
   subgraph ATTN["attention"]
@@ -79,6 +81,36 @@ flowchart LR
     TOPK["top_k (SparseCore)"]
   end
 ```
+
+<!-- kb-scope-generic
+```mermaid
+flowchart LR
+  subgraph ATTN["attention"]
+    DPA["dot_product_attention"] ==>|"vmaps"| SPLASH["splash attention"]
+  end
+  subgraph SERVE["serving attention"]
+    BRPA["batched ragged paged attention"]
+    MLA["multi-head latent attention"]
+  end
+  subgraph LIN["linear attention"]
+    KDA["chunked delta-rule attention"]
+    GDN["conv1d + gated delta rule"]
+  end
+  subgraph MOE["mixture of experts"]
+    RD["ragged_dot GMM v1"]
+    G2["GMM v2"]
+    FMOE["fused EP MoE"]
+    RGR["ragged gather-reduce (SparseCore)"]
+    RD ==>|"mosaic_tpu_v2"| G2
+  end
+  subgraph LOSS["loss and sampling"]
+    LSCE["linear softmax cross-entropy"]
+    TOPK["top_k (SparseCore)"]
+  end
+```
+-->
+
+<!-- /kb-scope -->
 
 Legend:
 - `DPA` - [dot-product-attention](concepts/dot-product-attention.md)

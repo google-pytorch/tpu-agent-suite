@@ -60,10 +60,23 @@ and those are merged from downstream ranks to upstream.
   listed as validation gaps, not as unsupported features.
 
 ## Connections
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 - Code concepts: [kimi-delta-attention](../concepts/kimi-delta-attention.md) (CP path in code),
   [splash-attention](../concepts/splash-attention.md) (ring attention, the softmax-attention
   approach to sequence parallelism on TPU), [fused-moe](../concepts/fused-moe.md) (another
   communication-aware TPU kernel).
+
+<!-- kb-scope-generic
+- Code concepts: the KDA code concept page (CP path in code),
+  [splash-attention](../concepts/splash-attention.md) (ring attention, the softmax-attention
+  approach to sequence parallelism on TPU), [fused-moe](../concepts/fused-moe.md) (another
+  communication-aware TPU kernel).
+-->
+
+<!-- /kb-scope -->
+
 - Module catalogs: [module map](../catalog/index.md).
 - Related doc-concepts: [kda-chunked-forward-pipeline](kda-chunked-forward-pipeline.md),
   [kda-chunked-backward-fusion](kda-chunked-backward-fusion.md),

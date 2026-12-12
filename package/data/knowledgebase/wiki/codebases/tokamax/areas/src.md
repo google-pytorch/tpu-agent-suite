@@ -17,6 +17,8 @@ them in turn. That framework is [op-framework](../concepts/op-framework.md), and
 [kernel-catalog](../concepts/kernel-catalog.md) lists every op x backend with its purpose,
 hardware gate and dispatch order - read it first to find which kernel serves an op on TPU.
 
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 The load-bearing TPU mechanisms are the per-op Pallas Mosaic TPU kernels:
 [dot-product-attention](../concepts/dot-product-attention.md) and
 [splash-attention](../concepts/splash-attention.md) for attention,
@@ -31,6 +33,25 @@ grouped matmul, [fused-moe](../concepts/fused-moe.md) and
 [tpu-topk](../concepts/tpu-topk.md). Around them sit [autotuning](../concepts/autotuning.md),
 [benchmarking-and-serialization](../concepts/benchmarking-and-serialization.md) and the shared
 TPU plumbing in [mosaic-tpu-helpers](../concepts/mosaic-tpu-helpers.md).
+
+<!-- kb-scope-generic
+The load-bearing TPU mechanisms are the per-op Pallas Mosaic TPU kernels:
+[dot-product-attention](../concepts/dot-product-attention.md) and
+[splash-attention](../concepts/splash-attention.md) for attention,
+[ragged-dot-gmm](../concepts/ragged-dot-gmm.md) and [gmm-v2](../concepts/gmm-v2.md) for MoE
+grouped matmul, [fused-moe](../concepts/fused-moe.md) and
+[ragged-gather-reduce](../concepts/ragged-gather-reduce.md) for MoE dispatch/combine,
+[batched-ragged-paged-attention](../concepts/batched-ragged-paged-attention.md) and
+[multi-head-latent-attention](../concepts/multi-head-latent-attention.md) for serving,
+the KDA op page and
+[gated-delta-rule](../concepts/gated-delta-rule.md) for linear attention,
+[linear-softmax-cross-entropy](../concepts/linear-softmax-cross-entropy.md) for the loss, and
+[tpu-topk](../concepts/tpu-topk.md). Around them sit [autotuning](../concepts/autotuning.md),
+[benchmarking-and-serialization](../concepts/benchmarking-and-serialization.md) and the shared
+TPU plumbing in [mosaic-tpu-helpers](../concepts/mosaic-tpu-helpers.md).
+-->
+
+<!-- /kb-scope -->
 
 What the area hands out is the public `tokamax.*` surface (re-exported from these modules)
 and, through [torch-tpu-bridge](../concepts/torch-tpu-bridge.md), two of its TPU kernels to

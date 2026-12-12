@@ -1,0 +1,12 @@
+{
+  "edits": [
+    {
+      "target": "description: How tokamax's experimental DeepSeek-style MLA op",
+      "replacement": "description: How tokamax's experimental MLA op"
+    },
+    {
+      "target": "multi-head latent attention, DeepSeek MLA, mla_ragged_paged_attention",
+      "replacement": "multi-head latent attention, mla_ragged_paged_attention"
+    }
+  ]
+}

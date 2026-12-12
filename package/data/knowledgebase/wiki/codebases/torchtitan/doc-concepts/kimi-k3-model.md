@@ -5,6 +5,7 @@ provenance: doc
 source: torchtitan/models/kimi_k3/README.md
 updated: 2026-10-15
 generated: {by: wikify/0.4.1, at: 2026-10-15T04:24:09Z}
+scope: {kind: arch_spec, model_family: kimi, model_ids: [moonshotai/Kimi-K3, moonshotai/Kimi-K2-Instruct]}
 ---
 # Kimi K3 model
 
@@ -99,9 +100,14 @@ released model, a multiple of 128) but 896 experts top-16 still gives small per-
   [quantization](../concepts/quantization.md),
   [torchtpu-backend](../concepts/torchtpu-backend.md).
 - Module catalogs: [module map](../catalog/index.md).
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - Related doc-concepts: [kimi-k2-7-model](kimi-k2-7-model.md), [qwen3-5-model](qwen3-5-model.md),
   [deepseek-v3-model](deepseek-v3-model.md), [checkpoint-conversion](checkpoint-conversion.md),
   [model-registry](model-registry.md).
+
+<!-- /kb-scope -->
 
 ## Source
 Extracted from `torchtitan/models/kimi_k3/README.md` (kept in place).

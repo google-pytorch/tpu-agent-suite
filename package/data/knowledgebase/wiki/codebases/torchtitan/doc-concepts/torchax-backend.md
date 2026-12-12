@@ -5,12 +5,13 @@ provenance: doc
 source: torchtitan/experiments/torchax/README.md
 updated: 2026-10-15
 generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
+scope: {kind: guide, model_ids: [deepseek-ai/DeepSeek-V3]}
 ---
 # torchax lane: PyTorch models executed as JAX on TPU (experiments/torchax)
 
 ## Definition
 
-<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 model_ids=deepseek-ai/DeepSeek-V3 -->
 
 The torchax experiment is "LLM training on TPU using torchax - a PyTorch-on-JAX backend that
 lets you run PyTorch models on JAX devices with full XLA compilation". It keeps TorchTitan's
@@ -29,7 +30,7 @@ config system, dataloader and PyTorch model definitions, and swaps the execution
 JAX, the optimizer is optax, and parameters are sharded over a JAX named mesh `(fsdp, tp)`. Like
 the pure-JAX lane, it runs as one process per host, scans over stacked layers and uses Pallas
 splash attention. It adds optional CPU offload of decoder-layer inputs and a Pallas grouped
-matmul for MoE. The README's model list includes Llama3, DeepSeek-V3 and Conformer.
+matmul for MoE. The README's model list includes Llama3, Conformer and others.
 -->
 
 <!-- /kb-scope -->

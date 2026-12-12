@@ -54,12 +54,24 @@ communication stays in high precision.
 
   Otherwise it raises `ValueError`. The grouped-experts converter has no emulate escape, and it
   also raises without SM89+ or MI300.
+
+<!-- kb-scope kind=model_card model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - **Recipes.** [`llama3_405b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py#L370 "torchtitan/models/llama3/config_registry#llama3_405b")
   and [`deepseek_v3_671b_float8`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/config_registry.py#L292 "torchtitan/models/deepseek_v3/config_registry#deepseek_v3_671b_float8")
   are the recipes that ship with float8 (the 671B float8 recipe uses
   `filter_fqns=["lm_head", "router.gate"]` plus the grouped-experts converter; the base
   `deepseek_v3_671b` recipe is no longer quantized). [`llama3_debugmodel_float8_emulate_lora`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py#L225 "torchtitan/models/llama3/config_registry#llama3_debugmodel_float8_emulate_lora")
   is the emulate example.
+
+<!-- kb-scope-generic
+- **Recipes.** [`llama3_405b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py#L370 "torchtitan/models/llama3/config_registry#llama3_405b")
+  is one of the recipes that ship with float8.
+  [`llama3_debugmodel_float8_emulate_lora`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py#L225 "torchtitan/models/llama3/config_registry#llama3_debugmodel_float8_emulate_lora")
+  is the emulate example.
+-->
+
+<!-- /kb-scope -->
 
 > [!warning] Doc vs code
 > - The doc says quantization goes in through a `quantization=[...]` argument of

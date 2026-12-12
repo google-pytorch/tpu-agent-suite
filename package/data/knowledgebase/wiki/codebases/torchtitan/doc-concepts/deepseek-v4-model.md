@@ -5,6 +5,7 @@ provenance: doc
 source: torchtitan/models/deepseek_v4/README.md
 updated: 2026-10-15
 generated: {by: wikify/0.4.1, at: 2026-10-15T04:24:09Z}
+scope: {kind: arch_spec, model_family: deepseek, model_ids: [deepseek-ai/DeepSeek-V4-Flash, deepseek-ai/DeepSeek-V4-Pro, deepseek-ai/DeepSeek-V3]}
 ---
 # DeepSeek-V4 model
 

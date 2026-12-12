@@ -49,8 +49,19 @@ it came from and what was left out.
 ## Gaps and caveats
 - Doc extraction covered README files only. The Marimo notebooks under `docs/`,
   `CONTRIBUTING.md` and the `examples/tutorials` Colab were not ingested.
+
+<!-- kb-scope kind=model_card model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - Only the `torch_tpu/` package is indexed. `examples/` and `tests/` are not in the symbol index, so
   example-level classes (benchmark wrappers, DeepSeek test layers) are described in prose.
+
+<!-- kb-scope-generic
+- Only the `torch_tpu/` package is indexed. `examples/` and `tests/` are not in the symbol index, so
+  example-level classes (benchmark wrappers, model test layers) are described in prose.
+-->
+
+<!-- /kb-scope -->
+
 - Source links are GitHub permalinks into a private repository; readers without access
   should open the local checkout at the pin instead.
 - The synthesis lens (`synthesis_focus` in the config) is customer onboarding and optimization;

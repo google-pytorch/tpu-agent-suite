@@ -24,10 +24,22 @@ there are `N_MB + N_stages − 2` hops, so per-layer comms *time* is roughly
 `N_MB ≈ 2·N_stages`) — divided by the layer count, hence "basically free"
 (scaling-book, Part 12 (`index.py get scaling-book-gpus`)). The cost is elsewhere:
 
+<!-- kb-scope kind=recipe model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - **Bubbles**: in a naive schedule stage 0 idles except at the start and end of the
   step. Microbatching shrinks the bubble; zero-bubble schedules (the book shows DeepSeek-V3's)
   hide it by interleaving the forward matmul, the `dL/dx` matmul and the `dL/dW` matmul so
   no FLOPs are stranded (scaling-book, Part 5 (`index.py get scaling-book-training`)).
+
+<!-- kb-scope-generic
+- **Bubbles**: in a naive schedule stage 0 idles except at the start and end of the
+  step. Microbatching shrinks the bubble; zero-bubble schedules
+  hide it by interleaving the forward matmul, the `dL/dx` matmul and the `dL/dW` matmul so
+  no FLOPs are stranded (scaling-book, Part 5 (`index.py get scaling-book-training`)).
+-->
+
+<!-- /kb-scope -->
+
 - **Incompatible with ZeRO-3**: each microbatch would need its own weight AllGather with
   only `B/N_MB` tokens to amortize it; gradient reductions cannot start until the last
   microbatch clears a stage, leaving non-overlapped comms. Pair pipelining with ZeRO-1
@@ -47,9 +59,18 @@ there are `N_MB + N_stages − 2` hops, so per-layer comms *time* is roughly
   FSDP + TP (`index.py get concept-tensor-parallelism`) recipe usually reaches the
   compute-bound regime first (scaling-book, Part 5 (`index.py get scaling-book-training`)).
 
+<!-- kb-scope kind=recipe model_ids=deepseek-ai/DeepSeek-V3 -->
+
 Recipes the book cites: DeepSeek-V3 = 64-way EP × 16-way PP × 2-way ZeRO-1 on 2,048 H800;
 LLaMA-3 = 8-way TP × 16-way PP × 128-way ZeRO-1 on 16k H100
 (scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
+
+<!-- kb-scope-generic
+Recipes the book cites: LLaMA-3 = 8-way TP × 16-way PP × 128-way ZeRO-1 on 16k H100
+(scaling-book, Part 12 (`index.py get scaling-book-gpus`)).
+-->
+
+<!-- /kb-scope -->
 
 ## See also
 

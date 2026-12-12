@@ -20,6 +20,7 @@ sources:
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/graph_trainer/llama3/parallelize_autoparallel.py, title: torchtitan/experiments/graph_trainer/llama3/parallelize_autoparallel.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/examples/mamba2/parallelize.py, title: torchtitan/experiments/tpu/examples/mamba2/parallelize.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/examples/mamba3/parallelize.py, title: torchtitan/experiments/tpu/examples/mamba3/parallelize.py}
+scope: {kind: guide, model_ids: [deepseek-ai/DeepSeek-V3, moonshotai/Kimi-K3]}
 ---
 # FSDP2 sharding of decoder models (apply_fsdp_to_decoder)
 

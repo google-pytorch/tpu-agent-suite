@@ -8,11 +8,23 @@ sources: 1
 human_reviewed: true
 ---
 
+<!-- kb-scope kind=model_card model_ids=deepseek-ai/DeepSeek-V3 -->
+
 Part 12 of [*How To Scale Your Model*](2025-scaling-book.md) (added 2025-08-18): GPU chip
 anatomy mapped 1:1 onto TPU blocks, spec tables for V100–B200, NVLink nodes and the
 InfiniBand fat-tree scale-out network, collective costs within and across nodes (SHARP,
 empirical bandwidth shortfalls), and LLM scaling rooflines on GPUs (DP/TP/EP/PP) with
 DeepSeek-V3 and LLaMA-3 as worked configurations.
+
+<!-- kb-scope-generic
+Part 12 of [*How To Scale Your Model*](2025-scaling-book.md) (added 2025-08-18): GPU chip
+anatomy mapped 1:1 onto TPU blocks, spec tables for V100–B200, NVLink nodes and the
+InfiniBand fat-tree scale-out network, collective costs within and across nodes (SHARP,
+empirical bandwidth shortfalls), and LLM scaling rooflines on GPUs (DP/TP/EP/PP) with
+LLaMA-3 as a worked configuration.
+-->
+
+<!-- /kb-scope -->
 
 ## Identity & authority
 

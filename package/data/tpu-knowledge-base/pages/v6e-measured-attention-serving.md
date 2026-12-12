@@ -25,6 +25,8 @@ generator: authored
 
 # Serving attention on TPU v6e: which kernel, how many KV heads, what page size
 
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V2,deepseek-ai/DeepSeek-V3 -->
+
 You are serving a transformer on a TPU v6e and attention is where the time
 goes. Decode steps crawl as the KV cache grows, a long prompt takes far longer
 to prefill than its size suggests, a batch of requests with very different
@@ -37,6 +39,23 @@ the attention kernels that ship with JAX (`paged_attention`,
 from PyTorch through torch_tpu's `pallas.jax_op`), plus two
 `scaled_dot_product_attention` choices under `torch.compile`, and, for anyone
 writing their own attention kernel in Pallas, a set of choices inside one.
+
+<!-- kb-scope-generic
+You are serving a transformer on a TPU v6e and attention is where the time
+goes. Decode steps crawl as the KV cache grows, a long prompt takes far longer
+to prefill than its size suggests, a batch of requests with very different
+lengths wastes most of its work on padding, or you are trying to decide how
+many KV heads to keep, what page size to give the KV cache, or whether
+multi-head latent attention is worth the trouble. This page collects
+measurements on one v6e chip of those choices, using
+the attention kernels that ship with JAX (`paged_attention`,
+`ragged_paged_attention` and `splash_attention`, all Pallas kernels called
+from PyTorch through torch_tpu's `pallas.jax_op`), plus two
+`scaled_dot_product_attention` choices under `torch.compile`, and, for anyone
+writing their own attention kernel in Pallas, a set of choices inside one.
+-->
+
+<!-- /kb-scope -->
 
 Every number below is a ratio: the time with the baseline divided by the
 time with the alternative. Above one, the alternative is faster by that
@@ -185,6 +204,8 @@ you start to pay.
 
 ### Multi-head latent attention: absorb the up-projection
 
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V2,deepseek-ai/DeepSeek-V3 -->
+
 This is DeepSeek-style MLA decode: 32 sequences, 32 query heads, a compressed
 latent cache of width 512 plus a separate rotary part of width 64, per-head
 key and value width 128, bf16. The baseline decompresses the whole latent
@@ -195,6 +216,21 @@ small latent cache and nothing is decompressed: once as ordinary XLA
 operations, and once with a single-pass Pallas kernel (FlashMLA) that streams
 the latent cache through on-chip memory in 512-token blocks with an online
 softmax.
+
+<!-- kb-scope-generic
+This is MLA decode: 32 sequences, 32 query heads, a compressed
+latent cache of width 512 plus a separate rotary part of width 64, per-head
+key and value width 128, bf16. The baseline decompresses the whole latent
+cache into full per-head keys and values on every step and then runs
+attention over them. The alternatives absorb the up-projection matrices into
+the query and the output instead, so attention runs directly against the
+small latent cache and nothing is decompressed: once as ordinary XLA
+operations, and once with a single-pass Pallas kernel (FlashMLA) that streams
+the latent cache through on-chip memory in 512-token blocks with an online
+softmax.
+-->
+
+<!-- /kb-scope -->
 
 - **Absorbed, in XLA:** with 2048 tokens of context,
   28.9× faster;[^24] with 4096,

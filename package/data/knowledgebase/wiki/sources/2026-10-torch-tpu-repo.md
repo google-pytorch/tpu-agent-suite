@@ -35,12 +35,27 @@ the subwiki pages; this page records where it came from and what was left out.
   pages (`dtype-and-precision`, `error-handling`) needed nothing more. 25 concept pages were
   rebuilt by updating the existing page in place (wording, structure and diagrams kept where
   still accurate), and one page is new: `mlir-optimization-passes` (`csrc/mlir`).
+
+<!-- kb-scope kind=model_card model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - **Docs.** The doc worklist grew from 12 README files to 63 documents, including the user
   guide under `docs/markdown/`. 45 doc-concept pages now cover them; 14 guide chapters are
   title-only at this pin and produced no page. Five doc-concept pages whose source README no
   longer exists and that no current document covers were removed (DeepSeek decomposition tests,
   DeepSeek-V3 techniques, diffusers smoke tests, dynamic-shape compilation, quality benchmark
   suite); five other old slugs were rewritten from new documents.
+
+<!-- kb-scope-generic
+- **Docs.** The doc worklist grew from 12 README files to 63 documents, including the user
+  guide under `docs/markdown/`. 45 doc-concept pages now cover them; 14 guide chapters are
+  title-only at this pin and produced no page. Five doc-concept pages whose source README no
+  longer exists and that no current document covers were removed (two model-specific test and
+  technique pages, diffusers smoke tests, dynamic-shape compilation, quality benchmark
+  suite); five other old slugs were rewritten from new documents.
+-->
+
+<!-- /kb-scope -->
+
 - **Symbol index.** `catalog/symbols.tsv`: 19,064 symbols in 15,910 rows with signatures and
   doc lines; `catalog/edges.tsv`: 75,029 caller edges; `catalog/index.md`: module map over 716
   modules; 100% of documentable symbols represented. One area page (`areas/csrc.md`).

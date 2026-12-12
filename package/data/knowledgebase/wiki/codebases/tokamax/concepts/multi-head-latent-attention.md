@@ -23,6 +23,8 @@ sources:
 ---
 # Multi-Head Latent Attention (MLA) ragged paged attention on TPU
 
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V2,deepseek-ai/DeepSeek-V3 -->
+
 ## Overview
 MLA (the DeepSeek attention variant) caches one compressed latent vector `kv_c` (width
 `lkv_dim`, for example 512) plus one shared RoPE key `k_pe` (width `r_dim`, for example 64)
@@ -40,6 +42,28 @@ library-level evolution with its own tuned-parameter table and is not wired into
 Like [batched-ragged-paged-attention](./batched-ragged-paged-attention.md), both kernels
 take the vLLM-style ragged batch (`cu_q_lens`, `kv_lens`, `page_indices`, `distribution`),
 write the new tokens into the paged cache, and return `(output, updated_cache)`.
+
+<!-- kb-scope-generic
+## Overview
+MLA (multi-head latent attention) caches one compressed latent vector `kv_c` (width
+`lkv_dim`, for example 512) plus one shared RoPE key `k_pe` (width `r_dim`, for example 64)
+per token, instead of per-head K and V. tokamax implements the **absorbed** form. The caller
+has already folded the K up-projection into the query, giving `ql_nope` in latent space plus
+the RoPE part `q_pe`. Inside the kernel every query head then attends to a single shared
+"head": the score is `[ql_nope | q_pe] . [kv_c | k_pe]` and the value is `kv_c` itself. So
+the output is in latent space (`lkv_dim` wide), and the V up-projection happens after the op.
+That makes MLA multi-query attention with a very wide head. The TPU kernel exploits this by
+folding all q heads into matmul rows (`bq_sz * num_q_heads`). The op
+[`MultiHeadLatentAttention`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/base.py#L30 "tokamax/_src/ops/experimental/mla/base#MultiHeadLatentAttention") wraps the v1 kernel
+[`mla_ragged_paged_attention`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/pallas_mosaic_tpu_kernel.py#L2183 "tokamax/_src/ops/experimental/mla/pallas_mosaic_tpu_kernel#mla_ragged_paged_attention"). A second kernel,
+[`mla_ragged_paged_attention`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/kernel.py#L2302 "tokamax/_src/ops/experimental/mla/v2/kernel#mla_ragged_paged_attention") in `mla/v2`, is a
+library-level evolution with its own tuned-parameter table and is not wired into the op.
+Like [batched-ragged-paged-attention](./batched-ragged-paged-attention.md), both kernels
+take the vLLM-style ragged batch (`cu_q_lens`, `kv_lens`, `page_indices`, `distribution`),
+write the new tokens into the paged cache, and return `(output, updated_cache)`.
+-->
+
+<!-- /kb-scope -->
 
 ## Diagram
 ```mermaid
@@ -192,6 +216,9 @@ Legend:
   [`_get_autotuning_configs`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/pallas_mosaic_tpu.py#L123 "tokamax/_src/ops/experimental/mla/pallas_mosaic_tpu#PallasTpuMultiHeadLatentAttention._get_autotuning_configs") sweeps KV pages per block over
   {1, 4, 8, 16, 32, 48, 64} and VMEM limits of 50/80/100% of capacity, with
   `decode_batch_size = 8` and `num_queries_per_block = 1` fixed.
+
+<!-- kb-scope kind=measured_result model_ids=deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K2.6 tpu_gen=tpu7x -->
+
 - [`TuningKey`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L26 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey") (v2) - a frozen key of [`case`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L27 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.case")
   (batched_decode / decode_only / mixed), [`max_num_tokens`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L28 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.max_num_tokens"),
   [`actual_num_q_heads`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L29 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.actual_num_q_heads"), [`actual_lkv_dim`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L30 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.actual_lkv_dim"),
@@ -207,6 +234,27 @@ Legend:
   [`tuned_params_mapping`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L83 "tokamax/_src/ops/experimental/mla/v2/tuned_params#tuned_params_mapping.tuned_params_mapping") is a hand-maintained table. On a miss,
   [`get_tuned_params`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L1137 "tokamax/_src/ops/experimental/mla/v2/tuned_params#get_tuned_params") logs a warning and returns conservative
   defaults.
+
+<!-- kb-scope-generic
+- [`TuningKey`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L26 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey") (v2) - a frozen key of [`case`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L27 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.case")
+  (batched_decode / decode_only / mixed), [`max_num_tokens`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L28 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.max_num_tokens"),
+  [`actual_num_q_heads`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L29 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.actual_num_q_heads"), [`actual_lkv_dim`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L30 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.actual_lkv_dim"),
+  [`actual_r_dim`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L31 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.actual_r_dim"), dtypes (fp8 by default),
+  [`page_size_per_kv_packing`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L34 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.page_size_per_kv_packing"),
+  [`kv_packing`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L35 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.kv_packing"), [`max_num_seqs`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L36 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.max_num_seqs"),
+  [`pages_per_seq`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L37 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TuningKey.pages_per_seq") and options. The table entries are commented per
+  model and slice: several models, including Mistral-Small on TPU v7-8 and Mistral-Large-3
+  on v7x-16. [`TunableParams`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L50 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TunableParams")
+  holds the block sizes, [`vmem_limit_bytes`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L54 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TunableParams.vmem_limit_bytes"),
+  [`decode_batch_size`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L57 "tokamax/_src/ops/experimental/mla/v2/tuned_params#TunableParams.decode_batch_size") and `q_split`, plus a partial order (bigger
+  blocks and a smaller VMEM limit count as more OOM-prone).
+  [`tuned_params_mapping`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L83 "tokamax/_src/ops/experimental/mla/v2/tuned_params#tuned_params_mapping.tuned_params_mapping") is a hand-maintained table. On a miss,
+  [`get_tuned_params`](https://github.com/openxla/tokamax/blob/3a0a3a34a5ccb8a6ac71f343d9cc44649d73db68/tokamax/_src/ops/experimental/mla/v2/tuned_params.py#L1137 "tokamax/_src/ops/experimental/mla/v2/tuned_params#get_tuned_params") logs a warning and returns conservative
+  defaults.
+-->
+
+<!-- /kb-scope -->
+
 - The KV block buffers: `[2, batch, bkv_sz/packing + 2, packing, dim]` for nope and rope
   separately. The "+2" words absorb misaligned new tokens.
 

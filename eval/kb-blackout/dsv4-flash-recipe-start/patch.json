@@ -1,0 +1,10 @@
+{
+  "owner": "sgpyc",
+  "expires": "2027-03-31",
+  "reason": "Incremental from the DeepSeek-V4-Flash tpu-recipes config must not show the CI config: its sources (script, baseline JSON, measured commit, nightly image), and its settings, which the recipe block's caveats and the metrics notes mention. The CI sources are tagged as a measured_result dated with the CI config, so incremental from the CI config keeps them; the date rule keeps anything dated no later than the start config, so it would keep them from the later recipe config too, and a section marker cannot name the golden config it belongs to (the other lines sit in untagged model facts or in the recipe block itself). This patch swaps in the Sources section's generic text and drops the CI wording for that one start config. It matches on start_from, which names the config, so a spec that names the model by an alias still applies it. Expires with the follow-up to #459 that lets a section marker carry a config_id; remove this patch when that lands.",
+  "applies_to": {
+    "mode": "incremental",
+    "family": "deepseek",
+    "start_from": "dsv4-flash-tpu7x4-vtt-tp1dp8ep-recipe"
+  }
+}

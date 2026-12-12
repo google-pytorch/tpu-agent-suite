@@ -67,11 +67,25 @@ mathematical operations, but reducing the reads and writes at stage boundaries."
   as a baseline.
 
 ## Connections
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 - Code concepts: [kimi-delta-attention](../concepts/kimi-delta-attention.md) (backward
   kernels in code), [op-framework](../concepts/op-framework.md) (custom VJP op),
   [splash-attention](../concepts/splash-attention.md) and
   [linear-softmax-cross-entropy](../concepts/linear-softmax-cross-entropy.md) (other fused TPU
   backward kernels), [mosaic-tpu-helpers](../concepts/mosaic-tpu-helpers.md) (dot precision).
+
+<!-- kb-scope-generic
+- Code concepts: the KDA code concept page (backward
+  kernels in code), [op-framework](../concepts/op-framework.md) (custom VJP op),
+  [splash-attention](../concepts/splash-attention.md) and
+  [linear-softmax-cross-entropy](../concepts/linear-softmax-cross-entropy.md) (other fused TPU
+  backward kernels), [mosaic-tpu-helpers](../concepts/mosaic-tpu-helpers.md) (dot precision).
+-->
+
+<!-- /kb-scope -->
+
 - Module catalogs: [module map](../catalog/index.md).
 - Related doc-concepts: [kda-residuals-and-rematerialization](kda-residuals-and-rematerialization.md),
   [kda-wy-triangular-solve](kda-wy-triangular-solve.md),

@@ -58,6 +58,9 @@ communication in high precision.
   parallel implementation owns the weight (for example GraphTrainer under `spmd_types`),
   [`forward`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/mxfp8/linear.py#L368 "torchtitan/components/quantization/mxfp8/linear#MXFP8Linear.forward")
   quantizes the high-precision storage on every call.
+
+<!-- kb-scope kind=model_card model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - **Input-activation save format.** WGRAD needs the linear input in backward.
   [`input_activation_format_for_backward`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/mxfp8/linear.py#L310 "torchtitan/components/quantization/mxfp8/linear#MXFP8Linear.Config.input_activation_format_for_backward")
   is `"bf16"` (save the input, quantize it columnwise in backward; the default) or `"mxfp8"`
@@ -76,6 +79,27 @@ communication in high precision.
   [`deepseek_v3_mxfp8_linear_converter_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/config_registry.py#L31 "torchtitan/models/deepseek_v3/config_registry#deepseek_v3_mxfp8_linear_converter_config")
   (`attention.wkv_b`, `feed_forward.w2`, `shared_experts.w2`, with `fqns` limited to attention,
   shared experts and dense FFNs); Flux saves BF16 everywhere.
+
+<!-- kb-scope-generic
+- **Input-activation save format.** WGRAD needs the linear input in backward.
+  [`input_activation_format_for_backward`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/mxfp8/linear.py#L310 "torchtitan/components/quantization/mxfp8/linear#MXFP8Linear.Config.input_activation_format_for_backward")
+  is `"bf16"` (save the input, quantize it columnwise in backward; the default) or `"mxfp8"`
+  (produce rowwise and columnwise operands in forward and save the columnwise qdata and scales).
+  The converter sets it per linear from
+  [`linears_saving_inputs_for_backward_in_mxfp8`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/mxfp8/converter.py#L69 "torchtitan/components/quantization/mxfp8/converter#MXFP8LinearConverter.Config.linears_saving_inputs_for_backward_in_mxfp8")
+  (FQN substrings; an empty selector, or one matching no converted linear, raises). BF16 is "the
+  conservative default" because saving MXFP8 only helps when no other op already keeps the BF16
+  input alive (flash attention's output is the doc's example). Under full activation
+  checkpointing the configured format is applied to both the original forward and the
+  recompute, so an MXFP8-selected linear builds and discards a columnwise operand in the
+  original forward; the doc accepts that to avoid a recomputation-aware autograd contract. The
+  built-in policies, shared by Trainer and GraphTrainer, include
+  [`llama3_mxfp8_linear_converter_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py#L41 "torchtitan/models/llama3/config_registry#llama3_mxfp8_linear_converter_config")
+  (`attention.qkv_linear.wqkv`, `feed_forward.w2`); Flux saves BF16 everywhere.
+-->
+
+<!-- /kb-scope -->
+
 - **SPMD backend.** [`build`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/mxfp8/linear.py#L336 "torchtitan/components/quantization/mxfp8/linear#MXFP8Linear.Config.build")
   rejects `parallelism.spmd_backend='partial_dtensor'`: the MXFP8 matmul
   ([`_MXFP8LinearFunction`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/mxfp8/linear.py#L66 "torchtitan/components/quantization/mxfp8/linear#_MXFP8LinearFunction")) is an opaque autograd
@@ -105,6 +129,8 @@ communication in high precision.
   [`graph_trainer_llama3_8b_mxfp8`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/graph_trainer/llama3/config_registry.py#L137 "torchtitan/experiments/graph_trainer/llama3/config_registry#graph_trainer_llama3_8b_mxfp8")
   ship with MXFP8 (plus debug-model variants).
 
+<!-- kb-scope kind=model_card model_ids=deepseek-ai/DeepSeek-V3 -->
+
 > [!warning] Doc vs code
 > - **Argument name.** Every example in the doc calls `model_registry(..., quantization=[...])`.
 >   The real parameter is `converters=[...]`, and the MXFP8 recipes use it.
@@ -125,6 +151,31 @@ communication in high precision.
 > - **Example FQNs.** The combined and "671B" examples reuse Flux's
 >   `fqns=["double_blocks", "single_blocks"]`; on a DeepSeek model those match no linear, so the
 >   linear converter would convert nothing.
+
+<!-- kb-scope-generic
+> [!warning] Doc vs code
+> - **Argument name.** Every example in the doc calls `model_registry(..., quantization=[...])`.
+>   The real parameter is `converters=[...]`, and the MXFP8 recipes use it.
+> - **torchao version.** The doc's requirements say "TorchAO 0.18.0 or later". The converter's
+>   import error says the 32x32 swizzled cast kernels "are not in any release up to v0.18.0, so a
+>   nightly is required".
+> - **Who installs the FSDP wrapper.** The doc says "FSDP setup installs the unsharded-tensor
+>   wrapper immediately before sharding" and that the module "keeps an ordinary `nn.Parameter`
+>   when FSDP is not used". In the code `MXFP8Linear.__init__` installs the wrapper up front ("so
+>   no caller has to remember to do it"); without FSDP it stays inert and `forward` quantizes its
+>   storage per call.
+> - **Grouped-experts recipe.** `MXFP8GroupedExpertsConverter.Config.recipe_name` exists, but it
+>   is `Literal["mxfp8_rceil"]` (its only value).
+> - **Dispatcher name.** The doc names `DeepEPTokenDispatcher` as the padded dispatcher. The code
+>   handles `HybridEPTokenDispatcher`.
+> - **EP requirement.** The doc says "Expert parallelism (EP) must be enabled". The code does not
+>   check the EP degree. It only requires a dispatcher that can pad.
+> - **Example FQNs.** The combined and "671B" examples reuse Flux's
+>   `fqns=["double_blocks", "single_blocks"]`; on an MLA MoE model those match no linear, so the
+>   linear converter would convert nothing.
+-->
+
+<!-- /kb-scope -->
 
 ## Why it matters / when it applies
 MXFP8 is aimed at NVIDIA B200/GB200 (SM100) with a PyTorch nightly and a torchao build that has

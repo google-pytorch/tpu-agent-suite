@@ -72,7 +72,7 @@ by name without a mechanism page of their own.
 - **ragged-gather-reduce** - seeds: (subsystem: tokamax/_src/ops/ragged_gather_reduce)
 - **batched-ragged-paged-attention** - seeds: (subsystem: tokamax/_src/ops/experimental/batched_rpa)
 - **multi-head-latent-attention** - seeds: (subsystem: tokamax/_src/ops/experimental/mla)
-- **kimi-delta-attention** - seeds: (subsystem: tokamax/_src/ops/experimental/kda)
+- **kimi-delta-attention** - seeds: (subsystem: tokamax/_src/ops/experimental/kda) <!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
 - **gated-delta-rule** - seeds: (subsystem: tokamax/_src/ops/causal_conv1d_gated_delta_rule)
 - **linear-softmax-cross-entropy** - seeds: (subsystem: tokamax/_src/ops/linear_softmax_cross_entropy_loss)
 - **torch-tpu-bridge** - seeds: (subsystem: tokamax/experimental)

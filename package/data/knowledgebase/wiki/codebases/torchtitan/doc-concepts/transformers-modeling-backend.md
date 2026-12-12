@@ -8,7 +8,7 @@ generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
 ---
 # HF Transformers modeling backend: training HF model classes with TorchTitan parallelism
 
-<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen2.5-7B,Qwen/Qwen3-4B,zai-org/GLM-4.7,zai-org/GLM-5,google/gemma-4-26B-A4B-it -->
+<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen2.5-7B,Qwen/Qwen3-4B,zai-org/GLM-4.7,zai-org/GLM-5,google/gemma-4-26B-A4B-it,deepseek-ai/DeepSeek-V2-Lite,deepseek-ai/DeepSeek-V3 -->
 
 ## Definition
 This experiment lets "HF transformers models be trained with 4D parallelism + torch.compile".
@@ -29,8 +29,8 @@ Hugging Face `transformers` model class (the README pins `transformers==5.9.0`) 
 model ID and plugs it into the standard TorchTitan trainer, parallelizers, pipeline splitter and
 checkpointer. It "requires `--parallelism.spmd_backend spmd_types`". The README reports dense
 models tested with FSDP/CP/TP/PP and `torch.compile` (Llama-3.2-1B, Mistral-7B, phi-2,
-OLMo-7B, and others) and, new at this pin, MoE models (Mixtral-8x7B, OLMoE-1B-7B,
-DeepSeek-V2-Lite/V3) whose MoE block
+OLMo-7B, and others) and, new at this pin, MoE models (Mixtral-8x7B, OLMoE-1B-7B
+and MLA models) whose MoE block
 is swapped for TorchTitan's grouped-experts MoE.
 -->
 
@@ -128,7 +128,7 @@ is swapped for TorchTitan's grouped-experts MoE.
 
 <!-- /kb-scope -->
 
-<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-30B-A3B,zai-org/GLM-4.7,zai-org/GLM-5,google/gemma-4-26B-A4B-it -->
+<!-- kb-scope kind=model_card model_ids=Qwen/Qwen3-30B-A3B,zai-org/GLM-4.7,zai-org/GLM-5,google/gemma-4-26B-A4B-it,deepseek-ai/DeepSeek-V2-Lite,deepseek-ai/DeepSeek-V3 -->
 
 - **MoE parallelism matrix.** The README's table, validated at debug scale (2-step loss
   decreasing), with FSDP composing with every axis:
@@ -154,7 +154,7 @@ is swapped for TorchTitan's grouped-experts MoE.
   | Model(s) | attn | TP | EP | CP |
   |---|---|---|---|---|
   | Mixtral-8x7B, OLMoE-1B-7B | GQA | yes | yes | yes |
-  | DeepSeek-V2-Lite, V3 | MLA | yes | yes | yes (flex+CP verified on V2-Lite) |
+  | MLA models | MLA | yes | yes | yes (flex+CP verified) |
   | DSA models | MLA + DSA | no | yes | no |
 
   The README's reasons for the gaps: the DSA indexer "fails loud under TP" and CP is not

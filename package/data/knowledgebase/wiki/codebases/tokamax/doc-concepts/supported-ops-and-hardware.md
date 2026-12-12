@@ -66,6 +66,9 @@ their `tokamax._src...` modules.
 - Two ops are reachable from PyTorch on TPU through the torch_tpu bridge: LSCE and batched RPA.
 
 ## Connections
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 - Code concepts: [kernel-catalog](../concepts/kernel-catalog.md) (the authoritative matrix),
   [dot-product-attention](../concepts/dot-product-attention.md),
   [splash-attention](../concepts/splash-attention.md),
@@ -78,6 +81,24 @@ their `tokamax._src...` modules.
   [ragged-gather-reduce](../concepts/ragged-gather-reduce.md),
   [gated-delta-rule](../concepts/gated-delta-rule.md), [fused-moe](../concepts/fused-moe.md),
   [torch-tpu-bridge](../concepts/torch-tpu-bridge.md).
+
+<!-- kb-scope-generic
+- Code concepts: [kernel-catalog](../concepts/kernel-catalog.md) (the authoritative matrix),
+  [dot-product-attention](../concepts/dot-product-attention.md),
+  [splash-attention](../concepts/splash-attention.md),
+  [ragged-dot-gmm](../concepts/ragged-dot-gmm.md), [gmm-v2](../concepts/gmm-v2.md),
+  [linear-softmax-cross-entropy](../concepts/linear-softmax-cross-entropy.md),
+  the KDA op page,
+  [batched-ragged-paged-attention](../concepts/batched-ragged-paged-attention.md),
+  [multi-head-latent-attention](../concepts/multi-head-latent-attention.md),
+  [tpu-topk](../concepts/tpu-topk.md),
+  [ragged-gather-reduce](../concepts/ragged-gather-reduce.md),
+  [gated-delta-rule](../concepts/gated-delta-rule.md), [fused-moe](../concepts/fused-moe.md),
+  [torch-tpu-bridge](../concepts/torch-tpu-bridge.md).
+-->
+
+<!-- /kb-scope -->
+
 - Module catalogs: [module map](../catalog/index.md).
 - Related doc-concepts: [implementation-selection-and-fallback](implementation-selection-and-fallback.md),
   [kda-chunked-forward-pipeline](kda-chunked-forward-pipeline.md).

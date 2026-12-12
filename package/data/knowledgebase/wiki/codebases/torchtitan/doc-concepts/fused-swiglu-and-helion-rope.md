@@ -38,6 +38,9 @@ checkpoint compatibility through state-dict hooks, and making custom kernels tra
 `torch.compile`.
 
 ## In torchtitan (grounded)
+
+<!-- kb-scope kind=model_card model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - **Fused SwiGLU.** [`fused_swiglu`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L585 "torchtitan/overrides/fused_swiglu#fused_swiglu")
   is now an `exact=True` override on `FeedForward.Config` with no `fqns` (activate it as
   `torchtitan.overrides.fused_swiglu.fused_swiglu`). It builds [`FusedSwiGLU`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L450 "torchtitan/overrides/fused_swiglu#FusedSwiGLU"),
@@ -63,6 +66,37 @@ checkpoint compatibility through state-dict hooks, and making custom kernels tra
   activated by its own `module.function` target, DeepSeek-V3 recipes list both
   `...fused_swiglu.fused_swiglu` and `...fused_swiglu.fused_grouped_experts` through
   [`enable_fused_swiglu`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/config_registry.py#L55 "torchtitan/models/deepseek_v3/config_registry#enable_fused_swiglu").
+
+<!-- kb-scope-generic
+- **Fused SwiGLU.** [`fused_swiglu`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L585 "torchtitan/overrides/fused_swiglu#fused_swiglu")
+  is now an `exact=True` override on `FeedForward.Config` with no `fqns` (activate it as
+  `torchtitan.overrides.fused_swiglu.fused_swiglu`). It builds [`FusedSwiGLU`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L450 "torchtitan/overrides/fused_swiglu#FusedSwiGLU"),
+  whose [`forward`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L472 "torchtitan/overrides/fused_swiglu#FusedSwiGLU.forward")
+  runs the `w13` Linear, unflattens the output to `(hidden, 2)`, and calls the fused
+  [`silu_and_mul_op`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L301 "torchtitan/overrides/fused_swiglu#silu_and_mul_op")
+  (`torchtitan::silu_and_mul`, a Triton kernel). Because gate/up rows are interleaved, sharding
+  row axis 0 gives each TP rank matching slices of both projections (the Megatron
+  column-parallel layout), through the ordinary `Linear` `ShardingConfig`; keeping `w13` a
+  standard `Linear` also lets config-time linear converters replace it. A second exact override,
+  [`dist_gemm_fused_swiglu`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L594 "torchtitan/overrides/fused_swiglu#dist_gemm_fused_swiglu"),
+  targets [`DistGEMMFeedForward`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/dist_gemm.py#L178 "torchtitan/models/common/dist_gemm#DistGEMMFeedForward")
+  and builds [`DistGEMMFusedSwiGLU`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L507 "torchtitan/overrides/fused_swiglu#DistGEMMFusedSwiGLU"),
+  so the dist-GEMM TP overlap "cannot be replaced accidentally by the regular fused
+  implementation" (README; used with
+  [`llama3_debugmodel_dist_gemm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py#L122 "torchtitan/models/llama3/config_registry#llama3_debugmodel_dist_gemm")).
+  The same module also registers
+  [`fused_grouped_experts`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L710 "torchtitan/overrides/fused_swiglu#fused_grouped_experts")
+  for `GroupedExperts.Config`, which builds
+  [`FusedGroupedExperts`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L600 "torchtitan/overrides/fused_swiglu#FusedGroupedExperts")
+  with an `(E, F, 2, D)` weight and `torch._grouped_mm` (not `exact`; it returns any non-stock
+  config unchanged). The README does not mention this override. Since each override is now
+  activated by its own `module.function` target, MLA MoE recipes list both
+  `...fused_swiglu.fused_swiglu` and `...fused_swiglu.fused_grouped_experts` through a
+  recipe helper (`enable_fused_swiglu`).
+-->
+
+<!-- /kb-scope -->
+
 - **Checkpoint hooks.** [`_split_w13_on_save`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L478 "torchtitan/overrides/fused_swiglu#FusedSwiGLU._split_w13_on_save")
   saves `w13.weight` as the stock `w1.weight` / `w3.weight`, and
   [`_merge_w13_on_load`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/fused_swiglu.py#L490 "torchtitan/overrides/fused_swiglu#FusedSwiGLU._merge_w13_on_load")
@@ -105,6 +139,8 @@ checkpoint compatibility through state-dict hooks, and making custom kernels tra
   builds [`TritonOffsetRMSNorm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/overrides/offset_rmsnorm.py#L306 "torchtitan/overrides/offset_rmsnorm#TritonOffsetRMSNorm");
   activate it with `--override.imports torchtitan.overrides.offset_rmsnorm.triton_offset_rmsnorm`.
 
+<!-- kb-scope kind=model_card model_ids=deepseek-ai/DeepSeek-V3 -->
+
 > [!warning] Doc vs code
 > - The README says `helion` is optional and the module "falls back to the PyTorch RoPE when it
 >   (or CUDA) is unavailable". The fallback exists only for unsupported inputs, including
@@ -114,6 +150,20 @@ checkpoint compatibility through state-dict hooks, and making custom kernels tra
 >   `torchtitan/overrides/`; the directory also ships `offset_rmsnorm.py`, `fused_mla.py`
 >   (DeepSeek-V3 fused MLA Q/KV assembly) and `moe_token_dispatcher.py` (DeepEP / HybridEP
 >   dispatcher overrides).
+
+<!-- kb-scope-generic
+> [!warning] Doc vs code
+> - The README says `helion` is optional and the module "falls back to the PyTorch RoPE when it
+>   (or CUDA) is unavailable". The fallback exists only for unsupported inputs, including
+>   non-CUDA tensors. If `helion` is not installed, the factory raises `ImportError` while the
+>   override is being applied.
+> - The README's file table lists only `fused_swiglu.py` and `helion_rope.py` under
+>   `torchtitan/overrides/`; the directory also ships `offset_rmsnorm.py`, `fused_mla.py`
+>   (fused MLA Q/KV assembly) and `moe_token_dispatcher.py` (DeepEP / HybridEP
+>   dispatcher overrides).
+-->
+
+<!-- /kb-scope -->
 
 ## Why it matters / when it applies
 These two files are the templates to copy when writing a new override. Copy the weight-layout
@@ -154,8 +204,13 @@ layout helps on TPU.
   [torchtpu-backend](../concepts/torchtpu-backend.md).
 - Module catalogs: [module map](../catalog/index.md) (`overrides/fused_swiglu`,
   `overrides/helion_rope`, `overrides/offset_rmsnorm`, `experiments/tpu/overrides/*`).
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - Related doc-concepts: [kernel-overrides](kernel-overrides.md),
   [qwen3-5-model](qwen3-5-model.md), [deepseek-v3-model](deepseek-v3-model.md).
+
+<!-- /kb-scope -->
 
 ## Source
 Extracted from `torchtitan/overrides/README.md` (kept in place).

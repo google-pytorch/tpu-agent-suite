@@ -1,0 +1,12 @@
+{
+  "edits": [
+    {
+      "target": "[kimi-delta-attention](",
+      "replacement": "[chunked-kda]("
+    },
+    {
+      "target": "How tokamax's experimental Kimi Delta Attention op dispatches",
+      "replacement": "How tokamax's experimental KDA op dispatches"
+    }
+  ]
+}

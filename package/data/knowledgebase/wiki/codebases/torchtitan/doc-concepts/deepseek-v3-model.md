@@ -5,6 +5,7 @@ provenance: doc
 source: torchtitan/models/deepseek_v3/README.md
 updated: 2026-10-15
 generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
+scope: {kind: arch_spec, model_family: deepseek, model_ids: [deepseek-ai/DeepSeek-V3]}
 ---
 # DeepSeek-V3 model
 
@@ -22,6 +23,9 @@ the README says they keep the model parameters and checkpoint layout. **Checkpoi
 tensors, via `scripts/checkpoint_conversion/convert_from_hf.py`.
 
 ## In torchtitan (grounded)
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-K2.7-Code,moonshotai/Kimi-K2-Instruct -->
+
 - **Model.** [`DeepSeekV3Model`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/model.py#L237 "torchtitan/models/deepseek_v3/model#DeepSeekV3Model") with
   [`DeepSeekV3TransformerBlock`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/model.py#L162 "torchtitan/models/deepseek_v3/model#DeepSeekV3TransformerBlock"); attention is Multi-head Latent
   Attention, [`deepseek_v3 Attention`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/model.py#L32 "torchtitan/models/deepseek_v3/model#Attention"), configured by
@@ -35,6 +39,24 @@ tensors, via `scripts/checkpoint_conversion/convert_from_hf.py`.
   see [kimi-k2-7-model](kimi-k2-7-model.md)). MoE layers use the shared
   [`TokenChoiceTopKRouter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/moe.py#L586 "torchtitan/models/common/moe#TokenChoiceTopKRouter") (sigmoid scores, node-limited group routing)
   and [`GroupedExperts`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/moe.py#L440 "torchtitan/models/common/moe#GroupedExperts").
+
+<!-- kb-scope-generic
+- **Model.** [`DeepSeekV3Model`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/model.py#L237 "torchtitan/models/deepseek_v3/model#DeepSeekV3Model") with
+  [`DeepSeekV3TransformerBlock`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/model.py#L162 "torchtitan/models/deepseek_v3/model#DeepSeekV3TransformerBlock"); attention is Multi-head Latent
+  Attention, [`deepseek_v3 Attention`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/model.py#L32 "torchtitan/models/deepseek_v3/model#Attention"), configured by
+  [`q_lora_rank`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/model.py#L49 "torchtitan/models/deepseek_v3/model#Attention.Config.q_lora_rank"),
+  [`kv_lora_rank`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/model.py#L50 "torchtitan/models/deepseek_v3/model#Attention.Config.kv_lora_rank"),
+  [`qk_nope_head_dim`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/model.py#L53 "torchtitan/models/deepseek_v3/model#Attention.Config.qk_nope_head_dim"),
+  [`qk_rope_head_dim`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/model.py#L54 "torchtitan/models/deepseek_v3/model#Attention.Config.qk_rope_head_dim") and
+  [`v_head_dim`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/model.py#L55 "torchtitan/models/deepseek_v3/model#Attention.Config.v_head_dim") (built by
+  [`make_mla_attention_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/__init__.py#L85 "torchtitan/models/deepseek_v3/__init__#make_mla_attention_config"), called from
+  [`build_mla_moe_layers`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/__init__.py#L175 "torchtitan/models/deepseek_v3/__init__#build_mla_moe_layers")). MoE layers use the shared
+  [`TokenChoiceTopKRouter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/moe.py#L586 "torchtitan/models/common/moe#TokenChoiceTopKRouter") (sigmoid scores, node-limited group routing)
+  and [`GroupedExperts`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/moe.py#L440 "torchtitan/models/common/moe#GroupedExperts").
+-->
+
+<!-- /kb-scope -->
+
 - **Flavors and recipes.** [`deepseekv3_configs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/__init__.py#L708 "torchtitan/models/deepseek_v3/__init__#deepseekv3_configs") has
   debugmodel, 16B, 236B and 671B ([`_16b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/__init__.py#L406 "torchtitan/models/deepseek_v3/__init__#_16b"),
   [`_671b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/__init__.py#L557 "torchtitan/models/deepseek_v3/__init__#_671b")); the recipes are
@@ -98,10 +120,15 @@ kernels, so a TPU run keeps the stock modules (or needs a Pallas equivalent).
   [dataloading-and-tokenizer](../concepts/dataloading-and-tokenizer.md),
   [torchtpu-backend](../concepts/torchtpu-backend.md).
 - Module catalogs: [module map](../catalog/index.md).
+
+<!-- kb-scope kind=guide model_ids=moonshotai/Kimi-K2-Instruct -->
+
 - Related doc-concepts: [model-registry](model-registry.md), [qwen3-model](qwen3-model.md),
   [deepseek-v4-model](deepseek-v4-model.md), [kimi-k2-7-model](kimi-k2-7-model.md),
   [kernel-overrides](kernel-overrides.md), [fused-swiglu-and-helion-rope](fused-swiglu-and-helion-rope.md),
   [checkpoint-conversion](checkpoint-conversion.md), [tpu-training-recipes](tpu-training-recipes.md).
+
+<!-- /kb-scope -->
 
 ## Source
 Extracted from `torchtitan/models/deepseek_v3/README.md` (kept in place).

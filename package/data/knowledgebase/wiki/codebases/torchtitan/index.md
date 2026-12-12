@@ -104,7 +104,13 @@ Concepts extracted from the project's own docs (README / `docs/`), grounded to t
 - [config-system-conventions](doc-concepts/config-system-conventions.md)
 - [dapo-math-rl-recipe](doc-concepts/dapo-math-rl-recipe.md)
 - [dataset-mixing-and-packing](doc-concepts/dataset-mixing-and-packing.md)
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - [deepseek-v3-model](doc-concepts/deepseek-v3-model.md)
+
+<!-- /kb-scope -->
+
 - [deepseek-v4-model](doc-concepts/deepseek-v4-model.md)
 - [distributed-conventions](doc-concepts/distributed-conventions.md)
 - [ep-overlap-graph-chunking](doc-concepts/ep-overlap-graph-chunking.md)
@@ -122,8 +128,14 @@ Concepts extracted from the project's own docs (README / `docs/`), grounded to t
 - [ironwood-tpu7x-recipes](doc-concepts/ironwood-tpu7x-recipes.md)
 - [jax-backend](doc-concepts/jax-backend.md)
 - [kernel-overrides](doc-concepts/kernel-overrides.md)
+
+<!-- kb-scope kind=guide model_ids=moonshotai/Kimi-K2-Instruct,moonshotai/Kimi-K3 -->
+
 - [kimi-k2-7-model](doc-concepts/kimi-k2-7-model.md)
 - [kimi-k3-model](doc-concepts/kimi-k3-model.md)
+
+<!-- /kb-scope -->
+
 - [llama3-model](doc-concepts/llama3-model.md)
 - [long-context-training-recipe](doc-concepts/long-context-training-recipe.md)
 - [model-authoring-conventions](doc-concepts/model-authoring-conventions.md)

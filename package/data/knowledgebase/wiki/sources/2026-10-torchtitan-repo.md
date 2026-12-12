@@ -28,7 +28,7 @@ the subwiki pages; this page records where it came from and what was left out.
 
 ## What changed in the repo, and what the ingest did about it
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Pro,moonshotai/Kimi-K2.7-Code,moonshotai/Kimi-K3 -->
 
 - **One upstream rebase dominates.** `fa627bf2` brings in pytorch/torchtitan as of 2026-09-11.
   Activations are flattened to one `[T]` token stream (the TPU lane reshapes back to `[B, L]`
@@ -48,7 +48,7 @@ the subwiki pages; this page records where it came from and what was left out.
   replaced by `ShardingConfig` declarations, context parallel becomes a config transform that
   requires the `spmd_types` backend, the `full_dtensor` backend is gone, and checkpointing,
   optimizers and data loading become packages (`components/checkpointer/`, `components/optimizer/`,
-  `components/data/` on Grain). New model packages: DeepSeek-V4, Kimi K2.7 and K3, Muse Glimmer
+  `components/data/` on Grain). New model packages: Muse Glimmer
   and others; new top-level `README.md` and `torchtitan_recipes/`.
 -->
 
@@ -84,7 +84,7 @@ the subwiki pages; this page records where it came from and what was left out.
   where still accurate) with a `## Recent changes` section; 262 moved symbols were relinked
   first (43 citations in 9 pages). No concept page was added or removed.
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Pro,moonshotai/Kimi-K2.7-Code,moonshotai/Kimi-K3 -->
 
 - **Docs.** The doc worklist grew from 48 to 68 documents (23 new, 3 gone: the Forge README, and
   the MXFP8 doc and the Mamba2 recipe, which moved). Doc-concept pages went from 45 to 56: 43
@@ -98,9 +98,9 @@ the subwiki pages; this page records where it came from and what was left out.
 <!-- kb-scope-generic
 - **Docs.** The doc worklist grew from 48 to 68 documents (23 new, 3 gone: the Forge README, and
   the MXFP8 doc and the Mamba2 recipe, which moved). Doc-concept pages went from 45 to 56: 43
-  old slugs reused and updated, 13 new (Grain data pipeline, dataset mixing and packing, NVFP4,
+  old slugs reused and updated, 13 new (among them Grain data pipeline, dataset mixing and packing, NVFP4,
   FlexShard with DistMuon, full configurations and recipes, model config transforms, Llama 3,
-  DeepSeek-V4, Kimi K2.7, Kimi K3, Muse Glimmer, DAPO math RL recipe, verifiers RL integration),
+  Muse Glimmer, DAPO math RL recipe, verifiers RL integration),
   2 removed because their source doc is gone and no current doc covers them (`forge-engine`:
   `experiments/forge/` was deleted upstream; `tpu-model-parity-tests`: its per-model test README
   is gone).

@@ -3,6 +3,34 @@
 Append-only event log. Newest entries at the top.
 Parse recent entries: `grep "^## \[" log.md | head -10`
 
+## [2026-12-11] manual | kb-scope tags fixed in four more wiki pages
+
+**Operation**: manual (human-directed: third round of review fixes to the kb-scope tags of the 2026-12-08 entry)
+**Pages created**: none
+**Pages updated**: `wiki/codebases/tokamax/overview.md` (the single-line tags on the diagram legend's delta-attention entry and its task-table row are dropped; the `kda-frontmatter` hand patch relabels their links under a blackout, so both lines stay with the diagram and the pages they point to), `wiki/codebases/torchtitan/concepts/context-parallel.md` (the `guide` section on `preprocess_inputs` also lists the K2.7 model whose method it cites), `wiki/codebases/torchtitan/doc-concepts/flexshard-dist-muon.md` (the Module catalogs line that names the other family's config registry is a `model_card` section with a `kb-scope-generic` part, tagged like the integration section it points to) and `wiki/sources/2025-scaling-book-gpus.md` (the intro section is a `model_card`, not a `recipe`: it describes the chapter)
+**Notes**: Markers are HTML comments, so the rendered pages are unchanged; no technical claim changed, `human_reviewed` unchanged.
+
+## [2026-12-11] manual | kb-scope tags fixed in three more wiki pages
+
+**Operation**: manual (human-directed: second round of review fixes to the kb-scope tags of the 2026-12-08 entry)
+**Pages created**: none
+**Pages updated**: `wiki/codebases/tokamax/doc-concepts/supported-ops-and-hardware.md` (the single-line tag on the delta-attention bullet of the TPU-only op list is dropped; the `kda-frontmatter` hand patch relabels the bullet under a blackout, as it does the kernel catalog rows, so the list keeps the op), `wiki/codebases/torchtitan/concepts/model-definitions.md` (the latent-attention model's architecture section lists only that model; the clause on the other family reusing its attention config moves to its own sentence in its own section, so a blackout of that family keeps the architecture) and `wiki/codebases/torchtitan/doc-concepts/float8-training.md` (the Recipes bullet is a `model_card` with a `kb-scope-generic` part instead of a `guide`, so a blackout drops that model's float8 recipe and its converter settings and keeps the Llama 3 recipes)
+**Notes**: Markers are HTML comments, so the rendered pages are unchanged apart from the moved clause; no technical claim changed, `human_reviewed` unchanged.
+
+## [2026-12-11] manual | kb-scope tags fixed in three wiki pages
+
+**Operation**: manual (human-directed: review fixes to the kb-scope tags of the previous entry)
+**Pages created**: none
+**Pages updated**: `wiki/codebases/tokamax/concepts/kernel-catalog.md` (three single-line tags dropped from the delta-attention kernel and dispatch rows; the `kda-frontmatter` hand patch relabels them under a blackout, so the catalog keeps its Mosaic TPU rows), `wiki/codebases/torchtitan/concepts/model-definitions.md` (one `arch_spec` section also lists the model its text tower is named after) and `wiki/codebases/torchtitan/doc-concepts/mxfp8-training.md` (the save-policy section is a `model_card` with a `kb-scope-generic` part instead of a `guide`, so a blackout drops that model's policy)
+**Notes**: Markers are HTML comments, so the rendered pages are unchanged; no technical claim changed, `human_reviewed` unchanged.
+
+## [2026-12-08] manual | kb-scope tags for two more model families
+
+**Operation**: manual (human-directed: tag model-specific text so a per-eval knowledge-base blackout can hold the two families of the new registry pages out)
+**Pages created**: none
+**Pages updated**: 67 pages under `wiki/codebases/tokamax/`, `wiki/codebases/torch_tpu/`, `wiki/codebases/torchtitan/`, `wiki/concepts/` (`critical-batch-size.md`, `expert-parallelism.md`, `mfu.md`, `pipeline-parallelism.md`) and `wiki/sources/` (the scaling-book, torch-tpu and torchtitan repo pages), plus `config/tokamax.md`: the families' mentions are wrapped in `kb-scope` sections, rows or lines (`arch_spec`, `model_card`, `recipe` or `measured_result`), most with a `kb-scope-generic` part. The torchtitan per-model pages carry a frontmatter `scope` and go whole; the tokamax kernel pages (the delta-attention concept page and its six design pages, the latent-attention page) stay in a generic form. Mentions that are only code names (package names, module paths, symbol-catalog rows) get `kind: guide` tags, which no blackout removes; twelve torchtitan pages whose frontmatter or other-family sections hold such names carry a frontmatter `guide` scope. Existing tags of other families that also cover these mentions list the new models
+**Notes**: Markers are HTML comments, so the rendered pages are unchanged; no technical claim changed, `human_reviewed` unchanged. Without the tags a blackout of those families kept these mentions. Frontmatter fields, a row id and wikify-generated index, catalog and `area:auto` rows that markers cannot reach (generated files are not hand-edited) are rewritten under a blackout by two hand patches under `eval/kb-blackout/`, until those can carry generic parts.
+
 ## [2026-12-07] manual | kb-scope model id added in two torchtitan wiki pages
 
 **Operation**: manual (human-directed: a model named on these pages now has a golden-config page, so a per-eval knowledge-base blackout can hold it out)

@@ -30,26 +30,6 @@ kb_scope = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(kb_scope)
 
 GLM52 = "zai-org/GLM-5.2-FP8"
-QWEN_MODELS = {
-    "Qwen/Qwen3.5-397B-A17B-FP8",
-    "Qwen/Qwen3.5-35B-A3B-FP8",
-    "Qwen/Qwen3.5-27B",
-    "Qwen/Qwen3.6-27B",
-    "Qwen/Qwen3.8-27B",
-    "Qwen/Qwen3-32B",
-    "Qwen/Qwen3-30B-A3B",
-    "Qwen/Qwen3-235B-A22B",
-    "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8",
-    "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
-    "Qwen/Qwen3-Next-80B-A3B-Instruct",
-}
-GEMMA_MODELS = {"google/gemma-4-31B-it", "google/gemma-4-26B-A4B-it"}
-LLAMA33 = "meta-llama/Llama-3.3-70B-Instruct"
-
-# Models whose untagged mentions fail the lint. The rest are printed, so the
-# list grows one model at a time as its content is tagged: GLM-5.2 first,
-# then the Qwen models, then Gemma 4 and Llama-3.3-70B.
-ENFORCED_MODELS = {GLM52, LLAMA33} | QWEN_MODELS | GEMMA_MODELS
 
 # Mentions that are generic and need no tag: row id or package-relative
 # path -> why.
@@ -531,9 +511,9 @@ class DecideTest(unittest.TestCase):
                     kb_scope.load_spec(spec, self.reg)
 
 
-def _rows():
+def _rows(package=_PACKAGE):
     out = []
-    for path in sorted((_PACKAGE / kb_scope.INDEX_DIR).glob("*.jsonl")):
+    for path in sorted((package / kb_scope.INDEX_DIR).glob("*.jsonl")):
         if path.name in kb_scope.NOT_ENTRIES:
             continue
         out += [
@@ -553,10 +533,10 @@ def _row_page(row) -> str | None:
     return url.split(marker, 1)[1] if marker in url else None
 
 
-def _pages():
+def _pages(package=_PACKAGE):
     for tree in (kb_scope.PAGE_DIR, kb_scope.WIKI_DIR):
-        for p in sorted((_PACKAGE / tree).rglob("*.md")):
-            yield p.relative_to(_PACKAGE).as_posix(), p.read_text("utf-8")
+        for p in sorted((package / tree).rglob("*.md")):
+            yield p.relative_to(package).as_posix(), p.read_text("utf-8")
 
 
 def _is_registry_page(rel: str) -> bool:
@@ -595,102 +575,122 @@ class ShippedTagsTest(unittest.TestCase):
                         kb_scope.scope_errors(row["scope"], row["id"]), [])
 
 
-class CoverageLintTest(unittest.TestCase):
+def _coverage(package=_PACKAGE):
     """Content that names a registry model carries a tag that covers it.
 
-    Rows are read where a caller or the ranking sees them (id, url,
-    keywords, summary, note, verified_from); pages line by line, outside the
-    model pages, which are the registry and tagged by their own frontmatter
-    and blocks. A line is covered by a section or page tag naming the model,
-    or by the rows that read the page when each has a non-guide tag covering
-    the model and no generic (the page goes with them).
+    Returns every registry model's untagged mentions (hf_id -> places) and
+    the family-only tags without kind guide. Rows are read where a caller or
+    the ranking sees them (id, url, keywords, summary, note, verified_from);
+    pages line by line, outside the model pages, which are the registry and
+    tagged by their own frontmatter and blocks. A line is covered by a
+    section or page tag naming the model, or by the rows that read the page
+    when each has a non-guide tag covering the model and no generic (the page
+    goes with them).
     """
+    reg = kb_scope.load_registry(package)
+    rows = _rows(package)
+    pages = list(_pages(package))
+    readers: dict[str, list[dict]] = {}
+    for row in rows:
+        page = _row_page(row)
+        if page:
+            readers.setdefault(page, []).append(row)
+    missing: dict[str, list[str]] = {}
+    warnings: list[str] = []
 
-    def test_registry_models_are_tagged(self):
-        reg = kb_scope.load_registry(_PACKAGE)
-        rows = _rows()
-        readers: dict[str, list[dict]] = {}
+    for model in reg.models:
+        pat = kb_scope.mention_pattern(model.names())
+        out = missing.setdefault(model.hf_id, [])
         for row in rows:
             page = _row_page(row)
-            if page:
-                readers.setdefault(page, []).append(row)
-        missing: dict[str, list[str]] = {}
-        warnings: list[str] = []
+            if page and _is_registry_page(page):
+                continue
+            text = " ".join([
+                row.get("id", ""),
+                row.get("url", ""),
+                row.get("summary", ""),
+                row.get("note", ""),
+                row.get("verified_from", ""),
+            ] + list(row.get("keywords") or []))
+            if not pat.search(text) or row["id"] in ALLOWLIST:
+                continue
+            scope = row.get("scope")
+            if not (scope and kb_scope.covers(scope, model, reg)):
+                out.append(f"row {row['id']}")
+            elif pat.search(json.dumps(row.get("generic") or {})):
+                out.append(f"row {row['id']} (its generic)")
+        for rel, text in pages:
+            if _is_registry_page(rel) or rel in ALLOWLIST:
+                continue
+            if not pat.search(text):
+                continue
+            scope = kb_scope.page_scope(text, rel)
+            if scope and kb_scope.covers(scope, model, reg):
+                continue
+            if _goes_with_its_rows(readers.get(rel, []), model, reg):
+                continue
+            secs = kb_scope.find_sections(text, rel)
+            for s in secs:
+                if s.generic and pat.search(s.generic) and \
+                        kb_scope.covers(s.scope, model, reg):
+                    out.append(f"{rel}:{s.start_line} (its generic part)")
+            for n, line in enumerate(text.splitlines(), 1):
+                if not pat.search(line):
+                    continue
+                if not any(s.start_line <= n <= s.end_line
+                           and kb_scope.covers(s.scope, model, reg)
+                           for s in secs):
+                    out.append(f"{rel}:{n}")
 
-        for model in reg.models:
-            pat = kb_scope.mention_pattern(model.names())
-            out = missing.setdefault(model.hf_id, [])
-            for row in rows:
-                page = _row_page(row)
-                if page and _is_registry_page(page):
-                    continue
-                text = " ".join([
-                    row.get("id", ""),
-                    row.get("url", ""),
-                    row.get("summary", ""),
-                    row.get("note", ""),
-                    row.get("verified_from", ""),
-                ] + list(row.get("keywords") or []))
-                if not pat.search(text) or row["id"] in ALLOWLIST:
-                    continue
-                scope = row.get("scope")
-                if not (scope and kb_scope.covers(scope, model, reg)):
-                    out.append(f"row {row['id']}")
-                elif pat.search(json.dumps(row.get("generic") or {})):
-                    out.append(f"row {row['id']} (its generic)")
-            for rel, text in _pages():
-                if _is_registry_page(rel) or rel in ALLOWLIST:
-                    continue
-                if not pat.search(text):
-                    continue
-                scope = kb_scope.page_scope(text, rel)
-                if scope and kb_scope.covers(scope, model, reg):
-                    continue
-                if _goes_with_its_rows(readers.get(rel, []), model, reg):
-                    continue
-                secs = kb_scope.find_sections(text, rel)
-                for s in secs:
-                    if s.generic and pat.search(s.generic) and \
-                            kb_scope.covers(s.scope, model, reg):
-                        out.append(f"{rel}:{s.start_line} (its generic part)")
-                for n, line in enumerate(text.splitlines(), 1):
-                    if not pat.search(line):
-                        continue
-                    if not any(s.start_line <= n <= s.end_line
-                               and kb_scope.covers(s.scope, model, reg)
-                               for s in secs):
-                        out.append(f"{rel}:{n}")
+    for rel, text in pages:
+        for s in kb_scope.find_sections(text, rel):
+            if kb_scope.family_only_unguided(s.scope):
+                warnings.append(f"{rel}:{s.start_line}")
+    for row in rows:
+        if row.get("scope") and kb_scope.family_only_unguided(row["scope"]):
+            warnings.append(f"row {row['id']}")
+    return missing, warnings
 
-        for rel, text in _pages():
-            for s in kb_scope.find_sections(text, rel):
-                if kb_scope.family_only_unguided(s.scope):
-                    warnings.append(f"{rel}:{s.start_line}")
-        for row in rows:
-            if row.get("scope") and kb_scope.family_only_unguided(
-                    row["scope"]):
-                warnings.append(f"row {row['id']}")
 
-        report = [(hf_id, where) for hf_id, where in sorted(missing.items())
-                  if where and hf_id not in ENFORCED_MODELS]
-        if os.environ.get("KB_SCOPE_LINT_VERBOSE") == "1":
-            for hf_id, where in report:
-                print(f"\nkb-scope coverage: {hf_id} untagged in "
-                      f"{len(where)} place(s): {', '.join(where)}")
-            if warnings:
+class CoverageLintTest(unittest.TestCase):
+    """Every registry model is enforced: the enforced set is the registry
+    (the golden model pages), so a model added there fails on its untagged
+    mentions from its first page. Family-only tags without kind guide are
+    printed, not failed."""
+
+    def test_registry_models_are_tagged(self):
+        missing, warnings = _coverage()
+        self.assertTrue(missing, "the registry has no models")
+        if warnings:
+            if os.environ.get("KB_SCOPE_LINT_VERBOSE") == "1":
                 print("\nkb-scope coverage: family-only tags without kind "
                       "guide (new_version removes them; add model_ids): "
                       f"{', '.join(warnings)}")
-        elif report or warnings:
-            print(f"\nkb-scope coverage: {sum(len(w) for _, w in report)} "
-                  f"untagged mention(s) of {len(report)} unenforced "
-                  f"model(s), {len(warnings)} family-only tag(s); "
-                  "KB_SCOPE_LINT_VERBOSE=1 lists them")
-        for hf_id in sorted(ENFORCED_MODELS):
+            else:
+                print(f"\nkb-scope coverage: {len(warnings)} family-only "
+                      "tag(s); KB_SCOPE_LINT_VERBOSE=1 lists them")
+        for hf_id, where in sorted(missing.items()):
             with self.subTest(model=hf_id):
-                self.assertIsNotNone(reg.resolve(hf_id),
-                                     f"{hf_id} is not in the registry")
-                self.assertEqual(missing.get(hf_id), [],
-                                 f"untagged mentions of {hf_id}")
+                self.assertEqual(where, [], f"untagged mentions of {hf_id}")
+
+    def test_a_newly_registered_model_is_enforced(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        pages = tmp / kb_scope.PAGE_DIR
+        pages.mkdir(parents=True)
+        (tmp / kb_scope.INDEX_DIR).mkdir(parents=True)
+        (pages / "golden-config-glm-5-2.md").write_text(
+            _page(GLM52, "glm", "5.2", ["GLM-5.2"]))
+        guide = pages / "serving-guide.md"
+        guide.write_text("# Serving\n\nGLM-5.2 runs on v7x.\n")
+        missing, _ = _coverage(tmp)
+        self.assertEqual(
+            missing, {GLM52: [f"{kb_scope.PAGE_DIR}/"
+                              "serving-guide.md:3"]})
+        guide.write_text("# Serving\n\n<!-- kb-scope kind=recipe "
+                         f"model_ids={GLM52} -->\nGLM-5.2 runs on v7x.\n"
+                         "<!-- /kb-scope -->\n")
+        self.assertEqual(_coverage(tmp)[0], {GLM52: []})
 
 
 if __name__ == "__main__":

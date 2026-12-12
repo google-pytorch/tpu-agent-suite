@@ -138,6 +138,9 @@ Legend:
   starts the structured logger with [`init_structured_logger`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/observability/structured_logger/structured_logging.py#L224 "torchtitan/observability/structured_logger/structured_logging#init_structured_logger") (and emits a
   `structured_logger_started` instant), then builds and trains inside an `ExitStack` that may hold the
   min-cost planner.
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - [`start_trainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/train.py#L215 "torchtitan/experiments/tpu/train#start_trainer")
   is the TPU lane's entry, invoked through the TPU `gmain` wrapper after flags such as XLA/libtpu flags
   and the TorchTPU eager mode have been applied. It chooses the trainer class from the model name and
@@ -149,6 +152,9 @@ Legend:
   reuses [`_maybe_enable_min_cost_redistribute`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/train.py#L19 "torchtitan/train#_maybe_enable_min_cost_redistribute")
   from the generic entry. After the build it asks every model part whether scan-over-layers was really
   applied when `use_scan_layers` is set.
+
+<!-- /kb-scope -->
+
 - [`train`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/torchft/trainer.py#L588 "torchtitan/experiments/torchft/trainer#FaultTolerantTrainer.train")
   (fault-tolerant variant) shows the same loop wrapped in a TorchFT semi-sync context manager, which
   turns it into DiLoCo or LocalSGD when TorchFT is enabled; it is useful as a diff against the

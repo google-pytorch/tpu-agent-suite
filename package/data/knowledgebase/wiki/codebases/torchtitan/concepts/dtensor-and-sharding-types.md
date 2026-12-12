@@ -143,6 +143,9 @@ Legend:
   with the dense and sparse SPMD meshes from [`ParallelDims`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/parallel_dims.py#L105 "torchtitan/distributed/parallel_dims#ParallelDims"),
   enters [`set_current_spmd_mesh`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/spmd_types.py#L195 "torchtitan/distributed/spmd_types#set_current_spmd_mesh")
   on the dense mesh for the rest of the region, and optionally enters global type checking.
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K3 -->
+
 - [`annotate_input_spmd_types`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/spmd_types.py#L230 "torchtitan/distributed/spmd_types#annotate_input_spmd_types")
   is called from each model's input hook under `spmd_types`, after CP sharding:
   [`Decoder.preprocess_inputs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/decoder.py#L310 "torchtitan/models/common/decoder#Decoder.preprocess_inputs"),
@@ -151,15 +154,31 @@ Legend:
   [`KimiK3Model.preprocess_inputs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k3/model.py#L340 "torchtitan/models/kimi_k3/model#KimiK3Model.preprocess_inputs"),
   [`MTPDecoder.preprocess_inputs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/mtp.py#L224 "torchtitan/models/deepseek_v3/mtp#MTPDecoder.preprocess_inputs")
   and the HF backend's [`preprocess_inputs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L1182 "torchtitan/experiments/transformers_modeling_backend/model#HFTransformerModel.preprocess_inputs").
+
+<!-- /kb-scope -->
+
 - [`_distribute_states`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/module.py#L401 "torchtitan/protocols/module#Module._distribute_states")
   and [`_redistribute_inputs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/module.py#L594 "torchtitan/protocols/module#Module._redistribute_inputs")
   are the module-protocol hooks that call into this unit once per parameter at parallelize time
   and on every forward.
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-K3 -->
+
 - [`annotate_replicated_parameters`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/spmd_types.py#L266 "torchtitan/distributed/spmd_types#annotate_replicated_parameters")
   is called by parallelize functions such as [`parallelize_flux`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/flux/parallelize.py#L52 "torchtitan/models/flux/parallelize#parallelize_flux")
   and [`parallelize_kimi_k3`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k3/parallelize.py#L27 "torchtitan/models/kimi_k3/parallelize#parallelize_kimi_k3")
   under `spmd_types` (Kimi K3 before `Module.parallelize`, as its docstring asks; Flux right after
   it), so parameters without a `ShardingConfig` still carry an `R` type for FSDP.
+
+<!-- kb-scope-generic
+- [`annotate_replicated_parameters`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/spmd_types.py#L266 "torchtitan/distributed/spmd_types#annotate_replicated_parameters")
+  is called by parallelize functions such as [`parallelize_flux`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/flux/parallelize.py#L52 "torchtitan/models/flux/parallelize#parallelize_flux")
+  under `spmd_types` (some before `Module.parallelize`, as their docstrings ask; Flux right after
+  it), so parameters without a `ShardingConfig` still carry an `R` type for FSDP.
+-->
+
+<!-- /kb-scope -->
+
 - Model and loss code query the current mesh: [`GroupedExperts.forward`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/moe.py#L460 "torchtitan/models/common/moe#GroupedExperts.forward")
   checks [`spmd_mesh_size`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/spmd_types.py#L151 "torchtitan/distributed/spmd_types#spmd_mesh_size")`("ep")`, loss code
   ([`cross_entropy_loss`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/loss.py#L37 "torchtitan/components/loss#cross_entropy_loss"),

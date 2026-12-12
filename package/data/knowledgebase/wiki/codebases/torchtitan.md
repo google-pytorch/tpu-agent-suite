@@ -11,7 +11,7 @@ aliases: [torchtitan, titan, torchtitan_tpu]
 
 # TorchTitan (distributed training on TPU)
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3-8B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3-8B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,deepseek-ai/DeepSeek-V3,deepseek-ai/DeepSeek-V4-Flash,deepseek-ai/DeepSeek-V4-Pro,moonshotai/Kimi-K2.7-Code,moonshotai/Kimi-K3 -->
 
 `torchtitan` is PyTorch's native platform for large-scale LLM training: a config-driven trainer
 over composable parallelism (FSDP, tensor, pipeline, context and expert parallel), distributed
@@ -24,8 +24,7 @@ routes into the grounded subwiki; mechanism and symbol-level detail live there, 
 <!-- kb-scope-generic
 `torchtitan` is PyTorch's native platform for large-scale LLM training: a config-driven trainer
 over composable parallelism (FSDP, tensor, pipeline, context and expert parallel), distributed
-checkpointing, and a model zoo (Llama 3, DeepSeek-V3 and V4, Kimi
-K2.7 and K3, Muse Glimmer, GPT-OSS, Flux and more). The fork
+checkpointing, and a model zoo (Llama 3, Muse Glimmer, GPT-OSS, Flux and more). The fork
 ingested here carries a TorchTPU backend under `torchtitan/experiments/tpu` that trains on Cloud
 TPU through the [torch_tpu runtime](torch-tpu.md). This hub page states the ingested pin and
 routes into the grounded subwiki; mechanism and symbol-level detail live there, not here.

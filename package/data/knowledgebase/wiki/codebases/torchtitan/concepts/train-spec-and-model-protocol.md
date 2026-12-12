@@ -24,6 +24,9 @@ sources:
 # ModelSpec and the Module protocol: how a model plugs into the trainer and declares its own sharding
 
 ## Overview
+
+<!-- kb-scope kind=model_card model_ids=deepseek-ai/DeepSeek-V3 -->
+
 `torchtitan/protocols` is the contract every model satisfies so that one trainer can train Llama,
 DeepSeek, Flux or an experimental TPU model. It has three layers. [`ModelSpec`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L33 "torchtitan/protocols/model_spec#ModelSpec")
 is the "Per-model bundle. Contains already-selected arch config + callables": a
@@ -43,6 +46,30 @@ The key idea is that **sharding is data on the config tree**, declared per modul
 name, and [`parallelize`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/module.py#L279 "torchtitan/protocols/module#Module.parallelize")
 turns those declarations into distributed parameters and forward-time redistributions against
 whatever mesh the job actually has.
+
+<!-- kb-scope-generic
+`torchtitan/protocols` is the contract every model satisfies so that one trainer can train Llama,
+Flux or an experimental TPU model. It has three layers. [`ModelSpec`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L33 "torchtitan/protocols/model_spec#ModelSpec")
+is the "Per-model bundle. Contains already-selected arch config + callables": a
+[`name`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L36 "torchtitan/protocols/model_spec#ModelSpec.name"),
+a [`flavor`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L37 "torchtitan/protocols/model_spec#ModelSpec.flavor"),
+the [`model`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L38 "torchtitan/protocols/model_spec#ModelSpec.model")
+config, the [`max_context_length`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L39 "torchtitan/protocols/model_spec#ModelSpec.max_context_length") the config was built for, and the functions the trainer calls to parallelize,
+pipeline and convert checkpoints.
+[`BaseModel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model.py#L36 "torchtitan/protocols/model#BaseModel")
+and its [`Config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model.py#L109 "torchtitan/protocols/model#BaseModel.Config")
+add the hooks the trainer needs from any model: accept runtime job settings, report
+parameters and FLOPs, and (on `BaseModel` itself) turn a dataloader batch into forward inputs. Underneath, every submodule is a [`Module`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/module.py#L43 "torchtitan/protocols/module#Module"):
+an `nn.Module` that is also [`Configurable`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/config/configurable.py#L18 "torchtitan/config/configurable#Configurable"),
+built from a config that may carry a per-parameter initializer and a
+[`ShardingConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/sharding.py#L60 "torchtitan/protocols/sharding#ShardingConfig").
+The key idea is that **sharding is data on the config tree**, declared per module by mesh-axis
+name, and [`parallelize`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/module.py#L279 "torchtitan/protocols/module#Module.parallelize")
+turns those declarations into distributed parameters and forward-time redistributions against
+whatever mesh the job actually has.
+-->
+
+<!-- /kb-scope -->
 
 ## Diagram
 ```mermaid
@@ -264,10 +291,16 @@ Legend:
    and [`from_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/state_dict_adapter.py#L53 "torchtitan/protocols/state_dict_adapter#BaseStateDictAdapter.from_hf").
 
 ## Key data structures
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - [`ModelSpec`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L33 "torchtitan/protocols/model_spec#ModelSpec"):
   plain dataclass; `name` also drives trainer-class selection on the TPU lane (`flux` gets its own
   trainer; `qwen3`, `llama3`, `deepseek_v3` and `muse_glimmer` are the names the graph trainer
   accepts). [`max_context_length`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L39 "torchtitan/protocols/model_spec#ModelSpec.max_context_length") is the context length the model config was built for.
+
+<!-- /kb-scope -->
+
 - [`ShardingConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/sharding.py#L60 "torchtitan/protocols/sharding#ShardingConfig"):
   `state_shardings: dict[name, SpmdType]`, `in_src/in_dst: dict[arg, SpmdType] | None`,
   `out_src: SpmdType | tuple | None`, `out_dst: SpmdType | None`, `local_map: LocalMapConfig | None`.

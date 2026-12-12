@@ -16,6 +16,7 @@ sources:
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py, title: torchtitan/models/llama3/config_registry.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/trainer.py, title: torchtitan/trainer.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/config_registry.py, title: torchtitan/models/deepseek_v3/config_registry.py}
+scope: {kind: guide, model_ids: [deepseek-ai/DeepSeek-V3]}
 ---
 # Activation checkpointing (AC): full, selective and memory-budget recompute policies
 

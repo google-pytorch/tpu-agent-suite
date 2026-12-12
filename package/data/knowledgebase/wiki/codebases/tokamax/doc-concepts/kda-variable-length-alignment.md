@@ -57,10 +57,23 @@ chunk indices and the backward pass all share one token mapping.
   numbers must report both lengths.
 
 ## Connections
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 - Code concepts: [kimi-delta-attention](../concepts/kimi-delta-attention.md) (preprocessing
   and segment metadata in code), [batched-ragged-paged-attention](../concepts/batched-ragged-paged-attention.md)
   and [gated-delta-rule](../concepts/gated-delta-rule.md) (other ways of handling ragged batches
   on TPU).
+
+<!-- kb-scope-generic
+- Code concepts: the KDA code concept page (preprocessing
+  and segment metadata in code), [batched-ragged-paged-attention](../concepts/batched-ragged-paged-attention.md)
+  and [gated-delta-rule](../concepts/gated-delta-rule.md) (other ways of handling ragged batches
+  on TPU).
+-->
+
+<!-- /kb-scope -->
+
 - Module catalogs: [module map](../catalog/index.md).
 - Related doc-concepts: [kda-chunked-forward-pipeline](kda-chunked-forward-pipeline.md),
   [kda-context-parallel-state-summaries](kda-context-parallel-state-summaries.md),

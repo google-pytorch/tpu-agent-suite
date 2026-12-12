@@ -144,6 +144,9 @@ Legend:
   decoder's `preprocess_inputs` (and from Muse Glimmer's, which adds multimodal input
   layouts) when `cp_enabled`; it dispatches to the `cp_shard` of the class that owns the
   first full-attention layer's config.
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K2.7-Code -->
+
 - [`prepare_context_parallel_input`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/context_parallel/api.py#L39 "torchtitan/distributed/context_parallel/api#prepare_context_parallel_input") is called
   directly by models that hard-code the all-gather input layout:
   [`preprocess_inputs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3_5/model.py#L376 "torchtitan/models/qwen3_5/model#Qwen35Model.preprocess_inputs"),
@@ -151,6 +154,9 @@ Legend:
   [`preprocess_inputs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/model.py#L108 "torchtitan/models/kimi_k2_7/model#KimiK25Model.preprocess_inputs") and the HF backend's
   [`preprocess_inputs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/transformers_modeling_backend/model.py#L1182 "torchtitan/experiments/transformers_modeling_backend/model#HFTransformerModel.preprocess_inputs")
   (which passes `input_shardings=None`, i.e. the default decoder dims).
+
+<!-- /kb-scope -->
+
 - [`cp_shard`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/context_parallel/api.py#L110 "torchtitan/distributed/context_parallel/api#cp_shard") is called directly only by
   Flux ("`cp_shard` is only used by Flux, which has a different input pattern from LLMs",
   says the package docstring): the Flux trainer's
@@ -276,15 +282,15 @@ Legend:
   sequence-length divisibility constraints they impose, are defined in
   `torch.distributed.tensor.experimental`, outside this repo.
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K2.7-Code -->
 
 - The models that call `prepare_context_parallel_input` directly (Qwen3.5, DeepSeek MTP,
   Kimi K2.7, the HF backend) bypass the `cp_shard` dispatch and always shard masks on Q;
   whether they are meant to support Ulysses is not settled by the source.
 
 <!-- kb-scope-generic
-- The models that call `prepare_context_parallel_input` directly (DeepSeek MTP,
-  Kimi K2.7, the HF backend and others) bypass the `cp_shard` dispatch and always shard masks on Q;
+- The models that call `prepare_context_parallel_input` directly (the HF backend and
+  some other models) bypass the `cp_shard` dispatch and always shard masks on Q;
   whether they are meant to support Ulysses is not settled by the source.
 -->
 

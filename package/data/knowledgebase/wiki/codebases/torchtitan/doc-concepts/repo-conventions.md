@@ -5,6 +5,7 @@ provenance: doc
 source: .claude/CLAUDE.md
 updated: 2026-10-15
 generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
+scope: {kind: guide, model_ids: [deepseek-ai/DeepSeek-V3, moonshotai/Kimi-K3]}
 ---
 # TorchTitan repo conventions
 

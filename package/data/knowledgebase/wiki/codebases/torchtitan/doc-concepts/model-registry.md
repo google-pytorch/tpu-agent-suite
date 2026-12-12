@@ -5,6 +5,7 @@ provenance: doc
 source: torchtitan/models/README.md
 updated: 2026-10-15
 generated: {by: wikify/0.3.4, at: 2026-09-25T01:07:30Z}
+scope: {kind: guide, model_ids: [deepseek-ai/DeepSeek-V3, moonshotai/Kimi-K2-Instruct, moonshotai/Kimi-K3]}
 ---
 # Model registry: adding a model
 
@@ -54,12 +55,27 @@ training configuration, selected at run time with `--module <model_name> --confi
   [`spmd_backend`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/config/configs.py#L199 "torchtitan/config/configs#ParallelismConfig.spmd_backend") is now either
   `partial_dtensor` (default; only `tp` and `ep` are kept, `dp_shard` and `cp` fold into `fsdp`) or
   `spmd_types`; the `full_dtensor` backend is gone.
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-K2.7-Code -->
+
 - **CP.** Language-model CP is input-side: `Decoder.preprocess_inputs` calls
   [`_cp_shard_inputs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/decoder.py#L351 "torchtitan/models/common/decoder#Decoder._cp_shard_inputs"), which hands the
   batch to the attention class's [`cp_shard`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/cp_attention.py#L44 "torchtitan/models/common/cp_attention#CPInnerAttention.cp_shard") and from there to
   [`prepare_context_parallel_input`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/context_parallel/api.py#L39 "torchtitan/distributed/context_parallel/api#prepare_context_parallel_input") (multimodal models such as Kimi K2.7
   call that function directly). The README's one-line `preprocess_inputs -> prepare_context_parallel_input`
   description skips the middle step but is otherwise accurate.
+
+<!-- kb-scope-generic
+- **CP.** Language-model CP is input-side: `Decoder.preprocess_inputs` calls
+  [`_cp_shard_inputs`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/decoder.py#L351 "torchtitan/models/common/decoder#Decoder._cp_shard_inputs"), which hands the
+  batch to the attention class's [`cp_shard`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/cp_attention.py#L44 "torchtitan/models/common/cp_attention#CPInnerAttention.cp_shard") and from there to
+  [`prepare_context_parallel_input`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/context_parallel/api.py#L39 "torchtitan/distributed/context_parallel/api#prepare_context_parallel_input") (multimodal models
+  call that function directly). The README's one-line `preprocess_inputs -> prepare_context_parallel_input`
+  description skips the middle step but is otherwise accurate.
+-->
+
+<!-- /kb-scope -->
+
 - **Run-time selection.** `config_registry.py` functions return a
   [`Trainer.Config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/trainer.py#L76 "torchtitan/trainer#Trainer.Config"), e.g.
   [`llama3_debugmodel`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py#L63 "torchtitan/models/llama3/config_registry#llama3_debugmodel") and
@@ -73,7 +89,7 @@ training configuration, selected at run time with `--module <model_name> --confi
 
 ## Where the README and the code disagree
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3-8B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3-30B-A3B,Qwen/Qwen3-8B,Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,moonshotai/Kimi-K2.7-Code,moonshotai/Kimi-K3 -->
 
 > [!warning] Doc vs code
 > - **No loss builder in `ModelSpec`.** The README lists "loss function builder" as a `ModelSpec`
@@ -104,9 +120,9 @@ training configuration, selected at run time with `--module <model_name> --confi
 >   flavor's maximum, and calls the builder with `attn_backend` (and MoE comm backend) arguments.
 > - **No `pipeline.py`.** No core model has one. Decoder LMs pass the shared
 >   [`pipeline_llm`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/pipeline_parallel.py#L65 "torchtitan/distributed/pipeline_parallel#pipeline_llm"); multimodal models
->   (Kimi K2.7, Muse Glimmer and others) pass
+>   (Muse Glimmer and others) pass
 >   [`pipeline_with_first_stage_modules`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/pipeline_parallel.py#L144 "torchtitan/distributed/pipeline_parallel#pipeline_with_first_stage_modules") with their vision
->   modules pinned to the first stage; Flux and Kimi K3 pass `None`.
+>   modules pinned to the first stage; Flux, among others, passes `None`.
 > - **Dead links.** `docs/extension.md` and `docs/converging.md` are not present: the checkout has no
 >   top-level `docs/` directory.
 -->

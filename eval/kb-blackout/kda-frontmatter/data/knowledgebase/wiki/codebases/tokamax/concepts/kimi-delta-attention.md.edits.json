@@ -1,0 +1,20 @@
+{
+  "edits": [
+    {
+      "target": "title: Kimi Delta Attention (chunked KDA) on TPU",
+      "replacement": "title: Chunked KDA (gated delta-rule linear attention) on TPU"
+    },
+    {
+      "target": "description: How tokamax's experimental Kimi Delta Attention op",
+      "replacement": "description: How tokamax's experimental KDA op"
+    },
+    {
+      "target": "concept: kimi-delta-attention\n",
+      "replacement": "concept: chunked-kda\n"
+    },
+    {
+      "target": "aliases: [KDA, Kimi Delta Attention, chunk KDA, chunk_kda, Kimi Linear, gated delta rule,",
+      "replacement": "aliases: [KDA, chunk KDA, chunk_kda, gated delta rule,"
+    }
+  ]
+}

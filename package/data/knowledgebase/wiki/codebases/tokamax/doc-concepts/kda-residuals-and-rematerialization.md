@@ -58,10 +58,23 @@ selected matrices ... are retained ... or reconstructed".
   is not part of `KdaResiduals`.
 
 ## Connections
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-Linear-48B-A3B-Instruct,moonshotai/Kimi-K3 -->
+
 - Code concepts: [kimi-delta-attention](../concepts/kimi-delta-attention.md) (residuals and VJP
   in code), [op-framework](../concepts/op-framework.md) (`return_residuals`, custom VJP
   plumbing), [linear-softmax-cross-entropy](../concepts/linear-softmax-cross-entropy.md)
   (another TPU kernel that saves a minimal residual and recomputes in backward).
+
+<!-- kb-scope-generic
+- Code concepts: the KDA code concept page (residuals and VJP
+  in code), [op-framework](../concepts/op-framework.md) (`return_residuals`, custom VJP
+  plumbing), [linear-softmax-cross-entropy](../concepts/linear-softmax-cross-entropy.md)
+  (another TPU kernel that saves a minimal residual and recomputes in backward).
+-->
+
+<!-- /kb-scope -->
+
 - Module catalogs: [module map](../catalog/index.md).
 - Related doc-concepts: [kda-chunked-backward-fusion](kda-chunked-backward-fusion.md),
   [kda-chunked-forward-pipeline](kda-chunked-forward-pipeline.md),

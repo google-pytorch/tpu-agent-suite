@@ -1,0 +1,16 @@
+{
+  "edits": [
+    {
+      "target": "kb-tokamax-concepts-kimi-delta-attention",
+      "replacement": "kb-tokamax-concepts-chunked-kda"
+    },
+    {
+      "target": "\"kimi-delta-attention-tpu\"",
+      "replacement": "\"chunked-kda-tpu\""
+    },
+    {
+      "target": "How Tokamax's experimental Kimi Delta Attention op dispatches",
+      "replacement": "How Tokamax's experimental KDA op dispatches"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "edits": [
+    {
+      "target": "\n- Kimi delta attention: [`kimi_delta_attention`]",
+      "replacement": "\n- KDA: [`kimi_delta_attention`]"
+    }
+  ]
+}

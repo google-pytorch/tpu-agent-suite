@@ -20,6 +20,7 @@ sources:
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/sharding.py, title: torchtitan/models/deepseek_v3/sharding.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/sharding.py, title: torchtitan/models/llama3/sharding.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/sharding.py, title: torchtitan/models/qwen3/sharding.py}
+scope: {kind: guide, model_ids: [deepseek-ai/DeepSeek-V3]}
 ---
 # Tensor parallelism and sequence parallelism (TP/SP) in TorchTitan
 
@@ -243,9 +244,21 @@ Legend:
 - **Every axis must be declared.** Placement resolution raises `ValueError` if a `ShardingConfig`
   entry does not declare a placement for an axis of the mesh it is applied against, so a custom
   plan must use the `dense_*_placement` helpers (which declare `dp`, `cp` and `tp`) or list every axis.
+
+<!-- kb-scope kind=arch_spec model_ids=moonshotai/Kimi-K2.7-Code -->
+
 - **Embedding scatter breaks SP at the input.** Kimi's VLM plan keeps `tok_embeddings` replicated
   and resumes SP at layer 0's output ([`_shard_decoder_after_embedding_scatter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k2_7/sharding.py#L69 "torchtitan/models/kimi_k2_7/sharding#_shard_decoder_after_embedding_scatter")),
   because "a `Shard(0)` one cannot be indexed by sequence position locally".
+
+<!-- kb-scope-generic
+- **Embedding scatter breaks SP at the input.** A VLM plan that scatters image embeddings keeps
+  `tok_embeddings` replicated and resumes SP at layer 0's output,
+  because "a `Shard(0)` one cannot be indexed by sequence position locally".
+-->
+
+<!-- /kb-scope -->
+
 - **Conformer on TPU rejects TP** outright ("Tensor Parallelism is not supported for Conformer
   yet").
 

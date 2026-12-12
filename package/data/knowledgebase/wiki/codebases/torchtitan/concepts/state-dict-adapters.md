@@ -19,6 +19,7 @@ sources:
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/rope.py, title: torchtitan/models/common/rope.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py, title: torchtitan/protocols/model_spec.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/checkpointer/torch_checkpointing.py, title: torchtitan/components/checkpointer/torch_checkpointing.py}
+scope: {kind: guide, model_ids: [deepseek-ai/DeepSeek-V3, moonshotai/Kimi-K3]}
 ---
 # State-dict adapters: Hugging Face <-> TorchTitan weight conversion
 
@@ -40,6 +41,8 @@ it possible to start a 405B TPU fine-tune from HF safetensors.
 
 ## Diagram
 
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K3 -->
+
 ```mermaid
 flowchart LR
   SPEC["ModelSpec.state_dict_adapter"] -->|"class, built with model_config + hf_assets_path"| SDA["StateDictAdapter.__init__"]
@@ -53,6 +56,23 @@ flowchart LR
   MOE["MoE to_hf (DeepSeek-V3 / Kimi K3 / ...)"] -.->|"split / regroup experts"| TOHF
 ```
 
+<!-- kb-scope-generic
+```mermaid
+flowchart LR
+  SPEC["ModelSpec.state_dict_adapter"] ==>|"class, built with model_config + hf_assets_path"| SDA["StateDictAdapter.__init__"]
+  SDA ==>|"reads model.safetensors.index.json"| IDX["fqn_to_index_mapping"]
+  CM["BaseCheckpointManager.load"] ==> TOHF["to_hf: live sharded sd -> HF-keyed template"]
+  TOHF ==> RD["get_hf_storage_reader"]
+  RD ==>|"DCP load fills local shards"| FROMHF["from_hf: HF keys -> native keys"]
+  FROMHF ==>|"load_state_dict into model"| MODEL["model parameters"]
+  CM2["CheckpointManager.dcp_save, to_hf=True"] ==> TOHF2["to_hf"]
+  TOHF2 ==>|"HF writer, sharded by index"| IDX
+  MOE["MoE to_hf"] -.->|"split / regroup experts"| TOHF
+```
+-->
+
+<!-- /kb-scope -->
+
 Legend:
 - `SPEC` - [`state_dict_adapter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L48 "torchtitan/protocols/model_spec#ModelSpec.state_dict_adapter")
 - `SDA` - [`__init__`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/state_dict_adapter.py#L83 "torchtitan/protocols/state_dict_adapter#StateDictAdapter.__init__") of [`StateDictAdapter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/state_dict_adapter.py#L80 "torchtitan/protocols/state_dict_adapter#StateDictAdapter")
@@ -65,23 +85,38 @@ Legend:
 - `FROMHF` - [`from_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/state_dict_adapter.py#L53 "torchtitan/protocols/state_dict_adapter#BaseStateDictAdapter.from_hf")
 - `MODEL` - (concept) the model parts' DTensor parameters
 
-<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 model_ids=deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K3 -->
 
 - `MOE` - [`to_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/state_dict_adapter.py#L56 "torchtitan/models/qwen3/state_dict_adapter#Qwen3StateDictAdapter.to_hf") (Qwen 3), likewise the DeepSeek-V3 [`to_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/state_dict_adapter.py#L152 "torchtitan/models/deepseek_v3/state_dict_adapter#DeepSeekV3StateDictAdapter.to_hf") and Kimi K3 [`to_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k3/state_dict_adapter.py#L136 "torchtitan/models/kimi_k3/state_dict_adapter#KimiK3StateDictAdapter.to_hf"), all built on the shared MoE adapter base
 
 <!-- kb-scope-generic
-- `MOE` - the DeepSeek-V3 [`to_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/state_dict_adapter.py#L152 "torchtitan/models/deepseek_v3/state_dict_adapter#DeepSeekV3StateDictAdapter.to_hf") and Kimi K3 [`to_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k3/state_dict_adapter.py#L136 "torchtitan/models/kimi_k3/state_dict_adapter#KimiK3StateDictAdapter.to_hf"), all built on the shared MoE adapter base
+- `MOE` - the MoE adapters' `to_hf`, all built on the shared MoE adapter base
 -->
 
 <!-- /kb-scope -->
 
 ## Design rationale (why it's built this way)
+
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - **Adapters are per model, attached to the spec.** A model opts in by setting
   [`state_dict_adapter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L48 "torchtitan/protocols/model_spec#ModelSpec.state_dict_adapter")
   to an adapter *class*; the trainer instantiates it with the (already converted) model config
   and `hf_assets_path`. Conversion logic depends on config values (head counts, weight tying,
   MoE expert count, whether DeepSeek uses a low-rank Q projection), so it cannot be a static
   key table.
+
+<!-- kb-scope-generic
+- **Adapters are per model, attached to the spec.** A model opts in by setting
+  [`state_dict_adapter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/model_spec.py#L48 "torchtitan/protocols/model_spec#ModelSpec.state_dict_adapter")
+  to an adapter *class*; the trainer instantiates it with the (already converted) model config
+  and `hf_assets_path`. Conversion logic depends on config values (head counts, weight tying,
+  MoE expert count, whether a model uses a low-rank Q projection), so it cannot be a static
+  key table.
+-->
+
+<!-- /kb-scope -->
+
 - **Mappings are templates, not per-layer tables.** Each concrete adapter keeps one
   `from_hf_map` of abstract keys with `{}` placeholders for layer (and expert) numbers; `to_hf`
   inverts it once and uses a regex to substitute the first number. HF-only keys such as
@@ -93,7 +128,7 @@ Legend:
   to the HF writer, so the exported files mirror the original checkpoint. With no index file it
   warns and falls back to a single consolidated file.
 
-<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 model_ids=deepseek-ai/DeepSeek-V3 -->
 
 - **Fail fast on a RoPE mismatch.** Q/K permutation only makes sense for one RoPE flavour.
   [`_validate_hf_rope_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/state_dict_adapter.py#L113 "torchtitan/protocols/state_dict_adapter#StateDictAdapter._validate_hf_rope_config")
@@ -110,7 +145,7 @@ Legend:
 - **Fail fast on a RoPE mismatch.** Q/K permutation only makes sense for one RoPE flavour.
   [`_validate_hf_rope_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/state_dict_adapter.py#L113 "torchtitan/protocols/state_dict_adapter#StateDictAdapter._validate_hf_rope_config")
   walks every layer in [`layers`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/decoder.py#L84 "torchtitan/models/common/decoder#Decoder.Config.layers")
-  and raises if the attention RoPE config is not the expected class: the Llama 3, DeepSeek-V3
+  and raises if the attention RoPE config is not the expected class: the Llama 3
   and Muse Glimmer adapters demand [`ComplexRoPE`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/rope.py#L185 "torchtitan/models/common/rope#ComplexRoPE"), and an adapter for a
   `CosSinRoPE` model demands that class.
   Layers whose attention has no RoPE config at all (NoPE layers, `rope=None`) are skipped, so
@@ -121,7 +156,7 @@ Legend:
 
 <!-- /kb-scope -->
 
-<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 model_ids=deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K3 -->
 
 - **MoE conversion without memory blow-up.** The shared MoE adapter base that the Qwen 3,
   DeepSeek-V3 and Kimi K3 adapters extend (its helpers back the
@@ -133,7 +168,7 @@ Legend:
 
 <!-- kb-scope-generic
 - **MoE conversion without memory blow-up.** The shared MoE adapter base that the
-  DeepSeek-V3 and Kimi K3 adapters (among others) extend (its helpers back the
+  MoE adapters extend (its helpers back the
   [`GroupedExperts`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/moe.py#L440 "torchtitan/models/common/moe#GroupedExperts")
   conversion) states the goal in its docstring: HF stores experts "as a module list each with
   2D weights", TorchTitan as a 3D parameter, and the helpers "convert 3D param into list of 2D
@@ -207,7 +242,7 @@ Legend:
    its placements: its comment notes the head-splitting `view` "cannot unflatten an
    unevenly-sharded dim" when FSDP shards the Q/K rows on dim 0.
 
-<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 model_ids=deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K3 -->
 
 3. **Split grouped experts into per-expert keys.** For MoE models (Qwen3 MoE, DeepSeek-V3,
    Kimi K3),
@@ -222,8 +257,7 @@ Legend:
    conversion" path that splits all experts.
 
 <!-- kb-scope-generic
-3. **Split grouped experts into per-expert keys.** For MoE models (DeepSeek-V3,
-   Kimi K3 and others),
+3. **Split grouped experts into per-expert keys.** For MoE models,
    the MoE adapters' `to_hf`
    treats each [`GroupedExperts`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/common/moe.py#L440 "torchtitan/models/common/moe#GroupedExperts")
    weight (keys containing `moe.routed_experts.inner_experts`: `w1_EFD`, `w3_EFD`, `w2_EDF`)
@@ -237,12 +271,23 @@ Legend:
 
 <!-- /kb-scope -->
 
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3 -->
+
 4. **Let DCP read into the template.** [`get_hf_storage_reader`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/state_dict_adapter.py#L129 "torchtitan/protocols/state_dict_adapter#StateDictAdapter.get_hf_storage_reader")
    returns the safetensors reader and DCP load fills each template tensor with just the slice
    this rank owns. DeepSeek-V3 overrides the reader for `initial_load_in_hf_quantized` so the
    FP8, 128-block-quantized release is dequantized to float32 during the read, which is why
    its [`from_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/state_dict_adapter.py#L211 "torchtitan/models/deepseek_v3/state_dict_adapter#DeepSeekV3StateDictAdapter.from_hf")
    docstring lists dequantization as step 1.
+
+<!-- kb-scope-generic
+4. **Let DCP read into the template.** [`get_hf_storage_reader`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/state_dict_adapter.py#L129 "torchtitan/protocols/state_dict_adapter#StateDictAdapter.get_hf_storage_reader")
+   returns the safetensors reader and DCP load fills each template tensor with just the slice
+   this rank owns. An adapter can override the reader for `initial_load_in_hf_quantized` so a
+   block-quantized release is dequantized to float32 during the read.
+-->
+
+<!-- /kb-scope -->
 
 <!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
 
@@ -267,7 +312,7 @@ Legend:
 
 <!-- /kb-scope -->
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,moonshotai/Kimi-K3 -->
 
 6. **Export at the last step.** With `last_save_in_hf`, the checkpointer's last save runs
    `to_hf` on the model-only state dict. In the DCP backend,
@@ -304,15 +349,16 @@ Legend:
    and a pre-finalize callback barriers and repacks them into HF-layout files with the same
    mapping before the checkpoint directory is published. Models whose HF format fuses tensors do
    the fusing in `to_hf`, for example concatenating `w1` and `w3` into a fused `gate_up_proj`.
-   The Kimi K3
-   [`to_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k3/state_dict_adapter.py#L136 "torchtitan/models/kimi_k3/state_dict_adapter#KimiK3StateDictAdapter.to_hf")
-   fuses vision Q/K/V and synthesizes deterministic placeholders for two unused layer-0
-   attention-residual keys of the released checkpoint "to preserve strict HF state-dict loading".
+   Another adapter fuses vision Q/K/V and synthesizes deterministic placeholders for unused
+   keys of its released checkpoint "to preserve strict HF state-dict loading".
 -->
 
 <!-- /kb-scope -->
 
 ## Key data structures
+
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K3 -->
+
 - `from_hf_map` (per concrete adapter): HF abstract key -> TorchTitan abstract key or `None`.
   The DeepSeek-V3 [`to_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/deepseek_v3/state_dict_adapter.py#L152 "torchtitan/models/deepseek_v3/state_dict_adapter#DeepSeekV3StateDictAdapter.to_hf")
   map also covers MLA projections (`wkv_a`, `kv_norm`, `wkv_b`, and either `wq` or the
@@ -325,6 +371,19 @@ Legend:
   clear it on purpose: Kimi K3 sets it to `None` because "the released index contains MXFP4
   packed/scale FQNs, while this adapter exports unquantized weights", so its export is one
   consolidated file.
+
+<!-- kb-scope-generic
+- `from_hf_map` (per concrete adapter): HF abstract key -> TorchTitan abstract key or `None`.
+  An MLA model's map also covers its low-rank projections and norms, shared experts and any
+  multi-token-prediction modules.
+- [`fqn_to_index_mapping`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/state_dict_adapter.py#L29 "torchtitan/protocols/state_dict_adapter#BaseStateDictAdapter.fqn_to_index_mapping"):
+  HF key -> safetensors file number, or `None` when there is no index file. An adapter may also
+  clear it on purpose, for example when the released index names quantized packed/scale keys
+  while the adapter exports unquantized weights; its export is then one consolidated file.
+-->
+
+<!-- /kb-scope -->
+
 - MoE bookkeeping on the shared MoE adapter base, filled by
   [`to_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/qwen3/state_dict_adapter.py#L56 "torchtitan/models/qwen3/state_dict_adapter#Qwen3StateDictAdapter.to_hf"):
   per TorchTitan abstract key, the grouped weight's placements, global shape, device mesh, and
@@ -344,7 +403,7 @@ Legend:
 
 ## Edge cases
 
-<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 model_ids=deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K3 -->
 
 - **Unknown keys are dropped silently by some adapters and fatal in others.** The Qwen 3 `to_hf`
   skips any key missing from the map, and the Llama 3 `to_hf` skips unknown per-layer keys (a
@@ -362,11 +421,8 @@ Legend:
   skips any key missing from the map, and the Llama 3 `to_hf` skips unknown per-layer keys (a
   top-level key goes through a direct lookup and would raise), so extra per-layer parameters (for
   example LoRA adapters, see [LoRA](lora.md)) are left out of an HF export and are not read on an
-  HF load. The
-  DeepSeek-V3 `to_hf` indexes the map directly and would raise on any extra key. The Kimi K3
-  adapter is strict by design: both its `to_hf` and its
-  [`from_hf`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/kimi_k3/state_dict_adapter.py#L267 "torchtitan/models/kimi_k3/state_dict_adapter#KimiK3StateDictAdapter.from_hf")
-  collect every unmapped key and raise, and `from_hf` also raises on an incomplete set of
+  HF load. Other adapters index the map directly and raise on any extra key; a strict adapter
+  collects every unmapped key and raises, and can also raise on an incomplete set of
   routed-expert weights.
 -->
 
@@ -383,8 +439,19 @@ Legend:
 - **Uneven expert sharding is rejected**: if `num_experts` is not divisible by the product of
   the expert-dim shard degrees, the index computation raises; only `Shard(0)` and
   strided-shard plus shard on dim 0 are supported for grouped experts.
+
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - **Quantized load is DeepSeek-only**: the default reader just logs a warning when
   `from_quantized` is requested and reads normally.
+
+<!-- kb-scope-generic
+- **Quantized load is model-specific**: the default reader just logs a warning when
+  `from_quantized` is requested and reads normally.
+-->
+
+<!-- /kb-scope -->
+
 - **The mapping from index file names takes the first number** in the file name, which is the
   shard number for the standard `model-0000K-of-0000N` naming.
 
@@ -404,12 +471,12 @@ Legend:
 - [Model definitions](model-definitions.md) and [Train spec and model protocol](train-spec-and-model-protocol.md): where the adapter class is attached to a model.
 - [Expert parallel](expert-parallel.md) and [DTensor and sharding types](dtensor-and-sharding-types.md): the placements the MoE adapter decodes.
 - [FSDP sharding](fsdp-sharding.md): why the template tensors are local shards.
-- [Quantization](quantization.md): the quantized HF read for DeepSeek-V3.
+- [Quantization](quantization.md): the quantized HF read for DeepSeek-V3. <!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3 -->
 - [LoRA](lora.md): how adapter parameters interact with HF import and export.
 
 ## Recent changes
 
-<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B -->
+<!-- kb-scope kind=arch_spec model_ids=Qwen/Qwen3.5-397B-A17B-FP8,Qwen/Qwen3.5-35B-A3B-FP8,Qwen/Qwen3.8-27B,deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K3 -->
 
 - `fa627bf2` (update from upstream `d771abb0`) renamed the grouped-expert FQNs to
   `moe.routed_experts.inner_experts.*` in every MoE adapter, made the RoPE check skip NoPE
@@ -423,7 +490,7 @@ Legend:
   `moe.routed_experts.inner_experts.*` in every MoE adapter, made the RoPE check skip NoPE
   layers, split the checkpointer into `components/checkpointer/` (HF load and DCP export in
   `base`/`dcp`, HF export without HF load in the new `torch_checkpointing` backend), added the
-  Kimi K3 and Muse Glimmer adapters and DeepSeek-V3 MTP key mapping, and changed another
+  Muse Glimmer adapter and other adapters and MTP key mappings, and changed another
   adapter's expert layout (no down-projection transpose) and text-only `model.` prefix.
 -->
 

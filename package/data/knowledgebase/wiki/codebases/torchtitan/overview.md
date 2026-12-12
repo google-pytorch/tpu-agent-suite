@@ -200,7 +200,7 @@ LM-head-plus-CE with a Pallas fused linear-softmax-cross-entropy kernel that nev
 HBM. See [training-loop](concepts/training-loop.md) and
 [loss-and-validation](concepts/loss-and-validation.md).
 
-<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-8B,Qwen/Qwen3-32B,Qwen/Qwen3-30B-A3B,Qwen/Qwen3-235B-A22B tpu_gen=tpu7x,v6e -->
+<!-- kb-scope kind=recipe model_ids=Qwen/Qwen3-8B,Qwen/Qwen3-32B,Qwen/Qwen3-30B-A3B,Qwen/Qwen3-235B-A22B,deepseek-ai/DeepSeek-V3 tpu_gen=tpu7x,v6e -->
 
 ### Two TPU training lanes
 `python -m torchtitan.experiments.tpu.train` renders libtpu/XLA flags and a one-device-per-process
@@ -223,7 +223,7 @@ the base `Trainer` plus per-block `torch.compile(backend="tpu")`, with optional 
 (`synchronize(loss, wait=False)` between forward and backward), a compiled grad norm and a compiled
 AdamW. `TpuGraphTrainer` traces forward + loss + backward (optionally + clip + AdamW) as one FX
 graph, runs TPU memory/remat/FSDP-schedule passes, and lowers it with torch_tpu's `StaticCompiler`;
-it has model registries only for a few model families, among them Llama3, DeepSeek-V3 and Muse
+it has model registries only for a few model families, among them Llama3 and Muse
 Glimmer (Flux bypasses both lanes). The graph trainer is the lane used on TPU7x and still OOMs on v6e for some recipes, which use
 `TPUTrainer` there instead. See [torchtpu-backend](concepts/torchtpu-backend.md) and
 [graph-trainer](doc-concepts/graph-trainer.md).
@@ -326,7 +326,7 @@ Upstream bugs and pitfalls confirmed from source; each page gives the detail.
 1. `get_peak_flops` returns `None` for an unrecognized TPU name (the TPU branch logs a fallback but never returns; the second TPU branch added at this pin is unreachable), and the trainer crashes at start-up formatting it with `:.3e` -> [profiling-and-tooling](concepts/profiling-and-tooling.md).
 2. In-training last-step HF export (DCP backend): `consolidate_safetensors_files_on_every_rank` is commented out on import but still called, a `NameError` on multi-file export -> [checkpointing](concepts/checkpointing.md), [checkpoint-conversion](doc-concepts/checkpoint-conversion.md).
 3. A resumable `step-N` left in the checkpoint folder silently wins over `initial_load_path` / `initial_load_in_hf`: a fine-tuning job pointed at a reused dump folder resumes the old run instead of loading HF weights -> [checkpointing](concepts/checkpointing.md).
-4. DeepSeek-V3 recipes that select `minimal_async_ep` leave EP at 1, which its validator rejects (the backend also demands full AC) -> [expert-parallel](concepts/expert-parallel.md).
+4. DeepSeek-V3 recipes that select `minimal_async_ep` leave EP at 1, which its validator rejects (the backend also demands full AC) -> [expert-parallel](concepts/expert-parallel.md). <!-- kb-scope kind=model_card model_ids=deepseek-ai/DeepSeek-V3 -->
 
 <!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
 
@@ -353,6 +353,9 @@ Upstream bugs and pitfalls confirmed from source; each page gives the detail.
   [torchtpu-backend](concepts/torchtpu-backend.md). wikify excludes `experiments/` paths from concept
   planning, so that page was seeded explicitly; other experiments are covered only by the
   README-derived pages below and the symbol index.
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3,moonshotai/Kimi-K2-Instruct,moonshotai/Kimi-K3 -->
+
 - *What did the maintainers say about it?* The README-derived pages under `doc-concepts/`:
   - TPU launch: [tpu-vm-provisioning](doc-concepts/tpu-vm-provisioning.md),
     [torchtpu-wheel-and-container-image](doc-concepts/torchtpu-wheel-and-container-image.md),
@@ -406,6 +409,9 @@ Upstream bugs and pitfalls confirmed from source; each page gives the detail.
     [model-config-transforms](doc-concepts/model-config-transforms.md),
     [experiments-policy](doc-concepts/experiments-policy.md),
     [testing-strategy](doc-concepts/testing-strategy.md).
+
+<!-- /kb-scope -->
+
 - *What is symbol S: signature, docstring, source line, who calls it?* The symbol index:
   `grep -P '^<path>#<Symbol>\t' catalog/symbols.tsv` returns its row; `catalog/edges.tsv` holds
   `callee<TAB>caller`; [catalog/index.md](catalog/index.md) is the module map with the grep recipes.

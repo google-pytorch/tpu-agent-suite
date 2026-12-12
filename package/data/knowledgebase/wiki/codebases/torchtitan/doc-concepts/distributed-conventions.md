@@ -19,6 +19,9 @@ model-agnostic helpers (`maybe_enable_async_tp`, `NoParallel`, TP utilities) in
 errors (wrong gradient placements, identity ops that break DCP) are the typical failure.
 
 ## In torchtitan (grounded)
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - **Named-axis mesh access.** Axes are looked up by name on
   [`ParallelDims`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/parallel_dims.py#L105 "torchtitan/distributed/parallel_dims#ParallelDims") through
   [`get_mesh`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/parallel_dims.py#L435 "torchtitan/distributed/parallel_dims#ParallelDims.get_mesh") and
@@ -33,6 +36,9 @@ errors (wrong gradient placements, identity ops that break DCP) are the typical 
   (expert dispatch), and [`spmd_axes`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/distributed/spmd_types.py#L57 "torchtitan/distributed/spmd_types#spmd_axes")
   rejects any layout whose mesh axes are not named ("TorchTitan SPMD layouts require named mesh
   axes").
+
+<!-- /kb-scope -->
+
 - **Declared gradient placements.** Placements are data on each module config:
   [`ShardingConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/sharding.py#L60 "torchtitan/protocols/sharding#ShardingConfig") and
   [`LocalMapConfig`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/protocols/sharding.py#L34 "torchtitan/protocols/sharding#LocalMapConfig"). The shared GQA helper

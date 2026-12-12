@@ -155,6 +155,9 @@ hop counts do not, so on slices without wrap-around links they are low.
    profiles, ignore the reserved peak and bound candidate meshes with
    parameter bytes from `memory_viewer` plus an analytical KV-cache footprint
    at the target batch and sequence length.
+
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V2 -->
+
 2. **MLA KV cache under `TP`.** In standard GQA, per-rank KV cache shrinks
    linearly with `TP` up to `num_kv_heads`; above that, vLLM replicates each
    KV head `TP / num_kv_heads` times (`index.py get
@@ -164,6 +167,19 @@ hop counts do not, so on slices without wrap-around links they are low.
    config terms), so splitting heads across `TP` ranks does not divide it:
    each rank holds it whole. Only context parallelism (`DCP` / `PCP`,
    `index.py get vllm-torchtpu-parallelism`) divides MLA KV memory per chip.
+
+<!-- kb-scope-generic
+2. **MLA KV cache under `TP`.** In standard GQA, per-rank KV cache shrinks
+   linearly with `TP` up to `num_kv_heads`; above that, vLLM replicates each
+   KV head `TP / num_kv_heads` times (`index.py get
+   concept-tensor-parallelism`). Multi-Head Latent Attention caches one
+   compressed latent per token, shared by all heads (`kv_lora_rank + qk_rope_head_dim` values in model
+   config terms), so splitting heads across `TP` ranks does not divide it:
+   each rank holds it whole. Only context parallelism (`DCP` / `PCP`,
+   `index.py get vllm-torchtpu-parallelism`) divides MLA KV memory per chip.
+-->
+
+<!-- /kb-scope -->
 
 ## What to check
 

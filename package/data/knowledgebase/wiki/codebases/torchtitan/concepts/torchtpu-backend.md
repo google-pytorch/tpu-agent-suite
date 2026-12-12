@@ -144,6 +144,9 @@ Legend:
   of the TorchTitan training configuration instead of them being documented only at the launcher level".
 
 ## Entry points
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - [`start_trainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/train.py#L215 "torchtitan/experiments/tpu/train#start_trainer")
   in `train.py` is the production entry: `python -m torchtitan.experiments.tpu.train --module=<pkg> --config=<fn>`
   under `torchrun`. `train.py` imports the TPU model packages (`deepseek_v3`,
@@ -151,6 +154,9 @@ Legend:
   among them), then hands `start_trainer` to `gmain.handle_main`, which parses the absl flags and the TorchTitan
   CLI, applies TPU init flags, bootstraps topology and optionally enters an eager-mode context before
   calling it.
+
+<!-- /kb-scope -->
+
 - The `start_trainer` functions in the minimal trainers are standalone, hand-written loops that bypass
   [`Trainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/trainer.py#L74 "torchtitan/trainer#Trainer") entirely. They
   build the model on `meta` and call the model's `parallelize_fn`; the Conformer one also
@@ -159,12 +165,27 @@ Legend:
   (Conformer) and the generic [`start_trainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/train_minimal.py#L466 "torchtitan/experiments/tpu/train_minimal#start_trainer").
   The last one takes a plain upstream `JobConfig` and on TPU downgrades a `fused` optimizer to
   `foreach`.
+
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - [`run_distributed`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/distributed.py#L120 "torchtitan/experiments/tpu/distributed#run_distributed")
   is the programmatic launcher used by the TPU test suites (for example the DeepSeek-V3
   TP-equivalence tests). It runs `func(device, rank, world_size, *args)` inline for one
   device, or spawns workers through `gdist.torchrun` for more. The device is selected by
   [`AcceleratorDeviceType`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/accelerator_device_type.py#L10 "torchtitan/experiments/tpu/accelerator_device_type#AcceleratorDeviceType")
   (`TPU`, `CUDA`, `CPU`), so the same test can run on TPU and on a CPU/GPU reference.
+
+<!-- kb-scope-generic
+- [`run_distributed`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/distributed.py#L120 "torchtitan/experiments/tpu/distributed#run_distributed")
+  is the programmatic launcher used by the TPU test suites (for example
+  TP-equivalence tests). It runs `func(device, rank, world_size, *args)` inline for one
+  device, or spawns workers through `gdist.torchrun` for more. The device is selected by
+  [`AcceleratorDeviceType`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/accelerator_device_type.py#L10 "torchtitan/experiments/tpu/accelerator_device_type#AcceleratorDeviceType")
+  (`TPU`, `CUDA`, `CPU`), so the same test can run on TPU and on a CPU/GPU reference.
+-->
+
+<!-- /kb-scope -->
+
 - Config registry functions are what `--config=` names. Examples:
   [`llama3_1b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/config_registry.py#L139 "torchtitan/experiments/tpu/llama3/config_registry#llama3_1b"),
   [`llama3_8b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/llama3/config_registry.py#L178 "torchtitan/experiments/tpu/llama3/config_registry#llama3_8b"),
@@ -217,6 +238,8 @@ Legend:
    is deferred and fused by torch_tpu instead of dispatched op by op (see the torch_tpu page on
    [deferred execution](../../torch_tpu/concepts/deferred-execution-and-materialization.md)).
 
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 3. **Lane selection.** [`start_trainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/train.py#L215 "torchtitan/experiments/tpu/train#start_trainer")
    reads the model name from [`model_spec`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/trainer.py#L83 "torchtitan/trainer#Trainer.Config.model_spec")
    and the [`tpu_config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/tpu_job_config.py#L309 "torchtitan/experiments/tpu/tpu_job_config#TPUTrainerConfig.tpu_config")
@@ -239,6 +262,8 @@ Legend:
    with warnings when `fullgraph` or `optimizer_in_graph` is requested there, because this lane
    cannot put the optimizer in the graph. Setting `use_graph_trainer` with a non-fullgraph compile
    mode triggers a warning about "severe HBM fragmentation and stack reservation OOMs".
+
+<!-- /kb-scope -->
 
 4. **Pre-construction hardening.** Before building the trainer,
    [`start_trainer`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/tpu/train.py#L215 "torchtitan/experiments/tpu/train#start_trainer")
@@ -476,12 +501,18 @@ Legend:
   `use_scan_layers` or an FSDP schedule. Graph split in turn is incompatible with
   `graph_trainer_fsdp_schedule`, with `optimizer_in_graph` and with precompiled FX artifacts.
   Internal-buffer donation stays off until torch_tpu keys its compilation cache on donation.
+
+<!-- kb-scope kind=guide model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - **Model coverage.** The graph trainer supports only `llama3`, `qwen3`, `deepseek_v3` and
   `muse_glimmer`; its Muse Glimmer path has no TP (the module docstring says TP forward currently
   hangs on TPU).
   Optimizer-in-graph supports exactly one model part (no PP) and uses param-group 0's AdamW
   hyperparameters for every parameter. TPUTrainer graph split is skipped under PP and asserts a
   single model part.
+
+<!-- /kb-scope -->
+
 - **Topology bootstrap limits.** The TPU-VM path is single-host only and requires the local chip count
   to equal `WORLD_SIZE`. The GKE path returns False without writing anything and without raising
   when the Kubernetes variables are inconsistent (host count or chip product does not match
@@ -496,7 +527,7 @@ Legend:
 - **Flag precedence surprises.** An exported `LIBTPU_INIT_ARGS`/`XLA_FLAGS` overrides the recipe (with
   a warning). XLA options can additionally be overridden per compile inside torch_tpu (README note).
 
-<!-- kb-scope kind=model_card model_family=qwen model_version=3 -->
+<!-- kb-scope kind=model_card model_family=qwen model_version=3 model_ids=deepseek-ai/DeepSeek-V3 -->
 
 - **README drift.** The top-level README still says only `llama3_tpu` is supported and caps
   `max_context_length` (formerly `seq_len`) at 128/512. The registries now ship Qwen3, Qwen3-MoE,
@@ -506,7 +537,7 @@ Legend:
 <!-- kb-scope-generic
 - **README drift.** The top-level README still says only `llama3_tpu` is supported and caps
   `max_context_length` (formerly `seq_len`) at 128/512. The registries now ship dense and MoE LLMs,
-  DeepSeek-V3, Muse Glimmer, Conformer, Flux and HF-backend configs at 2048 to 16384 tokens, so treat
+  Muse Glimmer, Conformer, Flux and HF-backend configs at 2048 to 16384 tokens, so treat
   the recipes, not the README notes, as current.
 -->
 

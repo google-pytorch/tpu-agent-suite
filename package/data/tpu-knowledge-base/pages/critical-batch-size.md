@@ -67,6 +67,8 @@ latency-bound sharding headroom.
 
 ## The same ratio, other denominators
 
+<!-- kb-scope kind=arch_spec model_ids=deepseek-ai/DeepSeek-V3 -->
+
 | Where the weights (or activations) cross | Threshold | Example |
 |---|---|---|
 | HBM → MXU, single chip | `B > β·α_hbm` | 240 bf16 v5e; **120** with int8 weights + bf16 FLOPs; 240 again with int8×int8 (scaling-book, Part 1 (`index.py get scaling-book-roofline`), scaling-book, Part 8 (`index.py get scaling-book-applied-inference`)) |
@@ -77,6 +79,21 @@ latency-bound sharding headroom.
 | DCN, data parallel across slices | `B/slice > C/W_dcn` | ~73k tokens per v5p slice (scaling-book, Part 5 (`index.py get scaling-book-training`)) |
 | MoE (HBM) | `B > β·α_hbm·E/k` | 3,840 for DeepSeek-V3 int8 on v5e (scaling-book, Part 4 (`index.py get scaling-book-transformers`)) |
 | Per-example weights (`int8[B,D,F]`) | never — intensity ≈ 2 | always comms-bound (scaling-book, Part 1 (`index.py get scaling-book-roofline`)) |
+
+<!-- kb-scope-generic
+| Where the weights (or activations) cross | Threshold | Example |
+|---|---|---|
+| HBM → MXU, single chip | `B > β·α_hbm` | 240 bf16 v5e; **120** with int8 weights + bf16 FLOPs; 240 again with int8×int8 (scaling-book, Part 1 (`index.py get scaling-book-roofline`), scaling-book, Part 8 (`index.py get scaling-book-applied-inference`)) |
+| VMEM-resident weights | `B ≳ 10–20` | ~22× HBM bandwidth (vmem (`index.py get concept-vmem`)) |
+| ICI, data parallel / FSDP | `B/X > α_ici / M_X` | 2,550 (1 axis) / 850 (3 axes) on v5p (scaling-book, Part 5 (`index.py get scaling-book-training`)) |
+| ICI, tensor parallel | `Y < M_Y·F/α_ici` | 8–16 way on v5p (scaling-book, Part 5 (`index.py get scaling-book-training`)) |
+| ICI, 2-chip sharded matmul | `D > 2·C/W_uni` | `D > 8,755` on v5e with the one-way link bandwidth `W_uni` = 4.5e10 (a 2-chip slice has no ring, so not the bidi `W_ici` of the table above) — depends on `D`, not `B` (scaling-book, Part 1 (`index.py get scaling-book-roofline`)) |
+| DCN, data parallel across slices | `B/slice > C/W_dcn` | ~73k tokens per v5p slice (scaling-book, Part 5 (`index.py get scaling-book-training`)) |
+| MoE (HBM) | `B > β·α_hbm·E/k` | `120·E/k` tokens with int8 weights on v5e (scaling-book, Part 4 (`index.py get scaling-book-transformers`)) |
+| Per-example weights (`int8[B,D,F]`) | never — intensity ≈ 2 | always comms-bound (scaling-book, Part 1 (`index.py get scaling-book-roofline`)) |
+-->
+
+<!-- /kb-scope -->
 
 ## Where it bites
 

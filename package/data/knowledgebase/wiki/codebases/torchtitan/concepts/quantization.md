@@ -20,6 +20,7 @@ sources:
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py, title: torchtitan/models/llama3/config_registry.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/__init__.py, title: torchtitan/components/quantization/__init__.py}
   - {resource: https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/graph_trainer/deepseek_v3/config_registry.py, title: torchtitan/experiments/graph_trainer/deepseek_v3/config_registry.py}
+scope: {kind: guide, model_ids: [deepseek-ai/DeepSeek-V3]}
 ---
 # Quantized training: float8, MXFP8 and NVFP4 converters for Linear and MoE grouped experts
 
@@ -194,6 +195,9 @@ Legend:
 > on Ironwood through the TPU subclass, and nothing else in this subsystem.
 
 ## Entry points
+
+<!-- kb-scope kind=recipe model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - [`Float8LinearConverter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/float8.py#L53 "torchtitan/components/quantization/float8#Float8LinearConverter")
   is listed in a recipe's `converters=[...]` and built inside `model_registry` before the `ModelSpec` is
   created, e.g. [`llama3_405b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py#L370 "torchtitan/models/llama3/config_registry#llama3_405b")
@@ -206,6 +210,22 @@ Legend:
   (`fqns`, empty means every linear) plus the per-linear WGRAD save-format selectors; Llama 3 and
   DeepSeek V3 build it through a shared policy helper used by both the eager and GraphTrainer recipes,
   e.g. [`graph_trainer_deepseek_v3_debugmodel_mxfp8`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/experiments/graph_trainer/deepseek_v3/config_registry.py#L35 "torchtitan/experiments/graph_trainer/deepseek_v3/config_registry#graph_trainer_deepseek_v3_debugmodel_mxfp8").
+
+<!-- kb-scope-generic
+- [`Float8LinearConverter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/float8.py#L53 "torchtitan/components/quantization/float8#Float8LinearConverter")
+  is listed in a recipe's `converters=[...]` and built inside `model_registry` before the `ModelSpec` is
+  created, e.g. [`llama3_405b`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py#L370 "torchtitan/models/llama3/config_registry#llama3_405b")
+  (with `filter_fqns=["lm_head"]`) and an MoE float8 recipe (with
+  `filter_fqns=["lm_head", "router.gate"]` plus the grouped-experts converter).
+- [`MXFP8LinearConverter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/mxfp8/converter.py#L58 "torchtitan/components/quantization/mxfp8/converter#MXFP8LinearConverter")
+  selects linears by an allow-list of FQN substrings in its
+  [`Config`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/mxfp8/converter.py#L62 "torchtitan/components/quantization/mxfp8/converter#MXFP8LinearConverter.Config")
+  (`fqns`, empty means every linear) plus the per-linear WGRAD save-format selectors; Llama 3 and
+  an MoE model build it through a shared policy helper used by both the eager and GraphTrainer recipes.
+-->
+
+<!-- /kb-scope -->
+
 - [`NVFP4LinearConverter`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/nvfp4.py#L267 "torchtitan/components/quantization/nvfp4#NVFP4LinearConverter")
   selects linears the same way through [`fqns`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/nvfp4.py#L272 "torchtitan/components/quantization/nvfp4#NVFP4LinearConverter.Config.fqns");
   the mixed-precision recipes [`llama3_8b_first_85_pct_layers_nvfp4`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/models/llama3/config_registry.py#L292 "torchtitan/models/llama3/config_registry#llama3_8b_first_85_pct_layers_nvfp4"),
@@ -353,9 +373,15 @@ Legend:
 - **Filter strings are substrings of FQNs.** `"layers.1"` would also match `layers.10`; the NVFP4 FQN
   helper appends a trailing `.` for that reason, and refuses a tail fraction that would leave nothing to
   convert, since an empty `fqns` list converts *every* linear (the opposite of the intent).
+
+<!-- kb-scope kind=recipe model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - **DeepSeek V3 671B compiles only the loss.** Its recipe sets compile components to `["loss"]`, so
   `model_compile_enabled` is false; the float8 grouped-experts converter warns that compile is required
   for high performance (the float8 linear converter emits no such warning).
+
+<!-- /kb-scope -->
+
 - **Shape constraints differ by format.** Float8 silently skips linears whose dims are not divisible by
   16; MXFP8 and NVFP4 instead raise at config construction (32 and 128 respectively), and NVFP4's kernel
   raises again on the per-rank local dims once TP has sharded the weight, so such linears must be left
@@ -367,10 +393,21 @@ Legend:
   runs with EP=1, applying only the local padded permute (useful for single-GPU debugging and numerics).
 - **Frozen MXFP8 weights are re-quantized every call** when no FSDP wrapper owns them (a TODO in
   [`forward`](https://github.com/google-pytorch/torchtitan/blob/033f131322a8b5b026ac53d734c689d664442bf8/torchtitan/components/quantization/mxfp8/linear.py#L368 "torchtitan/components/quantization/mxfp8/linear#MXFP8Linear.forward") notes caching on the parameter's version counter).
+
+<!-- kb-scope kind=recipe model_ids=deepseek-ai/DeepSeek-V3 -->
+
 - **Docs drift.** The shipped `float8.md` and `mxfp8/README.md` still show a `quantization=[...]`
   argument; the code takes `converters=[...]`. The MXFP8 `pad_multiple` docstring says the sm_100
   CuTeDSL kernel "requires multiples of 128" while the default is 32 (the GraphTrainer DeepSeek V3 MXFP8
   recipe passes 128).
+
+<!-- kb-scope-generic
+- **Docs drift.** The shipped `float8.md` and `mxfp8/README.md` still show a `quantization=[...]`
+  argument; the code takes `converters=[...]`. The MXFP8 `pad_multiple` docstring says the sm_100
+  CuTeDSL kernel "requires multiples of 128" while the default is 32.
+-->
+
+<!-- /kb-scope -->
 
 ## Open questions
 - The TPU float8 subclass relies on TorchTPU lowering `torch._scaled_mm`; whether a lowering exists for
