@@ -5940,3 +5940,30 @@ class TestLocalSmokeCompute(unittest.TestCase):
         self.assertEqual(agent_env["GKE_CLUSTER"], "${GKE_CLUSTER}")
         self.assertEqual(agent_env["GKE_LOCATION"], "us-central1")
         self.assertNotIn("GKE_PROJECT", agent_env)
+
+
+class TestEvalPolicyIntegration(unittest.TestCase):
+    """Verify eval/run.py enforces the optional policy hook before host auth."""
+
+    def test_main_enforces_eval_policy_before_host_auth(self) -> None:
+        """main() calls check_eval_run_allowed before setup_host_auth()."""
+        cfg = CONFIGS_DIR / "claude-code" / "agent-suite.yaml"
+        with patch.object(_RUN_MOD, "check_dependencies"), \
+                patch.object(sys, "argv", [
+                    "eval/run.py", "--config", "claude-code/agent-suite",
+                    "--dataset", "smoke-check"
+                ]), \
+                patch.object(
+                    _RUN_MOD,
+                    "check_eval_run_allowed",
+                    side_effect=RuntimeError("blocked by policy"),
+                ) as check_policy, \
+                patch.object(_RUN_MOD, "setup_host_auth") as host_auth, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as cm:
+                _RUN_MOD.main()
+        self.assertNotEqual(cm.exception.code, 0)
+        self.assertIn("blocked by policy", err.getvalue())
+        check_policy.assert_called_once()
+        self.assertEqual(check_policy.call_args.args[1], cfg)
+        host_auth.assert_not_called()

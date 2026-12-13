@@ -15,10 +15,11 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -164,18 +165,24 @@ def installs_at_user_scope(config: dict[str, Any]) -> bool:
     return import_path.split(":", 1)[0] == USER_SCOPE_AGENT_MODULE
 
 
+def _harness_for_token(raw: str) -> str | None:
+    """Return the canonical compiler harness matched by an agent token, if any."""
+    low = raw.strip().lower()
+    for token, harness in (("claude", "claude-code"), ("codex", "codex"),
+                           ("cursor", "cursor")):
+        if token in low:
+            return harness
+    return None
+
+
 def harness_for_config(config: dict[str, Any]) -> str:
     """The compiler harness named by the config's first agent."""
     agents = config.get("agents") or []
     # A custom agent has an import path in place of a name; its class name
     # still says which harness it wraps.
-    name = (str(agents[0].get("name") or agents[0].get("import_path")
-                or "").lower() if agents else "")
-    for token, harness in (("claude", "claude-code"), ("codex", "codex"),
-                           ("cursor", "cursor")):
-        if token in name:
-            return harness
-    return "antigravity"
+    name = (str(agents[0].get("name") or agents[0].get("import_path") or "")
+            if agents else "")
+    return _harness_for_token(name) or "antigravity"
 
 
 def released_skills(repo_root: Path | None = None,
@@ -238,3 +245,206 @@ def read_harness_pins(path: Path) -> dict[str, str]:
             raise ValueError(f"{path}: expected KEY=VALUE, got {raw!r}")
         pins[key.strip()] = value.strip()
     return pins
+
+
+# Optional local evaluation policy file, resolved from __file__ rather than
+# find_repo_root() so REPO_ROOT overrides cannot bypass an active policy.
+EVAL_POLICY_PATH = (Path(__file__).resolve().parents[1] / "google" / "eval" /
+                    "policy.json")
+
+
+def _build_harbor_policy_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(add_help=False,
+                                     allow_abbrev=False,
+                                     exit_on_error=False)
+    for flags, dest in (
+        (("-a", "--agent", "--agent-import-path", "--user-agent"), "agents"),
+        (("-m", "--model", "--user-model"), "models"),
+        (("--ae", "--agent-env"), "envs"),
+        (("-c", "--config"), "configs"),
+    ):
+        parser.add_argument(
+            *flags,
+            dest=dest,
+            action="append",
+            nargs="?",
+            const="",
+            default=[],
+        )
+    return parser
+
+
+_HARBOR_POLICY_PARSER = _build_harbor_policy_parser()
+
+
+def _load_eval_policy(
+        policy_path: Path | None = None) -> dict[str, Any] | None:
+    """Load the optional local JSON policy; return None if absent, fail closed if invalid."""
+    target = policy_path if policy_path is not None else EVAL_POLICY_PATH
+    if not target.is_file():
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Failed to load evaluation policy {target}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(
+            f"Evaluation policy {target} must be a JSON object.")
+    return data
+
+
+def _policy_terms(policy: Mapping[str, Any], key: str) -> set[str]:
+    raw = policy.get(key) or []
+    if not isinstance(raw, list):
+        raise RuntimeError(f"Evaluation policy '{key}' must be a JSON list.")
+    return {str(v).strip().lower() for v in raw if str(v).strip()}
+
+
+def _matches_disallowed_harness(value: str, disallowed: set[str]) -> bool:
+    low = value.strip().lower()
+    if not low:
+        return False
+    canonical = _harness_for_token(low)
+    return (low in disallowed
+            or (canonical is not None and canonical in disallowed)
+            or any(h in low for h in disallowed))
+
+
+def _matches_disallowed_model(value: str, prefixes: set[str],
+                              harnesses: set[str]) -> bool:
+    low = value.strip().lower()
+    if not low:
+        return False
+    return (any(low == p or low.startswith(f"{p}/") for p in prefixes)
+            or any(h in low for h in harnesses))
+
+
+def _check_agent_mapping(spec: Any, label: str, harnesses: set[str],
+                         model_prefixes: set[str],
+                         env_keys: set[str]) -> str | None:
+    if not isinstance(spec, Mapping):
+        return None
+    for field in ("name", "import_path"):
+        val = str(spec.get(field) or "")
+        if _matches_disallowed_harness(val, harnesses):
+            return f"{label}.{field}='{val}'"
+    model = str(spec.get("model_name") or "")
+    if _matches_disallowed_model(model, model_prefixes, harnesses):
+        return f"{label}.model_name='{model}'"
+    env = spec.get("env")
+    if isinstance(env, Mapping):
+        for key in env:
+            if str(key).strip().lower() in env_keys:
+                return f"{label}.env contains {key}"
+    return None
+
+
+def _detect_policy_violation(
+        policy: Mapping[str, Any],
+        config: Mapping[str, Any],
+        config_path: Path,
+        harbor_args: Sequence[str] = (),
+) -> str | None:
+    harnesses = _policy_terms(policy, "disallowed_harnesses")
+    model_prefixes = _policy_terms(policy, "disallowed_model_prefixes")
+    env_keys = _policy_terms(policy, "disallowed_env_keys")
+
+    if config_path.parent.name.lower() in harnesses:
+        return f"config '{config_path.parent.name}/{config_path.name}'"
+
+    agents = config.get("agents")
+    if isinstance(agents, Sequence) and not isinstance(agents, (str, bytes)):
+        for idx, agent in enumerate(agents):
+            hit = _check_agent_mapping(agent, f"agents[{idx}]", harnesses,
+                                       model_prefixes, env_keys)
+            if hit is not None:
+                return hit
+
+    user_hit = _check_agent_mapping(config.get("user_agent"), "user_agent",
+                                    harnesses, model_prefixes, env_keys)
+    if user_hit is not None:
+        return user_hit
+
+    clean_args = [
+        str(a).strip() for a in harbor_args if str(a).strip() != "--"
+    ]
+    parsed, _ = _HARBOR_POLICY_PARSER.parse_known_args(clean_args)
+
+    for val in parsed.agents:
+        if _matches_disallowed_harness(val, harnesses):
+            return f"CLI agent override '{val}'"
+    for val in parsed.models:
+        if _matches_disallowed_model(val, model_prefixes, harnesses):
+            return f"CLI model override '{val}'"
+    for val in parsed.envs:
+        key = val.split("=", 1)[0].strip()
+        if key.lower() in env_keys:
+            return f"CLI env override contains {key}"
+    for val in parsed.configs:
+        if _matches_disallowed_harness(val, harnesses):
+            return f"CLI config override '{val}'"
+        candidate = Path(val)
+        if candidate.is_file():
+            import yaml
+
+            loaded = yaml.safe_load(
+                candidate.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, Mapping):
+                nested = _detect_policy_violation(policy, loaded, candidate)
+                if nested is not None:
+                    return nested
+    return None
+
+
+def check_eval_run_allowed(
+    config: Mapping[str, Any],
+    config_path: Path,
+    harbor_args: Sequence[str] = (),
+    *,
+    policy_path: Path | None = None,
+) -> None:
+    """Verify an evaluation run is permitted by the optional local policy."""
+    policy = _load_eval_policy(policy_path)
+    if policy is None:
+        return
+    reason = _detect_policy_violation(policy, config, config_path, harbor_args)
+    if reason is not None:
+        msg = str(
+            policy.get("message")
+            or "Blocked by local evaluation policy.").strip()
+        raise RuntimeError(f"Blocked disallowed evaluation run ({reason}).\n"
+                           f"{msg}")
+
+
+def check_eval_harness_allowed(
+    harness: str,
+    *,
+    policy_path: Path | None = None,
+) -> None:
+    """Verify a harness is permitted by the optional local policy."""
+    policy = _load_eval_policy(policy_path)
+    if policy is None:
+        return
+    disallowed = (_policy_terms(policy, "disallowed_harnesses")
+                  | _policy_terms(policy, "disallowed_model_prefixes"))
+    if _matches_disallowed_harness(harness, disallowed):
+        msg = str(
+            policy.get("message")
+            or "Blocked by local evaluation policy.").strip()
+        raise RuntimeError(
+            f"Blocked disallowed evaluation harness '{harness}'.\n{msg}")
+
+
+def is_eval_harness_allowed(
+    harness: str,
+    *,
+    policy_path: Path | None = None,
+) -> bool:
+    """Return whether `harness` is permitted by the optional local policy."""
+    policy = _load_eval_policy(policy_path)
+    if policy is None:
+        return True
+    disallowed = (_policy_terms(policy, "disallowed_harnesses")
+                  | _policy_terms(policy, "disallowed_model_prefixes"))
+    return not _matches_disallowed_harness(harness, disallowed)

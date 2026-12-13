@@ -34,6 +34,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from eval.utils import is_eval_harness_allowed
+
 _REPO = Path(__file__).resolve().parents[2]
 _SANDBOX = _REPO / "eval" / "sandbox.sh"
 # The agent-suite configs install the whole package.
@@ -138,11 +140,17 @@ class TestSandbox(unittest.TestCase):
         proc = self._run(_CONFIG_BUNDLE)
 
         self.assertEqual(proc.returncode, 0, self._explain(proc))
-        for harness in ("claude-code", "antigravity", "codex"):
+        expected = ["claude-code", "antigravity"]
+        if is_eval_harness_allowed("codex"):
+            expected.append("codex")
+        for harness in expected:
             dist = self.staged / "sandbox" / "dist" / harness
             self.assertTrue((dist / "framework" / "installer.py").is_file(),
                             harness)
             self.assertIn("tpu-agent", self._dist_agents(harness))
+        if not is_eval_harness_allowed("codex"):
+            self.assertFalse(
+                (self.staged / "sandbox" / "dist" / "codex").exists())
 
     def test_every_harness_gets_an_install_and_a_run_script(self):
         """The sandbox does not decide which harness you are evaluating."""
@@ -150,9 +158,16 @@ class TestSandbox(unittest.TestCase):
 
         self.assertEqual(proc.returncode, 0, self._explain(proc))
         bootstrap = (self.staged / "sandbox" / "bootstrap.sh").read_text()
-        for script in ("install_claude", "install_agy", "install_codex",
-                       "run_claude", "run_agy", "run_codex"):
+        expected = ["install_claude", "install_agy", "run_claude", "run_agy"]
+        if is_eval_harness_allowed("codex"):
+            expected.extend(["install_codex", "run_codex"])
+        for script in expected:
             self.assertIn(f"cat > /root/.local/bin/{script} <<", bootstrap)
+        if not is_eval_harness_allowed("codex"):
+            self.assertNotIn("cat > /root/.local/bin/install_codex <<",
+                             bootstrap)
+            self.assertNotIn("cat > /root/.local/bin/run_codex <<", bootstrap)
+            self.assertNotIn("@openai/codex", bootstrap)
 
     def test_every_agent_suite_config_builds_every_skill(self):
         """No config chooses a subset: there is one package."""
@@ -242,7 +257,10 @@ class TestSandbox(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, self._explain(proc))
 
         bootstrap = (self.staged / "sandbox" / "bootstrap.sh").read_text()
-        for script in ("install_claude", "install_agy", "install_codex"):
+        install_scripts = ["install_claude", "install_agy"]
+        if is_eval_harness_allowed("codex"):
+            install_scripts.append("install_codex")
+        for script in install_scripts:
             body = bootstrap.split(f"cat > /root/.local/bin/{script} <<")[1]
             self.assertIn("framework/runtime.py", body)
             self.assertIn("the install left no framework/runtime.py", body)

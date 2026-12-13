@@ -20,8 +20,11 @@ from pathlib import Path
 
 import yaml
 
-from eval.utils import (RELEASE_MANIFEST, find_repo_root, harness_for_config,
-                        installs_at_user_scope, is_control_arm, package_label,
+from eval.utils import (EVAL_POLICY_PATH, RELEASE_MANIFEST,
+                        check_eval_harness_allowed, check_eval_run_allowed,
+                        find_repo_root, harness_for_config,
+                        installs_at_user_scope, is_control_arm,
+                        is_eval_harness_allowed, package_label,
                         package_manifest, read_manifest, released_skills,
                         resolve_manifest, skill_subset)
 
@@ -238,6 +241,121 @@ class TestSkillSubset(unittest.TestCase):
 
     def test_the_released_skills_include_the_entrypoint(self) -> None:
         self.assertIn("tpu-agent", released_skills())
+
+
+class TestEvalPolicy(unittest.TestCase):
+    """Optional local JSON evaluation policy contract."""
+
+    _SAMPLE_POLICY = {
+        "disallowed_harnesses": ["blocked-harness"],
+        "disallowed_model_prefixes": ["blocked-vendor"],
+        "disallowed_env_keys": ["BLOCKED_API_KEY"],
+        "message": "blocked by policy",
+    }
+
+    def test_missing_policy_is_a_noop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing_policy.json"
+            check_eval_run_allowed(
+                {"agents": [{
+                    "name": "blocked-harness"
+                }]},
+                Path("blocked-harness/agent-suite.yaml"),
+                ["-a", "blocked-harness"],
+                policy_path=missing,
+            )
+            check_eval_harness_allowed("blocked-harness", policy_path=missing)
+            self.assertTrue(
+                is_eval_harness_allowed("blocked-harness",
+                                        policy_path=missing))
+
+    def test_present_policy_blocks_matching_configs_and_overrides(
+            self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = Path(tmp) / "policy.json"
+            policy.write_text(json.dumps(self._SAMPLE_POLICY),
+                              encoding="utf-8")
+            override_cfg = Path(tmp) / "neutral.yaml"
+            override_cfg.write_text("agents:\n- name: blocked-harness\n",
+                                    encoding="utf-8")
+
+            allowed_cfg = {"agents": [{"name": "claude-code"}]}
+            check_eval_run_allowed(
+                allowed_cfg,
+                Path("claude-code/agent-suite.yaml"),
+                ["-a", "claude-code", "-m", "vertex/claude", "--ae", "FOO=1"],
+                policy_path=policy,
+            )
+            self.assertTrue(
+                is_eval_harness_allowed("claude-code", policy_path=policy))
+            self.assertFalse(
+                is_eval_harness_allowed("blocked-harness", policy_path=policy))
+            self.assertFalse(
+                is_eval_harness_allowed("blocked-vendor", policy_path=policy))
+
+            blocked_cases = (
+                ({}, Path("blocked-harness/agent-suite.yaml"), ()),
+                ({
+                    "agents": [
+                        {
+                            "name": "claude-code"
+                        },
+                        {
+                            "import_path": "pkg:Blocked-HarnessAgent"
+                        },
+                    ]
+                }, Path("custom.yaml"), ()),
+                ({
+                    "agents": [{
+                        "name": "claude-code"
+                    }],
+                    "user_agent": {
+                        "model_name": "blocked-vendor/m1"
+                    },
+                }, Path("custom.yaml"), ()),
+                ({
+                    "agents": [{
+                        "name": "custom",
+                        "env": {
+                            "BLOCKED_API_KEY": "x"
+                        },
+                    }]
+                }, Path("custom.yaml"), ()),
+                (allowed_cfg, Path("a.yaml"), ["-a", "--", "blocked-harness"]),
+                (allowed_cfg, Path("a.yaml"), ["--user-agent=blocked-harness"
+                                               ]),
+                (allowed_cfg, Path("a.yaml"), ["-m", "blocked-vendor/m1"]),
+                (allowed_cfg, Path("a.yaml"), ["--ae", "BLOCKED_API_KEY=1"]),
+                (allowed_cfg, Path("a.yaml"), ["-c", str(override_cfg)]),
+            )
+            for cfg, cfg_path, harbor_args in blocked_cases:
+                with self.subTest(cfg_path=str(cfg_path),
+                                  harbor_args=harbor_args):
+                    with self.assertRaisesRegex(RuntimeError,
+                                                "blocked by policy"):
+                        check_eval_run_allowed(cfg,
+                                               cfg_path,
+                                               harbor_args,
+                                               policy_path=policy)
+
+    def test_malformed_policy_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            broken = Path(tmp) / "broken.json"
+            broken.write_text("{not valid json", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "Failed to load"):
+                check_eval_run_allowed({}, Path("x.yaml"), policy_path=broken)
+            with self.assertRaisesRegex(RuntimeError, "Failed to load"):
+                is_eval_harness_allowed("codex", policy_path=broken)
+
+            non_obj = Path(tmp) / "list.json"
+            non_obj.write_text("[]", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "JSON object"):
+                is_eval_harness_allowed("codex", policy_path=non_obj)
+
+    def test_policy_path_is_file_relative(self) -> None:
+        expected = (Path(__file__).resolve().parents[2] / "google" / "eval" /
+                    "policy.json")
+        self.assertEqual(EVAL_POLICY_PATH, expected)
 
 
 if __name__ == "__main__":

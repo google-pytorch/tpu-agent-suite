@@ -204,6 +204,17 @@ class TestStaging(unittest.TestCase):
                 )
             self.assertNotEqual(d_before, d_after)
 
+    def test_stage_composite_package_enforces_eval_policy_before_compiling(
+            self) -> None:
+        """A policy denial aborts staging before compiler.py is invoked."""
+        with patch("eval.staging.check_eval_harness_allowed",
+                   side_effect=RuntimeError("denied by policy")) as check, \
+                patch("subprocess.run") as run:
+            with self.assertRaisesRegex(RuntimeError, "denied by policy"):
+                stage_composite_package("codex", repo_root=self.repo_root)
+        check.assert_called_once_with("codex")
+        run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -53,7 +53,8 @@ from eval.mount_advisor import (DEFAULT_AGENT_PERSONA, MountUpdates,
 from eval.staging import (KB_BLACKOUT_MANIFEST, kb_blackout_key,
                           stage_composite_package, stage_kb_blackout_variant)
 from eval.suite_to_harbor import schema, suite_index, suite_to_harbor
-from eval.utils import (RELEASE_MANIFEST, find_repo_root, harness_for_config,
+from eval.utils import (RELEASE_MANIFEST, check_eval_run_allowed,
+                        find_repo_root, harness_for_config,
                         installs_at_user_scope, is_control_arm,
                         manifest_agents, package_identity, package_label,
                         package_manifest, read_harness_pins, released_skills,
@@ -3184,11 +3185,14 @@ def main() -> None:
         if args.summary_json and not is_preview:
             summary_path = args.summary_json
         config_paths = resolve_config_files(args, harbor_args)
+        initial_configs = [(p, load_config(p)) for p in config_paths]
+        for config_path, initial_config in initial_configs:
+            check_eval_run_allowed(initial_config, config_path, harbor_args)
         # One credential per run: metadata auth refuses a host ADC that ADC
         # configs in the same run would need.
         auth_modes = {
-            config_auth_account(load_config(p)) == METADATA_AUTH
-            for p in config_paths
+            config_auth_account(cfg) == METADATA_AUTH
+            for _, cfg in initial_configs
         }
         if len(auth_modes) > 1:
             raise RuntimeError(

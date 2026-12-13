@@ -32,7 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from eval.utils import RELEASE_MANIFEST, find_repo_root, package_identity
+from eval.utils import (RELEASE_MANIFEST, check_eval_harness_allowed,
+                        find_repo_root, package_identity)
 from framework.compute.drivers import external as external_drivers
 
 # Overrides the kb_blackout.py a blackout runs, e.g. a stub in tests.
@@ -170,6 +171,7 @@ def stage_composite_package(
     `manifest`. A control arm installs nothing, so it stages nothing.
     """
     repo = repo_root or find_repo_root()
+    check_eval_harness_allowed(harness)
     compute = compute_answers or {"backend": "local"}
 
     if control_arm:
@@ -526,6 +528,7 @@ def stage_kb_blackout_variant(
     if base.is_empty or spec.get("mode") == "none":
         return base
     repo = repo_root or find_repo_root()
+    check_eval_harness_allowed(harness)
     compute = compute_answers or {"backend": "local"}
     kb_blackout = resolve_kb_blackout_script(repo, script)
 
