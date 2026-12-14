@@ -7,13 +7,68 @@ delegates:
 - tpu-sharding
 references:
 - references/tpu-agent/tpu-train-hillclimb.md
+- references/tpu-train-roofline/agent.md
+- references/tpu-train-roofline/workflow-and-conventions.md
+scripts:
+- scripts/tpu-train-roofline/SOURCES.md
+- scripts/tpu-train-roofline/__init__.py
+- scripts/tpu-train-roofline/api.py
+- scripts/tpu-train-roofline/call_spec.py
+- scripts/tpu-train-roofline/cli.py
+- scripts/tpu-train-roofline/components/__init__.py
+- scripts/tpu-train-roofline/components/attention/__init__.py
+- scripts/tpu-train-roofline/components/attention/dsa_indexer.py
+- scripts/tpu-train-roofline/components/attention/gdn.py
+- scripts/tpu-train-roofline/components/attention/gqa.py
+- scripts/tpu-train-roofline/components/attention/mla.py
+- scripts/tpu-train-roofline/components/attention/swa.py
+- scripts/tpu-train-roofline/components/embedding/__init__.py
+- scripts/tpu-train-roofline/components/embedding/token_embedding.py
+- scripts/tpu-train-roofline/components/ffn/__init__.py
+- scripts/tpu-train-roofline/components/ffn/dense_ffn.py
+- scripts/tpu-train-roofline/components/ffn/moe.py
+- scripts/tpu-train-roofline/components/head/__init__.py
+- scripts/tpu-train-roofline/components/head/lm_head.py
+- scripts/tpu-train-roofline/components/norm/__init__.py
+- scripts/tpu-train-roofline/components/norm/rmsnorm.py
+- scripts/tpu-train-roofline/components/primitives/__init__.py
+- scripts/tpu-train-roofline/components/primitives/collective_op.py
+- scripts/tpu-train-roofline/components/primitives/custom_kernel.py
+- scripts/tpu-train-roofline/components/primitives/hbm_dma.py
+- scripts/tpu-train-roofline/components/primitives/matmul.py
+- scripts/tpu-train-roofline/components/primitives/vpu_elementwise.py
+- scripts/tpu-train-roofline/core/__init__.py
+- scripts/tpu-train-roofline/core/aggregator.py
+- scripts/tpu-train-roofline/core/collective.py
+- scripts/tpu-train-roofline/core/conventions.py
+- scripts/tpu-train-roofline/core/efficiency.py
+- scripts/tpu-train-roofline/core/evaluator.py
+- scripts/tpu-train-roofline/core/fusion.py
+- scripts/tpu-train-roofline/core/megakernel.py
+- scripts/tpu-train-roofline/core/registry.py
+- scripts/tpu-train-roofline/core/resolver.py
+- scripts/tpu-train-roofline/core/types.py
+- scripts/tpu-train-roofline/formatter.py
+- scripts/tpu-train-roofline/hardware/tpu_v5e.json
+- scripts/tpu-train-roofline/hardware/tpu_v5p.json
+- scripts/tpu-train-roofline/hardware/tpu_v6e.json
+- scripts/tpu-train-roofline/hardware/tpu_v7x.json
+- scripts/tpu-train-roofline/ir_validation.py
+- scripts/tpu-train-roofline/op_table.py
+- scripts/tpu-train-roofline/parallelism_sweep.py
+- scripts/tpu-train-roofline/presets.py
+- scripts/tpu-train-roofline/schemas/roofline-call-spec.json
+- scripts/tpu-train-roofline/schemas/roofline-output.json
+- scripts/tpu-train-roofline/serving_scheduler.py
+- scripts/tpu-train-roofline/translator.py
 # `shell` is for compute probes/setup (`inspect`, `preflight`, `config set`,
-# `setup verify`), and campaign-state, artifact/reap, or CPU-only helper
-# commands directed by `tpu-train-hillclimb.md`. XProf CLI reads go to
-# `tpu-diagnostics`, training sharding/mesh analysis and proposals to
-# `tpu-sharding`, and cited TPU doc lookups to `tpu-knowledge-base`. `search`
-# and `edit` are retained for inspecting and updating training configs or
-# scripts as directed by `tpu-train-hillclimb.md`.
+# `setup verify`), deterministic roofline CLI runs,
+# and campaign-state, artifact/reap, or CPU-only helper commands directed by
+# `tpu-train-hillclimb.md`. XProf CLI reads go to `tpu-diagnostics`, training
+# sharding/mesh analysis and proposals to `tpu-sharding`, and cited TPU doc
+# lookups to `tpu-knowledge-base`. `search` and `edit` are retained for
+# inspecting and updating training configs or scripts as directed by
+# `tpu-train-hillclimb.md`.
 tools:
 - read
 - write
@@ -23,6 +78,7 @@ tools:
 - ask
 host_dependencies:
 - tpu-info
+- jsonschema
 ---
 
 # tpu-train-hillclimb
@@ -99,6 +155,7 @@ Read and follow {{reference:tpu-agent/tpu-train-hillclimb.md}} (prefer the `read
 - **Caller mapping & specialist routing**: Where {{reference:tpu-agent/tpu-train-hillclimb.md}} refers to top-level parameter gathering, environment checks, or `needs_input` handling, steps 1–3 and the rules of this skill play that role. Route specialist work rather than bypassing it:
   - Profile capture and XProf analysis → {{agent:tpu-diagnostics}} ({{schema:profiling-request.json}}).
   - Training device-mesh and sharding analysis/proposals → {{agent:tpu-sharding}} ({{schema:sharding-request.json}}, `workload: "trainer"`).
+  - Analytical roofline bounds and parallelism/rematerialization sweeps → run `python3 {{script:tpu-train-roofline/cli.py}}` directly via `shell` following {{reference:tpu-train-roofline/agent.md}} and {{reference:tpu-train-roofline/workflow-and-conventions.md}} (start with `--selftest` and use `--sweep-parallelism` by default to gate HBM feasibility and rank candidates before spending TPU benchmark time; explicitly label all roofline numbers as modelled estimates; do **not** invoke `tpu-train-roofline` via `Skill` on the main thread, because `enforce-skill-tools` would overwrite active session tools and lock out `edit`, `search`, and `ask`).
   - Cited TPU hardware, sharding, rematerialization, and XLA/libtpu guidance → {{agent:tpu-knowledge-base}}.
 - Once the hill-climb loop begins, it runs autonomously without prompting the user; defer all state tracking, fallback behavior, and stopping rules to {{reference:tpu-agent/tpu-train-hillclimb.md}}.
 - **Single-iteration debug mode**: When requested in step 1 (e.g. to debug an evaluation by running just the baseline and a single proposal), override {{reference:tpu-agent/tpu-train-hillclimb.md}}'s unbounded continuation: complete the baseline (including initial profiling, triage, and proposal generation), select and test **only one** top-ranked actionable proposal through its validation, measurement, and parity check, record its outcome in campaign state (updating the best-config deliverable if it wins), release any unneeded TPU jobs/slots, and stop immediately into the final report without testing further proposals or starting another round.

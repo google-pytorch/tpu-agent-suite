@@ -1,3 +1,13 @@
+---
+name: Training Hill-Climb Orchestrator
+description: Session lifecycle, operating constraints, hypothesis queue, verification gates, and stopping rules for TPU training hill-climbing.
+references:
+- references/tpu-train-roofline/agent.md
+- references/tpu-train-roofline/workflow-and-conventions.md
+scripts:
+- scripts/tpu-train-roofline/cli.py
+---
+
 # Training Hill-Climb Orchestrator
 
 Initial training hill-climbing orchestrator reference. This document defines the session lifecycle, operating constraints, hypothesis queue, verification gates, and stopping rules driven by `tpu-train-hillclimb`.
@@ -6,7 +16,7 @@ All specialist work routes through the training package's existing delegates (no
 - Profile capture, XProf trace reads, and diagnostic-vector extraction → {{agent:tpu-diagnostics}} ({{schema:profiling-request.json}}).
 - Training device-mesh and sharding analysis/proposals → {{agent:tpu-sharding}} ({{schema:sharding-request.json}}, `workload: "trainer"`).
 - TPU hardware characteristics, rematerialization, framework/kernel knobs, and XLA/libtpu documentation → {{agent:tpu-knowledge-base}}.
-- Deterministic analytical roofline bounds → the sibling `tpu-roofline-next` skill when available.
+- Deterministic analytical roofline bounds and parallelism/remat sweeps → run `python3 {{script:tpu-train-roofline/cli.py}}` directly via `shell` following {{reference:tpu-train-roofline/agent.md}} and {{reference:tpu-train-roofline/workflow-and-conventions.md}} (do not invoke `tpu-train-roofline` via `Skill` on the main thread, which narrows active session tools).
 
 Pass the session `run_id` verbatim on every delegation.
 
@@ -84,7 +94,7 @@ If `session.json` and `RESULTS.tsv` already exist for this campaign:
    - If a verified baseline run and profile are not already supplied, run the default configuration on TPU for 5–10+ steady-state steps via `{{runtime}} compute` (or the prompt/workspace-supplied runner when provided) with profiling enabled (and `--xla_dump_to` / compiler logging when permitted).
    - Record baseline steady-state step time, `tokens/sec/chip`, HBM peak, and reference per-step training loss and gradient norms in `session.json` and `RESULTS.tsv`.
    - Delegate baseline trace analysis to {{agent:tpu-diagnostics}} to produce the baseline `diagnostic_vector.json`.
-3. **Roofline target (Speed-of-Light)**: Compute deterministic analytical roofline bounds (using `tpu-roofline-next` when available, or hardware peak FLOPs / HBM / ICI specs from {{agent:tpu-knowledge-base}}) to determine whether the baseline is compute-, HBM-, or collective-bound and estimate recoverable headroom.
+3. **Roofline target (Speed-of-Light) & parallelism sweep**: Run `python3 {{script:tpu-train-roofline/cli.py}}` directly via `shell` following {{reference:tpu-train-roofline/workflow-and-conventions.md}} (start with `--selftest`, then pass `--sweep-parallelism` by default — using `--sweep-parallelism auto` with constraint flags matching the allowed tunable knobs, or an explicit `parallelism_candidates` / `@candidates.json` list — without invoking `tpu-train-roofline` via `Skill`, which narrows active session tools) to determine whether the baseline is compute-, HBM-, or collective-bound, gate candidate parallelism/sharding/rematerialization schemes against HBM capacity before spending TPU benchmark time, and estimate recoverable headroom (falling back to hardware peak FLOPs / HBM / ICI specs from {{agent:tpu-knowledge-base}} if needed). Explicitly label all numbers from `tpu-train-roofline` as **modelled** estimates, not empirical measurements.
 4. **Seed the hypothesis queue**: Populate `queue.md` with initial evidence-grounded hypotheses filtered by Amdahl headroom, prioritizing **Select optimal sharding** (via {{agent:tpu-sharding}}, `workload: "trainer"`) alongside high-leverage rematerialization, framework/kernel, and XLA flag hypotheses within the allowed tunable scope.
 
 ---

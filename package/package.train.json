@@ -7,7 +7,7 @@
   "skills": [
     "tpu-train-hillclimb",
     "tpu-agent-export-trajectory",
-    "tpu-roofline-next"
+    "tpu-train-roofline"
   ],
   "copy": [
     "schemas",
