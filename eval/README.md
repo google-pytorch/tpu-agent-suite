@@ -43,8 +43,8 @@ Each primary harness directory (`<harness>` = `claude-code`, `agy`, or `codex`) 
 
 | SUT (`--config`) | What Runs |
 | :--- | :--- |
-| `claude-code/user-scope` / `agy/user-scope` | Claude Code or Antigravity after `--scope user` install, in a pod on `HARBOR_CLUSTER` (no TPU cluster; run nightly). |
-| `claude-code/user-scope-plugin` / `agy/user-scope-plugin` | Claude Code or Antigravity after native `installer.py install-plugin` (zero manual `pip install`, zero workspace files; in a pod on `HARBOR_CLUSTER`, no TPU cluster). |
+| `claude-code/user-scope` / `agy/user-scope` | Claude Code or Antigravity after legacy `--scope user` install, in a pod on `HARBOR_CLUSTER` (no TPU cluster; run nightly). |
+| `claude-code/user-scope-plugin` / `agy/user-scope-plugin` | Claude Code or Antigravity after native `installer.py install-plugin` (zero manual `pip install`, zero workspace files; in a pod on `HARBOR_CLUSTER`, no TPU cluster; run nightly). |
 | `codex/user-scope` / `codex/user-scope-codex-home` | Codex after `--scope user` install in local Docker (`OPENAI_API_KEY`; `-codex-home` sets `CODEX_HOME` under `$HOME`). |
 | `claude-code/cpu-simulated-user` | CPU-only multi-turn simulated-user evaluation using `simulated-user-persona.md` (no TPU cluster). |
 

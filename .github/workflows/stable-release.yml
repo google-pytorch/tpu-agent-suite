@@ -190,8 +190,9 @@ jobs:
         (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.draft_release && needs.publish-release.result == 'success')
       )
     runs-on: ubuntu-latest
+    environment: public-sync
     permissions:
-      contents: write
+      contents: read
     env:
       TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || format('v{0}', needs.release.outputs.version) }}
       REPO: ${{ github.repository }}
@@ -200,6 +201,14 @@ jobs:
         with:
           ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}
           persist-credentials: false
+
+      - name: Mint plugin publisher app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PLUGIN_PUBLISHER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PLUGIN_PUBLISHER_APP_PRIVATE_KEY }}
+          permission-contents: write
 
       - uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
         with:
@@ -210,7 +219,7 @@ jobs:
 
       - name: Compile, denylist-scan, and publish 3P plugin branches
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           INTERNAL_DENYLIST_B64: ${{ secrets.INTERNAL_DENYLIST_B64 }}
         run: |
           set -euo pipefail
