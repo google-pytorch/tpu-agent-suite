@@ -141,10 +141,6 @@ class RunModes:
 class Capabilities:
     """What a harness can do. Each adaptor declares one."""
 
-    # Each agent runs as a separate subagent with its own context. If False,
-    # the build puts all agents into one context, so there is nothing to
-    # delegate to.
-    subagents: bool
     # The `tools` list in a skill's frontmatter is enforced.
     skill_tool_limits: bool
     # The harness honours `effort` in an agent's frontmatter.
@@ -153,9 +149,7 @@ class Capabilities:
     trajectory_export: bool
     # Executable names of the harness process that runs a session. At session
     # start the run is leased to that process, and once it is gone (a crash
-    # or an interrupt) the run's compute jobs are cancelled. Empty if no
-    # such process can be identified: the run gets no lease, and its jobs
-    # are not cleaned up after a crash.
+    # or an interrupt) the run's compute jobs are cancelled. Must be non-empty.
     session_process_names: frozenset[str]
     run_modes: RunModes
     # The longest a hook may run, in seconds, for each canonical event. An
@@ -370,12 +364,6 @@ class Harness:
         raise NotImplementedError(f"{self.name}: {reply.event}")
 
 
-# What `HarnessBuild.delegation_tool` returns, instead of a tool name, for a
-# harness without `subagents`. The build puts every agent in one context
-# there, so there is no subagent to call.
-DELEGATION_NONE = "@none"
-
-
 class HarnessBuild:
     """How a package is built for one harness; each `build.py` subclasses it.
 
@@ -417,16 +405,13 @@ class HarnessBuild:
 
     @property
     def delegation_tool(self) -> str:
-        """The tool call that performs a delegation, or DELEGATION_NONE.
+        """The tool call that performs a delegation.
 
-        DELEGATION_NONE if the harness has no `subagents`. Otherwise read
-        from the `delegate` entry of `tool-mappings.json`, which the
+        Read from the `delegate` entry of `tool-mappings.json`, which the
         runtime matches hook events against: deriving the compiler's answer
         from it keeps one registry. Empty when the harness has no entry,
         which fails any build that delegates.
         """
-        if not self.harness.capabilities.subagents:
-            return DELEGATION_NONE
         blocks = ((utils.get_tool_mappings() or {}).get("delegate")
                   or {}).get("harnesses") or {}
         names = self.harness.mapping_block(blocks).get("tools") or []

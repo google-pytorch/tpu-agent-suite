@@ -113,11 +113,6 @@ class CompilerTestCase(unittest.TestCase):
                     "harness": "antigravity",
                     "versions": ">=1.0.0",
                 },
-                {
-                    "name": "cursor",
-                    "harness": "cursor",
-                    "versions": ">=0.40.0",
-                },
             ],
         }
         self._write_manifest(pkg_dir, manifest)

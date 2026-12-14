@@ -33,7 +33,7 @@ better starting point.
 | Term | Meaning |
 | --- | --- |
 | package | A set of prose units and resources released together, described by its `package.release.json`. |
-| harness | The coding assistant that runs the agents: Claude Code, Codex, Antigravity or Cursor. |
+| harness | The coding assistant that runs the agents: Claude Code, Codex, or Antigravity. |
 | build | The package compiled for one harness, under `dist/<harness>/<package>/`. It is what the installer installs. |
 
 ### What a package is made of

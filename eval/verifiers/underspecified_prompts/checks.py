@@ -20,7 +20,7 @@ tpu-knowledge-base, which looks facts up and runs nothing.
 
 The check reads tool calls only, never prose, and scores behaviour, not
 mechanism: it never asks which reference was read. Reading a delegation's
-target -- across Claude Code, Antigravity, Cursor and Codex -- is
+target -- across Claude Code, Antigravity, and Codex -- is
 `triage_common`'s, shared with the workload-triage suite.
 """
 

@@ -340,7 +340,7 @@
           "name": { "type": "string" },
           "harness": {
             "type": "string",
-            "enum": ["antigravity", "claude-code", "codex", "cursor"]
+            "enum": ["antigravity", "claude-code", "codex"]
           },
           "versions": { "type": "string" }
         }

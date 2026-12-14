@@ -162,8 +162,8 @@ class ComposeTest(unittest.TestCase):
 
 class CheckTest(unittest.TestCase):
 
-    TAGS = {"shell", "codex", "cursor"}
-    HARNESSES = [{"codex", "cursor"}]
+    TAGS = {"shell", "codex", "antigravity"}
+    HARNESSES = [{"codex", "antigravity"}]
 
     def test_passes(self):
         document = doc("""
@@ -178,8 +178,8 @@ class CheckTest(unittest.TestCase):
         cases = {
             "<!-- requires: bogus -->\n":
             "unknown tag bogus",
-            "<!-- requires: codex, cursor -->\n":
-            "no unit is codex and cursor at once",
+            "<!-- requires: codex, antigravity -->\n":
+            "no unit is antigravity and codex at once",
             "<!-- always -->\n{{nope}}\n":
             r"unknown value `\{\{nope\}\}`",
             "<!-- always -->\n{{script:a.py}}\n":

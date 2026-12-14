@@ -14,11 +14,6 @@
           "tools": ["view_file"],
           "matcher": "view_file",
           "args": { "path": "AbsolutePath" }
-        },
-        "cursor": {
-          "tools": ["Read"],
-          "matcher": "Read",
-          "args": { "path": "file_path" }
         }
       }
     },
@@ -33,11 +28,6 @@
           "tools": ["write_to_file"],
           "matcher": "write_to_file",
           "args": { "path": "TargetFile", "content": "CodeContent" }
-        },
-        "cursor": {
-          "tools": ["Write"],
-          "matcher": "Write",
-          "args": { "path": "file_path" }
         },
         "codex": {
           "tools": ["apply_patch"],
@@ -58,11 +48,6 @@
           "matcher": "replace_file_content|multi_replace_file_content",
           "args": { "path": "TargetFile" }
         },
-        "cursor": {
-          "tools": ["Write"],
-          "matcher": "Write",
-          "args": { "path": "file_path" }
-        },
         "codex": {
           "tools": ["apply_patch"],
           "matcher": "Edit",
@@ -81,11 +66,6 @@
           "tools": ["run_command"],
           "matcher": "run_command",
           "args": { "command": "CommandLine" }
-        },
-        "cursor": {
-          "tools": ["Shell"],
-          "matcher": "Shell",
-          "args": { "command": "command" }
         },
         "codex": {
           "tools": ["Bash"],
@@ -108,11 +88,6 @@
             "query": ["Query", "Pattern"],
             "path": ["SearchPath", "SearchDirectory"]
           }
-        },
-        "cursor": {
-          "tools": ["Grep"],
-          "matcher": "Grep",
-          "args": {}
         }
       }
     },
@@ -138,14 +113,6 @@
               "Role"
             ],
             "prompt": ["Subagents.Prompt", "Prompt"]
-          }
-        },
-        "cursor": {
-          "tools": ["Task"],
-          "matcher": "Task",
-          "args": {
-            "subagent": "subagent_type",
-            "prompt": "task"
           }
         },
         "codex": {

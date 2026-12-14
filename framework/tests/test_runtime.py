@@ -351,7 +351,7 @@ class TestWorkspaceRootResolution(unittest.TestCase):
 
     def test_harness_directories_resolve_to_their_parent(self):
         """Every directory a harness owns, including Antigravity's `.agents`."""
-        for name in (".agents", ".agent", ".claude", ".cursor"):
+        for name in (".agents", ".agent", ".claude"):
             with self.subTest(harness_dir=name):
                 harness_dir = self.workspace / name
                 harness_dir.mkdir(exist_ok=True)

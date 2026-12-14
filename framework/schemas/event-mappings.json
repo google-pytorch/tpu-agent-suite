@@ -22,14 +22,6 @@
             "session_id": ["conversationId"]
           }
         },
-        "cursor": {
-          "event_name": "preToolUse",
-          "fields": {
-            "tool": ["tool_name"],
-            "args": ["tool_input"],
-            "session_id": ["conversation_id"]
-          }
-        },
         "codex": {
           "event_name": "PreToolUse",
           "fields": {
@@ -61,16 +53,6 @@
             "output": ["result", "toolOutput"],
             "session_id": ["conversationId"],
             "error": ["error"]
-          }
-        },
-        "cursor": {
-          "event_name": "postToolUse",
-          "fields": {
-            "tool": ["tool_name"],
-            "args": ["tool_input"],
-            "output": ["tool_output"],
-            "session_id": ["conversation_id"],
-            "error": []
           }
         },
         "codex": {
@@ -148,17 +130,6 @@
             "container": ["toolCall"]
           }
         },
-        "cursor": {
-          "event_name": "subagentStop",
-          "fields": {
-            "subagent": ["subagent_type"],
-            "output": ["summary"],
-            "stop_reason": ["status"],
-            "session_id": ["conversation_id"],
-            "transcript_path": ["agent_transcript_path"],
-            "container": []
-          }
-        },
         "codex": {
           "event_name": "SubagentStop",
           "fields": {
@@ -192,14 +163,6 @@
             "transcript_path": ["transcriptPath"],
             "invocation_num": ["invocationNum"],
             "initial_num_steps": ["initialNumSteps"]
-          }
-        },
-        "cursor": {
-          "event_name": "sessionStart",
-          "fields": {
-            "session_id": ["session_id", "conversation_id"],
-            "cwd": ["workspace_roots"],
-            "transcript_path": ["transcript_path"]
           }
         },
         "codex": {
@@ -237,14 +200,6 @@
             "transcript_path": ["transcriptPath"]
           }
         },
-        "cursor": {
-          "event_name": "stop",
-          "fields": {
-            "stop_reason": ["status"],
-            "conversation_id": ["conversation_id"],
-            "session_id": ["conversation_id"]
-          }
-        },
         "codex": {
           "event_name": "Stop",
           "fields": {
@@ -273,13 +228,6 @@
             "fully_idle": ["fullyIdle"],
             "conversation_id": ["conversationId"],
             "transcript_path": ["transcriptPath"]
-          }
-        },
-        "cursor": {
-          "event_name": "sessionEnd",
-          "fields": {
-            "session_id": ["sessionId", "session_id"],
-            "stop_reason": ["stop_reason", "reason"]
           }
         },
         "codex": {

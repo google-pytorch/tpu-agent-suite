@@ -39,7 +39,6 @@ HARNESS_CLIS = {
     "claude-code": (["claude", "-p"], [], ".claude/settings.json"),
     "antigravity":
     (["agy", "-p"], ["--dangerously-skip-permissions"], ".agents/hooks.json"),
-    "cursor": (["cursor", "-p"], [], ".cursor/hooks.json"),
     "codex": (["codex", "exec"], [], ".codex/hooks.json"),
 }
 # Permission for Claude Code to run the sentinel's `touch`, so only a hook can
@@ -713,10 +712,6 @@ class TestHooksCLIEndToEnd(unittest.TestCase):
     def test_antigravity_cli_schema_verifier_e2e(self):
         self._run_harness_cli_schema_verifier_e2e("antigravity", "ag_schema")
 
-    @_needs_cli("cursor")
-    def test_cursor_cli_schema_verifier_e2e(self):
-        self._run_harness_cli_schema_verifier_e2e("cursor", "cursor_schema")
-
     @_needs_cli("codex")
     def test_codex_cli_schema_verifier_e2e(self):
         self._run_harness_cli_schema_verifier_e2e("codex", "codex_schema")
@@ -844,10 +839,6 @@ class TestHooksCLIEndToEnd(unittest.TestCase):
     @_needs_cli("antigravity")
     def test_antigravity_cli_hung_hook_e2e(self):
         self._run_harness_cli_hung_hook_e2e("antigravity", "ag")
-
-    @_needs_cli("cursor")
-    def test_cursor_cli_hung_hook_e2e(self):
-        self._run_harness_cli_hung_hook_e2e("cursor", "cursor")
 
     @_needs_cli("codex")
     def test_codex_cli_hung_hook_e2e(self):

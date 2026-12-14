@@ -2,7 +2,7 @@
 
 Autonomous TPU development and onboarding agents for Google Cloud TPUs.
 
-This repository builds and distributes **TPU agent suite packages**: declarative bundles of multi-agent skills, routing protocols, and tools that compile and install natively across major agent harnesses—including **Claude Code**, **Antigravity**, and **Codex**, with **Cursor** coming soon.
+This repository builds and distributes **TPU agent suite packages**: declarative bundles of multi-agent skills, routing protocols, and tools that compile and install natively across major agent harnesses—including **Claude Code**, **Antigravity**, and **Codex**.
 
 ---
 
@@ -51,7 +51,7 @@ make install-plugin
 
 *(Or ask Claude Code, Antigravity, or Codex directly inside this cloned repository: *"Install this plugin for me."*)*
 
-To compile distributions without installing (`dist/<harness>/tpu-agent-suite/` for `claude-code`, `codex`, `antigravity`, and `cursor`), run `make build`. For pre-compiled release archives or workspace-pinned installs, see [`docs/install.md`](docs/install.md) ([headless / CI](docs/install.md#headless-installs-ci-containers)).
+To compile distributions without installing (`dist/<harness>/tpu-agent-suite/` for `claude-code`, `codex`, and `antigravity`), run `make build`. For pre-compiled release archives or workspace-pinned installs, see [`docs/install.md`](docs/install.md) ([headless / CI](docs/install.md#headless-installs-ci-containers)).
 
 ### 3. Use
 

@@ -37,7 +37,7 @@ help:
 	@echo "  test-package        Run package translation, parity, and lint tests only"
 	@echo "  test-knowledge-base Run the tpu-knowledge-base index resolve and search tests only"
 	@echo "  test-scripts        Run companion *_test.py suites (local only; needs extra deps)"
-	@echo "  test-e2e            Run live harness CLI tests (needs claude/agy/cursor/codex on PATH)"
+	@echo "  test-e2e            Run live harness CLI tests (needs claude/agy/codex on PATH)"
 	@echo ""
 	@echo "Coverage targets (need: pip install coverage diff-cover):"
 	@echo "  coverage-html   Coverage plus a browsable HTML report"
@@ -59,19 +59,16 @@ build:
 	$(PYTHON) framework/compiler.py translate package --harness claude-code --output dist/claude-code/tpu-agent-suite
 	$(PYTHON) framework/compiler.py translate package --harness codex --output dist/codex/tpu-agent-suite
 	$(PYTHON) framework/compiler.py translate package --harness antigravity --output dist/antigravity/tpu-agent-suite
-	$(PYTHON) framework/compiler.py translate package --harness cursor --output dist/cursor/tpu-agent-suite
 
 build-experimental:
 	$(PYTHON) framework/compiler.py translate package --manifest $(EXPERIMENTAL_MANIFEST) --harness claude-code --output dist/claude-code/$(EXPERIMENTAL_NAME)
 	$(PYTHON) framework/compiler.py translate package --manifest $(EXPERIMENTAL_MANIFEST) --harness codex --output dist/codex/$(EXPERIMENTAL_NAME)
 	$(PYTHON) framework/compiler.py translate package --manifest $(EXPERIMENTAL_MANIFEST) --harness antigravity --output dist/antigravity/$(EXPERIMENTAL_NAME)
-	$(PYTHON) framework/compiler.py translate package --manifest $(EXPERIMENTAL_MANIFEST) --harness cursor --output dist/cursor/$(EXPERIMENTAL_NAME)
 
 build-train:
 	$(PYTHON) framework/compiler.py translate package --manifest $(TRAIN_MANIFEST) --harness claude-code --output dist/claude-code/$(TRAIN_NAME)
 	$(PYTHON) framework/compiler.py translate package --manifest $(TRAIN_MANIFEST) --harness codex --output dist/codex/$(TRAIN_NAME)
 	$(PYTHON) framework/compiler.py translate package --manifest $(TRAIN_MANIFEST) --harness antigravity --output dist/antigravity/$(TRAIN_NAME)
-	$(PYTHON) framework/compiler.py translate package --manifest $(TRAIN_MANIFEST) --harness cursor --output dist/cursor/$(TRAIN_NAME)
 
 dist: build
 

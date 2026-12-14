@@ -39,7 +39,7 @@ questions with a citation.
 - **Profile** a workload with XProf and report exactly the metrics asked for.
 - **Answer** questions about TPU hardware and software, citing a public URL.
 - **Work in any supported harness** the user already has: Claude Code, Codex,
-  Antigravity or Cursor.
+  or Antigravity.
 
 ## The specialists
 

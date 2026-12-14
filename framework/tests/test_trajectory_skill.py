@@ -171,6 +171,9 @@ class ShippedFrameworkTest(unittest.TestCase):
 
     def _run(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env["HOME"] = str(self.tmp)
+        env["CLAUDE_CONFIG_DIR"] = str(self.tmp / ".claude")
+        env["TPU_AGENT_SUITE_HOME"] = str(self.tmp / ".tpu-agent-suite")
         return subprocess.run([sys.executable, *argv],
                               cwd=cwd,
                               env=env,
@@ -198,10 +201,12 @@ class ShippedFrameworkTest(unittest.TestCase):
         """The hooks run framework/runtime.py by path, from any directory."""
         result = self._run([
             str(self.package / "framework" / "runtime.py"), "trajectory",
-            "export", "--harness", "cursor", "--entrypoint", "tpu-agent"
+            "export", "--harness", "claude-code", "--entrypoint", "tpu-agent",
+            "--session-id", "nonexistent-session"
         ], self.elsewhere)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("not supported", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("nonexistent-session", result.stderr)
 
 
 if __name__ == "__main__":

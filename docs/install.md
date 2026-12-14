@@ -6,7 +6,7 @@ You can install directly from the published Git plugin branches (`claude-code`
 or `codex`), from a pre-compiled `tpu-agent-suite-<harness>-v<version>.tar.gz`
 release archive (`claude-code` or `antigravity`; see the release locations at
 the top of [`README.md`](../README.md)), or from a local `make build` in a
-repository clone (all harnesses, including `codex` and `cursor`; see
+repository clone (all harnesses, including `codex`; see
 [developing.md](https://github.com/google-pytorch/tpu-agent-suite/blob/main/docs/developing.md#building-a-package)).
 
 ## Quickstart (< 5 minutes)
@@ -44,7 +44,7 @@ Open a new session in your harness — it will detect that compute is not config
 
 ### Option B: Pinned workspace install (`installer.py install` — Deprecated)
 
-> **Deprecated in `v0.8.0` (scheduled for removal in `v0.9.0` for plugin harnesses):** Prefer Option A (native plugin install) above for Claude Code, Antigravity, and Codex. Cursor keeps `installer.py install` until it has a native plugin path.
+> **Deprecated in `v0.8.0` (scheduled for removal in `v0.9.0`):** Prefer Option A (native plugin install) above for Claude Code, Antigravity, and Codex.
 
 To pin skills, agents, and settings directly inside a specific project workspace with an explicit virtualenv, set `DIST_DIR` (from a release archive or source build) and run steps 2–3:
 
@@ -80,8 +80,8 @@ for framework internals, see
 
 ## 1. Host prerequisites
 
-The host is the machine your harness (Claude Code, Codex, Antigravity, or
-Cursor) runs on: a workstation (macOS or Linux) or the TPU VM itself.
+The host is the machine your harness (Claude Code, Codex, or Antigravity)
+runs on: a workstation (macOS or Linux) or the TPU VM itself.
 
 1. **Python 3.12+ or `uv`**:
    - **Native plugin (`install-plugin` / `make install-plugin`):** Install
@@ -153,7 +153,7 @@ sets up your backend and checks its tools, credentials and target; see
 
 ### Pinned workspace install (`installer.py install` — Deprecated)
 
-> **Deprecated in `v0.8.0` (scheduled for removal in `v0.9.0` for plugin harnesses):** Use the native plugin install flow above for Claude Code, Antigravity, and Codex. Cursor keeps `installer.py install` until it has a native plugin path.
+> **Deprecated in `v0.8.0` (scheduled for removal in `v0.9.0`):** Use the native plugin install flow above for Claude Code, Antigravity, and Codex.
 
 #### Install
 With your virtual environment activated, run the distribution's self-contained
@@ -264,7 +264,7 @@ setting of its own:
 
 ### Headless installs (CI, containers)
 
-For Claude Code, Antigravity, and Codex in CI or containers, prefer non-interactive native plugin installation (`python3 "$DIST_DIR/framework/installer.py" install-plugin`, or the native `claude plugin` / `agy plugin` / `codex plugin` commands from Option A above). The legacy `installer.py install` path below is **deprecated in `v0.8.0`** (scheduled for removal in `v0.9.0` for plugin harnesses; Cursor keeps it until it has a native plugin path).
+For Claude Code, Antigravity, and Codex in CI or containers, prefer non-interactive native plugin installation (`python3 "$DIST_DIR/framework/installer.py" install-plugin`, or the native `claude plugin` / `agy plugin` / `codex plugin` commands from Option A above). The legacy `installer.py install` path below is **deprecated in `v0.8.0`** (scheduled for removal in `v0.9.0`).
 
 When using legacy `installer.py install` in CI, a container, or an IDE/agent shell without a terminal, pass
 `--non-interactive`: the installer then fails instead of asking before it

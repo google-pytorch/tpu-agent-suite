@@ -562,14 +562,14 @@ that has already started.
 
 ### Naming the tool portably
 
-Two of the four harnesses have a tool for this, under different names, and two
-have none. Write `{{built-in:ask_user_question}}` and the compiler resolves it:
+Two of the three harnesses have a tool for this, under different names, and
+Codex has none. Write `{{built-in:ask_user_question}}` and the compiler resolves it:
 
 | Harness | Renders as |
 | :--- | :--- |
 | Claude Code | `AskUserQuestion` |
 | Antigravity | `ask_question` |
-| Codex, Cursor | `ask the user` |
+| Codex | `ask the user` |
 
 Phrase the sentence so both readings work -- `"{{built-in:ask_user_question}}
 whether to use compile or eager mode"` reads correctly as a tool name and as
@@ -681,7 +681,7 @@ content lives now.
 
 When building agents, developers often rely solely on prompt instructions (e.g., *"Never delete production checkpoints"* or *"Verify working directory before starting training"*). However, LLMs can hallucinate, skip advisory constraints, or execute hazardous actions before prompt rules intervene.
 
-**Lifecycle hooks** provide deterministic, non-bypassable guardrails and automated operations executed directly by the host agent harness (`claude-code`, `antigravity`, `codex`, `cursor`) before or after tool execution:
+**Lifecycle hooks** provide deterministic, non-bypassable guardrails and automated operations executed directly by the host agent harness (`claude-code`, `antigravity`, `codex`) before or after tool execution:
 
 | Use Case | Hook Event | What It Does | Why Not a Prompt or Subagent? |
 | :--- | :--- | :--- | :--- |

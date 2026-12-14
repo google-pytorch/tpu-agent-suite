@@ -3,7 +3,7 @@
 The **TPU agent suite framework** provides a domain-neutral, harness-agnostic
 foundation for defining, compiling, installing, and executing collaborative
 multi-agent packages across target agent harnesses (**Claude Code**,
-**Codex**, **Antigravity**, and **Cursor**).
+**Codex**, and **Antigravity**).
 
 The framework acts as a pure compiler and runtime orchestrator: it enforces
 deterministic schema contracts, validates hierarchical delegation graphs, and
@@ -30,7 +30,7 @@ The framework is organized into distinct, specialized tools and modules:
 9. **`bg_ledger.py`** *(Target Workspace)*: The per-agent ledger of background work and the idle gate built on it: records each launch, tells a stop made with the agent's own work live from a finished one, and refuses it on a run the harness will not resume. Wired in by `hooks/`.
 10. **`items.py`** *(Target Workspace)*: The run's store of delegated work items and its `items` CLI verbs: agents queue requests for each other, workers claim, report progress on and answer them, and `watch` wakes the main agent when something becomes runnable. `queue` admits each request against the delegation graph and contracts the build publishes.
 11. **`hc/`** *(Target Workspace)*: The Hillclimber's protected campaign coordination CLI (`runtime.py hc`), store (`campaign.db`), detached bare Git repository, config/input validators, JSONL telemetry under `~/.tpu-agent-suite/campaigns/`, and the standalone `target_runner.py` staged into target TPU job directories. See [hc/README.md](hc/README.md).
-12. **`harnesses/`** *(Shared)*: One adaptor package per harness and their registry; `base.py` is the interface they implement. A package's `__init__.py` holds the adaptor's identity -- name, display name, config directory -- and its `capabilities` (a `Capabilities`: what the harness can do, such as subagents, skill tool limits and crash detection), and `hooks.py` the inbound, dispatch, and outbound sides of a hook call (`canonical_event`, `before_dispatch`, `after_dispatch`, `render_reply`). `build.py` (`Harness.build`, a `HarnessBuild`) is how a package is built for the harness: its agent and skill files, tool names and hook-config shape; it is build-only, imported on first use and left out of distributions. `install.py` (`Harness.install`, a `HarnessInstall`) is where an install puts a build: the harness's part of the install plan, the settings it writes, and where a user-scope install goes; it ships, since the installer reads it. `transcripts.py` (`Harness.transcripts`, a `HarnessTranscripts`) finds a session's transcripts and converts them for the Harbor hub; a harness without one (Cursor) does not support trajectory export. The rest of the framework works with the package model and this interface, and does not branch on harness names. The harness-keyed lookups (`harness_mapping`, `to_harness_event`, ...) live here too.
+12. **`harnesses/`** *(Shared)*: One adaptor package per harness and their registry; `base.py` is the interface they implement. A package's `__init__.py` holds the adaptor's identity -- name, display name, config directory -- and its `capabilities` (a `Capabilities`: what the harness can do, such as skill tool limits, effort, and trajectory export), and `hooks.py` the inbound, dispatch, and outbound sides of a hook call (`canonical_event`, `before_dispatch`, `after_dispatch`, `render_reply`). `build.py` (`Harness.build`, a `HarnessBuild`) is how a package is built for the harness: its agent and skill files, tool names and hook-config shape; it is build-only, imported on first use and left out of distributions. `install.py` (`Harness.install`, a `HarnessInstall`) is where an install puts a build: the harness's part of the install plan, the settings it writes, and where a user-scope install goes; it ships, since the installer reads it. `transcripts.py` (`Harness.transcripts`, a `HarnessTranscripts`) finds a session's transcripts and converts them for the Harbor hub; a harness without one does not support trajectory export. The rest of the framework works with the package model and this interface, and does not branch on harness names. The harness-keyed lookups (`harness_mapping`, `to_harness_event`, ...) live here too.
 13. **`utils.py`** *(Shared)*: Common semver, JSON schema validation, safe path resolution, and configuration merging.
 14. **`jsonio.py`** *(Shared)*: Reading JSON and JSONL files, and atomic file writes.
 15. **`paths.py`** *(Shared)*: Locating the enclosing git repository and the `~/.tpu-agent-suite` store (runs, sessions, protected campaigns and sealed jobs, packages, `environment.json`), including the installed version of a package.
@@ -127,13 +127,13 @@ python3 framework/compiler.py verify path/to/package --allow-extra-fields
 
 ### 2. Harness Translation
 Compiles a canonical package into a standalone distribution tailored to a
-specific agent harness (`antigravity`, `claude-code`, `codex`, or `cursor`).
+specific agent harness (`antigravity`, `claude-code`, or `codex`).
 Generates native manifests, agent system prompts, skill contracts, and bundles
 the portable runtime snapshot:
 
 ```bash
 python3 framework/compiler.py translate path/to/package \
-    --harness [antigravity | claude-code | codex | cursor] \
+    --harness [antigravity | claude-code | codex] \
     --output dist/<harness>/<package-name> \
     [--skills skill1,skill2] \
     [--include-internal] \
@@ -160,7 +160,7 @@ To see what one skill or agent gets on one harness, run `explain`:
 
 ```bash
 python3 framework/compiler.py explain path/to/package <skill-or-agent> \
-    --harness [antigravity | claude-code | codex | cursor]
+    --harness [antigravity | claude-code | codex]
 ```
 
 It lists each block the unit gets and where it is (for example
@@ -174,7 +174,7 @@ few can't, because their value depends on the harness being built and nothing
 in the manifest knows which that is: `{{harness}}` itself, and
 `{{built-in:ask_user_question}}`, which names the tool that puts a question to
 the user on the two harnesses that have one and becomes the plain instruction
-on the two that don't. They are expanded later, by `render_harness_tokens`,
+on the one that doesn't. They are expanded later, by `render_harness_tokens`,
 once `translate` has picked a target — and deliberately left alone during
 `verify`, where there is no target at all.
 
@@ -261,7 +261,7 @@ Packages declare lifecycle hooks using portable primitives. Hooks can be declare
 2. **Command Hooks (`command: "<command>"`)**: A direct shell command, utility, pipeline, or inline script (e.g., `git diff --quiet`, `flake8`, or `python3 -c "..."`).
 
 At runtime, the embedded hook dispatcher (`runtime.py hook-dispatch`) wraps both types into a unified cross-harness lifecycle:
-- **Normalized Inbound Payload**: Normalizes inbound payloads from Claude Code, Codex, Antigravity (`agy`), and Cursor into a single unified JSON schema on `stdin`.
+- **Normalized Inbound Payload**: Normalizes inbound payloads from Claude Code, Codex, and Antigravity (`agy`) into a single unified JSON schema on `stdin`.
 - **Deterministic Working Directory**: Always executes hook actions with the target **workspace root** as `cwd`, avoiding harness-specific working directory discrepancies (such as `.agent/` vs `.`).
 - **Timeout Enforcement**: Enforces an execution timeout (`--timeout <seconds>`, defaulting to 10s or configured via `timeout` in `package.release.json`). If hook execution exceeds the timeout, the child process is terminated and the hook is settled by its `on_failure` policy (below). The harness itself is registered with the declared timeout plus `HOOK_DISPATCH_HEADROOM_S` (5s); when the harness's `capabilities.max_event_timeout_s` imposes a lower ceiling (such as Codex's 3s cap on `SessionEnd`), the harness timeout is clamped to that ceiling and `--timeout` is clamped 1s below it (`max(1, max_timeout - 1)`), so the dispatcher's verdict reaches the harness before the harness gives up on the hook and kills it.
 - **Batched Delegations**: When one tool call delegates to several subagents at once (Antigravity's `invoke_subagent` with more than one entry in `Subagents`), each `PreToolUse` hook runs once per subagent, concurrently, each run under the hook's own timeout, so the batch fits the same harness budget as a single call. Subagents the hook denies are removed from the call and the rest proceed; if it denies all of them, the call is denied. A hook script may therefore run alongside other copies of itself, and must be safe to do so.
@@ -287,7 +287,7 @@ The policy also covers the dispatcher's own failure to start. `hook-dispatch` pu
 Command hooks allow running arbitrary CLI commands with standard Unix exit code semantics without writing harness-specific adapter code:
 
 - **Exit Code `0` (Success)**:
-  - **Empty Output (`""`)**: Automatically synthesized into an `"allow"` decision tailored for the host harness (`hookSpecificOutput.permissionDecision = "allow"` for Claude Code, `{"decision": "allow"}` for Antigravity, `{}` for Codex and Cursor).
+  - **Empty Output (`""`)**: Automatically synthesized into an `"allow"` decision tailored for the host harness (`hookSpecificOutput.permissionDecision = "allow"` for Claude Code, `{"decision": "allow"}` for Antigravity, `{}` for Codex).
   - **JSON Output**: Validated against `hook-output.schema.json` and translated to the host harness.
 - **Non-Zero Exit Code (Failure)**:
   - Settled by `on_failure`: a `"deny"` under the default, with `stderr` (or a fallback exit code message) as the `reason`. To block under either policy, print a JSON deny instead.
@@ -336,7 +336,7 @@ Every hook emitting output uses this unified JSON payload defined by `schemas/ho
 
 ```python
 #!/usr/bin/env python3
-"""A universal lifecycle hook running identically on Claude Code, Antigravity, Cursor, and Codex."""
+"""A universal lifecycle hook running identically on Claude Code, Antigravity, and Codex."""
 import json
 import sys
 
@@ -380,7 +380,7 @@ CLI reference summary:
 python3 dist/claude-code/<pkg>/framework/installer.py install-plugin
 
 # Legacy install into project scope (requires --destination) or user scope (~/.<harness>/)
-# Deprecated in v0.8.0 for plugin harnesses (scheduled for removal in v0.9.0); Cursor still uses this path.
+# Deprecated in v0.8.0 (scheduled for removal in v0.9.0).
 python3 framework/installer.py install dist/<harness>/<pkg> --destination /path/to/project
 python3 framework/installer.py install dist/<harness>/<pkg> --scope user
 

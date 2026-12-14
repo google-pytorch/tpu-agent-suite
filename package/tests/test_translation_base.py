@@ -156,7 +156,6 @@ class TranslationParityBase:
             hook_dir = {
                 "claude-code": "hooks",
                 "codex": ".codex",
-                "cursor": ".cursor"
             }.get(cls.HARNESS)
             if hook_dir:
                 dirs.add(hook_dir)

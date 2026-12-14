@@ -580,9 +580,9 @@ def extract_first_field(
 ) -> Any:
     """Extract first matching field from data or optional container using dot-path traversal.
 
-    Array-valued fields are unwrapped to their first element: several harnesses
-    report a scalar concept as a one-element list (Cursor's `workspace_roots`,
-    Antigravity's `workspacePaths`). An *empty* array carries no value at all,
+    Array-valued fields are unwrapped to their first element: harnesses can
+    report a scalar concept as a one-element list (such as Antigravity's
+    `workspacePaths`). An *empty* array carries no value at all,
     so it is treated as absent rather than returned as a list -- otherwise the
     caller receives `[]` where every candidate promised a scalar.
 

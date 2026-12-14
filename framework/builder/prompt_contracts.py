@@ -36,17 +36,17 @@ HARNESS_TAGS = frozenset(harnesses.names())
 
 
 def _delegation_coverage(document: prompt_text.Document) -> list[str]:
-    """Each harness with subagents needs a block saying how to delegate."""
+    """Each harness needs a block saying how to delegate."""
     missing = [
         name for name in sorted(HARNESS_TAGS)
-        if harnesses.require(name).capabilities.subagents and not any(
-            {"delegates", name} <= block.tags for block in document.blocks)
+        if not any({"delegates", name} <= block.tags
+                   for block in document.blocks)
     ]
     if not missing:
         return []
     return [
         f"{document.source}: no `requires: delegates, <harness>` block for"
-        f" {', '.join(missing)}; each harness with subagents needs one"
+        f" {', '.join(missing)}; each harness needs one"
     ]
 
 
@@ -247,11 +247,6 @@ def _is_agent(u: _Unit) -> bool:
     return u.kind == "agent"
 
 
-def _has_subagents(u: _Unit) -> bool:
-    adaptor = harnesses.get(u.harness)
-    return adaptor is not None and adaptor.capabilities.subagents
-
-
 # Every tag contract.md may use, and when a unit has it.
 _TAGS: dict[str, Callable[[_Unit], bool]] = {
     "agent":
@@ -267,8 +262,6 @@ _TAGS: dict[str, Callable[[_Unit], bool]] = {
     lambda u: bool(u.delegates),
     "payloads":
     lambda u: bool(u.payloads),
-    "subagents":
-    _has_subagents,
     "compute":
     lambda u: u.uses_compute,
     # Covers the skill's whole delegation tree.

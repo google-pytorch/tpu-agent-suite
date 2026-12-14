@@ -708,18 +708,10 @@ class TestNormalizeInbound(helpers.RuntimeTestCase):
                 "args.source": "resume",
                 "args.cwd": "/workspace/project",
             }),
-            # `workspace_roots` is a list, but `cwd` names one directory. Cursor
-            # names nothing that started the session, so the default stands.
-            ("cursor", "sessionStart", {
-                "workspace_roots": ["/workspace/cursor-proj"],
-            }, {
-                "args.cwd": "/workspace/cursor-proj",
-                "args.source": "startup",
-            }),
             # Regression: an empty list used to displace the workspace
             # fallback, handing hooks `[]` where a path string is promised.
-            ("cursor", "sessionStart", {
-                "workspace_roots": [],
+            ("antigravity", "PreInvocation", {
+                "workspacePaths": [],
             }, {
                 "args.cwd": str(self.workspace_dir),
             }),
@@ -759,14 +751,6 @@ class TestSubagentDispatch(helpers.RuntimeTestCase):
                 "agent_type": "torch_coder",
                 "last_assistant_message": "All passed."
             }, None, "decision", None),
-            # `status` is what Cursor's mapping points `stop_reason` at; read
-            # as a termination reason it would look like a halt and excuse
-            # the subagent, so only Antigravity is asked.
-            ("cursor", "subagentStop", {
-                "subagent_type": "torch_coder",
-                "status": "completed",
-                "summary": err
-            }, None, "followup_message", "bad"),
             # Finished on its own terms, and matched by the emulated
             # matcher: held to its contract. A non-matching role is not.
             ("antigravity", "SubagentStop", {

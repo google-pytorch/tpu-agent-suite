@@ -457,31 +457,12 @@ def _builtin_start_run(
                 guardrails.load_run_guardrails(run_id)):
             message = f"{message} (Active guardrails: {summary})"
     _lease_run(package, workspace, run_id, harness)
-    if notice := _no_crash_cleanup_notice(package, run_id, harness):
-        message = f"{message}. {notice}"
     return _allow_run(package,
                       workspace,
                       run_id,
                       message,
                       timeout,
                       harness=harness)
-
-
-def _no_crash_cleanup_notice(package: str, run_id: str,
-                             harness: str) -> str | None:
-    """A warning for harnesses where a crashed session can't be detected.
-
-    On those harnesses, a crashed session's compute jobs keep running until
-    someone cancels them.
-    """
-    adaptor = harnesses.get(harness)
-    if adaptor is None or adaptor.capabilities.session_process_names:
-        return None
-    reap = compute.config.runtime_command(package, "compute",
-                                          f"job reap --run-id {run_id}")
-    return (f"If this {adaptor.display_name} session crashes or is killed,"
-            " its compute jobs are not cancelled automatically; to cancel"
-            f" them, run `{reap}`.")
 
 
 def _legacy_workspace_install(workspace: Path) -> Path | None:

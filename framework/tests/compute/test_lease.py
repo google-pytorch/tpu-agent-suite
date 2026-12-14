@@ -128,8 +128,7 @@ class TestSessionOwner(unittest.TestCase):
         self.assertIsNone(self._owner("bash", "claude", harness="codex"))
         self.assertEqual(
             self._owner("bash", "agy", harness="antigravity")["pid"], 30)
-        # Cursor has no session process, so its runs are never leased.
-        self.assertIsNone(self._owner("bash", "cursor", harness="cursor"))
+        self.assertIsNone(self._owner("bash", "claude", harness="unknown"))
 
 
 class TestSessionRun(_LeaseTestCase):

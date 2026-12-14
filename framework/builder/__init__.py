@@ -14,7 +14,7 @@
 """Builds installable packages from package/. `compiler.py` is the CLI.
 
 The build reads the package source, checks it, and writes one ready-to-install
-folder per harness (Claude Code, Codex, Antigravity, Cursor). It only runs in
+folder per harness (Claude Code, Codex, Antigravity). It only runs in
 the repo and CI and is not shipped.
 
 - `package_loader`: loads the package into one manifest; `load_package` is

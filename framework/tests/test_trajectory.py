@@ -840,14 +840,14 @@ class CodexResolverTest(HomeIsolatedTestCase):
 
 
 class UnsupportedHarnessTest(unittest.TestCase):
-    """Cursor ships the skill but refuses the export."""
+    """An unsupported harness refuses the export."""
 
     def test_refusal_names_the_harness(self) -> None:
         """A harness without a transcripts module gets the refusal."""
-        self.assertFalse(trajectory.supported("cursor"))
+        self.assertFalse(trajectory.supported("unsupported-harness"))
         with self.assertRaises(TpuAgentSuiteError) as caught:
-            trajectory.resolve_session("cursor", "s", "tpu-agent")
-        self.assertIn("cursor", str(caught.exception))
+            trajectory.resolve_session("unsupported-harness", "s", "tpu-agent")
+        self.assertIn("unsupported-harness", str(caught.exception))
         self.assertIn("not supported", str(caught.exception))
 
 

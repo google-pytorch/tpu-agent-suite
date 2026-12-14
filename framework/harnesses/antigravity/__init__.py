@@ -39,7 +39,6 @@ class Antigravity(hooks.AntigravityHooks):
     config_dir = ".agents"
     brain_dir = "antigravity-cli"
     capabilities = base.Capabilities(
-        subagents=True,
         skill_tool_limits=False,
         effort=False,
         trajectory_export=True,

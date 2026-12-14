@@ -1516,7 +1516,7 @@ def build_installer_parser() -> argparse.ArgumentParser:
     p_install = sub.add_parser(
         "install",
         help=
-        "Install translated package into workspace (deprecated in v0.8.0 for plugin harnesses; use install-plugin)",
+        "Install translated package into workspace (deprecated in v0.8.0; use install-plugin)",
     )
     # Positional distribution is optional; when omitted, installer auto-detects
     # if it is being executed from within an extracted distribution directory.
@@ -1657,18 +1657,14 @@ def main(argv: list[str] | None = None) -> int:
                     )
             if not args.relocated_store:
                 check_store_not_relocated()
-            dist_harness = jsonio.load_json_or_empty(
-                Path(distribution) /
-                "tpu-agent-suite-build.json").get("harness")
-            if dist_harness in PLUGIN_HARNESSES:
-                print(
-                    "DEPRECATION WARNING: `installer.py install` is deprecated"
-                    " and scheduled for removal in v0.9.0. Use native plugin"
-                    " install instead (`claude plugin`, `agy plugin`,"
-                    " `codex plugin`, or `installer.py install-plugin`; see"
-                    " docs/install.md).",
-                    file=sys.stderr,
-                )
+            print(
+                "DEPRECATION WARNING: `installer.py install` is deprecated"
+                " and scheduled for removal in v0.9.0. Use native plugin"
+                " install instead (`claude plugin`, `agy plugin`,"
+                " `codex plugin`, or `installer.py install-plugin`; see"
+                " docs/install.md).",
+                file=sys.stderr,
+            )
             install(
                 distribution=distribution,
                 destination=args.destination,

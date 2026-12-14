@@ -85,7 +85,7 @@ jobs:
       - name: Build public release archives
         run: |
           set -euo pipefail
-          for h in claude-code codex antigravity cursor; do
+          for h in claude-code codex antigravity; do
             python3 framework/compiler.py translate package --no-overlays \
               --harness "$h" --output "dist/$h/tpu-agent-suite"
           done

@@ -95,6 +95,10 @@ class HarnessConformance(unittest.TestCase):
         self.assertEqual(trajectory.supported(self.harness.name),
                          harness_transcripts is not None)
 
+    def test_declares_session_process_names(self):
+        """Every adaptor declares at least one session process name."""
+        self.assertTrue(self.harness.capabilities.session_process_names)
+
     def test_renders_a_reply_for_every_canonical_event(self):
         """Every canonical event renders to a dict for every verdict.
 

@@ -129,7 +129,7 @@ entirely.
 | Field | Skill | Agent | Reference | Meaning |
 | --- | --- | --- | --- | --- |
 | `name`, `description` | required | required | optional | The harness matches a user's request against the description. |
-| `tools` | yes | yes | no | Portable tool names, such as `read` or `shell`. For an agent, the build grants only these tools (or sets the agent's sandbox on Codex; Cursor has no per-agent limit). For a skill, the `skill-tools` hook limits the main session to these tools while the skill is active. |
+| `tools` | yes | yes | no | Portable tool names, such as `read` or `shell`. For an agent, the build grants only these tools (or sets the agent's sandbox on Codex). For a skill, the `skill-tools` hook limits the main session to these tools while the skill is active. |
 | `services` | yes | yes | no | Shared runtime services the prose unit uses, such as `compute`. Only units that use a service get its guidance in their contract. Leave it out to get every service the unit's tools can use (compute needs `shell`); write `[]` to opt out. Declaring a service the tools cannot use fails the build, as does declaring `services` on a skill that delegates to nothing (it gets no contract; it runs with its caller's guidance). |
 | `delegates` | yes | yes | yes | The agents, or rarely skills, that this prose unit may start. |
 | `references` | yes | yes | yes | Files or directories under `references/`. |
@@ -283,7 +283,7 @@ flowchart LR
     end
     subgraph inst["Installation"]
         direction TB
-        i1["workspace or user harness directory<br/>.claude/ · .codex/ · .agents/ · .cursor/"]
+        i1["workspace or user harness directory<br/>.claude/ · .codex/ · .agents/"]
         i2["central store<br/>~/.tpu-agent-suite/packages/&lt;name&gt;@&lt;version&gt;/"]
         i3["workspace memory file<br/>CLAUDE.md · AGENTS.md"]
     end

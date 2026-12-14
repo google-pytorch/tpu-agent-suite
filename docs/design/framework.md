@@ -130,7 +130,7 @@ installs (`installer.py install`):
   hook entry (`plugin_env.ensure_plugin_seeded`), the runtime links
   `~/.tpu-agent-suite/packages/<name>@<version>` to the plugin root and seeds
   `~/.tpu-agent-suite/environment.json`.
-- **Two `installer.py install` scopes (deprecated in `v0.8.0` for plugin harnesses; scheduled for removal in `v0.9.0`; Cursor keeps it until it has a native plugin path).** `project` installs into a single workspace. `user` installs
+- **Two `installer.py install` scopes (deprecated in `v0.8.0`; scheduled for removal in `v0.9.0`).** `project` installs into a single workspace. `user` installs
   into the harness's home directory, so the agents are available in every
   project.
 - **Three locations.** Skills, agents and hooks go into the harness's
@@ -179,7 +179,6 @@ are kept there rather than repeated here.
 | Claude Code | `agents/<name>.md` | `Agent` | `.claude/settings.json`, `.claude/hooks.json` |
 | Codex | `agents/<name>.toml` | `spawn_agent`, `collaborationspawn_agent` | `.codex/config.toml`, `.codex/hooks.json` |
 | Antigravity | `agents/<name>.md` | `invoke_subagent` | `.agents/hooks.json`, `.agents/plugin.json` (`~/.gemini/config/` at user scope; no path pre-authorization setting) |
-| Cursor | `.cursor/rules/<package>.mdc` and `skills/`; the rule file inlines each agent and delegating skill | none (agents run as personas in one context) | `.cursor/hooks.json` |
 
 - Tool names and hook event names for each harness live in two tables,
   `tool-mappings.json` and `event-mappings.json`. Each harness has one

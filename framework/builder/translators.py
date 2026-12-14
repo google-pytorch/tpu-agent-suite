@@ -14,8 +14,8 @@
 """Turns a package into the files one harness needs.
 
 Every harness wants agents and skills in its own format: Claude Code takes
-Markdown agent files, Codex takes TOML, Antigravity has its own layout, and
-Cursor gets a single rules file. Each harness's `build.py` writes that format
+Markdown agent files, Codex takes TOML, and Antigravity has its own layout.
+Each harness's `build.py` writes that format
 (`HarnessBuild.translate`); `translate()` runs it, then adds the runtime
 files, install plan and build metadata, which are the same for every harness.
 """

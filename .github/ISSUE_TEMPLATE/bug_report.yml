@@ -32,7 +32,6 @@ body:
         - claude-code
         - antigravity
         - codex
-        - cursor
         - other
     validations:
       required: true

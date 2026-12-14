@@ -158,19 +158,6 @@ class TestSessionStartLease(unittest.TestCase):
             self.assertIsNone(self._start(self.OWNER))
         self.assertIn("could not lease run", err.getvalue())
 
-    def test_warns_where_a_crashed_session_goes_unnoticed(self):
-        """Only a harness that can't detect a crash tells the user to reap."""
-        with mock.patch("framework.compute.cli.check_target_at_session_start",
-                        return_value=None), \
-                contextlib.redirect_stderr(io.StringIO()) as err:
-            self._start(None, harness="cursor")
-        # Cursor shows a hook's message on stderr.
-        self.assertIn("job reap --run-id", err.getvalue())
-        for harness in ("claude-code", "codex", "antigravity"):
-            with self.subTest(harness=harness):
-                self.assertIsNone(
-                    actions._no_crash_cleanup_notice(self.PKG, "run", harness))
-
 
 class TestSessionEndReapHook(unittest.TestCase):
     """The `reap-jobs` builtin: fires only when the session is really over.

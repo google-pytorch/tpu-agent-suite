@@ -284,15 +284,14 @@ class TestTokenUsage(_GuardrailsTestBase):
                 })
             ev = hook_events.normalize_inbound_event(
                 {
-                    "conversation_id": "cx2",
-                    "subagent_type": "tpu-diagnostics",
+                    "session_id": "cx2",
+                    "agent_type": "tpu-diagnostics",
                     "transcript_path": str(leak),
                     "agent_transcript_path": str(sub1),
-                    "summary": "ok",
-                    "status": "completed",
+                    "last_assistant_message": "ok",
                 },
-                harness="cursor",
-                event="subagentStop",
+                harness="codex",
+                event="SubagentStop",
                 package=self.PKG,
                 workspace=self.ws,
             )

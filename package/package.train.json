@@ -248,11 +248,6 @@
       "harness": "antigravity",
       "name": "antigravity-1.0",
       "versions": ">=1.0.0,<2.0.0"
-    },
-    {
-      "harness": "cursor",
-      "name": "cursor-0.40",
-      "versions": ">=0.40.0,<1.0.0"
     }
   ]
 }

@@ -26,10 +26,8 @@
 - Read `.tpu-agent-suite/{{environment_file}}` (workspace installs) or `{{home}}/{{environment_file}}` (user-scope installs) before delegating — whichever exists; never any other location. It records which machine the work runs on and which interpreter to use for what; guessing either wastes the run. Never create, copy, move, or edit an environment.json by hand: change it only through `{{runtime}} compute setup` and `{{runtime}} config`, following `{{setup_guide}}`. If the configured location is missing, report that as the blocker.
 <!-- requires: skill -->
 - Retain the active `run_id` assigned at session start, include it in every delegation request, and use only that run's artifact references.
-<!-- requires: delegates, subagents -->
+<!-- requires: delegates -->
 - Delegate by calling the `{{delegate_tool}}` tool. Reading an agent's definition and following it yourself is not delegation: it discards the isolation delegating exists to provide, and is never the fallback when the call seems unavailable.
-<!-- requires: delegates, cursor -->
-- This harness runs every agent in one context: there is no subagent to call. Adopt each persona's contract yourself, in sequence.
 <!-- requires: delegates, antigravity -->
 - `{{delegate_tool}}` returns a handle (the subagent's conversation id), not a result. The result arrives later as a message that wakes you. A subagent that dies sends no result, only a system message that it went idle without reporting, stopped, or failed to start: that message is its result, a failure, not a result still to come.
 <!-- requires: delegates, antigravity, heartbeat -->
@@ -45,7 +43,7 @@
 <!-- requires: delegates, codex -->
 - `{{delegate_tool}}` returns a handle, not a result: call `wait_agent` (repeating on `"timed_out": true`) until the subagent finishes; ending your turn early aborts it.
 - If the subagent limit is reached, wait for one to finish (and call `close_agent` if available) before retrying.
-<!-- requires: delegates, subagents -->
+<!-- requires: delegates -->
 - Delegate in whole pieces: pass a self-contained task that says what to produce and how it will be checked. You won't see the subagent's intermediate steps, and its intermediate output stays in its context.
 <!-- requires: agent -->
 - Allowed delegation targets: {{delegates}}.

@@ -38,7 +38,6 @@ class ClaudeCode(hooks.ClaudeCodeHooks):
     display_name = "Claude Code"
     config_dir = ".claude"
     capabilities = base.Capabilities(
-        subagents=True,
         skill_tool_limits=True,
         effort=True,
         trajectory_export=True,

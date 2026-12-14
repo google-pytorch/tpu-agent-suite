@@ -40,7 +40,7 @@ HOOK_DISPATCH_HEADROOM_S = 5
 # Exit code of the compiled hook command when hook-dispatch itself exits
 # non-zero. Dispatch always exits 0 with its verdict in JSON, so a non-zero
 # exit is never a verdict, and the policy decides. `deny` is 2, the one code
-# Claude Code, Cursor and Codex block on (others fail open); Antigravity
+# Claude Code and Codex block on (other exit codes fail open); Antigravity
 # refuses tool hooks on any non-zero. The policy applies on tool events only,
 # where a block is one refusal: on Stop and SubagentStop a block means "keep
 # going", with no way out once dispatch cannot run, and session events carry

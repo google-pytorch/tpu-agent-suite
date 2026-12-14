@@ -38,7 +38,6 @@ class Codex(hooks.CodexHooks):
     display_name = "Codex"
     config_dir = ".codex"
     capabilities = base.Capabilities(
-        subagents=True,
         skill_tool_limits=False,
         effort=False,
         trajectory_export=True,

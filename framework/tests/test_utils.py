@@ -123,7 +123,7 @@ class TestUtils(unittest.TestCase):
         events = utils.get_event_mappings()
         required = {
             "SubagentStop": ("subagent", "output"),
-            "SessionStart": ("cwd", )
+            "SessionStart": ("cwd", "source")
         }
         for event in utils.get_supported_hook_events():
             self.assertEqual(events[event]["canonical_name"], event)
@@ -135,9 +135,6 @@ class TestUtils(unittest.TestCase):
                     for name in ("session_id", *required.get(event, ())):
                         self.assertIsInstance(fields.get(name), list)
                         self.assertTrue(fields[name])
-                    # Cursor has no `source`; declaring it empty is a defect.
-                    if event == "SessionStart" and "source" in fields:
-                        self.assertTrue(fields["source"])
 
     def test_json_config_manager(self):
         doc = {"a": {"b": 1}}

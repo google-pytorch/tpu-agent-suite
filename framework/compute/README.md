@@ -637,10 +637,7 @@ target's:
 
 A killed session (Ctrl+C, a closed terminal, a crash) never fires SessionEnd,
 so each run is also leased to the harness process that started it: `claude`,
-`codex`, or `agy` (each harness's `session_process_names`). Under Cursor the
-run goes unleased, and a compute command run from outside the workspace has
-no session run to fall back to. On Cursor, the session-start message says so
-and names the `compute job reap` command to run.
+`codex`, or `agy` (each harness's `session_process_names`).
 `submit` starts a detached `compute job reap --watch`, which reaps the run's
 batch jobs once that process has been gone for 120 seconds, retrying failed cancels for up to
 30 minutes, and exits once the run has no batch jobs left. A session resumed

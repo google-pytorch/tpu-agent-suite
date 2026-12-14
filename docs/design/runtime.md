@@ -112,7 +112,7 @@ The runtime also provides six built-in hooks that a package can enable in its
 | `reap-jobs` | When a session ends, cancels compute jobs that it left running. |
 | `skill-tools` | Keeps the main conversation to the active skill's `tools` list. |
 | `track-background` | Records each background agent or command an agent launches, refuses a background delegation from an agent with no shell to wait with, and clears the record when the session ends. The stop gate reads the record to tell a pause from a finished subagent. |
-| `enforce-guardrails` | Enforces sealed token, USD, iteration, wall-clock, and optimization-scope/path guardrails on tool calls, records accepted optimization-arm iterations, tracks subagent transcripts for spend metering, and injects `HC_REVIEWER`/`HC_HUMAN_AUTHORED=0` actor exports into allowed `runtime.py ... hc` shell calls on harnesses supporting `PreToolUse` input rewrites (Claude Code, Antigravity, Codex; Cursor runs single-context with `subagents=False` and drops `updated_args`). |
+| `enforce-guardrails` | Enforces sealed token, USD, iteration, wall-clock, and optimization-scope/path guardrails on tool calls, records accepted optimization-arm iterations, tracks subagent transcripts for spend metering, and injects `HC_REVIEWER`/`HC_HUMAN_AUTHORED=0` actor exports into allowed `runtime.py ... hc` shell calls on harnesses supporting `PreToolUse` input rewrites (Claude Code, Antigravity, Codex). |
 
 A hook can fail without reaching a decision: it may crash, time out, or print
 something that is not valid output. Each hook declares what such a failure

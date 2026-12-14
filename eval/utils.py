@@ -168,8 +168,7 @@ def installs_at_user_scope(config: dict[str, Any]) -> bool:
 def _harness_for_token(raw: str) -> str | None:
     """Return the canonical compiler harness matched by an agent token, if any."""
     low = raw.strip().lower()
-    for token, harness in (("claude", "claude-code"), ("codex", "codex"),
-                           ("cursor", "cursor")):
+    for token, harness in (("claude", "claude-code"), ("codex", "codex")):
         if token in low:
             return harness
     return None

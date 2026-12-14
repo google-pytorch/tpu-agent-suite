@@ -511,19 +511,19 @@ class TestPluginEnv(helpers.CompilerTestCase):
                 plugin_env._spawn_background_provision(req_fail)
                 m_pop.assert_not_called()
 
-        # 4. install_plugin rejects unsupported harnesses like cursor.
-        cur = self.temp_dir / "cursor_dist"
-        cur.mkdir()
-        (cur / "tpu-agent-suite-build.json").write_text(
+        # 4. install_plugin rejects unsupported harnesses.
+        bad = self.temp_dir / "unsupported_dist"
+        bad.mkdir()
+        (bad / "tpu-agent-suite-build.json").write_text(
             json.dumps({
                 "source": "tpu-agent-suite",
                 "version": "0.7.0",
-                "harness": "cursor"
+                "harness": "unsupported-harness"
             }),
             encoding="utf-8",
         )
-        with self.assertRaises(utils.TpuAgentSuiteError):
-            installer.install_plugin(cur)
+        with self.assertRaisesRegex(utils.TpuAgentSuiteError, "not supported"):
+            installer.install_plugin(bad)
 
     def test_hello_world_busy_chips(self):
         cp = subprocess.CompletedProcess

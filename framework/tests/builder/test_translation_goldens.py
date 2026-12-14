@@ -16,7 +16,7 @@
 Locks down compiled frontmatter, tool lists, injected prompt contracts,
 template tokens (`{{agent:...}}`, `{{script:...}}`, `{{runtime}}`,
 `{{reference:...}}`), `workspace_memory` rules, and hook/MCP configs across
-`claude-code`, `codex`, `antigravity`, and `cursor` as human-reviewable files
+`claude-code`, `codex`, and `antigravity` as human-reviewable files
 under `testdata/translation_goldens/<harness>/`.
 
 To intentionally update goldens after a deliberate compiler change:
@@ -72,7 +72,7 @@ def _snapshot_tree(root: Path) -> dict[str, str]:
 
 
 class TestCrossHarnessTranslationGoldens(helpers.CompilerTestCase):
-    """Snapshot compiled artifacts across all 4 supported harnesses."""
+    """Snapshot compiled artifacts across all 3 supported harnesses."""
 
     def _create_golden_package(self) -> Path:
         """Build a synthetic package exercising all cross-harness features."""

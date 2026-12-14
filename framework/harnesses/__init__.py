@@ -25,7 +25,7 @@ from __future__ import annotations
 from typing import Any
 
 from framework import utils
-from framework.harnesses import antigravity, base, claude_code, codex, cursor
+from framework.harnesses import antigravity, base, claude_code, codex
 
 Harness = base.Harness
 HookReply = base.HookReply
@@ -37,7 +37,6 @@ HARNESSES: dict[str, Harness] = {
         claude_code.ClaudeCode(),
         codex.Codex(),
         antigravity.Antigravity(),
-        cursor.Cursor(),
     )
 }
 

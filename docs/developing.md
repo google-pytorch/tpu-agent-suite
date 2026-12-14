@@ -147,7 +147,7 @@ All `make` targets run from the repository root. `make help` lists them.
 make verify   # gate: manifest schema, delegation graph, referenced files, knowledge base index/log
 make test     # framework, package (translation parity), and tpu-knowledge-base unit tests
 make lint           # content lint checks on instruction prose and scripts (enforced in CI + PR annotations)
-make build          # compile dist/<harness>/tpu-agent-suite for all four harnesses
+make build          # compile dist/<harness>/tpu-agent-suite for all three harnesses
 make install-plugin # compile and install native user-level plugin (optional HARNESS=claude-code|antigravity|codex)
 ```
 
@@ -202,7 +202,7 @@ make install-plugin
 mkdir -p /tmp/scratch-workspace && cd /tmp/scratch-workspace && git init
 ```
 
-*(Legacy pinned workspace installs via `make build && python3 framework/installer.py install dist/<harness>/tpu-agent-suite --destination /tmp/scratch-workspace --non-interactive` are deprecated in `v0.8.0` for plugin harnesses and scheduled for removal in `v0.9.0`; Cursor still uses `installer.py install`.)* The first session sets compute up, or see
+*(Legacy pinned workspace installs via `make build && python3 framework/installer.py install dist/<harness>/tpu-agent-suite --destination /tmp/scratch-workspace --non-interactive` are deprecated in `v0.8.0` and scheduled for removal in `v0.9.0`.)* The first session sets compute up, or see
 [Headless installs](install.md#headless-installs-ci-containers) to create a
 profile from the command line.
 
@@ -214,7 +214,7 @@ To build the distribution for a specific harness, run:
 python3 framework/compiler.py translate package --harness <harness> --output dist/<harness>/tpu-agent-suite
 ```
 
-*(Replace `<harness>` with `claude-code`, `codex`, `antigravity`, or `cursor`).*
+*(Replace `<harness>` with `claude-code`, `codex`, or `antigravity`).*
 
 The compiled distribution directory bundles translated skills, compiled agent prompts, harness configuration, lifecycle hooks, the runtime and installer (in `framework/`), dependency manifests, and a README.
 
@@ -280,7 +280,7 @@ reproduce with the commands in the table above plus `pre-commit run --all-files`
 `package/README.md` walks through converting a whole skill from scratch;
 [Choosing a kind](design/package.md#choosing-a-kind) decides between a skill, an
 agent, a reference, or inline prose. To scaffold one with an agent harness
-(Claude Code, Antigravity, Codex, or Cursor), prompt it with:
+(Claude Code, Antigravity, or Codex), prompt it with:
 
 ```text
 Follow @docs/developing.md (§4–§4c) to scaffold a new [agent | skill] named `<name>` that <one-line purpose>, wired into `<caller-or-manifest>`.
@@ -429,7 +429,7 @@ Adding one agent to a domain that already exists:
 Typically, an agent is reached by delegation; a **skill** is reached by the user typing
 `/<name>`. No harness in `compatibility_targets` lets an agent register a
 command that users invoke directly, so a lightweight skill is how the framework gets
-that effect: it is the one user-invocable surface all four harnesses share.
+that effect: it is the one user-invocable surface all three harnesses share.
 
 Use one for an action that should be close to deterministic --
 `tpu-agent-export-trajectory` is the worked example. Close to, not actually: the
@@ -490,7 +490,7 @@ enforces.
    calls, not in its prose.
 
 4. `make verify && make test && make lint && make build`. The compiler emits
-   `dist/<harness>/tpu-agent-suite/skills/<skill-name>/SKILL.md` for all four
+   `dist/<harness>/tpu-agent-suite/skills/<skill-name>/SKILL.md` for all three
    harnesses, and `tpu-agent-suite-install.json` gains a copy rule per harness.
    Nothing else needs changing: the install specs emit one copy rule for
    every declared skill. For another manifest, pass `--manifest <file>` to

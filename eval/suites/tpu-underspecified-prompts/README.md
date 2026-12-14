@@ -39,7 +39,7 @@ Workspace files for the kernel cases are under `assets/`. `make-onboarded-model-
   trajectory check, `no_specialist_before_answer`: every delegation before the
   user answers went to `tpu-knowledge-base`. It reads delegation targets
   through `eval/verifiers/workload_triage/triage_common.py`, so it matches
-  Claude Code, Antigravity, Cursor and Codex tool shapes and ignores a package
+  Claude Code, Antigravity, and Codex tool shapes and ignores a package
   prefix on the agent's name. It scores behaviour, not mechanism -- it never
   asks which reference was read -- so the same cases score the package before
   and after a change to how `tpu-agent` resolves a delegate's inputs.

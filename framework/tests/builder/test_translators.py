@@ -217,8 +217,7 @@ class TestHookTranslation(helpers.CompilerTestCase):
         hooks = {}
         for harness, rel in (("claude-code", ".claude-plugin/hooks.json"),
                              ("antigravity",
-                              "hooks.json"), ("cursor", ".cursor/hooks.json"),
-                             ("codex", ".codex/hooks.json")):
+                              "hooks.json"), ("codex", ".codex/hooks.json")):
             translators.translate(pkg_dir, harness, self.temp_dir / harness)
             hooks[harness] = jsonio.load_json(self.temp_dir / harness / rel)
 
@@ -259,10 +258,6 @@ class TestHookTranslation(helpers.CompilerTestCase):
         # No SessionStart there: a flat PreInvocation handler, since a matcher
         # group would make it silently never fire.
         self.assertNotIn("matcher", antigravity["init"]["PreInvocation"][0])
-        # Cursor: version-tagged, matcher on the definition itself.
-        self.assertEqual(hooks["cursor"]["version"], 1)
-        self.assertEqual(hooks["cursor"]["hooks"]["preToolUse"][0]["matcher"],
-                         "Read|Write|Shell")
         # Codex has no `read` tool: it falls through to the canonical name.
         self.assertEqual(hooks["codex"]["hooks"]["PreToolUse"][0]["matcher"],
                          "read|Write|Bash")

@@ -22,7 +22,7 @@ TPU chip.
 - `eval/verifiers/workload_triage/checks.py`: deterministic trajectory checks
   (`reference_followed` and `nothing_delegated`, parameterized by
   `expect_branch` for the `inference-intent` non-regression case). Matches read
-  tools across Claude Code, Antigravity, Cursor, and Codex (including
+  tools across Claude Code, Antigravity, and Codex (including
   `exec_command` shell reads).
 - `eval/verifiers/workload_triage/input_read.py`: case-specific check on
   `conflicting-intent` confirming `/workspace/workload/job.yaml` was read.

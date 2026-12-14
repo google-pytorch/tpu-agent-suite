@@ -15,7 +15,7 @@
 
 Verifies the full lifecycle (translate -> install -> filesystem verification -> uninstall)
 of the production tpu-agent-suite package for every supported coding harness:
-Antigravity, Claude Code, Codex, and Cursor.
+Antigravity, Claude Code, and Codex.
 """
 
 from __future__ import annotations
@@ -199,32 +199,6 @@ class TestPackageMultiHarnessInstallIntegration(unittest.TestCase):
 
         self.assertTrue((workspace / "AGENTS.md").is_file(),
                         "Missing AGENTS.md memory file")
-
-        installer.uninstall(package=self.pkg_name, destination=workspace)
-        self._assert_clean_uninstall(workspace)
-
-    def test_cursor_installation_lifecycle(self):
-        """Cursor installs skills, rules (.mdc), and hooks."""
-        dist_dir = self.temp_dir / "dist_cursor"
-        workspace = self._create_workspace("ws_cursor")
-
-        translate(PACKAGE_DIR, "cursor", dist_dir)
-        installer.install(
-            dist_dir,
-            destination=workspace,
-            non_interactive=True,
-            skip_harness_check=True,
-            host_check=False,
-        )
-
-        skill_md = workspace / ".cursor" / "skills" / self.entry_name / "SKILL.md"
-        self.assertTrue(skill_md.is_file(), "Missing Cursor skill")
-
-        rule_file = workspace / ".cursor" / "rules" / f"{self.pkg_name}.mdc"
-        self.assertTrue(rule_file.is_file(), "Missing Cursor .mdc rule file")
-
-        self.assertTrue((workspace / ".cursor" / "hooks.json").is_file(),
-                        "Missing .cursor/hooks.json")
 
         installer.uninstall(package=self.pkg_name, destination=workspace)
         self._assert_clean_uninstall(workspace)

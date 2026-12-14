@@ -314,13 +314,10 @@ def build_runtime_parser() -> argparse.ArgumentParser:
             "PreToolUse",
             "PostToolUse",
             "SubagentStop",
-            "subagentStop",
             "Stop",
             "SessionStart",
-            "sessionStart",
             "PreInvocation",
             "SessionEnd",
-            "sessionEnd",
         ],
         help="Lifecycle phase",
     )

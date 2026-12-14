@@ -16,7 +16,7 @@
 Contains pure helper functions (no ``@criterion`` decorators) so it can be
 staged alongside individual RewardKit verifier scripts via ``deps`` without
 registering duplicate criteria. Matches tool calls emitted by Claude Code,
-Antigravity, Cursor, and Codex (including ``exec_command`` shell reads).
+Antigravity, and Codex (including ``exec_command`` shell reads).
 """
 
 from __future__ import annotations

@@ -87,7 +87,7 @@ class TestPackageLint(unittest.TestCase):
         """Asserted, unlike the rest of legacy-paths: this one is decidable.
 
         "use `ask_question`" is an instruction the agent can only follow in
-        the one harness that has the tool; the package ships to four. Naming
+        the one harness that has the tool; the package ships to three. Naming
         a tool is still allowed -- only telling the agent to use it is not.
         """
         offenders = [
@@ -118,7 +118,7 @@ class TestPackageLint(unittest.TestCase):
             target["harness"]
             for target in self.manifest.get("compatibility_targets", [])
         }
-        for harness in ("claude-code", "codex", "antigravity", "cursor"):
+        for harness in ("claude-code", "codex", "antigravity"):
             with self.subTest(harness=harness):
                 self.assertIn(
                     harness,
