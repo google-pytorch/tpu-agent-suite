@@ -173,7 +173,7 @@ make install-plugin
 mkdir -p /tmp/scratch-workspace && cd /tmp/scratch-workspace && git init
 ```
 
-*(For a pinned workspace install instead, run `make build && python3 framework/installer.py install dist/claude-code/tpu-agent-suite --destination /tmp/scratch-workspace --non-interactive`.)* The first session sets compute up, or see
+*(Legacy pinned workspace installs via `make build && python3 framework/installer.py install dist/<harness>/tpu-agent-suite --destination /tmp/scratch-workspace --non-interactive` are deprecated in `v0.8.0` for plugin harnesses and scheduled for removal in `v0.9.0`; Cursor still uses `installer.py install`.)* The first session sets compute up, or see
 [Headless installs](install.md#headless-installs-ci-containers) to create a
 profile from the command line.
 

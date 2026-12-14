@@ -130,7 +130,7 @@ installs (`installer.py install`):
   hook entry (`plugin_env.ensure_plugin_seeded`), the runtime links
   `~/.tpu-agent-suite/packages/<name>@<version>` to the plugin root and seeds
   `~/.tpu-agent-suite/environment.json`.
-- **Two `installer.py install` scopes.** `project` installs into a single workspace. `user` installs
+- **Two `installer.py install` scopes (deprecated in `v0.8.0` for plugin harnesses; scheduled for removal in `v0.9.0`; Cursor keeps it until it has a native plugin path).** `project` installs into a single workspace. `user` installs
   into the harness's home directory, so the agents are available in every
   project.
 - **Three locations.** Skills, agents and hooks go into the harness's

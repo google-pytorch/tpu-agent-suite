@@ -798,6 +798,34 @@ class TestInstaller(_TranslatedInstallerTestCase):
         self.assertTrue(
             (workspace / ".tpu-agent-suite" / "ownership.json").is_file())
 
+    def test_cli_install_deprecation_warning_by_harness(self):
+        """CLI `install` warns on stderr only for harnesses with a native plugin path."""
+        for harness, expect_warning in (("claude-code", True), ("cursor",
+                                                                False)):
+            with self.subTest(harness=harness):
+                dist = self.temp_dir / f"dist_{harness}"
+                dist.mkdir()
+                jsonio.write_json(dist / "tpu-agent-suite-build.json",
+                                  {"harness": harness})
+                err_buf = io.StringIO()
+                with mock.patch.object(installer, "install") as mock_install, \
+                        contextlib.redirect_stderr(err_buf):
+                    rc = installer.main([
+                        "install",
+                        str(dist),
+                        "--destination",
+                        str(self.temp_dir),
+                        "--non-interactive",
+                        "--relocated-store",
+                    ])
+                self.assertEqual(rc, 0)
+                mock_install.assert_called_once()
+                if expect_warning:
+                    self.assertIn("DEPRECATION WARNING", err_buf.getvalue())
+                    self.assertIn("v0.9.0", err_buf.getvalue())
+                else:
+                    self.assertEqual(err_buf.getvalue(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

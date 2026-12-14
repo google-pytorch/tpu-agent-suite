@@ -379,7 +379,8 @@ CLI reference summary:
 # Zero-repo native plugin install (Claude Code, Antigravity, or Codex)
 python3 dist/claude-code/<pkg>/framework/installer.py install-plugin
 
-# Install into project scope (requires --destination) or user scope (~/.<harness>/)
+# Legacy install into project scope (requires --destination) or user scope (~/.<harness>/)
+# Deprecated in v0.8.0 for plugin harnesses (scheduled for removal in v0.9.0); Cursor still uses this path.
 python3 framework/installer.py install dist/<harness>/<pkg> --destination /path/to/project
 python3 framework/installer.py install dist/<harness>/<pkg> --scope user
 

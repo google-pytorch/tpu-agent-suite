@@ -35,4 +35,4 @@ tar -xzf tpu-agent-suite-<harness>-vX.Y.Z.tar.gz
 python3 tpu-agent-suite-<harness>-vX.Y.Z/framework/installer.py install-plugin
 ```
 
-Open a new session in your project directory—the first session walks you through TPU compute setup and runs a quick TPU verification check (for workspace-pinned `installer.py install` setups, see `docs/install.md` inside the archive). Verify downloads against `SHA256SUMS`: `sha256sum -c SHA256SUMS --ignore-missing`
+Open a new session in your project directory—the first session walks you through TPU compute setup and runs a quick TPU verification check (for legacy workspace-pinned `installer.py install` setups, see `docs/install.md` inside the archive). Verify downloads against `SHA256SUMS`: `sha256sum -c SHA256SUMS --ignore-missing`
