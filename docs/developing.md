@@ -53,6 +53,35 @@ These apply to every change merged to `main`.
    reuse would risk breaking existing functionality, or would significantly slow
    down introducing or validating new functionality. In that case, the PR
    states what is duplicated and the plan for removing it.
+6. **Two-tier evidence bar for PRs changing agent behavior.** Keep `main` lean
+   and evidence-driven:
+   - **Tier 1:** Localized bug fixes, behavior-preserving plumbing, CI, tests,
+     docs, and minor prose edits (typos, broken links, or wording fixes that do
+     not change agent instructions or decisions). Land normally on `main` with
+     standard review, local gates, and CI smoke checks.
+   - **Tier 2:** Substantive changes to prompts, skills, references,
+     `framework/prompts/`, heuristics, or loop logic that alter default `main`
+     behavior (including regression fixes that rewrite a shared released unit).
+     Before merging, run the same agent-suite eval config on the `main`
+     merge-base SHA and on the PR head SHA (`n_attempts >= 3` each) over the
+     targeted task(s) or relevant subset — not the no-skills `baseline` control
+     arm (see [§6](#6-adding-an-evaluation-dataset-or-config)). Name the target
+     metric and show clear lift with no regressions.
+   - **Tier 2 (gated):** Without `n_attempts >= 3` eval evidence, keep the
+     change in a `[DRAFT]` PR or isolate it in a non-release manifest
+     (`package.experimental.json` or `package.train.json`) without modifying
+     shared released units (prompts, references, scripts, or hooks). The one
+     exception for shared released code is gating executable Python/script loop
+     logic behind an explicit off-by-default code flag (static prompt prose has
+     no feature-flag mechanism). Track deferred ideas in `[DRAFT]` PRs and the
+     issue tracker rather than a separate manual ledger.
+   - **Exceptions (`Eval-Waiver`):** Applies only to the Tier 2 bar on existing
+     default behavior (such as an urgent regression fix rewriting a shared
+     released unit). Include an `Eval-Waiver` line in the PR description naming
+     the reason, approving tech lead, and follow-up tracking issue.
+     `Eval-Waiver` never overrides Groundrule 3's release-manifest gate; new
+     scaffolding without an eval suite belongs in a non-release manifest or a
+     `[DRAFT]` PR.
 
 ### Versioning
 
@@ -475,6 +504,7 @@ enforces.
 - [ ] **Declaration & link parity**: every `scripts`, `references`, and `delegates` entry is referenced in prose (`unused-declarations`, `delegation-consistency`), and every markdown link resolves to a declared bundled file (`instruction-links`, `reference-links`).
 - [ ] **Deterministic code & prose rigor**: deterministic logic lives in Python/runtime/schemas rather than prompt prose, and CLI entry points fail fast on unknown flags (`parse_args`); prompts use `{{runtime}} compute ...` without restating generic compute (`generic-compute-prose`) or journal mechanics, use `{{built-in:ask_user_question}}` in skills rather than harness-specific tools (`ask_question`, `AskUserQuestion`, `request_user_input`, `invoke_subagent`, `Bash tool`; `legacy-paths`), state no harness-specific subagent waiting (`transcript.jsonl`), cite public TPU facts via `{{agent:tpu-knowledge-base}}`, and contain zero internal/non-public references (`.ci/check_denylist.py`).
 - [ ] **Local gates pass**: `make verify && make verify-experimental && make verify-train && make lint && make test && pre-commit run --all-files` (for experimental or training units, also check `python3 framework/compiler.py lint package --manifest <manifest>` reports no findings or warnings on your files).
+- [ ] **Two-tier eval evidence**: satisfies [Groundrule 6](#groundrules) (`Tier 1`, matched-SHA `n_attempts >= 3` merge-base vs. PR head eval evidence on the targeted task(s), `[DRAFT]` / `Tier 2 (gated)`, or `Eval-Waiver`).
 
 ---
 
@@ -543,3 +573,12 @@ compiles and stages the package for you; see
 - **Control arm**: use a config whose name contains `baseline`; it installs
   nothing, so the baseline does not quietly ship the agents you are measuring.
   [`eval/README.md`](../eval/README.md#evaluation-configs-evalconfigs) shows the pattern.
+- **Matched-SHA PR comparisons (Groundrule 6)**: for `Tier 2` agent-behavior
+  PRs, run the same agent-suite eval config (not the no-skills `baseline`
+  control arm) on the `main` merge-base commit SHA and on the PR head commit
+  SHA over the targeted task(s) or relevant subset. Pass `--n-attempts 3`
+  (short form `-k 3`) on the CLI via `eval/run.py` rather than editing a
+  checked-in YAML config (see
+  [`eval/README.md`](../eval/README.md#running-evaluation-tasks-evalrunpy)),
+  then compare both runs on the named target metric (see
+  [Groundrules](#groundrules)).

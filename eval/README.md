@@ -106,13 +106,16 @@ export GEMINI_API_KEY="your-api-key-here"
 # Custom config file outside eval/configs/ and dataset by path
 ./eval/run.py --config-file /tmp/custom.yaml --dataset eval/datasets/tpu-hello-world
 
+# Matched-SHA n_attempts >= 3 run on targeted task(s) without editing shared YAML configs
+./eval/run.py --config claude-code/agent-suite --suite nightly-functional --task <task> --n-attempts 3
+
 # Override target GKE TPU cluster via environment variables
 GKE_PROJECT=... GKE_CLUSTER=... GKE_LOCATION=... \
 GKE_TPU_ACCELERATOR=... GKE_TPU_TOPOLOGY=... \
   ./eval/run.py --config claude-code/agent-suite --dataset <dataset>
 ```
 
-Configs resolve against `eval/configs/`, datasets against `eval/datasets/` or a path, and suites by path or unique declared `suite_name`/`name` (if two suites declare the same name, pass the file path instead). Unrecognized flags (such as `-n 3`, `--no-upload`, `--print-config`, `--verbose`) pass straight through to Harbor. (`HF_TOKEN` and `HF_MODEL_URL` pass through when exported for model-onboarding datasets.)
+Configs resolve against `eval/configs/`, datasets against `eval/datasets/` or a path, and suites by path or unique declared `suite_name`/`name` (if two suites declare the same name, pass the file path instead). Unrecognized flags (such as `--n-attempts 3` / `-k 3`, `-n 3`, `--no-upload`, `--print-config`, `--verbose`) pass straight through to Harbor. (`HF_TOKEN` and `HF_MODEL_URL` pass through when exported for model-onboarding datasets.)
 
 ---
 

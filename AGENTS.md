@@ -27,6 +27,15 @@ plugin is not active yet:
    `SessionStart` hooks take effect (see `docs/install.md` for `uv` / Python
    3.12+ and `gcloud` / `kubectl` prerequisites).
 
+## Pull Request Policy (Two-Tier Eval Gate)
+
+Follow Groundrule 6 in [`docs/developing.md`](docs/developing.md#groundrules)
+before opening a review-ready PR targeting `main`: `Tier 1` changes (localized
+bug fixes, behavior-preserving plumbing, CI, tests, docs, minor prose) land
+normally, while `Tier 2` changes altering default `main` agent behavior require
+matched-SHA `n_attempts >= 3` eval evidence on the targeted task(s) — or must
+stay in a `[DRAFT]` PR, `Tier 2 (gated)`, or carry an audited `Eval-Waiver`.
+
 ## CRITICAL: CONVERSATION ISOLATION
 
 Always isolate conversations. Never reference or use dynamic context from past
