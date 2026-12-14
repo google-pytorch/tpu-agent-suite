@@ -98,6 +98,12 @@ def is_configured_vllm_tpu(ctx: context_lib.ServingContext,
     return framework(ctx, f) == 'vllm_tpu' and ctx.serving_config is not None
 
 
+def is_configured_vllm(ctx: context_lib.ServingContext,
+                       f: features_lib.Features) -> bool:
+    """Whether this is vLLM on either TPU backend with a serving config."""
+    return is_vllm(ctx, f) and ctx.serving_config is not None
+
+
 def knob_value(ctx: context_lib.ServingContext, key: str) -> str:
     """A registered knob's current value, stripped ('' without a config)."""
     return str(knobs.current_value(key, ctx.serving_config) or '').strip()

@@ -651,6 +651,167 @@ class DetectorsTest(absltest.TestCase):
                             self._catalog_ctx())
         self.assertNotIn('D30_batched_rpa', _ids(r))
 
+    def _page_ctx(self,
+                  framework: str,
+                  command: str = 'vllm serve m',
+                  **kw) -> context.ServingContext:
+        """D33's conditions: page unset, max_model_len > 8192."""
+        kw.setdefault('serving_config', context.parse_serving_command(command))
+        return _ctx(framework=framework, max_model_len=16384, **kw)
+
+    def _d33(self,
+             ctx: context.ServingContext,
+             kernel: str | None = None) -> list:
+        """D33 findings; with `kernel`, decode steps run that attention kernel."""
+        if kernel is None:
+            ev = make_events()
+        else:
+            ev = make_events(pattern='DDDDDD')
+            for col in ('hlo_op', 'kernel_name', 'tf_op_name'):
+                ev[col] = ev[col].str.replace('RPA-bq_32', kernel, regex=False)
+        r = analyze.analyze(trace_table.TraceTable.from_events_frame(ev), ctx)
+        self.assertEmpty(r.errors)
+        return [
+            f for f in r.findings if f.detector_id == 'D33_kv_cache_block_size'
+        ]
+
+    def test_d33_runs_on_both_vllm_backends(self):
+        for framework in ('vllm_tpu', 'vllm_torchtpu'):
+            with self.subTest(framework=framework):
+                self.assertLen(
+                    self._d33(
+                        self._page_ctx(framework,
+                                       'vllm serve m --block-size 64')), 1)
+
+    def test_d33_needs_a_serving_config(self):
+        for framework in ('vllm_tpu', 'vllm_torchtpu'):
+            with self.subTest(framework=framework):
+                self.assertEmpty(
+                    self._d33(self._page_ctx(framework, serving_config=None),
+                              kernel='RPAd-p_64-bq_1_1-bkv_16384_16384'))
+
+    def test_d30_stays_gated_on_torchtpu(self):
+        # USE_BATCHED_RPA_KERNEL is a vLLM-TPU knob; see d30_batched_rpa.
+        r = analyze.analyze(
+            trace_table.TraceTable.from_events_frame(make_events()),
+            self._catalog_ctx(framework='vllm_torchtpu'))
+        self.assertNotIn('D30_batched_rpa', _ids(r))
+
+    def _page_evidence(self, f) -> int:
+        return next(e.value for e in f.evidence
+                    if e.metric in ('configured block_size', 'KV page size'))
+
+    def _changes(self, f) -> dict[str, str]:
+        return {k.knob: k.suggested_value for k in f.knob_changes}
+
+    def test_d33_torchtpu_small_flag_proposes_128(self):
+        for command in ('vllm serve m --block-size 16',
+                        'vllm serve m --block-size 64'
+                        ' --gpu-memory-utilization 0.8'):
+            with self.subTest(command=command):
+                (f, ) = self._d33(self._page_ctx('vllm_torchtpu', command))
+                # Only the page: the memory knob's gain is vLLM-TPU's.
+                self.assertEqual(self._changes(f),
+                                 {'vllm.cli.block_size': '128'})
+                self.assertEqual(self._page_evidence(f),
+                                 int(command.split()[4]))
+                self.assertEqual(f.confidence.value, 'low')
+                self.assertIn('256 is not proposed', f.validation)
+
+    def test_d33_torchtpu_small_flag_on_custom_is_diagnostic(self):
+        (f, ) = self._d33(
+            self._page_ctx(
+                'vllm_torchtpu',
+                'vllm serve m --block-size 64 --attention-backend CUSTOM'))
+        self.assertEmpty(f.knob_changes)
+        self.assertIn('128 and 256 only', f.summary)
+
+    def test_d33_torchtpu_small_kernel_page_proposes_128(self):
+        (f, ) = self._d33(self._page_ctx('vllm_torchtpu'),
+                          kernel='RPAd-p_64-bq_1_1-bkv_16384_16384')
+        self.assertEqual(self._page_evidence(f), 64)
+        self.assertIn('RPAd-p_64-bq_1_1-bkv_16384_16384', f.summary)
+        self.assertEqual(self._changes(f), {'vllm.cli.block_size': '128'})
+        self.assertEqual(f.confidence.value, 'medium')
+
+    def test_d33_torchtpu_quiet_cases(self):
+        for command, kernel in (
+            ('vllm serve m', None),
+            ('vllm serve m --block-size 128', None),
+            ('vllm serve m --block-size 256', None),
+            ('vllm serve m', 'RPAd-p256-b8-q1-k3584'),
+            ('vllm serve m', 'RPAd-snh-p128-b8-q1-k1280-sw4097'),
+            ('vllm serve m', 'RPAd-p_128-bq_1_1-bkv_8192_8192'),
+            ('vllm serve m --block-size 256', 'RPAd-p256-b8-q1-k3584'),
+            ('vllm serve m --block-size 256', 'RPAd-p128-b8-q1-k3584'),
+        ):
+            with self.subTest(command=command, kernel=kernel):
+                self.assertEmpty(
+                    self._d33(self._page_ctx('vllm_torchtpu', command),
+                              kernel=kernel))
+
+    def test_d33_torchtpu_unset_flag_follows_the_default_page(self):
+        # Default page: next_power_of_2(max_model_len) / 16 in [16, 256].
+        for max_len, want in ((1024, 0), (2048, 1), (4096, 1), (8192, 1)):
+            with self.subTest(max_len=max_len):
+                ctx = self._page_ctx('vllm_torchtpu')
+                ctx.max_model_len = max_len
+                self.assertLen(
+                    self._d33(ctx, kernel='RPAd-p_64-bq_1_1-bkv_1024_1024'),
+                    want)
+
+    def test_d33_torchtpu_unset_flag_unknown_max_len_follows_the_kernel(self):
+        # No max_model_len: the default page is unknown, so only a page a
+        # decode kernel names is checked.
+        for kernel, want in (
+            ('RPAd-p_64-bq_1_1-bkv_1024_1024', 1),
+            ('RPAd-p_128-bq_1_1-bkv_8192_8192', 0),
+            (None, 0),
+        ):
+            with self.subTest(kernel=kernel):
+                ctx = self._page_ctx('vllm_torchtpu')
+                ctx.max_model_len = None
+                self.assertLen(self._d33(ctx, kernel=kernel), want)
+
+    def test_d33_kernel_page_the_flag_cannot_change_is_diagnostic(self):
+        for command, kernel, page, why in (
+            ('vllm serve m --block-size 64', 'RPAd-p256-b8-q1-k3584', 256,
+             'raised the page above the flag'),
+            ('vllm serve m --block-size 128',
+             'RPAd-p_64-bq_1_1-bkv_16384_16384', 64, 'already 128 or more'),
+        ):
+            with self.subTest(command=command, kernel=kernel):
+                (f, ) = self._d33(self._page_ctx('vllm_torchtpu', command),
+                                  kernel=kernel)
+                self.assertEqual(self._page_evidence(f), page)
+                self.assertIn(f'--block-size={command.split()[-1]}', f.summary)
+                self.assertIn(why, f.summary)
+                self.assertEmpty(f.knob_changes)
+
+    def test_d33_vllm_tpu_unchanged(self):
+        (f, ) = self._d33(self._page_ctx('vllm_tpu'))
+        self.assertEqual(self._page_evidence(f), 16)
+        self.assertIn('page_size=16', f.summary)
+        self.assertEqual(self._changes(f), {'vllm.cli.block_size': '256'})
+
+    def test_d33_vllm_tpu_ignores_the_kernel_name(self):
+        (f, ) = self._d33(self._page_ctx('vllm_tpu'),
+                          kernel='RPAd-p_128-bq_1_1-bkv_8192_8192')
+        self.assertEqual(self._page_evidence(f), 16)
+        self.assertEqual(self._changes(f), {'vllm.cli.block_size': '256'})
+
+    def test_rpa_decode_page_matches_decode_kernels_only(self):
+        page = catalog_detectors._RPA_DECODE_PAGE
+        for name, want in (
+            ('RPAd-p256-b8-q1-k3584', '256'),
+            ('RPAd-snh-p128-b8-q1-k1280-sw4097', '128'),
+            ('RPAd-p_64-bq_1_1-bkv_8192_8192-sw_1024', '64'),
+        ):
+            self.assertEqual(page.search(name).group(1), want)
+        for name in ('RPAm-snh-p128-b2-q512-k512-sw1024', 'RPAp-p256',
+                     'RPA-bq_32'):
+            self.assertIsNone(page.search(name))
+
     def test_d31_no_ep_suggestion_when_prefill_heavy(self):
         r = analyze.analyze(
             trace_table.TraceTable.from_events_frame(make_events()),

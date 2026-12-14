@@ -74,7 +74,7 @@ The mesh change in full: {{data:tpu-knowledge-base/pages/vllm-tp-dp-plan.md}}.
 | `D30_batched_rpa` | decode attention without the batched RPA kernel |
 | `D31_gmm_tile_misalignment` | MoE expert width under TP is not a multiple of 256 |
 | `D32_excess_collectives_per_layer` | more collectives per layer than TP / EP sharding needs |
-| `D33_kv_cache_block_size` | small KV-cache page size (`--block-size`) in Pallas attention |
+| `D33_kv_cache_block_size` | small KV-cache page size (`--block-size`) in Pallas attention; on vLLM-TorchTPU the page comes from the decode attention kernel's name if it has one, else from the flag; 128 is proposed only for a smaller page with the flag unset or below 128, and a page the flag cannot change is reported without a change |
 | `D34_speculative_draft_overhead` | speculative draft head (MTP / EAGLE / Medusa) share of a step, against the acceptance it needs (diagnostic) |
 | `D35_unfused_glue_programs` | unfused single-op jit programs outside the step executable |
 | `D36_hbm_limited_decode_batch` | decode batch capped by HBM while expert matmuls are weight-bound |

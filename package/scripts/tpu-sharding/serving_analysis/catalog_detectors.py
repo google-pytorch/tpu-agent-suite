@@ -69,7 +69,9 @@ D45_MAX_GAIN = 0.5
 # compute chunk 8192, sliding window 1024.
 _RPA_DECODE_KERNEL = re.compile(
     r'RPAd-.*?bkv_(\d+)_(\d+)(?:-sw_(\d+))?(?![\w])')
-_RPA_PAGE = re.compile(r'RPAd-p_(\d+)')
+# Page size in a decode RPA kernel name: RPA v3 (`RPAd-p_64-bq_1_1-...`) or
+# batched RPA (`RPAd-p256-b8-q1-k3584`, `RPAd-snh-p128-b8-q1-k1280-sw4097`).
+_RPA_DECODE_PAGE = re.compile(r'RPAd(?:-[A-Za-z]+)*-p_?(\d+)(?![\w])')
 # D53 collective-heavy long prefill with no microbatch overlap.
 D53_MIN_COLL_SHARE = 0.15
 D53_MIN_BATCHED_TOKENS = 2048
@@ -126,6 +128,12 @@ D32_MIN_COLL_SHARE = 0.10
 D32_EP_EXTRA_PER_LAYER = 1.0
 # D33 small KV-cache block_size.
 D33_MIN_ATTN_SHARE = 0.10
+# Page D33 proposes on vLLM-TorchTPU: its default above max_model_len 8192
+# and the smallest page its batched RPA (CUSTOM) backend supports
+# (D46_DEFAULT_PAGE holds the same default for D46).
+D33_TORCHTPU_PAGE = 128
+_DOC_TORCHTPU_PAGE = ('tpu-knowledge-base vllm-engine-args, "Is there a'
+                      ' hardware block size to match on v6e?"')
 # D34 speculative draft head overhead.
 D34_MIN_DRAFT_SHARE = 0.05
 _DRAFT_SCOPE = (r'mtp_block|eagle_draft|medusa_head|spec_decode_draft')
@@ -533,6 +541,11 @@ def d29_async_scheduling_off(f: features_lib.Features,
 # -----------------------------------------------------------------------------
 def d30_batched_rpa(f: features_lib.Features, ctx: context_lib.ServingContext,
                     sid: str) -> list[Finding]:
+    # vLLM-TPU only, on purpose. Its advice is the tpu_inference env var
+    # USE_BATCHED_RPA_KERNEL. On vLLM-TorchTPU the batched kernel is chosen
+    # with --attention-backend CUSTOM, which onboarding already passes, and
+    # D46 owns the CUSTOM vs FLASH_ATTN trade-off there (it can propose
+    # FLASH_ATTN); a D30 proposing CUSTOM would contradict it.
     if not du.is_configured_vllm_tpu(ctx, f) or ctx.model.is_mla:
         return []
     cur = knobs.current_value('vllm_tpu.env.USE_BATCHED_RPA_KERNEL',
@@ -818,11 +831,148 @@ def d32_excess_collectives_per_layer(f: features_lib.Features,
 # -----------------------------------------------------------------------------
 # D33: small KV-cache page size (--block-size) in Pallas attention
 # -----------------------------------------------------------------------------
+def _observed_rpa_decode_page(
+        f: features_lib.Features) -> tuple[int, str] | None:
+    """(page size, kernel) of the costliest decode RPA kernel that names one."""
+    if f.step_ops.empty:
+        return None
+    g = du.phase_ops(f, segmenter.DECODE)
+    g = g[g['op_class'] == oc.ATTENTION_KERNEL]
+    if g.empty or 'base_op' not in g.columns:
+        return None
+    by_time = g.groupby('base_op')['self_ns'].sum().sort_values(
+        ascending=False)
+    for name in by_time.index:
+        m = _RPA_DECODE_PAGE.search(str(name))
+        if m:
+            return int(m.group(1)), str(name)
+    return None
+
+
+def _torchtpu_default_page(max_model_len: int) -> int:
+    """vLLM-TorchTPU's page for an unset --block-size (non-hybrid models)."""
+    if max_model_len > 8192:
+        return D33_TORCHTPU_PAGE
+    pow2 = 1 << max(0, max_model_len - 1).bit_length()
+    return min(256, max(16, pow2 // 16))
+
+
+def _d33_torchtpu(f: features_lib.Features, ctx: context_lib.ServingContext,
+                  sid: str) -> list[Finding]:
+    """D33 on vLLM-TorchTPU.
+
+    vLLM-TorchTPU can raise the page above --block-size, so the page a decode
+    attention kernel's name gives wins over the flag. A page below 128, with
+    the flag unset or below 128, gets a --block-size 128 candidate. A page the
+    flag cannot change (a kernel page of 128 or more above a flag below 128,
+    a kernel page below a flag of 128 or more, or a small flag on the CUSTOM
+    backend with no kernel name) is reported without a change. Otherwise
+    there is nothing to report. With the flag unset, D33 checks only where
+    vLLM-TorchTPU's default page (next_power_of_2(max_model_len) / 16 within
+    [16, 256], and 128 above 8192) is at least 128: a smaller page there
+    means the default did not apply, while below that a small page is the
+    default. With max_model_len unknown too, the default page is unknown, so
+    D33 checks only a page a decode kernel names.
+    """
+    bs = du.knob_value(ctx, 'vllm.cli.block_size')
+    bs_int = int(bs) if bs.isdigit() else None
+    max_len = ctx.max_model_len
+    if (bs_int is None and max_len
+            and _torchtpu_default_page(max_len) < D33_TORCHTPU_PAGE):
+        return []
+    share = features_lib.share_of(f.class_time, segmenter.DECODE,
+                                  oc.ATTENTION_KERNEL)
+    if share < D33_MIN_ATTN_SHARE:
+        return []
+    observed = _observed_rpa_decode_page(f)
+    if observed is None and bs_int is None:
+        return []
+    flag = ('--block-size unset'
+            if bs_int is None else f'--block-size={bs_int}')
+    if observed:
+        page, kernel = observed
+        detail = f'observed from decode kernel {kernel}'
+        runs = f'decode kernel `{kernel}` runs page_size={page}'
+    else:
+        page, detail = bs_int, 'from --block-size; no decode kernel names it'
+        runs = 'no decode kernel names its page'
+    evidence = [
+        Evidence('attention kernel share', _pct(share), '%'),
+        Evidence('KV page size', page, detail=detail),
+        du.step_evidence(f, segmenter.DECODE, sid),
+    ]
+    backend = str(
+        knobs.current_value('vllm.cli.attention_backend', ctx.serving_config)
+        or '').upper()
+
+    def diagnostic(why: str) -> list[Finding]:
+        return [
+            Finding(
+                detector_id='D33_kv_cache_block_size',
+                title='KV-cache page size (--block-size): no change proposed',
+                phase=segmenter.DECODE,
+                summary=(f'Ragged paged attention is {_pct(share):.1f}% of'
+                         f' the decode step with {flag}, and {runs}. {why}'),
+                evidence=evidence,
+                knob_changes=[],
+                risk=F.Risk.DIAGNOSTIC,
+                confidence=F.Confidence.LOW,
+                est_step_fraction_saved=0.0,
+                source_refs=[_DOC_TORCHTPU_PAGE],
+            )
+        ]
+
+    if page >= D33_TORCHTPU_PAGE:
+        if bs_int is not None and bs_int < D33_TORCHTPU_PAGE:
+            return diagnostic('vLLM-TorchTPU raised the page above the flag,'
+                              ' so no change is proposed.')
+        return []
+    if bs_int is not None and bs_int >= D33_TORCHTPU_PAGE:
+        return diagnostic('The flag is already 128 or more, so no change is'
+                          ' proposed.')
+    if observed is None and backend == 'CUSTOM':
+        return diagnostic('The batched RPA (CUSTOM) backend supports pages of'
+                          ' 128 and 256 only in its default KV layout, so the'
+                          ' page in use is likely not the flag; the logged'
+                          ' "Using KV cache block size" line shows it. No'
+                          ' change is proposed.')
+    return [
+        Finding(
+            detector_id='D33_kv_cache_block_size',
+            title='Small KV-cache page size (--block-size) in Pallas attention',
+            phase=segmenter.DECODE,
+            summary=
+            (f'Ragged paged attention is {_pct(share):.1f}% of the decode step'
+             f' with {flag}, and {runs}. A 128-token page shrinks'
+             ' block_tables in SMEM, avoids SREG spills, and reduces'
+             ' page-gather overhead.'),
+            evidence=evidence,
+            knob_changes=[
+                knobs.make_change('vllm.cli.block_size',
+                                  str(D33_TORCHTPU_PAGE), ctx.serving_config)
+            ],
+            risk=F.Risk.PERF_ONLY,
+            confidence=(F.Confidence.MEDIUM if observed else F.Confidence.LOW),
+            est_step_fraction_saved=min(0.05, 0.15 * share),
+            validation=(
+                'Confidence is in the page size (medium when a kernel names'
+                ' it); the saving is an estimate taken from a vLLM-TPU study.'
+                f' A/B output tok/s against --block-size {D33_TORCHTPU_PAGE}'
+                ' and read the logged "Using KV cache block size" line for'
+                ' the page actually used. 256 is not proposed: no 128 versus'
+                ' 256 comparison exists on vLLM-TorchTPU.'),
+            source_refs=[_DOC_TORCHTPU_PAGE, _DOC_Q32],
+        )
+    ]
+
+
 def d33_kv_cache_block_size(f: features_lib.Features,
                             ctx: context_lib.ServingContext,
                             sid: str) -> list[Finding]:
-    if not du.is_configured_vllm_tpu(ctx, f) or ctx.model.is_mla:
+    if not du.is_configured_vllm(ctx, f) or ctx.model.is_mla:
         return []
+    if du.is_torchtpu(ctx, f):
+        return _d33_torchtpu(f, ctx, sid)
     bs = du.knob_value(ctx, 'vllm.cli.block_size')
     bs_int = int(bs) if bs.isdigit() else None
     max_len = ctx.max_model_len or 0
@@ -1119,7 +1269,7 @@ def parse_rpa_decode_kernel(name: str) -> RpaDecodeKernel | None:
     m = _RPA_DECODE_KERNEL.search(name or '')
     if not m:
         return None
-    page = _RPA_PAGE.search(name or '')
+    page = _RPA_DECODE_PAGE.search(name or '')
     return RpaDecodeKernel(
         name=m.group(0),
         block=int(m.group(1)),
