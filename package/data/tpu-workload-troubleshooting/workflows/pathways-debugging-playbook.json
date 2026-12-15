@@ -1,0 +1,48 @@
+{
+  "title": "Pathways on Cloud Workload Debugging Playbook",
+  "type": "workflow",
+  "description": "End-to-end diagnostic workflow for Pathways on Cloud GKE workloads (JobSet, LeaderWorkerSet, Job, or Pod prefixes), covering preflight log validation, all-container crash sweeps, JobSet/LWS/Kueue controller checks, container-ordered log triage (`user-workload` -> `proxy` -> `pathways-rm` -> `leader-workers` -> `colocated-python-sidecar`), head-pod and TPU host OOM checks, and culprit host extraction.",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "training",
+    "inference",
+    "gke",
+    "triage"
+  ],
+  "created": "2026-06-11",
+  "updated": "2026-11-12",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "summary_fields": [
+    "workflow_stage",
+    "execution_status",
+    "issues_detected",
+    "next_steps_recommended"
+  ],
+  "steps": [
+    "[[validate-workload]]",
+    "[[verify-jobset-status]]",
+    "[[get-system-pods]]",
+    "[[locate-disruption-windows]]",
+    "[[pod-analyzer]]",
+    "[[recover-jobset-spec-from-audit]]",
+    "[[query-crash-signatures]]",
+    "[[query-workload-logs]]",
+    "[[get-jobset-leader-logs]]",
+    "[[resolve-workload-nodes]]",
+    "[[query-node-health-events]]",
+    "[[extract-culprit-hosts]]"
+  ],
+  "step_notes": {
+    "validate-workload": "Step 1 (Preflight & Shared Pathways Client-First Rule): When BOTH a Shared Pathways Service (`shared-pw-*`) and a client proxy pod/job (`client-proxy-*`) are reported, ALWAYS discover the target incident timestamp window from the client proxy pod/job first ([[validate-workload]] with `pod:<exact-name>` or `job:<name>`, [[list-jobset-runs]], or 400d `cloudaudit`) before querying the SPS, because an SPS may persist or be recreated weeks later. Run [[validate-workload]] first (with `check_artifact_registry=true` when pod startup failed or hit `Init:Error` / `Sidecar` / `INITIALIZED_AUDIT_ONLY_LOGS_EXPIRED`) to verify Cloud Logging access and confirm whether the workload (`jobset:<name>`, `lws:<name>`, `job:<name>`, or `pod:<prefix>`) emitted container logs, pod events, or 400-day `cloudaudit` records (`INITIALIZED_AUDIT_ONLY_LOGS_EXPIRED`) including native-sidecar `initContainers` and Artifact Registry tags. If `PERMISSION_DENIED` (exit 77), report missing `roles/logging.viewer` / `logging.logViews.access` and fall back to public Cloud Monitoring; an empty downstream result is meaningless until preflight passes.",
+    "locate-disruption-windows": "Step 2 (Lifecycle & Controller Summary): Run [[locate-disruption-windows]] with `include_controller_logs=true` to inspect `k8s_cluster` JobSet/LeaderWorkerSet/Kueue (`QuotaReserved`, `Evicted`, `Preempted`) events alongside `jobset-system`, `lws-system`, and `kueue-system` controller logs (catching Forever Suspended JobSets with names > 22 chars and Kueue pending windows before late execution).",
+    "pod-analyzer": "Step 2b (Pod Events): Run [[pod-analyzer]] scoped to `cluster_name` and `namespace` to check Stage 1 scheduling/admission and Stage 2 image-pull (`ImagePullBackOff`, `Init:ImagePullBackOff`, `ErrImagePull`, `Init:Error`, `Sidecar`) or volume-mount failures. On empty >30d events, check 400d `cloudaudit` + Artifact Registry.",
+    "recover-jobset-spec-from-audit": "Step 2c (Config / Elastic / Startup / Expired Spec Recovery): Run [[recover-jobset-spec-from-audit]] whenever hitting `'0/1 slices available'`, `'is unplaced'`, whole-JobSet restart on a single slice kill (`EXIT_CODE=143`), `Sidecar`, `Init:Error`, or `INITIALIZED_AUDIT_ONLY_LOGS_EXPIRED`. Check `config_anomalies` for missing `--virtual_slices` on `pathways-proxy`, dangling `--sidecar_name` without `colocated-python-sidecar`, `workers.maxSliceRestarts <= 1` exhausting elastic recovery budget, `hostNetwork` Prometheus port collisions, and native-sidecar `initContainers` + Artifact Registry tags (`check_artifact_registry=true`).",
+    "query-crash-signatures": "Step 3a (All-Container & Full-Lifecycle Multi-Attempt Crash Sweep): Enumerate ALL runs and attempts (`restart_attempt=-1`) — NEVER stop at Attempt 0 or only the final retry loop; diagnose every distinct failure attempt chronologically in ascending timestamp order (`--first_per_pod=1` or `3`) for fatal signals (`SIGSEGV`, `SIGABRT`, `SIGILL`), `Check failed:`, `CivetException`, `Connection refused`, `Unable to init placement`, `JaxRuntimeError`, `RET_CHECK failure`, `403`/`Cannot access content`, `DATA_LOSS`, `Memory cgroup out of memory`, `EADDRINUSE`, `Profile has already been started`, `sidecar._get_next`, `PlacementDataLoss`, `Executing zero-RAM scale-up`, `PlaceSlice() failed`, `slices available`, `is unplaced`, `insufficient unused quota`, and `Unknown command line flag`. Guard against swallowed `EXIT_CODE=0` / `[ OK ]` when an earlier fatal error occurred.",
+    "query-workload-logs": "Step 3b (Container-Ordered & Silent-Stall / Worker-Only Hang Triage): Query [[query-workload-logs]] with `container_role` in strict order to avoid chasing downstream cascades: (1) `user-workload` (`completed step` progression gaps >10m, Orbax ``Specified `force`: removing existing directory`` GCS slow-delete stalls, and first exception), (2) `proxy` (`Connection refused` to RM port `:29001`/`:38677`, `Still waiting to acquire semaphore`, `GOAWAY`, protocol mismatch), (3) `pathways-rm` (`Slices Now Ready`, repeated `Build label` restarts, `Job cancelled due to`), (4) `leader-workers` and `workers` (`job-completion-index=0`, `HANG_DETECTED`, worker-only `Megascale detects a hang` when `pathways-rm` and `jax-tpu` logged no error due to the Pathways-to-worker hang propagation gap, `Recv completion error`), and (5) `colocated-python-sidecar` (`Registering remote Python CPU backend`, `sidecar._get_next`, `Profile has already been started`, silent sidecar deaths).",
+    "query-node-health-events": "Step 4 (Head-Pod & Host OOM Validation): Using `node_name_filter_clause` from [[resolve-workload-nodes]], run [[query-node-health-events]] to check `k8s_node` kernel and node-problem-detector logs (`Memory cgroup out of memory`, `oom_reaper`, `oom-kill`, `OOMKilling`, `SystemOOM`) on both the Pathways CPU head node (`pathways-head-0-0`) and TPU worker hosts."
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "title": "HBM Out of Memory (Error 1000) Triage Workflow",
+  "type": "workflow",
+  "description": "End-to-end diagnostic workflow for triaging TPU HBM Out of Memory (`RESOURCE_EXHAUSTED: Out of memory in memory space hbm` Error E1000), disambiguating compile-time static HBM OOM vs runtime HBM allocation failure vs host RAM OOM (exit code 137), and classifying E1000 into Scenario 1 (TC vs SC balance), Scenario 2 (>50% single allocation / jax.debug.print / replication), or Scenario 3 (aggregate allocations 3A-3F). Directly addresses [[hbm-oom]] and [[tpu-coordinator-oom]].",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "out_of_memory",
+    "training",
+    "triage"
+  ],
+  "created": "2026-10-09",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "summary_fields": [
+    "execution_status",
+    "oom_category",
+    "e1000_scenario",
+    "peak_hbm_bytes",
+    "device_limit_bytes",
+    "dominant_consumer",
+    "next_steps_recommended"
+  ],
+  "steps": [
+    "[[query-exit-codes]]",
+    "[[query-workload-logs]]",
+    "[[analyze-hbm-oom]]",
+    "[[inspect-hlo-dumps]]"
+  ],
+  "step_notes": {
+    "query-exit-codes": "Run [[query-exit-codes]] to check whether pods terminated with exit code 137 (`OOMKilled` host/cgroup RAM exhaustion — also check [[query-node-health-events]] for `Memory cgroup out of memory` / `OOMKilling` on both `pathways-head` and TPU workers) vs exit code 1 / 42 from an XLA TPU HBM `RESOURCE_EXHAUSTED` exception. Never trust `EXIT_CODE=0` / `[ OK ]` if an earlier OOM or fatal error appears in the logs.",
+    "query-workload-logs": "Run [[query-workload-logs]] with `filter_extra` matching `Out of memory in memory space hbm`, `TensorCore Hbm usage`, `Allocation (size=`, or `Allocation Summary` to pull the XLA compiler / runtime memory report.",
+    "analyze-hbm-oom": "Dispatch [[analyze-hbm-oom]] to deterministically classify the error into Scenario 1 (TC vs SC HBM balance), Scenario 2 (>50% single allocation / leftover `jax.debug.print()` / unsharded replication), or Scenario 3 (aggregate allocations 3A-3F), and generate targeted buffer donation (`donate_argnums`), activation checkpointing (`jax.checkpoint` / `jax.remat`), `XLA::Rematerialization` flags, or SPMD sharding mitigations.",
+    "inspect-hlo-dumps": "If the allocation summary is truncated or deeper buffer lifetime analysis is required, capture a profile with `jax.profiler.trace('/tmp/xprof')` or use [[inspect-hlo-dumps]] (`--xla_dump_to`) to inspect *HLO Ops at Peak Memory Allocation* in the [[xprof]] Memory Viewer (`xprof --logdir=/tmp/xprof/ --port=6006`)."
+  }
+}

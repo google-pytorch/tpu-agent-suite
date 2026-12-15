@@ -1,0 +1,99 @@
+{
+  "title": "Query ML Diagnostics Monitored Events",
+  "type": "action",
+  "description": "Queries the Cluster Director / ML Diagnostics Workload Monitoring API (`gcloud alpha mldiagnostics`, `hypercomputecluster.googleapis.com/v1alpha`) on GKE clusters (`>= 1.36.0-gke.4447000`) to cover silent metric-only `PERFORMANCE_DEGRADATION` bottlenecks, `ORCHESTRATOR_INTERRUPTION`, and `HANG_DETECTED` events, and correlates them with GCE `system_event` audit logs, Compute Engine VM lifecycle timestamps (`creationTimestamp`, `lastStartTimestamp`, `lastStopTimestamp`), and Cloud TPU v2 runtime `symptoms[]` into a unified `disruption_attribution_summary` (`DisruptionWithHardwareFailureRecord`).",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "gke",
+    "gcloud",
+    "gcp",
+    "monitoring",
+    "observability",
+    "triage",
+    "mxla",
+    "hangs"
+  ],
+  "created": "2026-10-07",
+  "updated": "2026-10-27",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/query_mldiagnostics_monitored_events.py --project_id=${project_id} --location=${location} --ml_run_id=${ml_run_id} --workload_id=${workload_id} --event_id=${event_id} --start=${start} --end=${end} --node_filter=${node_filter} --zone=${zone} --include_vm_lifecycle=${include_vm_lifecycle} --include_tpu_symptoms=${include_tpu_symptoms} --output_file=${output_file}",
+  "summary_fields": [
+    "execution_status",
+    "events_count",
+    "detected_analyzers",
+    "not_detected_analyzers",
+    "matched_symptoms",
+    "recommended_workflows",
+    "affected_instances",
+    "affected_gce_instance_ids",
+    "profiler_sessions",
+    "disruption_attribution_summary",
+    "output_file"
+  ],
+  "requires_approval": false,
+  "timeout_seconds": 120,
+  "parameters": {
+    "project_id": {
+      "type": "string",
+      "description": "GCP Project ID where the GKE cluster and ML Diagnostics run reside."
+    },
+    "location": {
+      "type": "string",
+      "description": "GCP region or zone where the machineLearningRun is recorded (e.g. us-central1, us-central2)."
+    },
+    "ml_run_id": {
+      "type": "string",
+      "default": "",
+      "description": "Explicit machineLearningRun ID (<job-name>-<timestamp>). When empty, discovers runs matching workload_id via machine-learning-run list."
+    },
+    "workload_id": {
+      "type": "string",
+      "default": "",
+      "description": "Workload or JobSet name prefix used to filter machine-learning-run list when ml_run_id is omitted."
+    },
+    "event_id": {
+      "type": "string",
+      "default": "",
+      "description": "Optional specific monitoredEvent ID to describe. When empty, lists and describes all monitored events for each matching ML run."
+    },
+    "start": {
+      "type": "string",
+      "default": "",
+      "description": "Optional UTC window start (YYYY-MM-DDTHH:MM:SSZ) for GCE system_event disruption attribution correlation."
+    },
+    "end": {
+      "type": "string",
+      "default": "",
+      "description": "Optional UTC window end (YYYY-MM-DDTHH:MM:SSZ) for GCE system_event disruption attribution correlation."
+    },
+    "node_filter": {
+      "type": "string",
+      "default": "",
+      "description": "Optional audit-log node scoping clause (`node_filter_clause` from resolve-workload-nodes)."
+    },
+    "zone": {
+      "type": "string",
+      "default": "",
+      "description": "Optional GCE zone for VM lifecycle (`creationTimestamp`, `lastStartTimestamp`, `lastStopTimestamp`) and Cloud TPU v2 runtime `symptoms[]` correlation."
+    },
+    "include_vm_lifecycle": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, queries Compute Engine instance lifecycle timestamps for culprit nodes."
+    },
+    "include_tpu_symptoms": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, queries Cloud TPU v2 `tpu-vm describe` for runtime `symptoms[]` (`OUT_OF_MEMORY`, `TIMED_OUT`, `EXECUTE_TIMED_OUT`, `HBM_OUT_OF_MEMORY`)."
+    },
+    "output_file": {
+      "type": "string",
+      "default": "scratch/mldiagnostics_monitored_events.json",
+      "description": "Output JSON file path storing the queried monitoredEvents, analyzerReports, and disruption_attribution_summary."
+    }
+  }
+}

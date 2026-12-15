@@ -1,0 +1,115 @@
+{
+  "title": "Query Workload Logs",
+  "type": "action",
+  "description": "Optimized workload log query action that leverages the shared log ingestion and deduplication pipeline ([[log-ingestion-pipeline]]). Supports container-role presets for Pathways (`user-workload`, `pathways-rm`, `proxy`, `workers`, `leader-workers`, `colocated-python-sidecar`), multi-kind workload selectors (`jobset:<name>`, `lws:<name>`, `job:<name>`, `pod:<prefix>`), server-side `severity>=<LEVEL>` filtering, and per-pod chronological head+tail capping (`--first_per_pod`).",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "training",
+    "triage"
+  ],
+  "created": "2026-06-11",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/pull_and_format_logs.py --project_id=${project_id} --workload_name=${workload_name} --lws_name=${lws_name} --cluster=${cluster_name} --namespace=${namespace} --container_role=${container_role} --first_per_pod=${first_per_pod} --last_occurrence=${last_occurrence} --start=\"${start}\" --end=\"${end}\" --restart_attempt=${restart_attempt} --max_concurrent_workers=${max_concurrent_workers} --output_file=${output_file} --limit=${limit} --filter_extra=\"${filter_extra}\" --deduplicate=true --severity_filter=\"${severity_filter}\" --max_lines=${max_lines} --unmask=${unmask}",
+  "summary_fields": [
+    "original_count",
+    "deduplicated_count",
+    "error_fatal_count",
+    "selector_mode",
+    "truncated",
+    "output_file"
+  ],
+  "parameters": {
+    "project_id": {
+      "type": "string",
+      "description": "GCP Project ID."
+    },
+    "cluster_name": {
+      "type": "string",
+      "default": "",
+      "description": "Optional GKE cluster name to scope container log queries via `resource.labels.cluster_name`."
+    },
+    "namespace": {
+      "type": "string",
+      "default": "default",
+      "description": "Kubernetes namespace to scope container log queries (default: `default`)."
+    },
+    "workload_name": {
+      "type": "string",
+      "description": "Workload name or `<kind>:<name>` specifier (`jobset:<name>`, `lws:<name>`, `job:<name>`, `pod:<prefix>`)."
+    },
+    "lws_name": {
+      "type": "string",
+      "default": "",
+      "description": "Optional LeaderWorkerSet name for Pathways multihost inference workloads (shorthand for `--workload_name=lws:<name>`)."
+    },
+    "container_role": {
+      "type": "string",
+      "default": "all",
+      "description": "Optional Pathways container role filter and default signature preset: `all`, `user-workload`, `pathways-rm`, `proxy`, `workers`, `leader-workers`, or `colocated-python-sidecar`."
+    },
+    "first_per_pod": {
+      "type": "integer",
+      "default": 0,
+      "description": "When > 0, keeps only the first N matching entries and the final matching entry per pod/container to prevent noisy cascades from filling the output budget."
+    },
+    "restart_attempt": {
+      "type": "integer",
+      "default": -1,
+      "description": "JobSet restart attempt index (optional, default -1 to query all attempts across the window in a single pass). When >= 0, filters logs specifically for this restart attempt."
+    },
+    "start": {
+      "type": "string",
+      "default": "",
+      "description": "Window start (RFC3339). With --end, queries the whole window in a single pass."
+    },
+    "end": {
+      "type": "string",
+      "default": "",
+      "description": "Window end (RFC3339)."
+    },
+    "filter_extra": {
+      "type": "string",
+      "default": "",
+      "description": "Additional log filter expressions (e.g., `\"Allocator failed to allocate\" OR \"Average step time\" OR \"Restoring checkpoint\"` to diagnose MegaScale BlockAllocator premap slab exhaustion after checkpoint restore). When empty and `container_role` is set, uses the built-in container preset."
+    },
+    "limit": {
+      "type": "integer",
+      "default": 5000,
+      "description": "Maximum log entries to return. Saturation is silent: if original_count == limit the result is truncated and proves nothing negative -- re-run narrowed or with a higher limit."
+    },
+    "last_occurrence": {
+      "type": "string",
+      "default": "",
+      "description": "Optional timestamp baseline; defaults to current UTC time if omitted."
+    },
+    "output_file": {
+      "type": "string",
+      "default": "scratch/queried_logs.txt",
+      "description": "Output path for formatted and deduplicated logs."
+    },
+    "severity_filter": {
+      "type": "string",
+      "default": "",
+      "description": "Minimum Cloud Logging severity pushed down to the query (e.g., `ERROR`, `WARNING`, `DEFAULT`)."
+    },
+    "max_lines": {
+      "type": "integer",
+      "default": 1000
+    },
+    "unmask": {
+      "type": "boolean",
+      "default": false
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for sliced Cloud Logging queries."
+    }
+  }
+}

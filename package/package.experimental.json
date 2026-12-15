@@ -2,7 +2,13 @@
   "extends": "package.release.json",
   "name": "tpu-agent-suite-experimental",
   "display_name": "TPU agent suite experimental",
-  "description": "Experimental build of tpu-agent-suite for testing: everything tpu-agent-suite ships, plus the vLLM optimization skills (benchmark decomposition, roofline and sharding analysis, microbenchmarks, Pallas kernel development, and adversarial review of results). Install it instead of tpu-agent-suite, not beside it.",
+  "description": "Experimental build of tpu-agent-suite for testing: everything tpu-agent-suite ships, plus the vLLM optimization skills (benchmark decomposition, roofline and sharding analysis, microbenchmarks, Pallas kernel development, and adversarial review of results) and Cloud TPU workload troubleshooting. Install it instead of tpu-agent-suite, not beside it.",
+  "copy": [
+    "schemas",
+    "environment",
+    "data/tpu-knowledge-base",
+    "data/tpu-workload-troubleshooting"
+  ],
   "add_skills": [
     "accuracy-check",
     "change-preflight",
@@ -12,6 +18,7 @@
     "decompose-optimization",
     "exit-review",
     "roofline-analysis",
+    "tpu-troubleshoot",
     "workload-microbenchmark",
     "write-tpu-kernels"
   ],

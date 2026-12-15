@@ -127,6 +127,9 @@ jobs:
       - name: Knowledge base index tests
         if: always()
         run: make test-knowledge-base
+      - name: Troubleshooting companion tests
+        if: always()
+        run: make test-troubleshoot
 
   build:
     name: build

@@ -1,0 +1,61 @@
+{
+  "title": "Query VM Termination Events",
+  "type": "action",
+  "description": "Deterministically queries GCP Audit Logs (Compute Engine System Activity: `hostError`, `terminate`, `terminateOnHostMaintenance`, `preempted`, `repair.recreateInstance`, `guestTerminate`) for host errors, terminations, preemptions, and automated repairs, scoped to a specific workload's nodes. Provides the raw evidence that [[ai-hw-analyzer]] and [[query-mldiagnostics-monitored-events]] correlate into `disruption_attribution_summary`.",
+  "internal_only": false,
+  "tags": [
+    "triage",
+    "pathways",
+    "hardware_fault",
+    "analysis"
+  ],
+  "sources": [
+    "playbooks/workload-disruption-orchestration.md"
+  ],
+  "created": "2026-09-02",
+  "updated": "2026-11-12",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/query_vm_termination_events.py --project_id=${project_id} --start=\"${start}\" --end=\"${end}\" --node_filter=\"${node_filter}\" --node_filter_clause=\"${node_filter_clause}\" --limit=${limit} --output_file=${output_file}",
+  "summary_fields": [
+    "event_count",
+    "methods",
+    "nodes",
+    "output_file",
+    "verdict_hint"
+  ],
+  "parameters": {
+    "project_id": {
+      "type": "string",
+      "description": "GCP Project ID."
+    },
+    "start": {
+      "type": "string",
+      "description": "Window start, UTC YYYY-MM-DDTHH:MM:SSZ. Include lead-in before the first disruption."
+    },
+    "end": {
+      "type": "string",
+      "description": "Window end, UTC YYYY-MM-DDTHH:MM:SSZ."
+    },
+    "node_filter": {
+      "type": "string",
+      "default": "",
+      "description": "Scoping clause restricting results to this workload's nodes (use either `node_filter` or `node_filter_clause` from [[resolve-workload-nodes]], e.g. protoPayload.resourceName:\"gke-tpu-node-a\" OR protoPayload.resourceName:\"gke-tpu-node-b\"). At least one of `node_filter` or `node_filter_clause` is REQUIRED."
+    },
+    "node_filter_clause": {
+      "type": "string",
+      "default": "",
+      "description": "Alias for `node_filter` matching the exact `node_filter_clause` output field of [[resolve-workload-nodes]]. At least one of `node_filter` or `node_filter_clause` is REQUIRED."
+    },
+    "output_file": {
+      "type": "string",
+      "default": "scratch/vm_termination_events.json"
+    },
+    "limit": {
+      "type": "integer",
+      "default": 200
+    }
+  }
+}

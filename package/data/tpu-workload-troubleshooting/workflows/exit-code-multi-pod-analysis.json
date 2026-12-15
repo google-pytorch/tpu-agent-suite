@@ -1,0 +1,29 @@
+{
+  "title": "Exit Code Multi-Pod Analysis Workflow",
+  "type": "workflow",
+  "description": "Multi-pod exit code analysis SOP workflow for isolating primary failure exit codes across large scale multi-pod TPU workloads, detecting swallowed `EXIT_CODE=0` masks when fatal `DATA_LOSS`/403/OOM/MXLA errors occurred earlier, and resolving >30d expired container logs via Cloud Audit fallback.",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "training",
+    "triage",
+    "analysis"
+  ],
+  "created": "2026-07-23",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "summary_fields": [
+    "workflow_stage",
+    "execution_status",
+    "issues_detected",
+    "next_steps_recommended"
+  ],
+  "steps": [
+    "[[query-pod-exit-codes]]",
+    "[[find-earliest-failure]]",
+    "[[get-node-from-pod-logs]]"
+  ]
+}

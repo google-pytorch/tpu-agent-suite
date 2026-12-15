@@ -1,0 +1,53 @@
+{
+  "title": "Job Disruption Timeline",
+  "type": "action",
+  "description": "Identify a clear chronological timeline of disruption events mapping to jobset changes, including InitGoogle launches, worker-only Megascale/sflag hangs, and Kueue QuotaReserved/Preempted transitions.",
+  "internal_only": false,
+  "tags": [
+    "triage",
+    "pathways",
+    "analysis"
+  ],
+  "created": "2026-07-28",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/fetch_jobset_timeline.py --workload ${workload_name} --start ${start_timestamp} --end ${end_timestamp} --project ${project_id} --cluster \"${cluster_name}\" --namespace \"${namespace}\" --output ${output_file} --workers ${max_concurrent_workers}",
+  "summary_fields": [
+    "execution_status",
+    "output_file"
+  ],
+  "parameters": {
+    "workload_name": {
+      "type": "string"
+    },
+    "start_timestamp": {
+      "type": "string"
+    },
+    "end_timestamp": {
+      "type": "string"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "cluster_name": {
+      "type": "string",
+      "default": "",
+      "description": "Optional GKE cluster name."
+    },
+    "namespace": {
+      "type": "string",
+      "default": "",
+      "description": "Optional Kubernetes namespace."
+    },
+    "output_file": {
+      "type": "string"
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 4
+    }
+  }
+}

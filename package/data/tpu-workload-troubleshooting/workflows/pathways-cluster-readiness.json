@@ -1,0 +1,33 @@
+{
+  "title": "Verifying Pathways Cluster Readiness",
+  "type": "workflow",
+  "description": "Verify Pathways cluster readiness across batch JobSet (`pathways-head-0-0`) or multihost inference LeaderWorkerSet (`<lws-name>-0`) deployments by checking Resource Manager (`pathways-rm`) and IFRT Proxy (`pathways-proxy`) startup, slice registration, and client connectivity. SHARED PATHWAYS RULE: When BOTH a Shared Pathways Service (`shared-pw-*`) and a client proxy pod/job (`client-proxy-*`) are reported, ALWAYS discover the incident timestamp window from the client proxy pod/job first ([[validate-workload]] / [[list-jobset-runs]] / 400d `cloudaudit`) before querying the Shared Pathways Service — an SPS may persist or be recreated weeks later, so naive 'latest logs of the SPS' queries inspect the wrong month/incarnation.",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "training",
+    "inference",
+    "gke",
+    "triage"
+  ],
+  "created": "2026-06-11",
+  "updated": "2026-11-12",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "summary_fields": [
+    "workflow_stage",
+    "execution_status",
+    "issues_detected",
+    "next_steps_recommended"
+  ],
+  "steps": [
+    "[[check-rm-readiness]]",
+    "[[check-proxy-readiness]]"
+  ],
+  "step_notes": {
+    "check-rm-readiness": "Inspects `container_role=pathways-rm` across both `pathways-head-0-0` multi-container pods and legacy `-rm-0` pods for `Pathways Server serving on [::]:29001` (or `:38677` on LWS), `*** N/M Pathways Slices Now Ready ***`, `Check failed:`, `Unable to init placement`, and repeated `Build label` RM crash loops across all restart attempts.",
+    "check-proxy-readiness": "Inspects `container_role=proxy` across both `pathways-head-0-0` multi-container pods and legacy `-proxy-0` pods for `IFRT proxy server started with status OK`, `CivetException` / `Connection refused` or `not yet heard from` against the RM port, JAX/Pathways protocol version mismatches (`failed to agree on the protocol version`), and proxy-to-worker transfer stalls (`Still waiting to acquire semaphore`, `GOAWAY`). If container logs expired (>30d), note 30-day retention and inspect 400-day `cloudaudit`."
+  }
+}

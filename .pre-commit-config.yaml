@@ -51,11 +51,13 @@ repos:
   rev: 6.0.1
   hooks:
   - id: isort
+    exclude: ^package/(scripts|data|tests)/tpu-workload-troubleshooting/(?!runner_adapter(_test)?\.py$)
 - repo: https://github.com/google/yapf
   rev: v0.43.0
   hooks:
   - id: yapf
     args: [--in-place, --verbose]
+    exclude: ^package/(scripts|data|tests)/tpu-workload-troubleshooting/(?!runner_adapter(_test)?\.py$)
 - repo: https://github.com/astral-sh/ruff-pre-commit
   rev: v0.11.8
   hooks:

@@ -1,0 +1,74 @@
+{
+  "title": "Locate Megascale Hang Timestamp",
+  "type": "action",
+  "description": "Locate 'Megascale detects a hang' timestamps across ALL workload pods (coordinator, pathways-head, and workers — worker-only Megascale hangs never log on worker 0) across both textPayload and jsonPayload.",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "timeout",
+    "training"
+  ],
+  "created": "2026-06-13",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/pull_and_format_logs.py --project_id=${project_id} --workload_name=${workload_name} --cluster=${cluster_name} --namespace=${namespace} --start=\"${start}\" --end=\"${end}\" --lookback_days=${lookback_days} --full_window=true --max_concurrent_workers=${max_concurrent_workers} --filter_extra=\"\\\"Megascale detects a hang\\\"\" --limit=${limit} --output_file=${output_file} --deduplicate=true",
+  "summary_fields": [
+    "original_count",
+    "deduplicated_count",
+    "error_fatal_count",
+    "selector_mode",
+    "truncated",
+    "output_file"
+  ],
+  "parameters": {
+    "workload_name": {
+      "type": "string"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "cluster_name": {
+      "type": "string",
+      "default": "",
+      "description": "Optional GKE cluster name to scope container log queries."
+    },
+    "namespace": {
+      "type": "string",
+      "default": "default",
+      "description": "Kubernetes namespace."
+    },
+    "start": {
+      "type": "string",
+      "default": "",
+      "description": "Window start (RFC3339). Required for historical runs (>24h ago)."
+    },
+    "end": {
+      "type": "string",
+      "default": "",
+      "description": "Window end (RFC3339)."
+    },
+    "lookback_days": {
+      "type": "integer",
+      "default": 180,
+      "description": "Lookback window in days when start is omitted (default: 180)."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for sliced Cloud Logging queries."
+    },
+    "output_file": {
+      "type": "string",
+      "default": "scratch/megascale_hang_timestamps.txt",
+      "description": "Output path for Megascale hang matches."
+    },
+    "limit": {
+      "type": "integer",
+      "default": 5000
+    }
+  }
+}

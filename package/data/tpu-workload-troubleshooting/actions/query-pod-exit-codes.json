@@ -1,0 +1,58 @@
+{
+  "title": "Query Pod Exit Codes",
+  "type": "action",
+  "description": "Aggregate exit codes ACROSS ALL PODS of a multi-pod workload via the Python native API (`triage_workloads_api.py`) to identify the non-zero primary failure and detect swallowed `EXIT_CODE=0` masks despite fatal errors (`DATA_LOSS`, 403, OOM, MXLA hangs). Use this for a cross-pod tally; for exit codes in surrounding log context within a single workload, use [[query-exit-codes]] instead.",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "training",
+    "triage",
+    "analysis"
+  ],
+  "created": "2026-07-23",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/triage_workloads_api.py ${workload_name} --project=${project_id} --start=\"${start}\" --end=\"${end}\" --limit=${limit} --max_concurrent_workers=${max_concurrent_workers} --output_file=${output_file}",
+  "summary_fields": [
+    "execution_status",
+    "output_file"
+  ],
+  "parameters": {
+    "workload_name": {
+      "type": "string",
+      "description": "The name prefix of the workload or jobset."
+    },
+    "project_id": {
+      "type": "string",
+      "description": "The GCP project ID."
+    },
+    "start": {
+      "type": "string",
+      "default": "",
+      "description": "Optional UTC start timestamp (RFC3339)."
+    },
+    "end": {
+      "type": "string",
+      "default": "",
+      "description": "Optional UTC end timestamp (RFC3339)."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 4,
+      "description": "Maximum concurrent workers for log retrieval."
+    },
+    "output_file": {
+      "type": "string",
+      "default": "scratch/pod_exit_codes.txt",
+      "description": "Optional output file for retrieved log payloads."
+    },
+    "limit": {
+      "type": "integer",
+      "default": 5000
+    }
+  }
+}

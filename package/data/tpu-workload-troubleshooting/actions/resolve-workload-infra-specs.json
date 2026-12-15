@@ -1,0 +1,66 @@
+{
+  "title": "Resolve Workload Infra Specs",
+  "type": "action",
+  "description": "Resolves workload infrastructure specifications and full GkeNode topology metadata (machine_type, accelerator_type, accelerator_family, chips_per_host, topology, gce_instance_id, gke_version, placement_group, tpu_slice_name, tpu_slice_topology, topology_block, topology_subblock, topology_host, network_block, reservation_name, slice_hierarchy_ids) using public kubectl node metadata, gcloud compute instances describe, gcloud container node-pools describe, or log telemetry fallback.",
+  "internal_only": false,
+  "tags": [
+    "triage",
+    "analysis",
+    "monitoring",
+    "capacity"
+  ],
+  "created": "2026-10-01",
+  "updated": "2026-10-27",
+  "entrypoints": [
+    "troubleshoot",
+    "dashboard"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/resolve_workload_infra_specs.py --workload_name=${workload_name} --project_id=${project_id} --cluster_name=${cluster_name} --location=${location} --node_name=${node_name} --node_pool=${node_pool}",
+  "summary_fields": [
+    "machine_type",
+    "accelerator_type",
+    "accelerator_family",
+    "chips_per_host",
+    "topology",
+    "gce_instance_id",
+    "gke_version",
+    "placement_group",
+    "tpu_slice_name",
+    "tpu_slice_topology",
+    "topology_block",
+    "topology_subblock",
+    "topology_host",
+    "network_block",
+    "reservation_name",
+    "slice_hierarchy_ids",
+    "source",
+    "status"
+  ],
+  "parameters": {
+    "workload_name": {
+      "type": "string",
+      "default": ""
+    },
+    "project_id": {
+      "type": "string",
+      "default": ""
+    },
+    "cluster_name": {
+      "type": "string",
+      "default": ""
+    },
+    "location": {
+      "type": "string",
+      "default": ""
+    },
+    "node_name": {
+      "type": "string",
+      "default": ""
+    },
+    "node_pool": {
+      "type": "string",
+      "default": ""
+    }
+  }
+}

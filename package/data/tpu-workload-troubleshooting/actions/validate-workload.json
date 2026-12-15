@@ -1,0 +1,60 @@
+{
+  "title": "Validate Workload",
+  "type": "action",
+  "description": "Verifies if a workload initialized, failed startup, or was never submitted based on Cloud Logging / 400-day Audit Logs within a Start and End timestamp window, including native-sidecar initContainers and optional Artifact Registry tag/manifest checks.",
+  "internal_only": false,
+  "tags": [
+    "analysis",
+    "pathways",
+    "triage"
+  ],
+  "created": "2026-07-28",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot",
+    "dashboard"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/validate_workload.py --workload ${workload_name} --start ${start_timestamp} --end ${end_timestamp} --project ${project_id} --cluster \"${cluster_name}\" --namespace \"${namespace}\" --check_artifact_registry=${check_artifact_registry} --max_concurrent_workers=${max_concurrent_workers}",
+  "summary_fields": [
+    "status",
+    "cluster_name",
+    "location",
+    "project_id",
+    "first_init_timestamp"
+  ],
+  "parameters": {
+    "workload_name": {
+      "type": "string"
+    },
+    "start_timestamp": {
+      "type": "string"
+    },
+    "end_timestamp": {
+      "type": "string"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "cluster_name": {
+      "type": "string",
+      "default": "",
+      "description": "Optional GKE cluster name to scope validation queries."
+    },
+    "namespace": {
+      "type": "string",
+      "default": "",
+      "description": "Optional Kubernetes namespace."
+    },
+    "check_artifact_registry": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, checks Artifact Registry tags/manifests concurrently for pod spec images (including native-sidecar initContainers)."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for preflight and Artifact Registry checks."
+    }
+  }
+}

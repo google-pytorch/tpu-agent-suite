@@ -1,0 +1,40 @@
+{
+  "title": "Debugging Megascale Hangs",
+  "type": "workflow",
+  "description": "Workflow for diagnosing Megascale hangs and silent step stalls across all runs and attempts (`restart_attempt=-1`). NEVER stop at Attempt 0 or only the final loop; diagnose every distinct hang/stall attempt chronologically. CRITICAL: Run [[locate-megascale-hang-timestamp]] across ALL pods (not only worker 0/coordinator — worker-only 'Megascale detects a hang' / 'HANG_DETECTED' often logs exclusively on worker slices when `pathways-rm` and `jax-tpu` logged no error due to the worker-only hang propagation gap) and [[query-coordinator-logs-around-timestamp]] first to check MegascaleErrorAggregator / GraphConsolidater hang digests, `completed step` progression gaps (>10m), and Orbax ``Specified `force`: removing existing directory`` GCS slow-delete stalls. When the digest is Unknown or requires worker-level corroboration, run [[diagnose-sflag-hang]] alongside [[analyze-libtpu-timing]]. Ignore worker cancellation warnings during coordinator check.",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "timeout",
+    "training",
+    "mxla",
+    "collective_communication"
+  ],
+  "created": "2026-06-08",
+  "updated": "2026-11-12",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "summary_fields": [
+    "workflow_stage",
+    "execution_status",
+    "issues_detected",
+    "next_steps_recommended"
+  ],
+  "steps": [
+    "[[enable-tpu-verbose-logging]]",
+    "[[locate-megascale-hang-timestamp]]",
+    "[[query-coordinator-logs-around-timestamp]]",
+    "[[diagnose-sflag-hang]]",
+    "[[analyze-libtpu-timing]]",
+    "[[verify-training-barrier-api-usage]]",
+    "[[identify-outlier-tpu-stack-trace]]",
+    "[[get-node-from-pod-logs]]",
+    "[[configure-megascale-timeout-flags]]",
+    "[[inspect-hlo-dumps]]",
+    "[[mitigate-tpu-hardware-fault]]",
+    "[[configure-orbax-checkpointing]]"
+  ],
+  "step_notes": {}
+}

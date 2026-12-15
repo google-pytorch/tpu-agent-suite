@@ -1,0 +1,27 @@
+{
+  "title": "AI Triage, Classify and Mask Logs",
+  "type": "workflow",
+  "description": "Composed workflow that validates log retention/permissions and pulls workload logs via ingestion pipeline (across all restart attempts, catching >30d container log expiry and `PERMISSION_DENIED` IAM gaps), processes/classifies/unmasks them via processing pipeline, and matches symptoms.",
+  "internal_only": false,
+  "tags": [
+    "triage",
+    "pathways",
+    "analysis"
+  ],
+  "created": "2026-07-21",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "summary_fields": [
+    "workflow_stage",
+    "execution_status",
+    "issues_detected",
+    "next_steps_recommended"
+  ],
+  "steps": [
+    "[[log-ingestion-pipeline]]",
+    "[[log-processing-pipeline]]",
+    "[[ai-match-symptoms]]"
+  ]
+}

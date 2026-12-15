@@ -1,0 +1,77 @@
+{
+  "title": "Check RM Readiness",
+  "type": "action",
+  "description": "[Pathways Only] Check Pathways Resource Manager (`pathways-rm`) container logs across JobSet (`pathways-head-0-0` / `-rm-0`) or LeaderWorkerSet (`<lws-name>-0`) pods for startup readiness (`Pathways Server serving on`), slice allocation transitions (`Slices Now Ready`, `New slice available`, `Sufficient slices active`), restart loops (`Build label`), topology mismatches (`expected topology`), and cancellation reasons (`Job cancelled due to`).",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "training",
+    "triage"
+  ],
+  "created": "2026-06-11",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/pull_and_format_logs.py --project_id=${project_id} --workload_name=${jobset_name} --cluster=${cluster_name} --namespace=${namespace} --container_role=pathways-rm --start=\"${start}\" --end=\"${end}\" --lookback_days=${lookback_days} --max_concurrent_workers=${max_concurrent_workers} --output_file=${output_file} --limit=${limit} --deduplicate=true",
+  "summary_fields": [
+    "original_count",
+    "deduplicated_count",
+    "error_fatal_count",
+    "selector_mode",
+    "truncated",
+    "output_file"
+  ],
+  "parameters": {
+    "project_id": {
+      "type": "string",
+      "description": "GCP Project ID."
+    },
+    "cluster_name": {
+      "type": "string",
+      "default": "",
+      "description": "GKE cluster name."
+    },
+    "jobset_name": {
+      "type": "string",
+      "description": "Workload name or `<kind>:<name>` specifier (e.g. `jobset:<name>` or `lws:<name>`)."
+    },
+    "namespace": {
+      "type": "string",
+      "default": "default",
+      "description": "Kubernetes namespace."
+    },
+    "start": {
+      "type": "string",
+      "default": "",
+      "description": "Window start (RFC3339)."
+    },
+    "end": {
+      "type": "string",
+      "default": "",
+      "description": "Window end (RFC3339)."
+    },
+    "lookback_days": {
+      "type": "integer",
+      "default": 180,
+      "description": "Lookback window in days when start is omitted (default: 180)."
+    },
+    "limit": {
+      "type": "integer",
+      "default": 1000,
+      "description": "Maximum log entries to fetch."
+    },
+    "output_file": {
+      "type": "string",
+      "default": "scratch/rm_readiness_logs.txt",
+      "description": "Output path for formatted RM readiness and slice transition logs."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for sliced Cloud Logging queries."
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "title": "libtpu Timing Outlier Analysis Workflow",
+  "type": "workflow",
+  "description": "Diagnostic workflow for detecting and analyzing libtpu step time outliers and long step time anomalies across multi-host workers.",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "training",
+    "analysis",
+    "logging",
+    "observability",
+    "metrics",
+    "hangs"
+  ],
+  "sources": [
+    "playbooks/libtpu-enqueue-timing-analysis.md"
+  ],
+  "created": "2026-09-01",
+  "updated": "2026-11-03",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "summary_fields": [
+    "total_raw_events",
+    "total_workers",
+    "total_cycles",
+    "outlier_workers_count"
+  ],
+  "steps": [
+    "[[query-workload-logs]]",
+    "[[analyze-libtpu-timing]]"
+  ],
+  "step_notes": {
+    "query-workload-logs": "To check for MegaScale pre-mapped DMA buffer exhaustion alongside step-time regressions (especially after checkpoint restore), query worker container logs (`resource.type=\"k8s_container\"`) with `filter_extra` set to `\"Allocator failed to allocate\" OR \"Average step time\" OR \"Restoring checkpoint\"`. `BlockAllocator` exhaustion errors (`Allocator failed to allocate: <N> bytes Allocator Stats. Total: <bytes> Free: 0 Peak: 0`, `Free :: 2097152: 0`) are rate-limited to once every 300s (`LOG_EVERY_N_SEC(ERROR, 300)`) on Worker 0-0 even when steady-state 1.5 MiB (`2 MiB` slab) collective allocations fail on every step."
+  }
+}

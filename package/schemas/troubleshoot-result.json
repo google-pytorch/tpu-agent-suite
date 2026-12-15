@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "troubleshoot-result.json",
+  "title": "Troubleshoot Result",
+  "description": "Output payload of the tpu-workload-troubleshooting agent. Carries root-cause attribution, culprit hosts, verbatim evidence quotes, failure table path, reviewer verdict, or questions/proposed mitigations when user input or approval is required.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "summary",
+    "artifacts_dir"
+  ],
+  "status_requires": {
+    "completed": [
+      "root_cause_category",
+      "root_cause_detail",
+      "evidence_quotes",
+      "failure_table_path",
+      "reviewer_verdict"
+    ],
+    "needs_input": [
+      "questions"
+    ]
+  },
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "needs_input",
+        "inconclusive",
+        "failed"
+      ],
+      "description": "'completed': root cause attributed and failure table written. 'needs_input': missing identifiers, auth preflight failure, or mutating action awaiting user approval. 'inconclusive': telemetry gathered but insufficient to attribute uniquely. 'failed': unrecoverable execution error."
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Concise executive summary of the diagnosis or blocker."
+    },
+    "artifacts_dir": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path to the per-run troubleshoot artifact directory under {{runs}}/<run_id>/troubleshoot."
+    },
+    "root_cause_category": {
+      "type": "string",
+      "enum": [
+        "hardware_tpu",
+        "network_ici_dcn",
+        "software_framework",
+        "oom_hbm_host",
+        "scheduling_preemption",
+        "infra_maintenance",
+        "configuration",
+        "unknown"
+      ],
+      "description": "Primary root-cause taxonomy bucket."
+    },
+    "root_cause_detail": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Detailed technical explanation grounded in raw logs and cluster events."
+    },
+    "culprit_hosts": {
+      "type": "array",
+      "description": "Ordered list of culprit host/node names identified from verbatim evidence.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "evidence_quotes": {
+      "type": "array",
+      "description": "Verbatim log or event lines supporting the root cause and culprit hosts.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "timestamp",
+          "quote"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Artifact file path, pod/node name, or telemetry stream."
+          },
+          "timestamp": {
+            "type": "string",
+            "description": "UTC timestamp of the quoted log or event line."
+          },
+          "quote": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact verbatim substring from the raw artifact."
+          }
+        }
+      }
+    },
+    "failure_table_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path to the generated Level A / Level B Markdown failure table artifact."
+    },
+    "reviewer_verdict": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail",
+        "skipped"
+      ],
+      "description": "Verdict returned by tpu-troubleshoot-reviewer. Must be 'pass' when status is 'completed' (mandatory review gate); 'fail' and 'skipped' are only valid for non-completed statuses. Note: the package JSON schema validator has no conditional if/then keyword, so agents must enforce this pairing."
+    },
+    "matched_symptoms": {
+      "type": "array",
+      "description": "Symptom page IDs from the wiki corpus matched during triage.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "executed_workflows": {
+      "type": "array",
+      "description": "Workflow or action IDs executed via runner_adapter.py.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "questions": {
+      "type": "array",
+      "description": "Specific questions or approval prompts for the skill to present to the user when status is 'needs_input'.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "proposed_mitigations": {
+      "type": "array",
+      "description": "Safe or approval-gated remediation actions proposed for the workload.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action_id",
+          "command",
+          "reason",
+          "requires_approval"
+        ],
+        "properties": {
+          "action_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "requires_approval": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "status": "completed",
+      "summary": "Megascale collective timeout caused by ICI link flap on culprit host gke-tpu-pool-a1b2.",
+      "artifacts_dir": "~/.tpu-agent-suite/runs/20261118T150000Z-abcdef012345/troubleshoot",
+      "root_cause_category": "network_ici_dcn",
+      "root_cause_detail": "Worker 3 on gke-tpu-pool-a1b2 logged an ICI link down event 4.2s before all other workers hit Megascale collective deadline exceeded.",
+      "culprit_hosts": [
+        "gke-tpu-pool-a1b2"
+      ],
+      "evidence_quotes": [
+        {
+          "source": "troubleshoot/logs_formatted.txt",
+          "timestamp": "2026-11-18T14:12:03.112Z",
+          "quote": "E1118 14:12:03.112000 ici_driver.cc:412] ICI link 2 down on host gke-tpu-pool-a1b2"
+        }
+      ],
+      "failure_table_path": "~/.tpu-agent-suite/runs/20261118T150000Z-abcdef012345/troubleshoot/failure_table.md",
+      "reviewer_verdict": "pass",
+      "matched_symptoms": [
+        "megascale-collective-timeout"
+      ],
+      "executed_workflows": [
+        "triage-workload-failure"
+      ]
+    },
+    {
+      "status": "needs_input",
+      "summary": "Missing GCP project_id and workload_id; also awaiting approval for mutating action.",
+      "artifacts_dir": "~/.tpu-agent-suite/runs/20261118T150000Z-abcdef012345/troubleshoot",
+      "questions": [
+        "Which GCP project_id and GKE cluster_name host the failing workload?",
+        "Approve executing action 'cordon-unhealthy-node' on node gke-tpu-pool-a1b2?"
+      ],
+      "proposed_mitigations": [
+        {
+          "action_id": "cordon-unhealthy-node",
+          "command": "kubectl cordon gke-tpu-pool-a1b2",
+          "reason": "Prevent new pods from scheduling on the host with repeated ICI link flaps.",
+          "requires_approval": true
+        }
+      ]
+    }
+  ]
+}

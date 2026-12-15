@@ -1,0 +1,100 @@
+{
+  "title": "Query Crash Signatures",
+  "type": "action",
+  "description": "Query for software crash and signal-death signatures across a workload (JobSet, LeaderWorkerSet, Job, or Pod prefix) to catch silent failures, scoped by default to the active incident attempt window (or trailing duration_minutes around last_occurrence / incident attempt) to avoid expensive multi-day sweeps and log query rate-limiting. Covers Python-level crashes (Fatal Python error, Traceback), process kills (SIGILL/SIGSEGV/SIGABRT/SIGBUS/SIGFPE, FailureSignalHandler), C++ checks (`Check failed`, `RET_CHECK failure`), OOMs, and startup fatal errors (`Unknown command line flag`, `Address already in use`, `PermissionDenied`). Supports `--first_per_pod` to keep the first N and last matching entry per pod/container during multi-pod cascades. Note: `si_code=0` on a signal means SI_USER -- the signal was sent via kill() by another process, NOT raised by the CPU. To query across multi-day spans without clamping, pass full_window=true.",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "training",
+    "triage"
+  ],
+  "created": "2026-07-30",
+  "updated": "2026-11-12",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/pull_and_format_logs.py --project_id=${project_id} --workload_name=${workload_name} --cluster=${cluster_name} --namespace=${namespace} --container_role=${container_role} --first_per_pod=${first_per_pod} --max_concurrent_workers=${max_concurrent_workers} --filter_extra=\"(\\\"Fatal Python error\\\" OR \\\"Traceback\\\" OR \\\"Segmentation fault\\\" OR \\\"SIGABRT\\\" OR \\\"SIGILL\\\" OR \\\"SIGSEGV\\\" OR \\\"SIGBUS\\\" OR \\\"SIGFPE\\\" OR \\\"FailureSignalHandler\\\" OR \\\"received by PID\\\" OR \\\"Out of memory\\\" OR \\\"Memory cgroup out of memory\\\" OR \\\"Killed process\\\" OR \\\"Check failed\\\" OR \\\"RET_CHECK failure\\\" OR \\\"Unknown command line flag\\\" OR \\\"Address already in use\\\" OR \\\"EADDRINUSE\\\" OR \\\"CivetException\\\" OR \\\"Connection refused\\\" OR \\\"Unable to init placement\\\" OR \\\"JaxRuntimeError\\\" OR \\\"Cannot access content\\\" OR \\\"403\\\" OR \\\"DATA_LOSS\\\" OR \\\"removing existing directory\\\" OR \\\"Specified 'force': removing existing directory\\\" OR \\\"Profile has already been started\\\" OR \\\"slices available\\\" OR \\\"is unplaced\\\" OR \\\"sidecar._get_next\\\" OR \\\"Megascale detects a hang\\\" OR \\\"HANG_DETECTED\\\" OR \\\"PlacementDataLoss\\\" OR \\\"Executing zero-RAM scale-up\\\" OR \\\"PlaceSlice() failed\\\" OR \\\"insufficient unused quota\\\")\" --output_file=${output_file} --deduplicate=true --start=${start} --end=${end} --last_occurrence=${last_occurrence} --duration_minutes=${duration_minutes} --coordinator_only=${coordinator_only} --full_window=${full_window} --limit=${limit}",
+  "summary_fields": [
+    "original_count",
+    "deduplicated_count",
+    "error_fatal_count",
+    "output_file"
+  ],
+  "parameters": {
+    "project_id": {
+      "type": "string",
+      "description": "GCP Project ID."
+    },
+    "cluster_name": {
+      "type": "string",
+      "default": "",
+      "description": "Optional GKE cluster name to scope container log queries."
+    },
+    "namespace": {
+      "type": "string",
+      "default": "default",
+      "description": "Kubernetes namespace."
+    },
+    "workload_name": {
+      "type": "string",
+      "description": "Workload name or `<kind>:<name>` specifier (`jobset:<name>`, `lws:<name>`, `job:<name>`, `pod:<prefix>`)."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for sliced Cloud Logging queries."
+    },
+    "container_role": {
+      "type": "string",
+      "default": "all",
+      "description": "Optional Pathways container role filter (`all`, `user-workload`, `pathways-rm`, `proxy`, `workers`, `leader-workers`, `colocated-python-sidecar`)."
+    },
+    "first_per_pod": {
+      "type": "integer",
+      "default": 0,
+      "description": "When > 0, keeps only the first N matching entries and the final matching entry per pod/container."
+    },
+    "output_file": {
+      "type": "string",
+      "default": "scratch/crash_signatures.txt",
+      "description": "Output path for the queried logs."
+    },
+    "start": {
+      "type": "string",
+      "description": "Window start (RFC3339). Scoped to incident attempt window.",
+      "default": ""
+    },
+    "end": {
+      "type": "string",
+      "description": "Window end (RFC3339).",
+      "default": ""
+    },
+    "last_occurrence": {
+      "type": "string",
+      "description": "Incident or crash timestamp (RFC3339). When start is not set, queries a trailing window around this timestamp.",
+      "default": ""
+    },
+    "duration_minutes": {
+      "type": "integer",
+      "description": "Log lookback duration in minutes (default 5).",
+      "default": 5
+    },
+    "coordinator_only": {
+      "type": "boolean",
+      "description": "Restrict queries to coordinator/head pods.",
+      "default": false
+    },
+    "full_window": {
+      "type": "boolean",
+      "description": "Explicitly allow multi-day sweeps without clamping to trailing duration_minutes.",
+      "default": false
+    },
+    "limit": {
+      "type": "integer",
+      "description": "Log read limit. The script defaults to 100, which silently truncates a whole-window sweep.",
+      "default": 5000
+    }
+  }
+}

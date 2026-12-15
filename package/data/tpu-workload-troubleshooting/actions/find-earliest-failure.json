@@ -1,0 +1,71 @@
+{
+  "title": "Find Earliest Failure",
+  "type": "action",
+  "description": "List the earliest failure indicators sorted by timestamp across both textPayload and jsonPayload to find the FIRST failure in a cascade. Covers container exits (EXIT_CODE=), process deaths (crash signals, pipe breaks), C++/gRPC/Civet failures (`Check failed:`, `CivetException`, `Connection refused`, `Unable to init placement`), HuggingFace/GCS 403 (`Cannot access content`, `403`, `DATA_LOSS`), and host/cgroup OOM kills (`Memory cgroup out of memory`, `Killed process`, `EADDRINUSE`).",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "training",
+    "triage"
+  ],
+  "created": "2026-06-11",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/pull_and_format_logs.py --project_id=${project_id} --workload_name=${workload_name} --cluster=${cluster_name} --namespace=${namespace} --start=\"${start}\" --end=\"${end}\" --full_window=true --first_per_pod=3 --max_concurrent_workers=${max_concurrent_workers} --filter_extra=\"(\\\"EXIT_CODE=\\\" OR \\\"received by PID\\\" OR \\\"FailureSignalHandler\\\" OR \\\"lost connection to peer\\\" OR \\\"Check failed:\\\" OR \\\"CivetException\\\" OR \\\"Connection refused\\\" OR \\\"Unable to init placement\\\" OR \\\"JaxRuntimeError\\\" OR \\\"Cannot access content\\\" OR \\\"403\\\" OR \\\"DATA_LOSS\\\" OR \\\"Memory cgroup out of memory\\\" OR \\\"Killed process\\\" OR \\\"EADDRINUSE\\\")\" --limit=${limit} --output_file=${output_file} --deduplicate=true",
+  "summary_fields": [
+    "original_count",
+    "deduplicated_count",
+    "error_fatal_count",
+    "selector_mode",
+    "truncated",
+    "output_file"
+  ],
+  "parameters": {
+    "workload_name": {
+      "type": "string",
+      "description": "The name prefix of the workload/jobset (or `<kind>:<name>`)."
+    },
+    "project_id": {
+      "type": "string",
+      "description": "The GCP project ID."
+    },
+    "cluster_name": {
+      "type": "string",
+      "default": "",
+      "description": "Optional GKE cluster name to scope container log queries."
+    },
+    "namespace": {
+      "type": "string",
+      "default": "default",
+      "description": "Kubernetes namespace."
+    },
+    "start": {
+      "type": "string",
+      "default": "",
+      "description": "Window start (RFC3339). Required for historical runs (>24h ago)."
+    },
+    "end": {
+      "type": "string",
+      "default": "",
+      "description": "Window end (RFC3339)."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for sliced Cloud Logging queries."
+    },
+    "output_file": {
+      "type": "string",
+      "default": "scratch/earliest_failure.txt",
+      "description": "Output path for chronological failure indicators."
+    },
+    "limit": {
+      "type": "integer",
+      "default": 5000
+    }
+  }
+}

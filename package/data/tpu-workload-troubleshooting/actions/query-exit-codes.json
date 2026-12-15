@@ -1,0 +1,84 @@
+{
+  "title": "Query Exit Codes",
+  "type": "action",
+  "description": "Scan a SINGLE workload's logs for exit-code lines via the shared log ingestion and deduplication pipeline ([[ai-triage-classify-and-mask-logs]]). Use this to see the exit codes in context alongside surrounding log lines. For a cross-pod tally of which pods exited non-zero, use [[query-pod-exit-codes]] instead, which aggregates via the Python native API rather than scanning logs.",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "training",
+    "triage"
+  ],
+  "created": "2026-06-11",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/pull_and_format_logs.py --limit=${limit} --project_id=${project_id} --workload_name=${workload_name} --cluster=${cluster_name} --namespace=${namespace} --last_occurrence=${last_occurrence} --start=\"${start}\" --end=\"${end}\" --restart_attempt=${restart_attempt} --max_concurrent_workers=${max_concurrent_workers} --output_file=${output_file} --deduplicate=true",
+  "summary_fields": [
+    "original_count",
+    "deduplicated_count",
+    "error_logs_count",
+    "error_fatal_count",
+    "coordinator_exit_codes",
+    "culprit_host_exit_codes",
+    "selector_mode",
+    "truncated",
+    "output_file"
+  ],
+  "parameters": {
+    "workload_name": {
+      "type": "string",
+      "description": "The name prefix of the workload/jobset."
+    },
+    "project_id": {
+      "type": "string",
+      "description": "The GCP project ID."
+    },
+    "cluster_name": {
+      "type": "string",
+      "default": "",
+      "description": "Optional GKE cluster name."
+    },
+    "namespace": {
+      "type": "string",
+      "default": "default",
+      "description": "Kubernetes namespace."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for sliced Cloud Logging queries."
+    },
+    "restart_attempt": {
+      "type": "integer",
+      "default": -1,
+      "description": "JobSet restart attempt index (optional, default -1 to scan across all attempts in one pass). When >= 0, filters logs specifically for this restart attempt."
+    },
+    "start": {
+      "type": "string",
+      "default": "",
+      "description": "Optional window start timestamp (RFC3339)."
+    },
+    "end": {
+      "type": "string",
+      "default": "",
+      "description": "Optional window end timestamp (RFC3339)."
+    },
+    "last_occurrence": {
+      "type": "string",
+      "default": "",
+      "description": "Optional timestamp baseline; defaults to current UTC time if omitted."
+    },
+    "output_file": {
+      "type": "string",
+      "default": "scratch/exit_codes.txt",
+      "description": "Output path for deduplicated exit code logs."
+    },
+    "limit": {
+      "type": "integer",
+      "default": 5000
+    }
+  }
+}

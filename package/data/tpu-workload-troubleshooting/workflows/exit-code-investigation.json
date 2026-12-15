@@ -1,0 +1,28 @@
+{
+  "title": "Exit Code Investigation",
+  "type": "workflow",
+  "description": "Identify the root cause of a workload failure across ALL restart attempts by analyzing exit codes (see [[exit-codes]]), earliest fatal runtime errors (`Check failed:`, `CivetException`, `Connection refused`, `Unable to init placement`, `JaxRuntimeError`, `403`/`Cannot access content`, `DATA_LOSS`, `Memory cgroup out of memory`), and silent step-stalls. Never trust `EXIT_CODE=0` / `[ OK ]` when an earlier fatal error occurred in logs. Run [[query-workload-logs]] specifically for slice 0 / worker 0 (and worker slices for worker-only `Megascale detects a hang`) if Exit Code 143 or empty exit code from eviction is present.",
+  "internal_only": false,
+  "tags": [
+    "tpu",
+    "pathways",
+    "training"
+  ],
+  "created": "2026-06-11",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "summary_fields": [
+    "workflow_stage",
+    "execution_status",
+    "issues_detected",
+    "next_steps_recommended"
+  ],
+  "steps": [
+    "[[query-exit-codes]]",
+    "[[find-earliest-failure]]",
+    "[[query-workload-logs]]"
+  ],
+  "step_notes": {}
+}

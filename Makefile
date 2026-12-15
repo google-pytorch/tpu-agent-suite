@@ -1,4 +1,4 @@
-.PHONY: help build build-experimental build-train install-plugin verify-experimental verify-train dist archives verify validate-kb lint coverage coverage-html coverage-diff test test-all test-framework test-package test-knowledge-base test-scripts test-e2e clean
+.PHONY: help build build-experimental build-train install-plugin verify-experimental verify-train dist archives verify validate-kb lint coverage coverage-html coverage-diff test test-all test-framework test-package test-knowledge-base test-troubleshoot test-scripts test-e2e clean
 
 PYTHON ?= python3
 COVERAGE_RC := .coveragerc
@@ -126,6 +126,11 @@ test-package:
 test-knowledge-base:
 	$(PYTHON) package/tests/tpu-knowledge-base/run_parallel.py -v
 
+# The tpu-workload-troubleshooting companion suites; `test-package` skips them
+# because the directory is hyphenated without `__init__.py` and uses `*_test.py`.
+test-troubleshoot:
+	$(PYTHON) -m unittest discover -s package/tests/tpu-workload-troubleshooting -p "*_test.py" -v
+
 # Scoped to the suites that need only the standard library. Harbor is not a CI
 # dependency, so discovering the whole directory errors on collection rather
 # than skipping. Install harbor and run the directory directly to get those as well.
@@ -167,7 +172,7 @@ test-scripts:
 		( cd "$$(dirname $$f)" && $(PYTHON) "$$(basename $$f)" ) || fail=1; \
 	done; exit $$fail
 
-test: test-framework test-package test-knowledge-base
+test: test-framework test-package test-knowledge-base test-troubleshoot
 
 test-all: test test-scripts
 

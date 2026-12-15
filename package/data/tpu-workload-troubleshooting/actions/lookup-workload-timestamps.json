@@ -1,0 +1,150 @@
+{
+  "title": "Lookup Workload Timestamps",
+  "type": "action",
+  "description": "Lookup first_occurrence, last_occurrence, per-attempt timestamps, per-attempt missing/outlier/replaced nodes, complete JobSet pod/node/VM mapping (node_name, node_pool, gce_instance_id, accelerator_type, machine_type, tpu_topology, provisioning), and slice lifecycle state breakdown (slice_state_summary: WAIT, SETUP, RUN, IN_PLACE_RESTART, STOP seconds, productive_run_ratio, slice_vm_counts) via public Cloud Monitoring metrics (kubernetes.io/container/uptime, kubernetes.io/container/restart_count, kubernetes.io/node/accelerator/tensorcore_utilization, kubernetes.io/node/cpu/core_usage_time, compute.googleapis.com/instance/uptime) as the primary source, with automatic fallback to Cloud Logging. Automatically infers a narrow search window when the workload name contains a MMDD or YYYYMMDD date token (e.g., my-tpu-job-0827); for other runs older than 30 days, pass explicit --start/--end timestamps.",
+  "internal_only": false,
+  "tags": [
+    "triage",
+    "pathways",
+    "analysis"
+  ],
+  "created": "2026-07-20",
+  "updated": "2026-11-11",
+  "entrypoints": [
+    "troubleshoot"
+  ],
+  "execution_mode": "command",
+  "instruction": "python3 tools/scripts/lookup_workload_timestamps.py --jobset_name=${jobset_name} --project_id=${project_id} --project_number=${project_number} --namespace=${namespace} --restart_attempt=${restart_attempt} --latest_attempts=${latest_attempts} --window_minutes=${window_minutes} --start=\"${start}\" --end=\"${end}\" --bucket=${bucket} --location=${location} --view=${view} --output_file=${output_file} --lookback_days=${lookback_days} --use_monitoring=${use_monitoring} --include_node_mapping=${include_node_mapping} --include_slice_states=${include_slice_states} --max_concurrent_workers=${max_concurrent_workers}",
+  "summary_fields": [
+    "first_occurrence",
+    "last_occurrence",
+    "attempts",
+    "slice_state_summary",
+    "selector_mode",
+    "used_fast_path",
+    "cluster_name",
+    "location",
+    "accelerator_type",
+    "machine_type",
+    "output_file"
+  ],
+  "questionnaire": {
+    "title": "Analysis Lookback Window",
+    "description": "Specify how many days back to analyze workload logs and telemetry (defaults to 1 day).",
+    "fields": [
+      {
+        "name": "lookback_days",
+        "question": "How far back should we analyze? (Specify how many days to look back; default is 1 day)",
+        "input_mode": "select_or_input",
+        "options": [
+          {
+            "label": "(Recommended) 1 day (default)",
+            "value": "1"
+          },
+          {
+            "label": "3 days",
+            "value": "3"
+          },
+          {
+            "label": "7 days",
+            "value": "7"
+          },
+          {
+            "label": "14 days",
+            "value": "14"
+          },
+          {
+            "label": "30 days",
+            "value": "30"
+          }
+        ],
+        "required_if_missing": true
+      }
+    ]
+  },
+  "parameters": {
+    "jobset_name": {
+      "type": "string"
+    },
+    "project_id": {
+      "type": "string",
+      "default": ""
+    },
+    "project_number": {
+      "type": "string",
+      "default": ""
+    },
+    "namespace": {
+      "type": "string",
+      "default": "default",
+      "description": "Kubernetes namespace (default 'default')."
+    },
+    "restart_attempt": {
+      "type": "integer",
+      "default": -1,
+      "description": "JobSet restart attempt index (optional, default -1 to discover workload timestamps across all attempts in a single pass). When >= 0, filters timestamps specifically for this restart attempt."
+    },
+    "latest_attempts": {
+      "type": "integer",
+      "default": 0,
+      "description": "If > 0, discover distinct attempt numbers across the workload, sort descending, and return only the latest N attempts."
+    },
+    "window_minutes": {
+      "type": "integer",
+      "default": 5,
+      "description": "Trailing triage window duration in minutes prior to last_occurrence (default 5). Set <= 0 for full run window."
+    },
+    "start": {
+      "type": "string",
+      "default": "",
+      "description": "Optional window start timestamp (RFC3339)."
+    },
+    "end": {
+      "type": "string",
+      "default": "",
+      "description": "Optional window end timestamp (RFC3339)."
+    },
+    "bucket": {
+      "type": "string",
+      "default": ""
+    },
+    "location": {
+      "type": "string",
+      "default": ""
+    },
+    "view": {
+      "type": "string",
+      "default": ""
+    },
+    "lookback_days": {
+      "type": "integer",
+      "default": 1,
+      "description": "Number of days to look back from the current time (or end timestamp) when an explicit start timestamp is not provided (default: 1 day)."
+    },
+    "use_monitoring": {
+      "type": "boolean",
+      "default": true,
+      "description": "When true (default), queries public Cloud Monitoring metrics first to discover workload timestamps, restart attempts, and pod/node/VM mapping, falling back to Cloud Logging if no monitoring series are found."
+    },
+    "include_node_mapping": {
+      "type": "boolean",
+      "default": true,
+      "description": "When true (default), populates per-pod/node/VM mapping (node_mapping) from public Cloud Monitoring metrics even after GKE cluster deletion."
+    },
+    "include_slice_states": {
+      "type": "boolean",
+      "default": true,
+      "description": "When true (default), computes the slice lifecycle state breakdown (slice_state_summary: WAIT, SETUP, RUN, IN_PLACE_RESTART, STOP seconds, productive_run_ratio, slice_vm_counts) via public Cloud Monitoring metrics."
+    },
+    "output_file": {
+      "type": "string",
+      "default": "scratch/lookup-workload-timestamps_output.json",
+      "description": "Path to write the structured JSON output."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for attempt discovery and Cloud Logging timestamp lookups."
+    }
+  }
+}
