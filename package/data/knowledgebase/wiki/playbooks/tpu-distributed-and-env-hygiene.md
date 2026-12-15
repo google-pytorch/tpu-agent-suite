@@ -59,4 +59,3 @@ dist.init_process_group(backend='tpu_dist')
 ## See also
 
 - [ICI Interconnect & Topology](../concepts/ici.md)
-- [Standard Intelligence Case Study](../analyses/standard-intelligence-case-study.md)\n

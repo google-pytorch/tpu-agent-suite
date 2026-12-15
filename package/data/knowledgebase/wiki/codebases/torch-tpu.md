@@ -84,6 +84,5 @@ device = torch.device("tpu")
 - [torch_tpu repo snapshot (2026-10, release/0.1.2)](../sources/2026-10-torch-tpu-repo.md): the
   ingested source at the current pin; grounds everything in the subwiki.
 - [torch_tpu repo snapshot (2026-09)](../sources/2026-09-torch-tpu-repo.md): the previous pin.
-- [30-Model Onboarding Learnings](../analyses/30-model-onboarding-learnings.md) and
-  [Standard Intelligence Case Study](../analyses/standard-intelligence-case-study.md): the
+- [30-Model Onboarding Learnings](../analyses/30-model-onboarding-learnings.md): the
   2026-08-28 playbook ingest that created this page.

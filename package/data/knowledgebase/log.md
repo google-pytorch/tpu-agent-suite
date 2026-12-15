@@ -3,6 +3,14 @@
 Append-only event log. Newest entries at the top.
 Parse recent entries: `grep "^## \[" log.md | head -10`
 
+## [2026-12-11] manual | remove a customer case study
+
+**Operation**: manual (human-directed: KB audit follow-up on the legacy tree)
+**Pages created**: none
+**Pages removed**: one `wiki/analyses/` page, a customer case study
+**Pages updated**: `index.md` (its catalog row), `wiki/codebases/torch-tpu.md` and `wiki/playbooks/tpu-distributed-and-env-hygiene.md` (links to it), this log (its name dropped from five past entries)
+**Notes**: The case study described one customer's codebase and should not be in the repository; its general content (FA3 to SDPA, CUDA API stripping, `uv sync` clobbering `torch_tpu`) is in the playbooks it linked.
+
 ## [2026-12-11] manual | kb-scope tags fixed in four more wiki pages
 
 **Operation**: manual (human-directed: third round of review fixes to the kb-scope tags of the 2026-12-08 entry)
@@ -151,7 +159,7 @@ Parse recent entries: `grep "^## \[" log.md | head -10`
 
 **Operation**: manual (human-directed: rename specialist subagents per the TPU agent suite branding guidelines)
 **Pages created**: none
-**Pages updated**: `CONTRACT.md`, `index.md`, `wiki/analyses/30-model-onboarding-learnings.md`, `wiki/analyses/standard-intelligence-case-study.md`, `wiki/concepts/gpu-vs-tpu.md`, `wiki/kernel-optimization-index.md`
+**Pages updated**: `CONTRACT.md`, `index.md`, `wiki/analyses/30-model-onboarding-learnings.md`, `wiki/concepts/gpu-vs-tpu.md`, `wiki/kernel-optimization-index.md`
 **Notes**: Updated references from `tpu-provenance` to `tpu-knowledge-base` and from `tpu-kernel` to `tpu-kernel-development` across the knowledge base contract, index, and wiki pages. No technical claims changed; `human_reviewed` flags preserved.
 
 ## [2026-10-11] manual | flatten repository root and scrub legacy framework references
@@ -282,7 +290,7 @@ No wiki content changed.
 
 **Operation**: manual (human-directed: rename components to the PM-agreed public naming standard)
 **Pages created**: none
-**Pages updated**: `SCHEMA.md` (taxonomy row `#migration` -> `#onboarding`; playbook subsection heading; illustrative filename `migrate-cuda-streams.md` -> `convert-cuda-streams.md`), `index.md` (section heading, agent/package names, link text), `wiki/kernel-optimization-index.md`, and the pages carrying component names or the `#migration` tag: `wiki/analyses/30-model-migration-learnings.md`, `wiki/analyses/standard-intelligence-case-study.md`, `wiki/concepts/gpu-vs-tpu.md`, `wiki/sources/2025-scaling-book-gpus.md`, and 10 `wiki/playbooks/` pages.
+**Pages updated**: `SCHEMA.md` (taxonomy row `#migration` -> `#onboarding`; playbook subsection heading; illustrative filename `migrate-cuda-streams.md` -> `convert-cuda-streams.md`), `index.md` (section heading, agent/package names, link text), `wiki/kernel-optimization-index.md`, and the pages carrying component names or the `#migration` tag: `wiki/analyses/30-model-migration-learnings.md`, `wiki/concepts/gpu-vs-tpu.md`, `wiki/sources/2025-scaling-book-gpus.md`, and 10 `wiki/playbooks/` pages.
 **Notes**: No claim changed; this is naming and vocabulary only. Component renames: maxshard -> tpu-sharding, maxkernel -> tpu-kernel, maxauto -> tpu-performance, xprof -> tpu-profiling, provenance -> tpu-provenance, torchtpu-migration -> tpu-onboarding, hello-world -> tpu-hello-world. Customer-facing "migration" vocabulary became "onboarding" for positioning (the suite must not read as being about moving workloads off GPUs); the four X-to-Y playbook titles use "Conversion" instead, since "Onboarding" is ungrammatical there. Deliberately unchanged: the CUDA->TorchTPU construct mappings (reference material an engineer needs, not positioning); the real XProf tool's names; `wiki/codebases/xprof.md` and `wiki/MK/`; the filename of `30-model-migration-learnings.md` (this log links to it); and all captured sources under `raw/`. Human review flags preserved: these were naming-only edits, not claim-touching.
 
 ## [2026-09-21] manual | deprecate torch_xla and standardize on torch_tpu APIs
@@ -296,7 +304,7 @@ No wiki content changed.
 
 **Operation**: manual (human-directed: centralize environment setup and eliminate setup_tpu_env)
 **Pages created**: none
-**Pages updated**: `wiki/analyses/standard-intelligence-case-study.md`, `wiki/playbooks/tpu-distributed-and-env-hygiene.md`
+**Pages updated**: `wiki/playbooks/tpu-distributed-and-env-hygiene.md`
 **Notes**: Updated environment provisioning steps to reference centralized requirements (`requirements-tpu.txt`) instead of deprecated `setup-tpu-env` subagent.
 
 ## [2026-09-16] ingest | torch_tpu @ 4c0c7c57 as a wikify subwiki (rebuilt with wikify 0.3.0)
@@ -351,13 +359,13 @@ No wiki content changed.
 
 ## [2026-08-28] ingest | TorchTPU Knowledge Base & CUDA Unwiring Playbooks
 
-**Operation**: ingest (human-directed: port TorchTPU playbooks & SI customer findings)
+**Operation**: ingest (human-directed: port TorchTPU playbooks)
 **Pages created**:
 - 11 playbooks: `wiki/playbooks/flash-attention-to-sdpa.md`, `mamba-ssm-unwiring.md`, `xformers-to-sdpa.md`, `triton-to-pytorch-ops.md`, `apex-to-native-normalization.md`, `deepspeed-ops-unwiring.md`, `cuda-api-stripping-and-runtime.md`, `tpu-distributed-and-env-hygiene.md`, `tpu-tensor-layout-and-interp.md`, `static-shapes-and-tracing.md`, `huggingface-runtime-compatibility.md`.
 - 1 codebase page: `wiki/codebases/torch-tpu.md`.
-- 2 analysis pages: `wiki/analyses/30-model-migration-learnings.md`, `wiki/analyses/standard-intelligence-case-study.md`.
+- 1 analysis page: `wiki/analyses/30-model-migration-learnings.md`.
 **Pages updated**: `index.md` (catalog updated to 44 pages total, playbooks, codebase and analysis sections populated).
-**Notes**: Implements verified unwiring recipes for FlashAttention-2/3, Mamba SSM associative scans, xFormers, Triton JIT kernels, APEX normalization, DeepSpeed optimizers, and runtime precision/layout patches. Incorporates empirical receipts from 30-model TPU runs (>97% XLA cache hits) and Standard Intelligence TPU v7 onboarding report (FA3 unwiring, avoiding `uv sync` dependency clobbering, `nccl` -> `tpu_dist`).
+**Notes**: Implements verified unwiring recipes for FlashAttention-2/3, Mamba SSM associative scans, xFormers, Triton JIT kernels, APEX normalization, DeepSpeed optimizers, and runtime precision/layout patches. Incorporates empirical receipts from 30-model TPU runs (>97% XLA cache hits).
 
 ## [2026-08-24] manual | lint follow-ups: megacore adjudicated, MXU claim attribution, rule-10 amendment
 

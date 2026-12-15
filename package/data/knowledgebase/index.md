@@ -142,4 +142,3 @@ compute-bound thresholds per generation: [Critical batch size](wiki/concepts/cri
 
 ## Analyses
 - [30-Model Onboarding Learnings](wiki/analyses/30-model-onboarding-learnings.md) — Empirical rules and compilation cache receipts from onboarding 30 GPU architectures to TPU v5e/v6e.
-- [Standard Intelligence Case Study](wiki/analyses/standard-intelligence-case-study.md) — Case study: Porting Hopper GPU-specialized LLM to Cloud TPU v7.
