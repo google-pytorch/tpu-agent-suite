@@ -27,6 +27,32 @@
 ARG BASE_IMAGE=us-central1-docker.pkg.dev/cloud-ullm-inference-ci-cd/vllm-torchtpu/torchtpu-vllm-prod:latest
 FROM ${BASE_IMAGE}
 
+# Install gcc + libc6-dev (for IPv6 LD_PRELOAD shims on IPv6-only hosts,
+# including precompiling /usr/local/lib/tas_ipv6_v6only.so below) and git
+# (needed by tpu-code-stack init when bundling workspace repos).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      gcc libc6-dev git \
+ && rm -rf /var/lib/apt/lists/* \
+ && printf '%s\n' \
+      '#define _GNU_SOURCE' \
+      '#include <dlfcn.h>' \
+      '#include <errno.h>' \
+      '#include <netinet/in.h>' \
+      '#include <sys/socket.h>' \
+      '#include <sys/syscall.h>' \
+      '#include <unistd.h>' \
+      'int setsockopt(int fd, int lvl, int opt, const void *val, socklen_t len) {' \
+      '    int saved_errno = errno;' \
+      '    static int (*fn)(int, int, int, const void *, socklen_t) = 0;' \
+      '    if (!fn) { fn = dlsym(RTLD_NEXT, "setsockopt"); errno = saved_errno; }' \
+      '    int rc = fn ? fn(fd, lvl, opt, val, len) : (int)syscall(SYS_setsockopt, fd, lvl, opt, val, len);' \
+      '    if (rc != 0 && errno == EAFNOSUPPORT && lvl == IPPROTO_IPV6 && opt == IPV6_V6ONLY &&' \
+      '        val && len >= sizeof(int) && *(const int *)val == 0) { errno = saved_errno; return 0; }' \
+      '    return rc;' \
+      '}' \
+    | gcc -shared -fPIC -O2 -x c - -o /usr/local/lib/tas_ipv6_v6only.so -ldl \
+ && chmod 0755 /usr/local/lib/tas_ipv6_v6only.so
+
 COPY requirements-tpu.txt /tmp/tpu-agent-suite/requirements-tpu.txt
 
 # We first record packages already included in the vLLM-TorchTPU base image in
