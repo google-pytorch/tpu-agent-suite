@@ -2339,6 +2339,15 @@ def build_parser() -> argparse.ArgumentParser:
               "run."),
     )
     parser.add_argument(
+        "--stage-gcs-exact",
+        action="store_true",
+        default=False,
+        help=("With --stage-gcs, stage directly into <GS_URI>/ instead of "
+              "<GS_URI>/<job_name>/ and prune unmatched destination objects "
+              "in that folder. Requires a single job and a subfolder path "
+              "(gs://<bucket>/<path>)."),
+    )
+    parser.add_argument(
         "--upload",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -3009,22 +3018,36 @@ _SAFE_GCS_JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 # `result.json`; Phase 2 excludes only `.harbor-upload/` and root `result.json`
 # so `<trial>/result.json` files upload in batch while Phase 1 files skip.
 _GCS_SCRATCH_EXCLUDE = r"(?s:.*/)?\.harbor-upload(?:/.*)?"
+_GCS_SCRATCH_EXCLUDE_REGEX = rf"{_GCS_SCRATCH_EXCLUDE}\Z"
 _GCS_MANIFEST_EXCLUDE_REGEX = (
     rf"(?:{_GCS_SCRATCH_EXCLUDE}|(?:[^/]+/)?result\.json)\Z")
 _GCS_ROOT_RESULT_EXCLUDE_REGEX = (
     rf"(?:{_GCS_SCRATCH_EXCLUDE}|result\.json)\Z")
 
 
-def stage_job_to_gcs(job_dir: Path, prefix: str) -> str | None:
-    """Upload a finished job directory to <prefix>/<job_name>/ in GCS.
+def stage_job_to_gcs(job_dir: Path,
+                     prefix: str,
+                     *,
+                     exact: bool = False) -> str | None:
+    """Upload a finished job directory to GCS with manifest-last ordering.
 
-    Runs in three phases so readers never observe a finalized `result.json`
-    before artifacts land (warn-only; returns the staged URI or None):
+    By default (`exact=False`) stages to `<prefix>/<job_name>/`. With
+    `exact=True` stages directly into `<prefix>/` (refusing bare buckets) and
+    prunes unmatched destination objects only after the replacement run's
+    artifacts and root `result.json` have landed, so partial re-runs into an
+    existing folder never leave half-deleted artifacts on a mid-upload failure
+    and do not leave stale trials behind once complete.
+
+    Runs in manifest-last phases (warn-only; returns the staged URI or None):
       1. `gcloud storage rsync --recursive --ignore-symlinks` excluding
          `.harbor-upload/` and depth-0/depth-1 `result.json`.
-      2. Idempotent second `rsync` excluding only `.harbor-upload/` and root
+      2. Idempotent second `rsync` excluding `.harbor-upload/` and root
          `result.json` to batch-upload `<trial>/result.json` markers.
       3. `gcloud storage cp --ignore-symlinks` for root `result.json` last.
+      4. (`exact=True` only) `gcloud storage rsync --recursive
+         --ignore-symlinks --delete-unmatched-destination-objects` excluding
+         `.harbor-upload/` to prune stale destination objects after the new run
+         is complete.
     """
     if job_dir.is_symlink():
         print(f"Warning: Refusing to stage symlinked job directory {job_dir}.",
@@ -3041,7 +3064,17 @@ def stage_job_to_gcs(job_dir: Path, prefix: str) -> str | None:
             file=sys.stderr)
         return None
 
-    dest = f"{prefix.rstrip('/')}/{job_dir.name}"
+    clean_prefix = prefix.rstrip("/")
+    if exact:
+        if "/" not in clean_prefix.removeprefix("gs://"):
+            print(
+                "Warning: Refusing exact GCS staging to bare bucket "
+                f"'{clean_prefix}'.",
+                file=sys.stderr)
+            return None
+        dest = clean_prefix
+    else:
+        dest = f"{clean_prefix}/{job_dir.name}"
     try:
         with os.scandir(job_dir) as entries:
             if next(entries, None) is None:
@@ -3053,6 +3086,9 @@ def stage_job_to_gcs(job_dir: Path, prefix: str) -> str | None:
         rsync_base = [
             "gcloud", "storage", "rsync", "--recursive", "--ignore-symlinks"
         ]
+        root_result = job_dir / "result.json"
+        has_root_result = (not root_result.is_symlink()
+                           and root_result.is_file())
         commands = [
             [
                 *rsync_base,
@@ -3067,11 +3103,18 @@ def stage_job_to_gcs(job_dir: Path, prefix: str) -> str | None:
                 dest,
             ],
         ]
-        root_result = job_dir / "result.json"
-        if not root_result.is_symlink() and root_result.is_file():
+        if has_root_result:
             commands.append([
                 "gcloud", "storage", "cp", "--ignore-symlinks",
                 str(root_result), f"{dest}/result.json"
+            ])
+        if exact:
+            commands.append([
+                *rsync_base,
+                "--delete-unmatched-destination-objects",
+                f"--exclude={_GCS_SCRATCH_EXCLUDE_REGEX}",
+                str(job_dir),
+                dest,
             ])
 
         print(f"==> staging {job_dir} to {dest}/")
@@ -3227,6 +3270,18 @@ def main() -> None:
             if not shutil.which("gcloud"):
                 raise RuntimeError(
                     f"{stage_flag} needs the gcloud CLI on PATH")
+        if args.stage_gcs_exact and not is_preview:
+            if not stage_prefix:
+                raise RuntimeError("--stage-gcs-exact requires --stage-gcs "
+                                   "(or HARBOR_STAGE_GCS)")
+            if "/" not in stage_prefix.removeprefix("gs://"):
+                raise RuntimeError(
+                    f"--stage-gcs-exact refuses bare bucket '{stage_prefix}'; "
+                    "expected gs://<bucket>/<path>")
+            if len(config_paths) > 1:
+                raise RuntimeError(
+                    f"--stage-gcs-exact requires a single job, but "
+                    f"{len(config_paths)} configs were configured")
         if args.suite:
             target_suite_dir = compile_suite_if_needed(
                 suite_index.resolve_suite(args.suite, SUITES_DIR, REPO_ROOT))
@@ -3308,6 +3363,10 @@ def main() -> None:
                 # Each config's own subset: it was checked against its package.
                 loaded_configs.append(
                     (config_path, group_config, job_name, subset, kb_spec))
+
+        if args.stage_gcs_exact and stage_prefix and len(loaded_configs) > 1:
+            raise RuntimeError(f"--stage-gcs-exact requires a single job, but "
+                               f"{len(loaded_configs)} jobs were configured")
 
         results_summary: list[dict[str, Any]] = []
         summary_jobs = results_summary
@@ -3561,7 +3620,9 @@ def main() -> None:
                                 file=sys.stderr,
                             )
                     if stage_prefix:
-                        gcs_uri = stage_job_to_gcs(job_dir, stage_prefix)
+                        gcs_uri = stage_job_to_gcs(job_dir,
+                                                   stage_prefix,
+                                                   exact=args.stage_gcs_exact)
                     if args.upload:
                         has_uploadable_results = (
                             job_dir / "result.json").is_file() or any(

@@ -5464,6 +5464,143 @@ class TestGcsDataset(unittest.TestCase):
                 "gs://b/jobs/mixed-job")
         self.assertEqual([c[2] for c in recorded], ["rsync", "rsync"])
 
+    def test_stage_job_to_gcs_exact_stages_directly_and_prunes(self) -> None:
+        job_dir = self.temp_dir / "smoke_cc_20261201-120000"
+        (job_dir / "t1").mkdir(parents=True)
+        (job_dir / "t1" / "result.json").write_text("{}", encoding="utf-8")
+        (job_dir / "result.json").write_text("{}", encoding="utf-8")
+
+        recorded: list[list[str]] = []
+        with patch(
+                "subprocess.run",
+                side_effect=lambda cmd, *a, **k:
+            (recorded.append([str(c)
+                              for c in cmd]) or MagicMock(returncode=0))):
+            uri = _RUN_MOD.stage_job_to_gcs(
+                job_dir,
+                "gs://my-bucket/v0.8.0/ts/csat/cc-baseline/",
+                exact=True)
+
+        dest = "gs://my-bucket/v0.8.0/ts/csat/cc-baseline"
+        rsync = [
+            "gcloud", "storage", "rsync", "--recursive", "--ignore-symlinks"
+        ]
+        prune = [*rsync, "--delete-unmatched-destination-objects"]
+        self.assertEqual(uri, dest)
+        self.assertEqual(recorded, [
+            [
+                *rsync, f"--exclude={_RUN_MOD._GCS_MANIFEST_EXCLUDE_REGEX}",
+                str(job_dir), dest
+            ],
+            [
+                *rsync, f"--exclude={_RUN_MOD._GCS_ROOT_RESULT_EXCLUDE_REGEX}",
+                str(job_dir), dest
+            ],
+            [
+                "gcloud", "storage", "cp", "--ignore-symlinks",
+                str(job_dir / "result.json"), f"{dest}/result.json"
+            ],
+            [
+                *prune, f"--exclude={_RUN_MOD._GCS_SCRATCH_EXCLUDE_REGEX}",
+                str(job_dir), dest
+            ],
+        ])
+
+        # Without root result.json, exact mode still prunes any stale objects
+        # (including stale root result.json) in the final cleanup pass.
+        (job_dir / "result.json").unlink()
+        recorded.clear()
+        with patch(
+                "subprocess.run",
+                side_effect=lambda cmd, *a, **k:
+            (recorded.append([str(c)
+                              for c in cmd]) or MagicMock(returncode=0))):
+            uri = _RUN_MOD.stage_job_to_gcs(job_dir, dest, exact=True)
+        self.assertEqual(uri, dest)
+        self.assertEqual(recorded, [
+            [
+                *rsync, f"--exclude={_RUN_MOD._GCS_MANIFEST_EXCLUDE_REGEX}",
+                str(job_dir), dest
+            ],
+            [
+                *rsync, f"--exclude={_RUN_MOD._GCS_ROOT_RESULT_EXCLUDE_REGEX}",
+                str(job_dir), dest
+            ],
+            [
+                *prune, f"--exclude={_RUN_MOD._GCS_SCRATCH_EXCLUDE_REGEX}",
+                str(job_dir), dest
+            ],
+        ])
+        scratch_pat = re.compile(_RUN_MOD._GCS_SCRATCH_EXCLUDE_REGEX)
+        self.assertIsNotNone(scratch_pat.match(".harbor-upload/job.tar.gz"))
+        self.assertIsNone(scratch_pat.match("t1/.harbor-uploads.log"))
+
+        # Bare bucket (with or without trailing slash) is refused in exact mode.
+        for bare in ("gs://my-bucket", "gs://my-bucket/"):
+            with self.subTest(bare=bare):
+                recorded.clear()
+                err = io.StringIO()
+                with patch("subprocess.run",
+                           side_effect=lambda cmd, *a, **k: recorded.append(
+                               cmd)), contextlib.redirect_stderr(err):
+                    self.assertIsNone(
+                        _RUN_MOD.stage_job_to_gcs(job_dir, bare, exact=True))
+                self.assertEqual(recorded, [])
+                self.assertIn("bare bucket", err.getvalue())
+
+    def test_main_stage_gcs_exact_stages_to_exact_uri(self) -> None:
+        jobs_dir = self.temp_dir / "jobs-exact"
+        summary = self.temp_dir / "summary-exact.json"
+        fake_run, calls, _, _ = self._fake_subprocess(jobs_dir)
+        dest = "gs://my-bucket/v0.8.0/20261214T215024189Z/csat/cc-baseline"
+        with patch.object(_RUN_MOD.shutil, "which", side_effect=self._which):
+            code = self._run_main(
+                [
+                    "--dataset", "smoke-check", "--min-score", "0",
+                    "--summary-json",
+                    str(summary), "--no-upload", "--no-report", "-o",
+                    str(jobs_dir), "--stage-gcs", f"{dest}/",
+                    "--stage-gcs-exact"
+                ],
+                fake_run,
+            )
+        self.assertEqual(code, 0)
+        job = json.loads(summary.read_text(encoding="utf-8"))["jobs"][0]
+        self.assertTrue(job["stage_succeeded"])
+        self.assertEqual(job["gcs_uri"], dest)
+        gcloud_calls = [c for c in calls if Path(c[0]).name == "gcloud"]
+        self.assertEqual(len(gcloud_calls), 4)
+        self.assertEqual(gcloud_calls[-2][-1], f"{dest}/result.json")
+        self.assertIn("--delete-unmatched-destination-objects",
+                      gcloud_calls[-1])
+        self.assertFalse(
+            any("--delete-unmatched-destination-objects" in c
+                for c in gcloud_calls[:-1]))
+
+        # A single config split into multiple KB-blackout jobs is also refused
+        # before any harbor run starts.
+        summary_split = self.temp_dir / "summary-exact-split.json"
+        fake_split, calls_split, _, _ = self._fake_subprocess(jobs_dir)
+        with patch.object(_RUN_MOD.shutil, "which", side_effect=self._which), \
+             patch.object(
+                 _RUN_MOD,
+                 "split_by_kb_blackout",
+                 side_effect=lambda cfg: [(None, dict(cfg)),
+                                          (None, dict(cfg))]):
+            code = self._run_main(
+                [
+                    "--dataset", "smoke-check", "--summary-json",
+                    str(summary_split), "--no-upload", "--no-report",
+                    "--stage-gcs", dest, "--stage-gcs-exact"
+                ],
+                fake_split,
+            )
+        self.assertEqual(code, 1)
+        self.assertFalse(any(Path(c[0]).name == "harbor" for c in calls_split))
+        split_data = json.loads(summary_split.read_text(encoding="utf-8"))
+        self.assertIn("--stage-gcs-exact requires a single job",
+                      split_data["error"])
+
     def test_main_stage_gcs_env_fallback_and_disable_override(self) -> None:
         jobs_dir = self.temp_dir / "jobs-env"
         summary = self.temp_dir / "summary-env.json"
@@ -5614,6 +5751,8 @@ class TestGcsDataset(unittest.TestCase):
         self.assertEqual(text.count("- **GCS URI**:"), 2)
 
     def test_main_early_failure_writes_summary_and_runs_nothing(self) -> None:
+        cfg2 = self.temp_dir / "cfg2.yaml"
+        cfg2.write_text("agents:\n  - name: claude-code\n", encoding="utf-8")
         cases = (
             (["--dataset", "gs://"], True, None, "not a GCS location"),
             (["--stage-gcs",
@@ -5623,6 +5762,15 @@ class TestGcsDataset(unittest.TestCase):
             ([], True, {
                 "HARBOR_STAGE_GCS": "not-a-bucket"
             }, "HARBOR_STAGE_GCS"),
+            (["--stage-gcs-exact"], True, None,
+             "--stage-gcs-exact requires --stage-gcs"),
+            (["--stage-gcs", "gs://my-bucket",
+              "--stage-gcs-exact"], True, None, "bare bucket"),
+            ([
+                "-c",
+                str(cfg2), "--stage-gcs", "gs://my-bucket/x",
+                "--stage-gcs-exact"
+            ], True, None, "--stage-gcs-exact requires a single job"),
         )
         for argv, has_gcloud, env, error in cases:
             with self.subTest(argv=argv, env=env):
