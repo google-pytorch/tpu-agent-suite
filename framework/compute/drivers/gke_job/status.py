@@ -49,12 +49,13 @@ def _just_submitted(record: jobs.JobRecord | None) -> bool:
 
 
 def live_status_retrying_new_job(
-        kube: Kubectl, job_id: str) -> base.AsynchronousExecutionResult:
-    """`live_status`, retrying NotFound while the Job is newly created."""
+        kube: Kubectl,
+        job_id: str) -> tuple[base.AsynchronousExecutionResult, bool]:
+    """Read cluster status and whether the Job should be deleted, retrying new NotFound."""
     delays = list(NOT_FOUND_RETRY_DELAYS_SEC)
     while True:
         try:
-            return live_status(kube, job_id)
+            return _live_status(kube, job_id)
         except base.ComputeConfigError as exc:
             if not (delays and is_not_found(exc)
                     and _just_submitted(jobs.JobRecord.load(job_id))):
@@ -89,6 +90,12 @@ def _container_time_bounds(
 def live_status(kube: Kubectl,
                 job_id: str) -> base.AsynchronousExecutionResult:
     """The driver's `get_status` from the cluster, without the record write."""
+    return _live_status(kube, job_id)[0]
+
+
+def _live_status(kube: Kubectl,
+                 job_id: str) -> tuple[base.AsynchronousExecutionResult, bool]:
+    """Read cluster status and whether `read_and_record_status` should delete the Job."""
     job = kube.get_json(["get", "job", job_id] + kube.ns())
     spec = job.get("spec", {})
     job_status = job.get("status", {})
@@ -129,14 +136,14 @@ def live_status(kube: Kubectl,
 
     if job_status.get("succeeded", 0) >= hosts:
         _set_timing(pods, finished_fallback=end_time)
-        return base.AsynchronousExecutionResult(
+        return (base.AsynchronousExecutionResult(
             job_id=job_id,
             status="COMPLETED",
             start_time=start_time,
             end_time=end_time,
             exit_code=0,
             details=details,
-        )
+        ), False)
 
     if job_status.get("failed", 0):
         failed_pods = first_failures(pods)
@@ -160,7 +167,7 @@ def live_status(kube: Kubectl,
             if failed(p) or (p.get("status") or {}).get("phase") == "Failed"
         ]))
         _set_timing(timing_pods, finished_fallback=end_time)
-        return base.AsynchronousExecutionResult(
+        return (base.AsynchronousExecutionResult(
             job_id=job_id,
             status="FAILED",
             start_time=start_time,
@@ -168,7 +175,7 @@ def live_status(kube: Kubectl,
             exit_code=end.exit_code,
             error=error,
             details=details,
-        )
+        ), False)
 
     if spec.get("suspend"):
         refused, kueue = kueue_admission(kube, job_id, job)
@@ -176,7 +183,7 @@ def live_status(kube: Kubectl,
         if kueue.get("eviction_reason"):
             # The time limit stopped it after it ran. Keep the Job for logs.
             _set_timing(pods, finished_fallback=kueue.get("evicted_at"))
-            return base.AsynchronousExecutionResult(
+            return (base.AsynchronousExecutionResult(
                 job_id=job_id,
                 status="FAILED",
                 start_time=start_time,
@@ -185,12 +192,14 @@ def live_status(kube: Kubectl,
                        "requeue it; split the work into shorter jobs or "
                        "resume from a checkpoint."),
                 details=details,
-            )
+            ), False)
         if refused:
+            _set_timing(pods, finished_fallback=end_time)
             # Waiting won't help. `get_status` deletes the Job so it can't
-            # run unwatched once the cluster is fixed.
-            details["never_started"] = True
-            return base.AsynchronousExecutionResult(
+            # run unwatched once the cluster is fixed or reactivated.
+            if not (start_time or details.get("container_started_at")):
+                details["never_started"] = True
+            return (base.AsynchronousExecutionResult(
                 job_id=job_id,
                 status="FAILED",
                 start_time=start_time,
@@ -198,7 +207,7 @@ def live_status(kube: Kubectl,
                        f"({kueue['kueue_reason']}): "
                        f"{kueue['kueue_message']}"),
                 details=details,
-            )
+            ), True)
         details["suspended"] = True
         details["pending_reason"] = base.PENDING_QUEUED
         error = ("Kueue preempted the Job to make room for another "
@@ -209,13 +218,13 @@ def live_status(kube: Kubectl,
                  "configuration, is the usual cause.")
         if kueue.get("kueue_message"):
             error += f" Kueue says: {kueue['kueue_message']}"
-        return base.AsynchronousExecutionResult(
+        return (base.AsynchronousExecutionResult(
             job_id=job_id,
             status="PENDING",
             start_time=start_time,
             error=error,
             details=details,
-        )
+        ), False)
 
     if job_status.get("active", 0):
         # `active` also counts pending pods, including ones that will never
@@ -225,13 +234,13 @@ def live_status(kube: Kubectl,
             # Still live and holding a TPU node: `get_status` deletes it.
             details["pod_reason"] = pull_error
             details["never_started"] = True
-            return base.AsynchronousExecutionResult(
+            return (base.AsynchronousExecutionResult(
                 job_id=job_id,
                 status="FAILED",
                 start_time=start_time,
                 error=f"The image could not be pulled: {pull_error}",
                 details=details,
-            )
+            ), True)
         phase, reason = _pod_phase(kube, job_id, pods)
         # A scheduled pod with a retrying pull: the pull is the reason.
         reason = reason or pull_error
@@ -266,27 +275,27 @@ def live_status(kube: Kubectl,
                           "container is starting." if "node_name" in details
                           else "Pod is not scheduled yet: no node matches the "
                           "selector, or the chips are taken.")
-            return base.AsynchronousExecutionResult(
+            return (base.AsynchronousExecutionResult(
                 job_id=job_id,
                 status="PENDING",
                 start_time=start_time,
                 error=reason,
                 details=details,
-            )
+            ), False)
         _set_timing(pods, include_finished=False)
-        return base.AsynchronousExecutionResult(
+        return (base.AsynchronousExecutionResult(
             job_id=job_id,
             status="RUNNING",
             start_time=start_time,
             details=details,
-        )
+        ), False)
 
-    return base.AsynchronousExecutionResult(
+    return (base.AsynchronousExecutionResult(
         job_id=job_id,
         status="PENDING",
         start_time=start_time,
         details=details,
-    )
+    ), False)
 
 
 def job_pods(kube: Kubectl, job_id: str) -> list[dict[str, Any]]:

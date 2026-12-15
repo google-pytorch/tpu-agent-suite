@@ -169,14 +169,38 @@ class TestGkeJobSubmit(unittest.TestCase):
         jobs.JobRecord.create(job_id="agent-run-1",
                               backend="gke_job",
                               run_id="run-a")
-        fake = FakeKubectl({"get configmap,job": (0, "job.batch/x\n", "")})
+        fake = FakeKubectl()
         driver = make_driver(job_name_prefix="agent")
         with patch.object(subprocess, "run", fake), \
                 self.assertRaises(ComputeConfigError) as ctx:
             driver.submit(str(self.script), job_name="run-1", run_id="run-a")
         self.assertEqual(ctx.exception.error_code, "NAME_TAKEN")
         self.assertIn("already this run's job", ctx.exception.message)
-        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(len(fake.calls), 0)
+
+    def test_terminal_local_record_auto_suffixes_and_preserves_history(self):
+        prior = jobs.JobRecord.create(
+            job_id="agent-run-1",
+            backend="gke_job",
+            run_id="run-a",
+            extra={
+                "admitted_at": "2026-12-08T00:01:00Z",
+                "container_started_at": "2026-12-08T00:02:00Z",
+            },
+        ).mark("FAILED", error="OOM")
+        fake = FakeKubectl()
+        err = io.StringIO()
+        with patch.object(subprocess, "run", fake), \
+                contextlib.redirect_stderr(err):
+            new_id = make_driver(job_name_prefix="agent").submit(
+                str(self.script), job_name="run-1", run_id="run-a")
+        self.assertRegex(new_id, r"^agent-run-1-[0-9a-f]{6}$")
+        self.assertIn("already has a failed record", err.getvalue())
+        kept = jobs.JobRecord.load("agent-run-1")
+        assert kept is not None
+        self.assertEqual(kept.status, "FAILED")
+        self.assertEqual(kept.extra["container_started_at"],
+                         prior.extra["container_started_at"])
 
     def test_a_name_whose_suffixes_are_all_taken_is_refused(self):
         fake = FakeKubectl({"get configmap,job": (0, "job.batch/x\n", "")})

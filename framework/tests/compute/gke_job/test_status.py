@@ -1008,22 +1008,144 @@ class TestGkeJobTiming(GkeJobLifecycleBase):
         self.assertEqual(self._extra()["container_finished_at"],
                          "2026-12-08T01:00:00Z")
 
-    def test_cancel_retains_live_container_start(self):
-        running = self._pod("p-new", "Running",
-                            [self._cs("workload", "2026-12-08T00:07:00Z")])
+    def test_cancel_preserves_cluster_timing_and_reloads_post_delete(self):
+        live_pod = self._pod("p-new", "Running",
+                             [self._cs("workload", "2026-12-08T00:07:00Z")])
+        responses = {
+            "get job": (0, job_json(active=1,
+                                    startTime="2026-12-08T00:01:00Z"), ""),
+            "get pods": (0, json.dumps({"items": [live_pod]}), ""),
+        }
+
+        with self.subTest("running_cancel"):
+            jobs.JobRecord.create(job_id="cancel-live", backend="gke_job")
+            with patch.object(subprocess, "run", FakeKubectl(responses)):
+                make_driver().cancel("cancel-live")
+            rec = jobs.JobRecord.load("cancel-live")
+            assert rec is not None
+            self.assertEqual(rec.status, "CANCELLED")
+            self.assertIsNotNone(rec.end_time)
+            self.assertEqual(rec.extra["admitted_at"], "2026-12-08T00:01:00Z")
+            self.assertEqual(rec.extra["container_started_at"],
+                             "2026-12-08T00:07:00Z")
+            self.assertNotIn("container_finished_at", rec.extra)
+
+        with self.subTest("concurrent_settle_during_delete"):
+            jid = "cancel-race"
+            jobs.JobRecord.create(job_id=jid, backend="gke_job")
+            fake = FakeKubectl(responses)
+
+            def run_with_concurrent_settle(cmd, _f=fake, **kw):
+                res = _f(cmd, **kw)
+                if "delete" in cmd and "job" in cmd:
+                    concurrent = jobs.JobRecord.load(jid)
+                    assert concurrent is not None
+                    concurrent.mark(
+                        "COMPLETED",
+                        exit_code=0,
+                        container_finished_at="2026-12-08T00:15:00Z",
+                    )
+                return res
+
+            with patch.object(subprocess,
+                              "run",
+                              side_effect=run_with_concurrent_settle):
+                make_driver().cancel(jid)
+            rec = jobs.JobRecord.load(jid)
+            assert rec is not None
+            self.assertEqual(rec.status, "COMPLETED")
+            self.assertEqual(rec.exit_code, 0)
+            self.assertEqual(rec.extra["container_finished_at"],
+                             "2026-12-08T00:15:00Z")
+
+    def test_kueue_deactivation_after_run_and_retry_image_pull(self):
+        deactivated = (True, {
+            "kueue_reason": "Deactivated",
+            "kueue_message": "The workload is deactivated",
+        })
+        done_pod = self._pod("p-done", "Failed", [
+            self._cs("workload", "2026-12-08T00:02:00Z",
+                     "2026-12-08T00:50:00Z")
+        ])
+        cases = (
+            ("gc_pods_record_start", True, [], "2026-12-08T00:02:00Z", None),
+            ("terminated_pod", False, [done_pod], "2026-12-08T00:02:00Z",
+             "2026-12-08T00:50:00Z"),
+        )
+        for jid, seed_rec, pods, want_start, want_fin in cases:
+            with self.subTest(jid):
+                jobs.JobRecord.create(job_id=jid, backend="gke_job")
+                if seed_rec:
+                    jobs.record_live_timing(
+                        jid,
+                        admitted_at="2026-12-08T00:01:00Z",
+                        container_started_at=want_start,
+                    )
+                responses = {
+                    "get job": (0, job_json(suspend=True), ""),
+                    "get pods": (0, json.dumps({"items": pods}), ""),
+                }
+                if pods:
+                    responses["logs pod/p-done"] = (0, "partial output\n", "")
+                fake = FakeKubectl(responses)
+                with patch.object(subprocess, "run", fake), \
+                        patch.object(gke_job.status, "kueue_admission",
+                                     return_value=deactivated):
+                    st = make_driver().get_status(jid)
+                self.assertEqual(st.status, "FAILED")
+                self.assertNotIn("never_started", st.details)
+                del_cmd = fake.find(f"delete job {jid}")
+                self.assertIsNotNone(del_cmd)
+                if pods:
+                    log_cmd = fake.find("logs pod/p-done")
+                    self.assertIsNotNone(log_cmd)
+                    self.assertLess(fake.calls.index(log_cmd),
+                                    fake.calls.index(del_cmd))
+                    self.assertEqual(
+                        gke_job.log_retrieval.saved_log(jid).read_text(
+                            encoding="utf-8"),
+                        "partial output\n",
+                    )
+                rec = jobs.JobRecord.load(jid)
+                assert rec is not None
+                self.assertEqual(rec.status, "FAILED")
+                self.assertNotIn("never_started", rec.extra)
+                self.assertEqual(rec.extra["container_started_at"], want_start)
+                if want_fin:
+                    self.assertEqual(rec.extra["container_finished_at"],
+                                     want_fin)
+
+        # Retry pod hitting InvalidImageName after a prior container start still
+        # deletes the cluster Job while keeping never_started unset.
+        pull_pod = self._pod("p-pull", "Pending", [{
+            "name": "workload",
+            "state": {
+                "waiting": {
+                    "reason": "InvalidImageName",
+                    "message": "bad ref",
+                }
+            },
+        }])
+        jobs.JobRecord.create(job_id="run-pull-retry", backend="gke_job")
+        jobs.record_live_timing("run-pull-retry",
+                                admitted_at="2026-12-08T00:01:00Z",
+                                container_started_at="2026-12-08T00:02:00Z")
         fake = FakeKubectl({
             "get job": (0, job_json(active=1,
                                     startTime="2026-12-08T00:01:00Z"), ""),
-            "get pods": (0, json.dumps({"items": [running]}), ""),
-            "delete job": (0, "", ""),
+            "get pods": (0, json.dumps({"items": [pull_pod]}), ""),
         })
         with patch.object(subprocess, "run", fake):
-            make_driver().cancel("run-1")
-        rec = jobs.JobRecord.load("run-1")
+            st = make_driver().get_status("run-pull-retry")
+        self.assertEqual(st.status, "FAILED")
+        self.assertNotIn("never_started", st.details)
+        self.assertIsNotNone(fake.find("delete job run-pull-retry"))
+        rec = jobs.JobRecord.load("run-pull-retry")
         assert rec is not None
-        self.assertEqual(rec.status, "CANCELLED")
+        self.assertEqual(rec.status, "FAILED")
+        self.assertNotIn("never_started", rec.extra)
         self.assertEqual(rec.extra["container_started_at"],
-                         "2026-12-08T00:07:00Z")
+                         "2026-12-08T00:02:00Z")
 
 
 if __name__ == "__main__":

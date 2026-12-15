@@ -42,6 +42,28 @@ if TYPE_CHECKING:
 KUBECTL_DELETE_TIMEOUT_SEC = 90
 
 
+def _container_started(
+    record: jobs.JobRecord | None,
+    status: base.AsynchronousExecutionResult | None,
+) -> bool:
+    """Whether a container start timestamp is known on the status or record."""
+    return bool(
+        (status is not None and status.details.get("container_started_at"))
+        or (record is not None and record.extra.get("container_started_at")))
+
+
+def _never_started(
+    record: jobs.JobRecord | None,
+    status: base.AsynchronousExecutionResult | None,
+) -> bool:
+    """Whether the job never started a container (never True once one started)."""
+    if _container_started(record, status):
+        return False
+    return bool(
+        (record is not None and record.extra.get("never_started"))
+        or (status is not None and status.details.get("never_started")))
+
+
 def mark_terminal(record: jobs.JobRecord,
                   status: base.AsynchronousExecutionResult) -> None:
     """Write a terminal status and its reason to the record.
@@ -54,7 +76,7 @@ def mark_terminal(record: jobs.JobRecord,
         container_started_at=status.details.get("container_started_at"),
         container_finished_at=status.details.get("container_finished_at"),
     )
-    if status.details.get("never_started"):
+    if _never_started(record, status):
         extra["never_started"] = True
     record.mark(status.status,
                 exit_code=status.exit_code,
@@ -133,7 +155,7 @@ def read_and_record_status(kube: Kubectl, config: GkeJobConfig,
     with Kueue's reason.
     """
     try:
-        status = live_status_retrying_new_job(kube, job_id)
+        status, should_delete = live_status_retrying_new_job(kube, job_id)
     except base.ComputeConfigError as exc:
         # We may have deleted it after it finished. If so, its settled
         # record is the answer. Other errors still raise.
@@ -166,17 +188,23 @@ def read_and_record_status(kube: Kubectl, config: GkeJobConfig,
             container_started_at=status.details.get("container_started_at"),
         )
         renew_token_secret(kube, config, job_id)
-    if status.details.get("never_started"):
+    if status.details.get("never_started") and _container_started(
+            jobs.JobRecord.load(job_id), status):
+        # A previously running container was already recorded (e.g. pods GC'd
+        # after Kueue deactivation or a retry pod hit an image pull failure).
+        status.details.pop("never_started", None)
+    if should_delete:
         # Its pod may hold a TPU node or start later, and the reaper skips
-        # settled records, so delete it now. Record the status after, so a
-        # later read of a vanishing Job can't lose the reason.
+        # settled records, so delete it now. `delete_job` saves logs before
+        # deleting when a container ran, then settles the record afterward so
+        # a later read of a vanishing Job can't lose the reason.
         try:
             delete_job(kube, config, storage, job_id, status)
         except base.ComputeConfigError as exc:
             # Left unsettled, so the reaper tries again.
             print(f"gke_job: could not delete Job {job_id} -- {exc}",
                   file=sys.stderr)
-            return status
+        return status
     settle_record(kube, config, storage, job_id, status)
     return status
 
@@ -198,8 +226,7 @@ def delete_job(kube: Kubectl,
     finished = settled or (status is not None
                            and status.status in jobs.TERMINAL_STATUSES)
     running = status is not None and status.status == "RUNNING"
-    never_ran = bool(record and record.extra.get("never_started")) or (
-        status is not None and status.details.get("never_started"))
+    never_ran = _never_started(record, status)
     if record and (finished or running) and not never_ran:
         # Save logs before the delete takes the pod. Skip Jobs that never
         # ran, where asking blocks.
@@ -226,18 +253,21 @@ def delete_job(kube: Kubectl,
             gcs_staging.delete_staged_prefix(
                 gcs_staging.clean_bucket_name(config.staging_bucket),
                 f"{prefix}in/", **storage.client_kwargs(True))
-    if record is None or settled:
+    # Re-read after `kubectl delete` (up to 90s) so a concurrent status poll
+    # that settled the record or saved `container_started_at` isn't clobbered.
+    record = jobs.JobRecord.load(job_id)
+    if record is None or record.status in jobs.TERMINAL_STATUSES:
         return
     if status is not None and status.status in jobs.TERMINAL_STATUSES:
         mark_terminal(record, status)
     else:
         # The error is the Job's state at cancel time, not a failure.
         error = status.error if status is not None else None
-        extra: dict[str, Any] = (jobs.timing_extra(
+        extra = (jobs.timing_extra(
             admitted_at=status.start_time,
             container_started_at=status.details.get("container_started_at"),
         ) if status is not None else {})
-        if never_ran:
+        if _never_started(record, status):
             extra["never_started"] = True
         record.mark("CANCELLED",
                     error=f"Cancelled while: {error}" if error else None,
@@ -259,7 +289,7 @@ def settle_record(kube: Kubectl, config: GkeJobConfig, storage: StagingClient,
         return
     # Copy logs now, since the pod may not last. `save_logs` keeps only
     # the first copy.
-    if not status.details.get("never_started"):
+    if not _never_started(record, status):
         save_logs(kube, config, storage, job_id)
     if record.status not in jobs.TERMINAL_STATUSES:
         mark_terminal(record, status)

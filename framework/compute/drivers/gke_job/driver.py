@@ -49,7 +49,7 @@ from .status import (chips_in_use, is_deleting, job_pods, killed_message,
 if TYPE_CHECKING:
     from .status import LastPoll
 
-# Suffixed names tried when a job outside this run holds the requested one.
+# Suffixed names tried when a local record or another run's job holds the name.
 NAME_SUFFIX_ATTEMPTS = 3
 
 # Spot TPU node shutdowns exit 143 (SIGTERM) or report NodeShutdown/Preempted
@@ -563,8 +563,9 @@ class GkeJobDriver(base.ComputeDriver):
             # Give the server an address now. A --serve one already has it.
             self._expose(self.config.colocate_with)
         hosts = job_hosts(self.config, placement)
-        # Wipe leftover local and staged-output files from an earlier finished
-        # Job under this same name before staging or applying the new Job.
+        # Wipe any orphan local directory without a loadable record (and its
+        # staged outputs) under this name before staging or applying the new
+        # Job.
         stale_dir = jobs.jobs_dir() / name
         if stale_dir.exists():
             shutil.rmtree(stale_dir, ignore_errors=True)
@@ -669,7 +670,7 @@ class GkeJobDriver(base.ComputeDriver):
 
     def _unused_job_name(self, name: str, requested: str | None,
                          run_id: str | None) -> str:
-        """`name`, or `name` with a random suffix if another run holds it.
+        """`name`, or `name` with a random suffix if a record or other run holds it.
 
         Raises NAME_TAKEN if this run's live job holds it.
         """
@@ -691,9 +692,12 @@ class GkeJobDriver(base.ComputeDriver):
         for _ in range(NAME_SUFFIX_ATTEMPTS):
             candidate = self._job_name(name, unique=True)
             if self._name_unused(candidate):
+                reason = (f"already has a {mine.status.lower()} record"
+                          if mine is not None else
+                          "is used by a job outside this run in namespace "
+                          f"{self.config.namespace!r}")
                 print(
-                    f"gke_job: Job name {name!r}{asked} is used by a job "
-                    f"outside this run in namespace {self.config.namespace!r}; "
+                    f"gke_job: Job name {name!r}{asked} {reason}; "
                     f"submitting as {candidate!r}.",
                     file=sys.stderr)
                 return candidate
@@ -706,14 +710,14 @@ class GkeJobDriver(base.ComputeDriver):
         )
 
     def _name_unused(self, name: str) -> bool:
-        """Return whether no Job, ConfigMap, or sealed record holds `name`.
+        """Return whether no Job, ConfigMap, or local record holds `name`.
 
         A failed cluster lookup returns True; the ConfigMap create catches
-        clashes. A sealed record is always treated as taken so a new job never
-        collides with or is shadowed by protected storage.
+        clashes. Any existing local record (live, terminal, or sealed) is
+        treated as taken so retries auto-suffix instead of overwriting prior
+        job records and telemetry.
         """
-        record = jobs.JobRecord.load(name)
-        if record is not None and record.is_sealed:
+        if jobs.JobRecord.load(name) is not None:
             return False
         try:
             proc = self.kube.run(["get", "configmap,job", name] +

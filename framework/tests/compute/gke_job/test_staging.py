@@ -524,7 +524,8 @@ class TestGkeJobSmallFiles(unittest.TestCase):
                          list(gcs_staging.POD_UPLOAD_FIELDS))
         # With no bucket, only the bucket: `setup verify` then asks for
         # signing only if this host cannot.
-        res = self._run_losing_an_output(_TOO_LARGE)
+        with job_store():
+            res = self._run_losing_an_output(_TOO_LARGE)
         self.assertEqual(res.details["setup_fields"], ["staging_bucket"])
 
     def test_artifacts_lost_in_the_log_fail_with_why_at_submit(self):

@@ -374,21 +374,36 @@ class TestGkeJobLogs(GkeJobLifecycleBase):
                 if forbidden_cmd:
                     self.assertIsNone(fake.find(forbidden_cmd))
 
-    def test_reused_job_name_clears_previous_saved_logs(self):
-        """Reusing a cancelled Job's name clears stale state; sealed names suffix."""
+    def test_terminal_and_sealed_records_suffix_while_orphan_dir_clears(self):
+        """Existing local/sealed records suffix; orphan dirs without job.json clear."""
         script = hello_script(self)
         driver = make_driver(staging_bucket="gs://b", pod_service_account="sa")
         jobs.JobRecord.create(job_id="run-1", backend="gke_job",
                               serve=True).mark("CANCELLED")
         saved = gke_job.log_retrieval.saved_log("run-1")
-        saved.write_text("stale log\n", encoding="utf-8")
+        saved.write_text("prior attempt log\n", encoding="utf-8")
 
         with patch.object(subprocess, "run", FakeKubectl()), \
-                patch.object(gcs_staging, "delete_staged_prefix") as rm_gcs:
+                patch.object(gcs_staging, "delete_staged_prefix") as rm_gcs, \
+                contextlib.redirect_stderr(io.StringIO()):
             job_id = driver.submit(str(script), job_name="run-1", serve=True)
-        self.assertEqual(job_id, "run-1")
-        self.assertFalse(saved.exists())
-        rm_gcs.assert_called_once_with("b", "run-1/out/")
+        self.assertRegex(job_id, r"^run-1-[0-9a-f]{6}$")
+        self.assertEqual(saved.read_text(encoding="utf-8"),
+                         "prior attempt log\n")
+        rm_gcs.assert_not_called()
+
+        # An orphan directory without a job.json still clears stale state.
+        orphan_log = gke_job.log_retrieval.saved_log("orphan-1")
+        orphan_log.parent.mkdir(parents=True, exist_ok=True)
+        orphan_log.write_text("stale log\n", encoding="utf-8")
+        with patch.object(subprocess, "run", FakeKubectl()), \
+                patch.object(gcs_staging, "delete_staged_prefix") as rm_gcs:
+            reused_id = driver.submit(str(script),
+                                      job_name="orphan-1",
+                                      serve=True)
+        self.assertEqual(reused_id, "orphan-1")
+        self.assertFalse(orphan_log.exists())
+        rm_gcs.assert_called_once_with("b", "orphan-1/out/")
 
         # A sealed record in protected storage is treated as taken and suffixed
         # so an ordinary submit never wipes or gets shadowed by it.
