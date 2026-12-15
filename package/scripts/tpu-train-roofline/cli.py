@@ -46,6 +46,7 @@ import serving_scheduler  # noqa: E402
 import translator  # noqa: E402
 from core import registry as comp_registry  # noqa: E402
 from core import types as core_types  # noqa: E402
+from core.efficiency import resolve_hw_override_attribution  # noqa: E402
 
 _SAFE_PRESET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _SWEEP_AUTO_OR_EMBEDDED = "__AUTO_OR_EMBEDDED__"
@@ -628,49 +629,33 @@ def build_agent_result_payload(
     if "-" not in accel and "_" in accel:
         accel = accel.replace("_", "-", 1)
 
-    _override_to_hw_params: dict[str, tuple[str, ...]] = {
-        "bf16_tflops_per_chip": ("Peak_MXU_BF16", ),
-        "fp8_tflops_per_chip": ("Peak_MXU_FP8", ),
-        "hbm_bw_gbs_per_chip": ("BW_HBM", ),
-        "hbm_capacity_gib_per_chip": ("HBM_CAPACITY_GB", ),
-        "ici_bw_gbs_per_link": ("BW_ICI", ),
-        "d2d_bw_gbs": ("BW_D2D", ),
-        "core_to_core_bw_gbs": ("BW_D2D", ),
-        "ici_latency_us": ("ICI_LATENCY_US", ),
-        "ici_latency_us_per_hop": ("ICI_LATENCY_US", ),
-        "vpu_bf16_tflops_per_chip": ("Peak_VPU", "Peak_VPU_BF16"),
-        "peak_vpu_bf16_tflops_per_chip": ("Peak_VPU", "Peak_VPU_BF16"),
-        "vpu_fp32_tflops_per_chip": ("Peak_VPU_FP32", ),
-        "peak_vpu_fp32_tflops_per_chip": ("Peak_VPU_FP32", ),
-    }
-    raw_hw_overrides: dict[str, Any] = {}
-    if isinstance(spec_dict.get("hw_overrides"), dict):
-        raw_hw_overrides.update(spec_dict["hw_overrides"])
-    if isinstance(spec_dict.get("hardware_overrides"), dict):
-        raw_hw_overrides.update(spec_dict["hardware_overrides"])
+    hw_override_layers: list[dict[str, Any] | None] = [
+        spec_dict.get("hw_overrides"),
+        spec_dict.get("hardware_overrides"),
+    ]
     backend_opts_map = spec_dict.get("backend_options") or {}
     if isinstance(backend_opts_map, dict):
-        for b_cfg in backend_opts_map.values():
-            if not isinstance(b_cfg, dict):
-                continue
-            if isinstance(b_cfg.get("hardware_overrides"), dict):
-                raw_hw_overrides.update(b_cfg["hardware_overrides"])
-            for conv_key in ("conventions", "modeling_conventions"):
-                if isinstance(b_cfg.get(conv_key), dict):
-                    for ck in (
-                            "peak_vpu_bf16_tflops_per_chip",
-                            "peak_vpu_fp32_tflops_per_chip",
-                            "core_to_core_bw_gbs",
-                            "ici_latency_us_per_hop",
-                    ):
-                        if ck in b_cfg[conv_key]:
-                            raw_hw_overrides[ck] = b_cfg[conv_key][ck]
+        analytic_opts = backend_opts_map.get("analytic_roofline")
+        if isinstance(analytic_opts, dict):
+            hw_override_layers.append(analytic_opts.get("hardware_overrides"))
+            for conv_key in ("modeling_conventions", "conventions"):
+                conv_cfg = analytic_opts.get(conv_key)
+                if not isinstance(conv_cfg, dict):
+                    continue
+                conv_layer: dict[str, Any] = {}
+                for k in ("ici_latency_us_per_hop",
+                          "ici_flat_bw_gbs_per_device"):
+                    if k not in conv_cfg:
+                        continue
+                    raw_val = conv_cfg[k]
+                    val = (raw_val["value"] if isinstance(raw_val, dict)
+                           and "value" in raw_val else raw_val)
+                    if val is not None:
+                        conv_layer[k] = val
+                if conv_layer:
+                    hw_override_layers.append(conv_layer)
 
-    overridden_hw_params: dict[str, tuple[str, Any]] = {}
-    for ok, ov in raw_hw_overrides.items():
-        overridden_hw_params[ok] = (ok, ov)
-        for mapped_k in _override_to_hw_params.get(ok, ()):
-            overridden_hw_params[mapped_k] = (ok, ov)
+    overridden_hw_params = resolve_hw_override_attribution(*hw_override_layers)
 
     hw_sources_list: list[str] = []
     assumed_list: list[str] = []

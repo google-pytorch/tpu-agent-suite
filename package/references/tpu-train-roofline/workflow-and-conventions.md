@@ -215,14 +215,14 @@ or as natural-language prose in a Markdown document:
 | :--- | :--- | :--- |
 | `peak_bf16_tflops_per_chip` | number | `hw_overrides.bf16_tflops_per_chip` |
 | `peak_fp8_tflops_per_chip` | number | `hw_overrides.fp8_tflops_per_chip` |
-| `peak_vpu_bf16_tflops_per_chip` | number | `backend_options.analytic_roofline.conventions.peak_vpu_bf16_tflops_per_chip` |
-| `peak_vpu_fp32_tflops_per_chip` | number | `backend_options.analytic_roofline.conventions.peak_vpu_fp32_tflops_per_chip` |
+| `peak_vpu_bf16_tflops_per_chip` | number | `hw_overrides.vpu_bf16_tflops_per_chip` |
+| `peak_vpu_fp32_tflops_per_chip` | number | `hw_overrides.vpu_fp32_tflops_per_chip` |
 | `hbm_bw_gbs_per_chip` | number | `hw_overrides.hbm_bw_gbs_per_chip` |
 | `ici_link_bw_gbs_per_direction` | number (with `per_link`) | `hw_overrides.ici_bw_gbs_per_link` |
 | `ici_flat_bw_gbs_per_device` | number (with `flat_per_device`) | `hw_overrides.ici_flat_bw_gbs_per_device` |
 | `core_to_core_bw_gbs` | number | `hw_overrides.d2d_bw_gbs` |
 | `ici_latency_us_per_hop` | number | `hw_overrides.ici_latency_us` |
-| `efficiency_derates` | `"none"` | default in `analytic_roofline` (no field needed) |
+| `efficiency_derates` | `"none"` | retired in engine; omit (no field needed) |
 | `mxu_contraction_padding` | bool | `hw_overrides.mxu_contraction_padding = <bool>` (and `serving_config.mxu_contraction_padding = <bool>` for `decode`/`prefill`; or `hw_overrides.skip_mxu_pad_in_roofline = true` when `false`) |
 | `attention_low_contraction_half_rate` | `true` | `hw_overrides.flash_systolic_underfill = true` **and** `training_config.flash_systolic_underfill = true` |
 
@@ -263,8 +263,8 @@ or as natural-language prose in a Markdown document:
 | `weight_read_dtype` | dtype | `training_config.weight_read_dtype` (training) / `serving_config.weight_read_dtype` (decode, prefill) |
 | `swiglu_fused_in_vmem` | bool | `training_config.fuse_swiglu_vmem = <bool>` (training) / `serving_config.fuse_swiglu_vmem = <bool>` (decode, prefill) |
 | `moe_permute_fused_in_vmem` | bool | `training_config.vmem_fused_moe_roofline = <bool>` (training) / `serving_config.vmem_fused_moe_roofline = <bool>` (decode, prefill) |
-| `prompt_len` | integer | `serving_config.prompt_len` |
-| `kv_page_block_tokens` | integer | `serving_config.kv_block_size` **and** `serving_config.kv_page_block_tokens` |
+| `prompt_len` | integer | `serving_config.prompt_len` (workload input, not `conventions`) |
+| `kv_page_block_tokens` | integer | retired in engine; omit (no field needed) |
 | `mla_weight_absorption` | bool | `serving_config.mla_absorb_decode = <bool>` |
 | `attention_av_dtype` | dtype | `serving_config.attn_av_dtype` |
 | `attention_matmul_dtype` | `"activation"` or dtype | `serving_config.attn_matmul_dtype = "activation"` (or specified dtype) |

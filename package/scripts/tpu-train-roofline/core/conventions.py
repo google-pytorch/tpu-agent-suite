@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import math
 import types
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
@@ -24,18 +25,10 @@ from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 class ModelingConventions:
     """Typed analytical modeling conventions controlling hardware, formulas, and result assembly."""
 
-    # Group A: Hardware & Interconnect Conventions (13 keys)
-    peak_bf16_tflops_per_chip: float | None = None
-    peak_fp8_tflops_per_chip: float | None = None
-    peak_vpu_bf16_tflops_per_chip: float | None = None
-    peak_vpu_fp32_tflops_per_chip: float | None = None
-    hbm_bw_gbs_per_chip: float | None = None
+    # Group A: Hardware & Interconnect Conventions (5 keys)
     ici_bandwidth_model: Literal["per_link", "flat_per_device"] = "per_link"
-    ici_link_bw_gbs_per_direction: float | None = None
     ici_flat_bw_gbs_per_device: float | None = None
-    core_to_core_bw_gbs: float | None = None
     ici_latency_us_per_hop: float | None = None
-    efficiency_derates: Literal["default", "none"] = "default"
     mxu_contraction_padding: bool = False
     attention_low_contraction_half_rate: bool = False
 
@@ -59,9 +52,9 @@ class ModelingConventions:
     separate_master_weight_copy: bool = True
     fsdp_shards_vocab_tables: bool = True
 
-    # Group C: Component-Level Formula & Counting Conventions (30 fields; the
-    # three
-    # recompute_* fields are populated from a single "recompute" dict key)
+    # Group C: Component-Level Formula & Counting Conventions (33 logical keys;
+    # 35 dataclass fields including 3 recompute_* fields populated from a
+    # single "recompute" dict key)
     mla_weight_absorption: bool = True
     attention_av_dtype: str | None = None
     attention_matmul_dtype: str | None = None
@@ -71,9 +64,7 @@ class ModelingConventions:
     # (dV, dP, dQ, dK) = 5 matmuls [FA2] https://arxiv.org/abs/2307.08691.
     flash_attention_bwd_matmuls: int = 5
     kv_head_dim_sharded_over_tp: bool = False
-    kv_page_block_tokens: int | None = None
     moe_gmm_tile_m: int | None = None
-    prompt_len: int | None = None
     linear_attention_output_gate: bool = True
     linear_attention_state_dtype: str = "bf16"
     ep_dispatch_collective: Literal["all_to_all", "all_gather",
@@ -142,6 +133,18 @@ def _allowed_literal_values(hint: Any) -> tuple[Any, ...] | None:
     return None
 
 
+_MOVED_CONVENTION_HINTS: dict[str, str] = {
+    "peak_bf16_tflops_per_chip": "hw_overrides.bf16_tflops_per_chip",
+    "peak_fp8_tflops_per_chip": "hw_overrides.fp8_tflops_per_chip",
+    "peak_vpu_bf16_tflops_per_chip": "hw_overrides.vpu_bf16_tflops_per_chip",
+    "peak_vpu_fp32_tflops_per_chip": "hw_overrides.vpu_fp32_tflops_per_chip",
+    "hbm_bw_gbs_per_chip": "hw_overrides.hbm_bw_gbs_per_chip",
+    "ici_link_bw_gbs_per_direction": "hw_overrides.ici_bw_gbs_per_link",
+    "core_to_core_bw_gbs": "hw_overrides.d2d_bw_gbs",
+    "prompt_len": "serving_config.prompt_len",
+}
+
+
 def parse_modeling_conventions(
     *raw_dicts: dict[str, Any] | None, ) -> ModelingConventions:
     """Parses and merges one or more raw modeling_conventions dictionaries."""
@@ -174,6 +177,10 @@ def parse_modeling_conventions(
                 ]
             elif key in valid_fields:
                 setattr(conv, key, val)
+            elif key in _MOVED_CONVENTION_HINTS:
+                raise ValueError(
+                    f"Unknown modeling_conventions key {key!r};"
+                    f" use {_MOVED_CONVENTION_HINTS[key]} instead.")
             else:
                 raise ValueError(f"Unknown modeling_conventions key {key!r}.")
 
@@ -190,5 +197,23 @@ def parse_modeling_conventions(
                 raise ValueError(
                     f"Unsupported {field_name} {current!r}; must be one of"
                     f" {allowed!r}.")
+
+    if conv.ici_latency_us_per_hop is not None:
+        val = conv.ici_latency_us_per_hop
+        if (isinstance(val, bool) or not isinstance(val, (int, float))
+                or not math.isfinite(float(val)) or float(val) < 0.0):
+            raise ValueError(
+                f"Invalid ici_latency_us_per_hop {val!r}; expected a finite"
+                " number >= 0.0.")
+        conv.ici_latency_us_per_hop = float(val)
+
+    if conv.ici_flat_bw_gbs_per_device is not None:
+        val = conv.ici_flat_bw_gbs_per_device
+        if (isinstance(val, bool) or not isinstance(val, (int, float))
+                or not math.isfinite(float(val)) or float(val) <= 0.0):
+            raise ValueError(
+                f"Invalid ici_flat_bw_gbs_per_device {val!r}; expected a"
+                " finite number > 0.0.")
+        conv.ici_flat_bw_gbs_per_device = float(val)
 
     return conv

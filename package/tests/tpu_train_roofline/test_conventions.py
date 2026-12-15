@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import math
 import unittest
 from typing import Any
@@ -23,15 +24,21 @@ from typing import Any
 from package.tests.tpu_train_roofline import RooflineImportGuard, fixtures
 
 _IMPORT_GUARD = RooflineImportGuard()
+api_mod: Any = None
+cli_mod: Any = None
+conventions_mod: Any = None
+efficiency_mod: Any = None
 evaluate_roofline: Any = None
 resolve_input_spec: Any = None
 invoke_component: Any = None
 
 
 def setUpModule() -> None:
+    global api_mod, cli_mod, conventions_mod, efficiency_mod
     global evaluate_roofline, resolve_input_spec, invoke_component
-    (api_mod, resolver_mod,
-     registry_mod) = _IMPORT_GUARD.enter("api", "core.resolver",
+    (api_mod, cli_mod, conventions_mod, efficiency_mod, resolver_mod,
+     registry_mod) = _IMPORT_GUARD.enter("api", "cli", "core.conventions",
+                                         "core.efficiency", "core.resolver",
                                          "core.registry")
     evaluate_roofline = api_mod.evaluate_roofline
     resolve_input_spec = resolver_mod.resolve_input_spec
@@ -251,7 +258,6 @@ class ConventionsTest(unittest.TestCase):
                     "ep_combine_dtype": "bf16",
                 },
                 modeling_conventions={
-                    "efficiency_derates": "none",
                     "pricing_model": "first_principles_roofline",
                     "ep_dispatch_collective": "all_gather",
                     "linear_attention_state_dtype": "bf16",
@@ -277,7 +283,6 @@ class ConventionsTest(unittest.TestCase):
                     "dp_comm_pipe": "BW_DCN",
                 },
                 modeling_conventions={
-                    "efficiency_derates": "none",
                     "pricing_model": "first_principles_roofline",
                     "comm_compute_overlap": "none",
                 },
@@ -304,7 +309,6 @@ class ConventionsTest(unittest.TestCase):
                 regime="decode",
                 parameters=decode_params,
                 modeling_conventions={
-                    "efficiency_derates": "none",
                     "mxu_contraction_padding": False,
                 },
             ))
@@ -314,7 +318,6 @@ class ConventionsTest(unittest.TestCase):
                 regime="decode",
                 parameters=decode_params,
                 modeling_conventions={
-                    "efficiency_derates": "none",
                     "mxu_contraction_padding": True,
                 },
             ))
@@ -333,7 +336,6 @@ class ConventionsTest(unittest.TestCase):
                     "TP": 8
                 },
                 modeling_conventions={
-                    "efficiency_derates": "none",
                     "pricing_model": "roofline_with_link_latency",
                     "kv_head_dim_sharded_over_tp": True,
                     "tp_logits_all_gather": True,
@@ -361,7 +363,6 @@ class ConventionsTest(unittest.TestCase):
                 regime="decode",
                 parameters=decode_params,
                 modeling_conventions={
-                    "efficiency_derates": "none",
                     "ep_comm_compute_overlap": "serial",
                 },
             ))
@@ -371,7 +372,6 @@ class ConventionsTest(unittest.TestCase):
                 regime="decode",
                 parameters=decode_params,
                 modeling_conventions={
-                    "efficiency_derates": "none",
                     "ep_comm_compute_overlap": "overlapped",
                 },
             ))
@@ -381,7 +381,6 @@ class ConventionsTest(unittest.TestCase):
                 regime="decode",
                 parameters=decode_params,
                 modeling_conventions={
-                    "efficiency_derates": "none",
                     "ep_comm_compute_overlap": "auto",
                     "ping_pong_microbatches": 1,
                 },
@@ -392,7 +391,6 @@ class ConventionsTest(unittest.TestCase):
                 regime="decode",
                 parameters=decode_params,
                 modeling_conventions={
-                    "efficiency_derates": "none",
                     "ep_comm_compute_overlap": "auto",
                     "ping_pong_microbatches": 2,
                 },
@@ -426,7 +424,6 @@ class ConventionsTest(unittest.TestCase):
                 regime="training",
                 parameters=train_params,
                 modeling_conventions={
-                    "efficiency_derates": "none",
                     "fsdp_weight_gather": "forward_gather_only",
                     "comm_compute_overlap": "per_pass_module",
                 },
@@ -437,7 +434,6 @@ class ConventionsTest(unittest.TestCase):
                 regime="training",
                 parameters=train_params,
                 modeling_conventions={
-                    "efficiency_derates": "none",
                     "fsdp_weight_gather": "forward_gather_only",
                     "comm_compute_overlap": "default",
                 },
@@ -542,8 +538,8 @@ class ConventionsTest(unittest.TestCase):
             ["step_time_ms"],
         )
 
-    def test_hbm_budget_transients_and_kv_page_block_tokens(self) -> None:
-        """Verifies decode/training transient buffers and paged KV block metadata."""
+    def test_hbm_budget_transients_and_no_kv_page_metadata(self) -> None:
+        """Verifies decode/training transient buffers and absence of KV page metadata."""
         dec = evaluate_roofline(
             _make_spec(
                 "deepseek_v3",
@@ -603,7 +599,7 @@ class ConventionsTest(unittest.TestCase):
         self.assertGreater(train_buf1["hbm_budget"]["transient_buffers_gb"],
                            0.0)
 
-        res_paged = evaluate_roofline(
+        res_decode = evaluate_roofline(
             _make_spec(
                 "dense_70b",
                 regime="decode",
@@ -613,27 +609,10 @@ class ConventionsTest(unittest.TestCase):
                     "S": 4096,
                     "TP": 8
                 },
-                modeling_conventions={"kv_page_block_tokens": 256},
             ))
-        res_unpaged = evaluate_roofline(
-            _make_spec(
-                "dense_70b",
-                regime="decode",
-                parameters={
-                    "B": 64,
-                    "S_q": 1,
-                    "S": 4096,
-                    "TP": 8
-                },
-                modeling_conventions={"kv_page_block_tokens": None},
-            ))
-        self.assertGreater(
-            res_paged["summary"]["total_hbm_bytes"],
-            res_unpaged["summary"]["total_hbm_bytes"],
-        )
-        attn_mod = next(m for m in res_paged["modules"]
+        attn_mod = next(m for m in res_decode["modules"]
                         if "attention" in m["component_id"])
-        self.assertTrue(
+        self.assertFalse(
             any(t["name"] == "Paged KV Block-Table Metadata Read"
                 for t in attn_mod["memory_terms"]))
 
@@ -830,6 +809,1003 @@ class ConventionsTest(unittest.TestCase):
         gqa_out = invoke_component(gqa_comp_cfg["component"], gqa_ctx)
         kv_read_total = sum(op.kv_read_bytes for op in gqa_out.op_descriptors)
         self.assertGreater(kv_read_total, 0.0)
+
+    def test_retired_and_moved_conventions_rejected_and_count_52(self) -> None:
+        """Rejects retired/moved convention keys and verifies 52 keys remain."""
+        mc = conventions_mod.ModelingConventions
+        logical_keys = {
+            f.name
+            for f in dataclasses.fields(mc) if f.name not in (
+                "explicit_keys",
+                "rationales",
+                "recompute_policy",
+                "recompute_saved_on_device",
+                "recompute_offloaded_to_host",
+            )
+        } | {"recompute"}
+        self.assertEqual(len(logical_keys), 52)
+
+        moved_expectations = {
+            "peak_bf16_tflops_per_chip": (
+                1000.0,
+                "hw_overrides.bf16_tflops_per_chip",
+            ),
+            "peak_fp8_tflops_per_chip": (
+                2000.0,
+                "hw_overrides.fp8_tflops_per_chip",
+            ),
+            "peak_vpu_bf16_tflops_per_chip": (
+                42.0,
+                "hw_overrides.vpu_bf16_tflops_per_chip",
+            ),
+            "peak_vpu_fp32_tflops_per_chip": (
+                21.0,
+                "hw_overrides.vpu_fp32_tflops_per_chip",
+            ),
+            "hbm_bw_gbs_per_chip": (
+                3000.0,
+                "hw_overrides.hbm_bw_gbs_per_chip",
+            ),
+            "ici_link_bw_gbs_per_direction": (
+                120.0,
+                "hw_overrides.ici_bw_gbs_per_link",
+            ),
+            "core_to_core_bw_gbs": (700.0, "hw_overrides.d2d_bw_gbs"),
+            "prompt_len": (1024, "serving_config.prompt_len"),
+        }
+        for key, (val, hint) in moved_expectations.items():
+            with self.subTest(moved_key=key):
+                with self.assertRaises(ValueError) as ctx:
+                    conventions_mod.parse_modeling_conventions({key: val})
+                self.assertIn(hint, str(ctx.exception))
+
+        for retired_key, val in (
+            ("efficiency_derates", "none"),
+            ("kv_page_block_tokens", 256),
+        ):
+            with self.subTest(retired_key=retired_key):
+                with self.assertRaises(ValueError):
+                    conventions_mod.parse_modeling_conventions(
+                        {retired_key: val})
+
+    def test_consolidated_hw_rate_overrides_and_prompt_len(self) -> None:
+        """Verifies all 7 hw_overrides rate keys and serving_config.prompt_len."""
+        base_params, base_comps = fixtures.get_arch_fixture("llama3_8b")
+        base_spec: dict[str, Any] = {
+            "model": "custom",
+            "model_overrides": {
+                "name": "llama3_8b",
+                **base_params,
+            },
+            "components": copy.deepcopy(base_comps),
+            "hardware": "v7x_2x2x1",
+            "regime": "decode",
+            "parallelism": {
+                "tp": 2,
+                "ep": 1,
+                "dp": 4
+            },
+            "serving_config": {
+                "batch_size": 16,
+                "context_len": 2048,
+                "prompt_len": 768,
+            },
+        }
+        base_res = api_mod.evaluate_roofline_spec(base_spec)
+        self.assertEqual(int(base_res.symbols["ISL"]), 768)
+
+        # Canonical short names on dual-core v7x divide per-chip rates by 2.
+        canonical_spec = copy.deepcopy(base_spec)
+        canonical_spec["hw_overrides"] = {
+            "bf16_tflops_per_chip": 1200.0,
+            "fp8_tflops_per_chip": 2600.0,
+            "vpu_bf16_tflops_per_chip": 60.0,
+            "vpu_fp32_tflops_per_chip": 30.0,
+            "hbm_bw_gbs_per_chip": 4000.0,
+            "ici_bw_gbs_per_link": 150.0,
+            "d2d_bw_gbs": 900.0,
+        }
+        can_res = api_mod.evaluate_roofline_spec(canonical_spec)
+        self._assert_close(can_res.symbols["Peak_MXU_BF16"], 600.0)
+        self._assert_close(can_res.symbols["Peak_MXU_FP8"], 1300.0)
+        self._assert_close(can_res.symbols["Peak_VPU_BF16"], 30.0)
+        self._assert_close(can_res.symbols["Peak_VPU"], 30.0)
+        self._assert_close(can_res.symbols["Peak_VPU_FP32"], 15.0)
+        self._assert_close(can_res.symbols["BW_HBM"], 2000.0)
+        self._assert_close(can_res.symbols["BW_ICI"], 150.0)
+        self._assert_close(can_res.symbols["BW_D2D"], 900.0)
+
+        # Dual-core chip granularity uses full per-chip rates without division.
+        chip_spec = copy.deepcopy(canonical_spec)
+        chip_spec["device_granularity"] = "chip"
+        chip_spec["parallelism"] = {"tp": 2, "ep": 1, "dp": 2}
+        chip_res = api_mod.evaluate_roofline_spec(chip_spec)
+        self._assert_close(chip_res.symbols["Peak_MXU_BF16"], 1200.0)
+        self._assert_close(chip_res.symbols["Peak_VPU_BF16"], 60.0)
+        self._assert_close(chip_res.symbols["BW_HBM"], 4000.0)
+        self._assert_close(chip_res.symbols["BW_D2D"], 900.0)
+
+        # Single-core v6e legacy alias names apply and suppress hardware.assumed.
+        v6e_spec = copy.deepcopy(base_spec)
+        v6e_spec["hardware"] = "v6e_8"
+        v6e_spec["hw_overrides"] = {
+            "peak_bf16_tflops_per_chip": 800.0,
+            "peak_vpu_bf16_tflops_per_chip": 44.0,
+            "peak_vpu_fp32_tflops_per_chip": 22.0,
+            "hbm_bw_gbs_per_chip": 1200.0,
+            "ici_link_bw_gbs_per_direction": 180.0,
+        }
+        v6e_res = api_mod.evaluate_roofline_spec(v6e_spec)
+        self._assert_close(v6e_res.symbols["Peak_MXU_BF16"], 800.0)
+        self._assert_close(v6e_res.symbols["Peak_VPU_BF16"], 44.0)
+        self._assert_close(v6e_res.symbols["Peak_VPU_FP32"], 22.0)
+        self._assert_close(v6e_res.symbols["BW_HBM"], 1200.0)
+        self._assert_close(v6e_res.symbols["BW_ICI"], 180.0)
+
+        cli_payload = cli_mod.build_agent_result_payload(
+            spec_dict=v6e_spec,
+            roofline_payload={
+                "summary": {
+                    "total_step_time_ms": 1.0,
+                    "overall_bound": "Memory"
+                }
+            },
+            artifacts=["/tmp/roofline_data.json"],
+        )
+        assumed_keys = {
+            item.split("=", 1)[0]
+            for item in cli_payload["hardware"].get("assumed", [])
+        }
+        self.assertNotIn("Peak_VPU_BF16", assumed_keys)
+        self.assertNotIn("Peak_VPU_FP32", assumed_keys)
+        sources_text = "\n".join(cli_payload["hardware"]["sources"])
+        self.assertIn("Peak_VPU_BF16: caller/KB override", sources_text)
+
+        # Direct evaluate_roofline / resolve_input_spec(..., hardware_overrides=...).
+        direct_spec = _make_spec(
+            "dense_70b",
+            regime="decode",
+            hardware_preset="tpu_v6e",
+            parameters={
+                "B": 16,
+                "S_q": 1,
+                "S": 1024,
+                "TP": 8
+            },
+            hardware_overrides={
+                "bf16_tflops_per_chip": 459.0,
+                "vpu_bf16_tflops_per_chip": 28.6,
+                "hbm_bw_gbs_per_chip": 1000.0,
+            },
+        )
+        direct_wl = resolve_input_spec(direct_spec)
+        self._assert_close(direct_wl.symbols["Peak_MXU_BF16"], 459.0)
+        self._assert_close(direct_wl.symbols["Peak_VPU_BF16"], 28.6)
+        self._assert_close(direct_wl.symbols["BW_HBM"], 1000.0)
+        direct_baseline = evaluate_roofline(
+            _make_spec(
+                "dense_70b",
+                regime="decode",
+                hardware_preset="tpu_v6e",
+                parameters={
+                    "B": 16,
+                    "S_q": 1,
+                    "S": 1024,
+                    "TP": 8
+                },
+            ))
+        direct_out = evaluate_roofline(direct_spec)
+        self.assertGreater(
+            direct_out["summary"]["total_memory_time_ms"],
+            direct_baseline["summary"]["total_memory_time_ms"],
+        )
+        direct_assumed = {
+            a["symbol"]
+            for a in direct_out.get("hardware_assumptions", [])
+        }
+        self.assertNotIn("Peak_VPU_BF16", direct_assumed)
+
+        # Prefill uses serving_config.prompt_len cleanly for both S and ISL.
+        prefill_spec = copy.deepcopy(base_spec)
+        prefill_spec["regime"] = "prefill"
+        prefill_spec["parallelism"] = {"tp": 2, "dp": 4}
+        prefill_spec["serving_config"] = {
+            "batch_size": 1,
+            "prompt_len": 1536,
+        }
+        prefill_res = api_mod.evaluate_roofline_spec(prefill_spec)
+        self.assertEqual(int(prefill_res.symbols["S"]), 1536)
+        self.assertEqual(int(prefill_res.symbols["S_q"]), 1536)
+        self.assertEqual(int(prefill_res.symbols["ISL"]), 1536)
+
+        # backend_options.analytic_roofline.hardware_overrides overrides
+        # preset-scaled keys under device_granularity='chip' on v7x.
+        bo_chip_spec = copy.deepcopy(base_spec)
+        bo_chip_spec["device_granularity"] = "chip"
+        bo_chip_spec["parallelism"] = {"tp": 2, "ep": 1, "dp": 2}
+        bo_chip_spec["backend_options"] = {
+            "analytic_roofline": {
+                "hardware_overrides": {
+                    "vpu_bf16_tflops_per_chip": 88.0,
+                }
+            }
+        }
+        bo_chip_res = api_mod.evaluate_roofline_spec(bo_chip_spec)
+        self._assert_close(bo_chip_res.symbols["Peak_VPU_BF16"], 88.0)
+
+        # Simultaneous bf16_tflops_per_chip + fp8_tflops_per_chip attributes
+        # Peak_MXU_FP8 specifically to fp8_tflops_per_chip.
+        both_spec = copy.deepcopy(base_spec)
+        both_spec["hardware"] = "v6e_8"
+        both_spec["hw_overrides"] = {
+            "bf16_tflops_per_chip": 800.0,
+            "fp8_tflops_per_chip": 1900.0,
+        }
+        both_payload = cli_mod.build_agent_result_payload(
+            spec_dict=both_spec,
+            roofline_payload={
+                "summary": {
+                    "total_step_time_ms": 1.0,
+                    "overall_bound": "Memory"
+                }
+            },
+            artifacts=["/tmp/roofline_data.json"],
+        )
+        both_sources = "\n".join(both_payload["hardware"]["sources"])
+        self.assertIn(
+            "Peak_MXU_BF16: caller/KB override (bf16_tflops_per_chip=800.0)",
+            both_sources)
+        self.assertIn(
+            "Peak_MXU_FP8: caller/KB override (fp8_tflops_per_chip=1900.0)",
+            both_sources)
+
+        # Invalid hardware rate override values (bool / <=0 / string) fail fast.
+        for bad_val in (True, 0, -5.0, "fast"):
+            bad_spec = copy.deepcopy(base_spec)
+            bad_spec["hw_overrides"] = {"bf16_tflops_per_chip": bad_val}
+            with self.subTest(bad_val=bad_val):
+                with self.assertRaises(ValueError):
+                    api_mod.evaluate_roofline_spec(bad_spec)
+
+        # None values in hardware_overrides must not strip preset assumptions.
+        none_out = evaluate_roofline(
+            _make_spec(
+                "dense_70b",
+                regime="decode",
+                hardware_preset="tpu_v6e",
+                parameters={
+                    "B": 16,
+                    "S_q": 1,
+                    "S": 1024,
+                    "TP": 8
+                },
+                hardware_overrides={
+                    "bf16_tflops_per_chip": None,
+                    "vpu_bf16_tflops_per_chip": None,
+                },
+            ))
+        none_assumed = {
+            a["symbol"]
+            for a in none_out.get("hardware_assumptions", [])
+        }
+        self.assertIn("Peak_VPU_BF16", none_assumed)
+
+        # backend_options bf16 override must not clobber explicit hw_overrides fp8.
+        layered_spec = copy.deepcopy(base_spec)
+        layered_spec["hw_overrides"] = {
+            "bf16_tflops_per_chip": 1200.0,
+            "fp8_tflops_per_chip": 3000.0,
+        }
+        layered_spec["backend_options"] = {
+            "analytic_roofline": {
+                "hardware_overrides": {
+                    "bf16_tflops_per_chip": 1400.0,
+                }
+            }
+        }
+        layered_res = api_mod.evaluate_roofline_spec(layered_spec)
+        self._assert_close(layered_res.symbols["Peak_MXU_BF16"], 700.0)
+        self._assert_close(layered_res.symbols["Peak_MXU_FP8"], 1500.0)
+
+        # Canonical keys take precedence over legacy aliases regardless of order.
+        order_spec = copy.deepcopy(base_spec)
+        order_spec["hardware"] = "v6e_8"
+        order_spec["hw_overrides"] = {
+            "bf16_tflops_per_chip": 800.0,
+            "peak_bf16_tflops_per_chip": 500.0,
+        }
+        order_payload = cli_mod.build_agent_result_payload(
+            spec_dict=order_spec,
+            roofline_payload={
+                "summary": {
+                    "total_step_time_ms": 1.0,
+                    "overall_bound": "Memory"
+                }
+            },
+            artifacts=["/tmp/roofline_data.json"],
+        )
+        self.assertIn(
+            "Peak_MXU_BF16: caller/KB override (bf16_tflops_per_chip=800.0)",
+            "\n".join(order_payload["hardware"]["sources"]),
+        )
+
+    def test_hw_override_layer_precedence_latency_capacity_and_prompt_len_validation(
+            self) -> None:
+        """Regression tests for None/bool/numeric hw_overrides, cross-layer precedence, Path B, and prompt_len."""
+        base_params, base_comps = fixtures.get_arch_fixture("llama3_8b")
+        base_spec: dict[str, Any] = {
+            "model": "custom",
+            "model_overrides": {
+                "name": "llama3_8b",
+                **base_params,
+            },
+            "components": copy.deepcopy(base_comps),
+            "hardware": "v7x_2x2x1",
+            "regime": "decode",
+            "parallelism": {
+                "tp": 2,
+                "ep": 1,
+                "dp": 4
+            },
+            "serving_config": {
+                "batch_size": 16,
+                "context_len": 2048,
+            },
+        }
+
+        # 1. None for ici_latency_us / ici_flat_bw_gbs_per_device preserves preset defaults without TypeError.
+        for none_key in ("ici_latency_us", "ici_flat_bw_gbs_per_device"):
+            with self.subTest(none_key=none_key):
+                none_spec = copy.deepcopy(base_spec)
+                none_spec["hw_overrides"] = {none_key: None}
+                none_res = api_mod.evaluate_roofline_spec(none_spec)
+                self._assert_close(none_res.symbols["ICI_LATENCY_US"], 1.0)
+                self.assertNotIn("BW_ICI_FLAT", none_res.symbols)
+                self.assertEqual(
+                    none_res.engine_spec["modeling_conventions"]
+                    ["pricing_model"],
+                    "first_principles_roofline",
+                )
+
+        # Zero ici_latency_us sets ICI_LATENCY_US=0.0 and keeps first_principles_roofline.
+        zero_lat_spec = copy.deepcopy(base_spec)
+        zero_lat_spec["hw_overrides"] = {"ici_latency_us": 0.0}
+        zero_lat_res = api_mod.evaluate_roofline_spec(zero_lat_spec)
+        self._assert_close(zero_lat_res.symbols["ICI_LATENCY_US"], 0.0)
+        self.assertEqual(
+            zero_lat_res.engine_spec["modeling_conventions"]["pricing_model"],
+            "first_principles_roofline",
+        )
+
+        # Invalid ici_latency_us / ici_flat_bw_gbs_per_device values raise ValueError.
+        for key, bad_vals in (
+            ("ici_latency_us", (True, -1.0, float("nan"), float("inf"))),
+            ("ici_flat_bw_gbs_per_device", (True, 0.0, -5.0, float("nan"),
+                                            float("inf"))),
+        ):
+            for bad_val in bad_vals:
+                with self.subTest(key=key, bad_val=bad_val):
+                    bad_spec = copy.deepcopy(base_spec)
+                    bad_spec["hw_overrides"] = {key: bad_val}
+                    with self.assertRaises(ValueError):
+                        api_mod.evaluate_roofline_spec(bad_spec)
+
+        # 2. Alias ici_latency_us_per_hop in hw_overrides & backend_options applies cleanly in engine and cli.py.
+        alias_lat_spec = copy.deepcopy(base_spec)
+        alias_lat_spec["hw_overrides"] = {"ici_latency_us_per_hop": 2.5}
+        alias_lat_res = api_mod.evaluate_roofline_spec(alias_lat_spec)
+        self._assert_close(alias_lat_res.symbols["ICI_LATENCY_US"], 2.5)
+        self.assertEqual(
+            alias_lat_res.engine_spec["modeling_conventions"]["pricing_model"],
+            "roofline_with_link_latency",
+        )
+        alias_lat_payload = cli_mod.build_agent_result_payload(
+            spec_dict=alias_lat_spec,
+            roofline_payload=alias_lat_res.native_result,
+            artifacts=["/tmp/roofline_data.json"],
+        )
+        self.assertIn(
+            "ICI_LATENCY_US: caller/KB override (ici_latency_us_per_hop=2.5)",
+            "\n".join(alias_lat_payload["hardware"]["sources"]),
+        )
+
+        bo_lat_spec = copy.deepcopy(base_spec)
+        bo_lat_spec["backend_options"] = {
+            "analytic_roofline": {
+                "hardware_overrides": {
+                    "ici_latency_us": 2.5,
+                    "ici_flat_bw_gbs_per_device": 150.0,
+                }
+            }
+        }
+        bo_lat_res = api_mod.evaluate_roofline_spec(bo_lat_spec)
+        self._assert_close(bo_lat_res.symbols["ICI_LATENCY_US"], 2.5)
+        self._assert_close(bo_lat_res.symbols["BW_ICI_FLAT"], 150.0)
+        bo_lat_payload = cli_mod.build_agent_result_payload(
+            spec_dict=bo_lat_spec,
+            roofline_payload=bo_lat_res.native_result,
+            artifacts=["/tmp/roofline_data.json"],
+        )
+        self.assertIn(
+            "ICI_LATENCY_US: caller/KB override (ici_latency_us=2.5)",
+            "\n".join(bo_lat_payload["hardware"]["sources"]),
+        )
+
+        # Path B evaluate_roofline handles hbm_capacity_gib_per_chip and ici_latency_us and strips assumptions.
+        path_b_spec = _make_spec(
+            "dense_70b",
+            regime="decode",
+            hardware_preset="tpu_v6e",
+            parameters={
+                "B": 16,
+                "S_q": 1,
+                "S": 1024,
+                "TP": 8
+            },
+            hardware_overrides={
+                "hbm_capacity_gib_per_chip": 256.0,
+                "ici_latency_us": 2.5,
+            },
+        )
+        path_b_wl = resolve_input_spec(path_b_spec)
+        self._assert_close(path_b_wl.symbols["HBM_CAPACITY_GB"], 256.0)
+        self._assert_close(path_b_wl.symbols["ICI_LATENCY_US"], 2.5)
+        path_b_out = evaluate_roofline(path_b_spec)
+        path_b_assumed = {
+            a["symbol"]
+            for a in path_b_out.get("hardware_assumptions", [])
+        }
+        self.assertNotIn("HBM_CAPACITY_GB", path_b_assumed)
+        self.assertNotIn("ICI_LATENCY_US", path_b_assumed)
+
+        # 3. Cross-layer precedence (including wrapped convention value dict).
+        for conv_lat_val in (5.0, {"value": 5.0, "rationale": "x"}):
+            with self.subTest(conv_lat_val=conv_lat_val):
+                prec_spec = copy.deepcopy(base_spec)
+                prec_spec["hw_overrides"] = {
+                    "bf16_tflops_per_chip": 1200.0,
+                    "ici_latency_us": 2.5,
+                }
+                prec_spec["backend_options"] = {
+                    "analytic_roofline": {
+                        "hardware_overrides": {
+                            "peak_bf16_tflops_per_chip": 1400.0,
+                        },
+                        "conventions": {
+                            "ici_latency_us_per_hop": conv_lat_val,
+                        },
+                    }
+                }
+                prec_res = api_mod.evaluate_roofline_spec(prec_spec)
+                self._assert_close(prec_res.symbols["Peak_MXU_BF16"], 700.0)
+                self._assert_close(prec_res.symbols["ICI_LATENCY_US"], 5.0)
+                prec_payload = cli_mod.build_agent_result_payload(
+                    spec_dict=prec_spec,
+                    roofline_payload=prec_res.native_result,
+                    artifacts=["/tmp/roofline_data.json"],
+                )
+                prec_sources = "\n".join(prec_payload["hardware"]["sources"])
+                self.assertIn(
+                    "Peak_MXU_BF16: caller/KB override (peak_bf16_tflops_per_chip=1400.0)",
+                    prec_sources,
+                )
+                self.assertIn(
+                    "ICI_LATENCY_US: caller/KB override (ici_latency_us_per_hop=5.0)",
+                    prec_sources,
+                )
+
+        # 4. hbm_capacity_gib_per_chip rejects bool, <=0, nan, inf.
+        for bad_cap in (True, 0.0, -5.0, float("nan"), float("inf")):
+            with self.subTest(bad_cap=bad_cap):
+                bad_cap_spec = copy.deepcopy(base_spec)
+                bad_cap_spec["hw_overrides"] = {
+                    "hbm_capacity_gib_per_chip": bad_cap
+                }
+                with self.assertRaises(ValueError):
+                    api_mod.evaluate_roofline_spec(bad_cap_spec)
+
+        # 5. serving_config.prompt_len rejects invalid values in decode and prefill, accepts positive ints.
+        for regime in ("decode", "prefill"):
+            ok_spec = copy.deepcopy(base_spec)
+            ok_spec["regime"] = regime
+            ok_spec["serving_config"] = {
+                "batch_size": 16,
+                "context_len": 2048,
+                "prompt_len": 512,
+            }
+            ok_res = api_mod.evaluate_roofline_spec(ok_spec)
+            self.assertEqual(int(ok_res.symbols["ISL"]), 512)
+
+            for bad_pl in (-10, 0, True, False, 1.5, "abc"):
+                with self.subTest(regime=regime, bad_prompt_len=bad_pl):
+                    bad_pl_spec = copy.deepcopy(base_spec)
+                    bad_pl_spec["regime"] = regime
+                    bad_pl_spec["serving_config"] = {
+                        "batch_size": 16,
+                        "context_len": 2048,
+                        "prompt_len": bad_pl,
+                    }
+                    with self.assertRaises(ValueError):
+                        api_mod.evaluate_roofline_spec(bad_pl_spec)
+
+    def test_direct_symbol_and_none_hw_override_precedence(self) -> None:
+        """Regression tests for direct symbol vs rate overrides and Path B None filtering."""
+        base_params, base_comps = fixtures.get_arch_fixture("llama3_8b")
+        base_spec: dict[str, Any] = {
+            "model": "custom",
+            "model_overrides": {
+                "name": "llama3_8b",
+                **base_params,
+            },
+            "components": copy.deepcopy(base_comps),
+            "hardware": "v7x_2x2x1",
+            "regime": "decode",
+            "parallelism": {
+                "tp": 2,
+                "ep": 1,
+                "dp": 4
+            },
+            "serving_config": {
+                "batch_size": 16,
+                "context_len": 2048,
+            },
+        }
+
+        # 1a. bf16_tflops_per_chip + explicit Peak_MXU_FP8 keeps Peak_MXU_FP8=2000.0.
+        fp8_sym_spec = copy.deepcopy(base_spec)
+        fp8_sym_spec["hw_overrides"] = {
+            "bf16_tflops_per_chip": 1200.0,
+            "Peak_MXU_FP8": 2000.0,
+        }
+        fp8_sym_res = api_mod.evaluate_roofline_spec(fp8_sym_spec)
+        self._assert_close(fp8_sym_res.symbols["Peak_MXU_BF16"], 600.0)
+        self._assert_close(fp8_sym_res.symbols["Peak_MXU_FP8"], 2000.0)
+        fp8_sym_payload = cli_mod.build_agent_result_payload(
+            spec_dict=fp8_sym_spec,
+            roofline_payload=fp8_sym_res.native_result,
+            artifacts=["/tmp/roofline_data.json"],
+        )
+        fp8_sym_sources = "\n".join(fp8_sym_payload["hardware"]["sources"])
+        self.assertIn(
+            "Peak_MXU_BF16: caller/KB override (bf16_tflops_per_chip=1200.0)",
+            fp8_sym_sources,
+        )
+        self.assertIn(
+            "Peak_MXU_FP8: caller/KB override (Peak_MXU_FP8=2000.0)",
+            fp8_sym_sources,
+        )
+
+        # 1b. Cross-layer: higher layer bf16_tflops_per_chip overrides lower layer Peak_MXU_BF16.
+        cross_spec = copy.deepcopy(base_spec)
+        cross_spec["hw_overrides"] = {"Peak_MXU_BF16": 500.0}
+        cross_spec["backend_options"] = {
+            "analytic_roofline": {
+                "hardware_overrides": {
+                    "bf16_tflops_per_chip": 1200.0,
+                }
+            }
+        }
+        cross_res = api_mod.evaluate_roofline_spec(cross_spec)
+        self._assert_close(cross_res.symbols["Peak_MXU_BF16"], 600.0)
+        cross_payload = cli_mod.build_agent_result_payload(
+            spec_dict=cross_spec,
+            roofline_payload=cross_res.native_result,
+            artifacts=["/tmp/roofline_data.json"],
+        )
+        self.assertIn(
+            "Peak_MXU_BF16: caller/KB override (bf16_tflops_per_chip=1200.0)",
+            "\n".join(cross_payload["hardware"]["sources"]),
+        )
+
+        # 2. Same-layer direct symbol beats rate key regardless of dict insertion order.
+        for same_layer_ov in (
+            {
+                "Peak_MXU_BF16": 500.0,
+                "bf16_tflops_per_chip": 1200.0
+            },
+            {
+                "bf16_tflops_per_chip": 1200.0,
+                "Peak_MXU_BF16": 500.0
+            },
+        ):
+            with self.subTest(same_layer_ov=same_layer_ov):
+                attr = efficiency_mod.resolve_hw_override_attribution(
+                    same_layer_ov)
+                self.assertEqual(attr.get("Peak_MXU_BF16"),
+                                 ("Peak_MXU_BF16", 500.0))
+                same_spec = copy.deepcopy(base_spec)
+                same_spec["hw_overrides"] = same_layer_ov
+                same_res = api_mod.evaluate_roofline_spec(same_spec)
+                self._assert_close(same_res.symbols["Peak_MXU_BF16"], 500.0)
+                same_payload = cli_mod.build_agent_result_payload(
+                    spec_dict=same_spec,
+                    roofline_payload=same_res.native_result,
+                    artifacts=["/tmp/roofline_data.json"],
+                )
+                self.assertIn(
+                    "Peak_MXU_BF16: caller/KB override (Peak_MXU_BF16=500.0)",
+                    "\n".join(same_payload["hardware"]["sources"]),
+                )
+
+        # 3. Path B: None direct symbol with rate override does not drop required parameter.
+        path_b_wl = resolve_input_spec(
+            _make_spec(
+                "dense_70b",
+                regime="decode",
+                hardware_preset="tpu_v6e",
+                parameters={
+                    "B": 16,
+                    "S_q": 1,
+                    "S": 1024,
+                    "TP": 8
+                },
+                hardware_overrides={
+                    "Peak_MXU_FP8": None,
+                    "fp8_tflops_per_chip": 3000.0,
+                },
+            ))
+        self._assert_close(path_b_wl.symbols["Peak_MXU_FP8"], 3000.0)
+
+        # 4. Direct ICI_LATENCY_US and BW_ICI_FLAT respect tier & layer precedence.
+        lat_cross_spec = copy.deepcopy(base_spec)
+        lat_cross_spec["hw_overrides"] = {"ici_latency_us": 2.5}
+        lat_cross_spec["backend_options"] = {
+            "analytic_roofline": {
+                "hardware_overrides": {
+                    "ICI_LATENCY_US": 5.0
+                }
+            }
+        }
+        lat_cross_res = api_mod.evaluate_roofline_spec(lat_cross_spec)
+        self._assert_close(lat_cross_res.symbols["ICI_LATENCY_US"], 5.0)
+        self.assertEqual(
+            lat_cross_res.engine_spec["modeling_conventions"]["pricing_model"],
+            "roofline_with_link_latency",
+        )
+        lat_cross_payload = cli_mod.build_agent_result_payload(
+            spec_dict=lat_cross_spec,
+            roofline_payload=lat_cross_res.native_result,
+            artifacts=["/tmp/roofline_data.json"],
+        )
+        self.assertIn(
+            "ICI_LATENCY_US: caller/KB override (ICI_LATENCY_US=5.0)",
+            "\n".join(lat_cross_payload["hardware"]["sources"]),
+        )
+
+        lat_same_spec = copy.deepcopy(base_spec)
+        lat_same_spec["hw_overrides"] = {
+            "ici_latency_us": 0.0,
+            "ICI_LATENCY_US": 5.0,
+        }
+        lat_same_res = api_mod.evaluate_roofline_spec(lat_same_spec)
+        self._assert_close(lat_same_res.symbols["ICI_LATENCY_US"], 5.0)
+        self.assertEqual(
+            lat_same_res.engine_spec["modeling_conventions"]["pricing_model"],
+            "roofline_with_link_latency",
+        )
+
+        flat_same_spec = copy.deepcopy(base_spec)
+        flat_same_spec["hw_overrides"] = {
+            "ici_flat_bw_gbs_per_device": 150.0,
+            "BW_ICI_FLAT": 200.0,
+        }
+        flat_same_res = api_mod.evaluate_roofline_spec(flat_same_spec)
+        self._assert_close(flat_same_res.symbols["BW_ICI_FLAT"], 200.0)
+        self.assertEqual(
+            flat_same_res.engine_spec["modeling_conventions"]
+            ["ici_bandwidth_model"],
+            "flat_per_device",
+        )
+
+        lat_rev_spec = copy.deepcopy(base_spec)
+        lat_rev_spec["hw_overrides"] = {"ICI_LATENCY_US": 5.0}
+        lat_rev_spec["backend_options"] = {
+            "analytic_roofline": {
+                "hardware_overrides": {
+                    "ici_latency_us": 2.5
+                }
+            }
+        }
+        lat_rev_res = api_mod.evaluate_roofline_spec(lat_rev_spec)
+        self._assert_close(lat_rev_res.symbols["ICI_LATENCY_US"], 2.5)
+
+        # 5. ici_flat_bw_gbs_per_device maps to BW_ICI_FLAT in attribution across layers.
+        self.assertEqual(
+            efficiency_mod.resolve_hw_override_attribution({
+                "ici_flat_bw_gbs_per_device":
+                300.0
+            }).get("BW_ICI_FLAT"),
+            ("ici_flat_bw_gbs_per_device", 300.0),
+        )
+        l1_flat = {"BW_ICI_FLAT": 200.0}
+        l2_flat = {"ici_flat_bw_gbs_per_device": 300.0}
+        self._assert_close(
+            efficiency_mod.apply_hw_override_layers((l1_flat, l2_flat),
+                                                    {})["BW_ICI_FLAT"],
+            300.0,
+        )
+        self.assertEqual(
+            efficiency_mod.resolve_hw_override_attribution(
+                l1_flat, l2_flat).get("BW_ICI_FLAT"),
+            ("ici_flat_bw_gbs_per_device", 300.0),
+        )
+
+        # 6. Direct hardware symbol overrides reject non-numeric/bool/non-finite/non-positive
+        # values in both Path A and Path B, while Peak_MXU_FP8 and ICI_LATENCY_US allow 0.0.
+        for bad_sym in ("Peak_MXU_BF16", "BW_HBM", "HBM_CAPACITY_GB"):
+            for bad_val in (
+                    0.0,
+                    -5.0,
+                    float("nan"),
+                    float("inf"),
+                    True,
+                    "not_a_number",
+                {
+                    "value": 500.0
+                },
+            ):
+                with self.subTest(bad_sym=bad_sym, bad_val=bad_val):
+                    bad_a = copy.deepcopy(base_spec)
+                    bad_a["hw_overrides"] = {bad_sym: bad_val}
+                    with self.assertRaises(ValueError):
+                        api_mod.evaluate_roofline_spec(bad_a)
+
+                    with self.assertRaises(ValueError):
+                        resolve_input_spec(
+                            _make_spec(
+                                "dense_70b",
+                                regime="decode",
+                                hardware_preset="tpu_v6e",
+                                parameters={
+                                    "B": 16,
+                                    "S_q": 1,
+                                    "S": 1024,
+                                    "TP": 8
+                                },
+                                hardware_overrides={bad_sym: bad_val},
+                            ))
+
+        zero_ok_a = copy.deepcopy(base_spec)
+        zero_ok_a["hw_overrides"] = {
+            "Peak_MXU_FP8": 0.0,
+            "ICI_LATENCY_US": 0.0,
+        }
+        zero_res_a = api_mod.evaluate_roofline_spec(zero_ok_a)
+        self._assert_close(zero_res_a.symbols["Peak_MXU_FP8"], 0.0)
+        self._assert_close(zero_res_a.symbols["ICI_LATENCY_US"], 0.0)
+        zero_res_b = resolve_input_spec(
+            _make_spec(
+                "dense_70b",
+                regime="decode",
+                hardware_preset="tpu_v6e",
+                parameters={
+                    "B": 16,
+                    "S_q": 1,
+                    "S": 1024,
+                    "TP": 8
+                },
+                hardware_overrides={
+                    "Peak_MXU_FP8": 0.0,
+                    "ICI_LATENCY_US": 0.0,
+                },
+            ))
+        self._assert_close(zero_res_b.symbols["Peak_MXU_FP8"], 0.0)
+        self._assert_close(zero_res_b.symbols["ICI_LATENCY_US"], 0.0)
+
+        # 7. Attribution ignores invalid non-numeric / bool / wrapped direct symbol values,
+        # and cli.py unwraps convention dict entries only from backend_options.analytic_roofline.
+        bad_attr = efficiency_mod.resolve_hw_override_attribution({
+            "bf16_tflops_per_chip":
+            1200.0,
+            "Peak_MXU_BF16":
+            "not_a_number",
+            "ICI_LATENCY_US":
+            True,
+            "BW_HBM": {
+                "value": 500.0
+            },
+            "BW_ICI":
+            float("nan"),
+        })
+        self.assertEqual(
+            bad_attr.get("Peak_MXU_BF16"),
+            ("bf16_tflops_per_chip", 1200.0),
+        )
+        self.assertNotIn("ICI_LATENCY_US", bad_attr)
+        self.assertNotIn("BW_HBM", bad_attr)
+        self.assertNotIn("BW_ICI", bad_attr)
+
+        conv_wrap_spec = copy.deepcopy(base_spec)
+        conv_wrap_spec["backend_options"] = {
+            "other_backend": {
+                "hardware_overrides": {
+                    "bf16_tflops_per_chip": 9999.0
+                }
+            },
+            "analytic_roofline": {
+                "modeling_conventions": {
+                    "pricing_model": "roofline_with_link_latency",
+                    "ici_latency_us_per_hop": {
+                        "value": 3.5,
+                        "rationale": "measured"
+                    },
+                }
+            },
+        }
+        conv_wrap_res = api_mod.evaluate_roofline_spec(conv_wrap_spec)
+        self._assert_close(conv_wrap_res.symbols["ICI_LATENCY_US"], 3.5)
+        conv_wrap_payload = cli_mod.build_agent_result_payload(
+            spec_dict=conv_wrap_spec,
+            roofline_payload=conv_wrap_res.native_result,
+            artifacts=["/tmp/roofline_data.json"],
+        )
+        conv_wrap_sources = "\n".join(conv_wrap_payload["hardware"]["sources"])
+        self.assertIn(
+            "ICI_LATENCY_US: caller/KB override (ici_latency_us_per_hop=3.5)",
+            conv_wrap_sources,
+        )
+        self.assertNotIn("9999.0", conv_wrap_sources)
+
+    def test_direct_ici_symbol_override_isolation_and_convention_validation(
+        self, ) -> None:
+        """Verifies direct ICI_LATENCY_US/BW_ICI_FLAT isolation and numeric validation."""
+        base_params, base_comps = fixtures.get_arch_fixture("llama3_8b")
+        base_spec: dict[str, Any] = {
+            "model": "custom",
+            "model_overrides": {
+                "name": "llama3_8b",
+                **base_params,
+            },
+            "components": copy.deepcopy(base_comps),
+            "hardware": "v7x_2x2x1",
+            "regime": "decode",
+            "parallelism": {
+                "tp": 2,
+                "ep": 1,
+                "dp": 2,
+                "pp": 2,
+            },
+            "serving_config": {
+                "batch_size": 16,
+                "context_len": 2048,
+            },
+        }
+
+        # 1. Direct ICI_LATENCY_US without ici_latency_us does not leak
+        # ici_latency_us_per_hop or enable latency on pp=2.
+        base_res = api_mod.evaluate_roofline_spec(copy.deepcopy(base_spec))
+        lat_only_spec = copy.deepcopy(base_spec)
+        lat_only_spec["hw_overrides"] = {"ICI_LATENCY_US": 5.0}
+        lat_only_res = api_mod.evaluate_roofline_spec(lat_only_spec)
+        lat_only_conv = lat_only_res.engine_spec["modeling_conventions"]
+        self.assertEqual(lat_only_conv["pricing_model"],
+                         "first_principles_roofline")
+        self.assertNotIn("ici_latency_us_per_hop", lat_only_conv)
+        self._assert_close(
+            lat_only_res.native_result["summary"]["total_comm_time_ms"],
+            base_res.native_result["summary"]["total_comm_time_ms"],
+        )
+
+        # Pairing ICI_LATENCY_US=5.0 with pricing_model="roofline_with_link_latency"
+        # applies 5.0 us consistently across collective and PP handoff latency.
+        lat_paired_spec = copy.deepcopy(lat_only_spec)
+        lat_paired_spec["backend_options"] = {
+            "analytic_roofline": {
+                "conventions": {
+                    "pricing_model": "roofline_with_link_latency",
+                }
+            }
+        }
+        lat_paired_res = api_mod.evaluate_roofline_spec(lat_paired_spec)
+        lat_explicit_spec = copy.deepcopy(base_spec)
+        lat_explicit_spec["backend_options"] = {
+            "analytic_roofline": {
+                "conventions": {
+                    "pricing_model": "roofline_with_link_latency",
+                    "ici_latency_us_per_hop": 5.0,
+                }
+            }
+        }
+        lat_explicit_res = api_mod.evaluate_roofline_spec(lat_explicit_spec)
+        self.assertGreater(
+            lat_paired_res.native_result["summary"]["total_comm_time_ms"],
+            base_res.native_result["summary"]["total_comm_time_ms"],
+        )
+        self._assert_close(
+            lat_paired_res.native_result["summary"]["total_comm_time_ms"],
+            lat_explicit_res.native_result["summary"]["total_comm_time_ms"],
+        )
+
+        # 2. Direct BW_ICI_FLAT without ici_flat_bw_gbs_per_device leaves
+        # ici_bandwidth_model unset ("per_link") and omits ici_flat_bw_gbs_per_device.
+        flat_only_spec = copy.deepcopy(base_spec)
+        flat_only_spec["hw_overrides"] = {"BW_ICI_FLAT": 50.0}
+        flat_only_res = api_mod.evaluate_roofline_spec(flat_only_spec)
+        flat_only_conv = flat_only_res.engine_spec["modeling_conventions"]
+        self.assertNotIn("ici_bandwidth_model", flat_only_conv)
+        self.assertNotIn("ici_flat_bw_gbs_per_device", flat_only_conv)
+        self._assert_close(
+            flat_only_res.native_result["summary"]["total_comm_time_ms"],
+            base_res.native_result["summary"]["total_comm_time_ms"],
+        )
+
+        # Pairing BW_ICI_FLAT=50.0 with ici_bandwidth_model="flat_per_device" applies 50.0.
+        flat_paired_spec = copy.deepcopy(flat_only_spec)
+        flat_paired_spec["backend_options"] = {
+            "analytic_roofline": {
+                "conventions": {
+                    "ici_bandwidth_model": "flat_per_device",
+                }
+            }
+        }
+        flat_paired_res = api_mod.evaluate_roofline_spec(flat_paired_spec)
+        flat_explicit_spec = copy.deepcopy(base_spec)
+        flat_explicit_spec["backend_options"] = {
+            "analytic_roofline": {
+                "conventions": {
+                    "ici_bandwidth_model": "flat_per_device",
+                    "ici_flat_bw_gbs_per_device": 50.0,
+                }
+            }
+        }
+        flat_explicit_res = api_mod.evaluate_roofline_spec(flat_explicit_spec)
+        self.assertNotAlmostEqual(
+            flat_paired_res.native_result["summary"]["total_comm_time_ms"],
+            base_res.native_result["summary"]["total_comm_time_ms"],
+        )
+        self._assert_close(
+            flat_paired_res.native_result["summary"]["total_comm_time_ms"],
+            flat_explicit_res.native_result["summary"]["total_comm_time_ms"],
+        )
+
+        # 3. parse_modeling_conventions and Path A conventions validate numeric bounds/types.
+        zero_lat = conventions_mod.parse_modeling_conventions(
+            {"ici_latency_us_per_hop": 0.0})
+        self.assertIsInstance(zero_lat.ici_latency_us_per_hop, float)
+        self._assert_close(zero_lat.ici_latency_us_per_hop, 0.0)
+        int_lat = conventions_mod.parse_modeling_conventions(
+            {"ici_latency_us_per_hop": 2})
+        self.assertIsInstance(int_lat.ici_latency_us_per_hop, float)
+        self._assert_close(int_lat.ici_latency_us_per_hop, 2.0)
+        int_flat = conventions_mod.parse_modeling_conventions(
+            {"ici_flat_bw_gbs_per_device": 50})
+        self.assertIsInstance(int_flat.ici_flat_bw_gbs_per_device, float)
+        self._assert_close(int_flat.ici_flat_bw_gbs_per_device, 50.0)
+
+        for bad_lat in (-5.0, float("nan"), float("inf"), True,
+                        "not_a_number"):
+            with self.subTest(field="ici_latency_us_per_hop", bad_val=bad_lat):
+                with self.assertRaises(ValueError):
+                    conventions_mod.parse_modeling_conventions(
+                        {"ici_latency_us_per_hop": bad_lat})
+                bad_spec = copy.deepcopy(base_spec)
+                bad_spec["backend_options"] = {
+                    "analytic_roofline": {
+                        "conventions": {
+                            "ici_latency_us_per_hop": bad_lat,
+                        }
+                    }
+                }
+                with self.assertRaises(ValueError):
+                    api_mod.evaluate_roofline_spec(bad_spec)
+
+        for bad_flat in (0.0, -5.0, float("nan"), float("inf"), True,
+                         "not_a_number"):
+            with self.subTest(field="ici_flat_bw_gbs_per_device",
+                              bad_val=bad_flat):
+                with self.assertRaises(ValueError):
+                    conventions_mod.parse_modeling_conventions(
+                        {"ici_flat_bw_gbs_per_device": bad_flat})
+                bad_spec = copy.deepcopy(base_spec)
+                bad_spec["backend_options"] = {
+                    "analytic_roofline": {
+                        "conventions": {
+                            "ici_flat_bw_gbs_per_device": bad_flat,
+                        }
+                    }
+                }
+                with self.assertRaises(ValueError):
+                    api_mod.evaluate_roofline_spec(bad_spec)
 
 
 if __name__ == "__main__":

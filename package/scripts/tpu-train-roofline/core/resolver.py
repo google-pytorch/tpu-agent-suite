@@ -23,7 +23,8 @@ import re
 from typing import Any
 
 from core.conventions import ModelingConventions, parse_modeling_conventions
-from core.efficiency import resolve_hardware_symbols
+from core.efficiency import (resolve_hardware_symbols,
+                             resolve_hw_override_attribution)
 from core.types import ComponentContext, Regime, dtype_to_bytes
 
 PRESETS_DIR = pathlib.Path(__file__).resolve().parent.parent
@@ -183,13 +184,23 @@ def resolve_input_spec(spec: dict[str, Any]) -> ResolvedWorkload:
         spec.get("modeling_conventions"),
     )
 
-    # 3. Resolve hardware symbols (honoring hardware modeling_conventions)
+    # 3. Resolve hardware symbols (honoring hw_overrides and remaining HW conventions)
     hw_overrides = dict(spec.get("hardware_overrides", {}))
     hw_symbols = resolve_hardware_symbols(hw_data, hw_overrides, conventions)
+    conv_override_layer: dict[str, Any] = {}
+    if conventions.ici_latency_us_per_hop is not None:
+        conv_override_layer[
+            "ici_latency_us_per_hop"] = conventions.ici_latency_us_per_hop
+    if conventions.ici_flat_bw_gbs_per_device is not None:
+        conv_override_layer[
+            "ici_flat_bw_gbs_per_device"] = conventions.ici_flat_bw_gbs_per_device
+    overridden_hw_keys = set(
+        resolve_hw_override_attribution(hw_overrides, conv_override_layer
+                                        or None))
     raw_sources = hw_data.get("sources") or {}
     hw_sources: dict[str, str] = {
         str(k): str(v)
-        for k, v in raw_sources.items() if k not in hw_overrides
+        for k, v in raw_sources.items() if k not in overridden_hw_keys
     }
 
     # 4. Merge global parameters
@@ -289,11 +300,6 @@ def resolve_input_spec(spec: dict[str, Any]) -> ResolvedWorkload:
             symbols["S"] = float(symbols["kv_prefix"]) + float(symbols["S_q"])
 
     # Honor convention overrides that map to symbols or dtypes ("Conventions Win")
-    if (conventions.prompt_len is not None
-            and "prompt_len" in conventions.explicit_keys):
-        symbols["ISL"] = conventions.prompt_len
-    if conventions.kv_page_block_tokens is not None:
-        symbols["B_page"] = conventions.kv_page_block_tokens
     if conventions.shared_experts_in_step is False:
         symbols["E_shared"] = 0
     if conventions.count_norm_ops is False:

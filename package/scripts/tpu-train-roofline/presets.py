@@ -23,6 +23,8 @@ from typing import Any
 
 from core import resolver as hw_resolver
 from core.aggregator import indexer_layer_ids, spread_layer_ids
+from core.efficiency import (_first_numeric_override, apply_hw_override_layers,
+                             merge_hw_override_layers)
 from core.types import dtype_to_bytes
 
 # Hardware catalog built programmatically from per-family topology tables.
@@ -448,6 +450,29 @@ _DIRECT_MODEL_SYMBOL_KEYS = frozenset({
 })
 
 
+def _parse_positive_int_opt(cfg: dict[str, Any], key: str) -> int | None:
+    """Returns a validated positive integer option from cfg[key], or None if unset."""
+    val = cfg.get(key)
+    if val is None:
+        return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(
+            f"Invalid serving_config.{key}={val!r}; expected a positive integer."
+        )
+    if isinstance(val, int):
+        if val <= 0:
+            raise ValueError(
+                f"Invalid serving_config.{key}={val!r}; expected a positive integer."
+            )
+        return val
+    if math.isnan(val) or math.isinf(
+            val) or not val.is_integer() or val <= 0.0:
+        raise ValueError(
+            f"Invalid serving_config.{key}={val!r}; expected a positive integer."
+        )
+    return int(val)
+
+
 def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
     """Translates a canonical RooflineCallSpec dict into an `evaluate_roofline` input dict."""
     spec = copy.deepcopy(spec_dict)
@@ -621,33 +646,6 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
                 hw_preset_overrides[k] = (float(base_hw_params[k]) *
                                           scale_from_base_preset)
 
-    if "bf16_tflops_per_chip" in hw_overrides:
-        bf16_dev = float(hw_overrides["bf16_tflops_per_chip"]) / core_divisor
-        hw_preset_overrides["Peak_MXU_BF16"] = bf16_dev
-        if "fp8_tflops_per_chip" not in hw_overrides:
-            base_bf16 = float(base_hw_params["Peak_MXU_BF16"])
-            base_fp8 = float(base_hw_params["Peak_MXU_FP8"])
-            fp8_bf16_ratio = (base_fp8 / base_bf16) if base_bf16 > 0 else 1.0
-            hw_preset_overrides["Peak_MXU_FP8"] = bf16_dev * fp8_bf16_ratio
-
-    if "fp8_tflops_per_chip" in hw_overrides:
-        fp8_dev = float(hw_overrides["fp8_tflops_per_chip"]) / core_divisor
-        hw_preset_overrides["Peak_MXU_FP8"] = fp8_dev
-
-    if "hbm_bw_gbs_per_chip" in hw_overrides:
-        hw_preset_overrides["BW_HBM"] = (
-            float(hw_overrides["hbm_bw_gbs_per_chip"]) / core_divisor)
-
-    if "hbm_capacity_gib_per_chip" in hw_overrides:
-        # HBM_CAPACITY_GB is GiB-denominated (SOURCES.md), so the
-        # GiB override is passed through without unit conversion.
-        hw_preset_overrides["HBM_CAPACITY_GB"] = (
-            float(hw_overrides["hbm_capacity_gib_per_chip"]) / core_divisor)
-
-    if "ici_bw_gbs_per_link" in hw_overrides:
-        hw_preset_overrides["BW_ICI"] = float(
-            hw_overrides["ici_bw_gbs_per_link"])
-
     # ICI link sharing: BW_ICI is one physical link's bandwidth. When each rank is
     # a single TensorCore, the chip's TensorCores share the chip's ICI links
     # (TPU7x: 6 x 100 GB/s one-way / 2 TensorCores = 300 GB/s per TensorCore
@@ -668,8 +666,24 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
                           for d in topo)
         hw_preset_overrides["ICI_DIRECTIONS_PER_AXIS"] = float(
             total_links) / float(active_axes)
+
+    merged_hw_overrides = merge_hw_override_layers(
+        spec.get("hw_overrides"),
+        spec.get("hardware_overrides"),
+        backend_opts.get("hardware_overrides"),
+    )
+
     hw_preset_overrides.update(
-        dict(backend_opts.get("hardware_overrides") or {}))
+        apply_hw_override_layers(
+            (
+                spec.get("hw_overrides"),
+                spec.get("hardware_overrides"),
+                backend_opts.get("hardware_overrides"),
+            ),
+            base_hw_params,
+            chip_divisor=core_divisor,
+            extra_passthrough_last_layer=True,
+        ))
 
     # Model & workload parameters
     params: dict[str, Any] = {}
@@ -846,11 +860,14 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
             serving_cfg.get("context_len") if serving_cfg.
             get("context_len") is not None else 4096)
         s_q = int(serving_cfg.get("active_tokens") or 1)
+        prompt_len = _parse_positive_int_opt(serving_cfg, "prompt_len")
         eff_attn_dp = (attn_dp if has_explicit_attn_dp else
                        (dp * ep if (ep > 1 and dp == 1 and tp == 1) else dp))
         params["B"] = b_global
         params["S"] = max(0, s_kv)
         params["S_q"] = s_q
+        if prompt_len is not None:
+            params["ISL"] = prompt_len
         params["TP"] = tp
         params["Expert_TP"] = expert_tp
         params["EP"] = ep
@@ -866,6 +883,7 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
             params["tp_comm_pipe"] = "BW_D2D"
     elif regime == "prefill":
         b_global = int(serving_cfg.get("batch_size", 1) or 1)
+        prompt_len = _parse_positive_int_opt(serving_cfg, "prompt_len")
         has_kv_prefix = serving_cfg.get("kv_prefix") is not None
         has_chunk_tok = (serving_cfg.get("active_tokens") is not None
                          or serving_cfg.get("chunk_tokens") is not None
@@ -875,7 +893,7 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
             s_q = int(
                 serving_cfg.get("active_tokens")
                 or serving_cfg.get("chunk_tokens") or serving_cfg.get("S_q")
-                or serving_cfg.get("prompt_len") or 4096)
+                or prompt_len or 4096)
             s_total = int(
                 serving_cfg.get("context_len") if serving_cfg.
                 get("context_len") is not None else (kv_prefix + s_q))
@@ -888,13 +906,11 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
                 or serving_cfg.get("chunk_tokens") or serving_cfg["S_q"])
             s_total = int(
                 serving_cfg.get("context_len") if serving_cfg.
-                get("context_len") is not None else (
-                    serving_cfg.get("prompt_len") or s_q))
+                get("context_len") is not None else (prompt_len or s_q))
             kv_prefix = max(0, s_total - s_q)
         else:
-            s_prompt = int(
-                serving_cfg.get("prompt_len") or serving_cfg.get("context_len")
-                or 4096)
+            s_prompt = int(prompt_len or serving_cfg.get("context_len")
+                           or 4096)
             s_q = s_prompt
             s_total = s_prompt
             kv_prefix = 0
@@ -903,6 +919,8 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
         params["B"] = b_global
         params["S"] = s_total
         params["S_q"] = s_q
+        if prompt_len is not None:
+            params["ISL"] = prompt_len
         if kv_prefix > 0 or s_q != s_total:
             params["kv_prefix"] = kv_prefix
         params["TP"] = tp
@@ -1063,42 +1081,32 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
 
     # Modeling conventions mapping
     conv: dict[str, Any] = {
-        "efficiency_derates": "none",
         "pricing_model": "first_principles_roofline",
     }
-    if "ici_flat_bw_gbs_per_device" in hw_overrides:
-        conv["ici_bandwidth_model"] = "flat_per_device"
-        conv["ici_flat_bw_gbs_per_device"] = float(
-            hw_overrides["ici_flat_bw_gbs_per_device"])
-    if "d2d_bw_gbs" in hw_overrides:
-        conv["core_to_core_bw_gbs"] = float(hw_overrides["d2d_bw_gbs"])
-    elif "core_to_core_bw_gbs" in hw_overrides:
-        conv["core_to_core_bw_gbs"] = float(
-            hw_overrides["core_to_core_bw_gbs"])
-    if "peak_vpu_bf16_tflops_per_chip" in hw_overrides:
-        conv["peak_vpu_bf16_tflops_per_chip"] = float(
-            hw_overrides["peak_vpu_bf16_tflops_per_chip"])
-    elif "vpu_bf16_tflops_per_chip" in hw_overrides:
-        conv["peak_vpu_bf16_tflops_per_chip"] = float(
-            hw_overrides["vpu_bf16_tflops_per_chip"])
-    if "peak_vpu_fp32_tflops_per_chip" in hw_overrides:
-        conv["peak_vpu_fp32_tflops_per_chip"] = float(
-            hw_overrides["peak_vpu_fp32_tflops_per_chip"])
-    elif "vpu_fp32_tflops_per_chip" in hw_overrides:
-        conv["peak_vpu_fp32_tflops_per_chip"] = float(
-            hw_overrides["vpu_fp32_tflops_per_chip"])
-    if ("ici_latency_us" in hw_overrides
-            and float(hw_overrides["ici_latency_us"]) > 0):
-        conv["pricing_model"] = "roofline_with_link_latency"
-        conv["ici_latency_us_per_hop"] = float(hw_overrides["ici_latency_us"])
-    if hw_overrides.get("flash_systolic_underfill"):
+    has_ici_flat_ov = "ici_flat_bw_gbs_per_device" in merged_hw_overrides
+    if has_ici_flat_ov and "BW_ICI_FLAT" in hw_preset_overrides:
+        ici_flat_bw = _first_numeric_override(hw_preset_overrides,
+                                              "BW_ICI_FLAT")
+        if ici_flat_bw is not None:
+            conv["ici_bandwidth_model"] = "flat_per_device"
+            conv["ici_flat_bw_gbs_per_device"] = ici_flat_bw
+    has_ici_lat_ov = "ici_latency_us" in merged_hw_overrides
+    if has_ici_lat_ov and "ICI_LATENCY_US" in hw_preset_overrides:
+        ici_lat = _first_numeric_override(hw_preset_overrides,
+                                          "ICI_LATENCY_US",
+                                          allow_zero=True)
+        if ici_lat is not None:
+            if ici_lat > 0.0:
+                conv["pricing_model"] = "roofline_with_link_latency"
+            conv["ici_latency_us_per_hop"] = ici_lat
+    if merged_hw_overrides.get("flash_systolic_underfill"):
         conv["attention_low_contraction_half_rate"] = True
-    if "mxu_contraction_padding" in hw_overrides:
+    if "mxu_contraction_padding" in merged_hw_overrides:
         conv["mxu_contraction_padding"] = bool(
-            hw_overrides["mxu_contraction_padding"])
-    elif "skip_mxu_pad_in_roofline" in hw_overrides:
+            merged_hw_overrides["mxu_contraction_padding"])
+    elif "skip_mxu_pad_in_roofline" in merged_hw_overrides:
         conv["mxu_contraction_padding"] = not bool(
-            hw_overrides["skip_mxu_pad_in_roofline"])
+            merged_hw_overrides["skip_mxu_pad_in_roofline"])
 
     ep_comm = str(
         par.get("ep_comm") or model_overrides.get("moe_dispatch_strategy")
@@ -1171,12 +1179,6 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
         if "lmhead_logits_allgather" in serving_cfg:
             conv["tp_logits_all_gather"] = bool(
                 serving_cfg["lmhead_logits_allgather"])
-        kv_block = (serving_cfg.get("kv_page_block_tokens")
-                    or serving_cfg.get("kv_block_size"))
-        if kv_block:
-            conv["kv_page_block_tokens"] = int(kv_block)
-        if serving_cfg.get("prompt_len"):
-            conv["prompt_len"] = int(serving_cfg["prompt_len"])
         if "ping_pong_microbatches" in serving_cfg:
             conv["ping_pong_microbatches"] = int(
                 serving_cfg["ping_pong_microbatches"])

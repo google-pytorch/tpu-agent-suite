@@ -316,13 +316,6 @@
           ],
           "description": "Weight scale-block granularity for the expert recipe."
         },
-        "kv_block_size": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "description": "Paged-attention KV cache block size in tokens."
-        },
         "tp_rs_dtype": {
           "type": "string",
           "description": "ReduceScatter transport dtype."
@@ -374,13 +367,6 @@
         "kv_head_dim_sharded": {
           "type": "boolean",
           "description": "Whether KV head dimension is sharded over TP when TP exceeds num_kv_heads."
-        },
-        "kv_page_block_tokens": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "description": "Paged-attention KV page block size in tokens."
         },
         "lmhead_logits_allgather": {
           "type": "boolean",

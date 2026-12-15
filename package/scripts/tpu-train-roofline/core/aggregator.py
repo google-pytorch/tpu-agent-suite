@@ -921,22 +921,6 @@ def assemble_results(
         "MXU_DIM": "",
     }
     overridden_by_conv: set[str] = set()
-    if conv.peak_bf16_tflops_per_chip is not None:
-        overridden_by_conv.add("Peak_MXU_BF16")
-        overridden_by_conv.add("Peak_MXU_FP8")
-    if conv.peak_fp8_tflops_per_chip is not None:
-        overridden_by_conv.add("Peak_MXU_FP8")
-    if conv.peak_vpu_bf16_tflops_per_chip is not None:
-        overridden_by_conv.add("Peak_VPU_BF16")
-        overridden_by_conv.add("Peak_VPU")
-    if conv.peak_vpu_fp32_tflops_per_chip is not None:
-        overridden_by_conv.add("Peak_VPU_FP32")
-    if conv.hbm_bw_gbs_per_chip is not None:
-        overridden_by_conv.add("BW_HBM")
-    if conv.ici_link_bw_gbs_per_direction is not None:
-        overridden_by_conv.add("BW_ICI")
-    if conv.core_to_core_bw_gbs is not None:
-        overridden_by_conv.add("BW_D2D")
     if conv.ici_latency_us_per_hop is not None:
         overridden_by_conv.add("ICI_LATENCY_US")
 

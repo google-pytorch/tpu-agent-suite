@@ -286,19 +286,6 @@ def compute_prefill(ctx: ComponentContext) -> ComponentOutput:
                 tensor_class="activation",
                 op_kind="matmul",
             ))
-    if (ctx.conventions.kv_page_block_tokens is not None
-            and int(ctx.conventions.kv_page_block_tokens) > 0):
-        blk = int(ctx.conventions.kv_page_block_tokens)
-        # ASSUMPTION: 4-byte (int32) block-table entry per KV page block in QK+AV.
-        out.memory_terms.append(
-            MemoryTerm(
-                name="Paged KV Block-Table Metadata Read",
-                formula=f"2 * ceil(S / {blk}) * 4",
-                dtype="fp32",
-                tensor_class="kv_cache",
-                op_kind="attention",
-                note="4-byte (int32) block-table index entry per KV page block",
-            ))
     evaluated = ctx.evaluate(out)
     evaluated.op_descriptors = _build_mla_op_descriptors(
         ctx, evaluated, "prefill")
@@ -494,19 +481,6 @@ def compute_decode(ctx: ComponentContext) -> ComponentOutput:
                 dtype=ctx.act_dtype,
                 tensor_class="activation",
                 op_kind="matmul",
-            ))
-    if (ctx.conventions.kv_page_block_tokens is not None
-            and int(ctx.conventions.kv_page_block_tokens) > 0):
-        blk = int(ctx.conventions.kv_page_block_tokens)
-        # ASSUMPTION: 4-byte (int32) block-table entry per KV page block in QK+AV.
-        out.memory_terms.append(
-            MemoryTerm(
-                name="Paged KV Block-Table Metadata Read",
-                formula=f"2 * ceil({s_fetch} / {blk}) * 4",
-                dtype="fp32",
-                tensor_class="kv_cache",
-                op_kind="attention",
-                note="4-byte (int32) block-table index entry per KV page block",
             ))
     evaluated = ctx.evaluate(out)
     evaluated.op_descriptors = _build_mla_op_descriptors(
@@ -1161,19 +1135,6 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
                 dtype=ctx.act_dtype,
                 tensor_class="activation",
                 op_kind="matmul",
-            ))
-    if (ctx.conventions.kv_page_block_tokens is not None
-            and int(ctx.conventions.kv_page_block_tokens) > 0):
-        blk = int(ctx.conventions.kv_page_block_tokens)
-        # ASSUMPTION: 4-byte (int32) block-index entry per attention block in QK+AV.
-        out.memory_terms.append(
-            MemoryTerm(
-                name="Splash Attention Block-Index Metadata Read",
-                formula=f"4 * ceil(S / {blk}) * 4",
-                dtype="fp32",
-                tensor_class="io",
-                op_kind="attention",
-                note="4-byte (int32) block-index entry per attention block",
             ))
     return ctx.evaluate(out)
 
