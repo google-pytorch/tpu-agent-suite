@@ -47,14 +47,10 @@ Reference pages (`hardware/`, `codebases/`, `concepts/`) serve 1–2; task-shape
     code/<slug>/         <- pinned repo checkouts for wikify (gitignored, never shipped)
     assets/              <- images extracted from sources
   wiki/
-    kernel-optimization-index.md  ← router for kernel/: read order + per-category load mandate
     hardware/            ← one spec page per TPU generation
     codebases/           ← one hub page per supported repo + <slug>/ wikify subwiki
     concepts/            ← techniques, architectures, terms
     playbooks/           ← task recipes: onboarding, kernel opt, e2e optimization
-    kernel/              ← imported Pallas kernel-optimization corpus, entered via the
-                           router above; pages are `type: concept` but kept grouped
-                           because they are a curated external set, not our synthesis
     sources/             ← one summary page per ingested raw source (provenance layer)
     analyses/            ← saved query outputs, comparisons, syntheses
 ```

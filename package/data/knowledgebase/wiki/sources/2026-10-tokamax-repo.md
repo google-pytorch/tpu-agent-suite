@@ -3,7 +3,7 @@ title: "tokamax repo snapshot (2026-10)"
 type: source
 tags: [codebase, kernel, compiler, tokamax]
 created: 2026-10-02
-updated: 2026-10-02
+updated: 2026-12-11
 sources: 1
 human_reviewed: false
 ---
@@ -39,9 +39,13 @@ it came from and what was left out.
 - Every concept page passed the citation linter, then adversarial verification claim by claim:
   337 load-bearing claims, 19 refuted and corrected in place (mostly execution-order details in
   the serving kernels); each page carries a `verified:` stamp, verdicts in `.cache/verify/`.
-- The hub page [Tokamax](../codebases/tokamax.md); [Pallas Kernel](../kernel/pallas-kernel.md) now
-  links the subwiki instead of `raw/code/tokamax/docs/` paths that were never in git, and its
-  GMM v2 rows no longer name modules absent at this pin.
+- The hub page [Tokamax](../codebases/tokamax.md). This ingest also edited the legacy
+  `wiki/kernel/pallas-kernel.md` (since removed) to link the subwiki instead of
+  `raw/code/tokamax/docs/` paths that were never in git, and to move its GMM v2 rows to
+  `ops/experimental/gmm_v2`. The link edit was not ported to tpu-knowledge-base
+  `pallas-kernel-authoring`. The path edit needs no port: upstream moved gmm_v2 out of
+  experimental in `5dd1aa2dec`, and `pallas-kernel-authoring` already names
+  `tokamax._src.ops.gmm_v2`, which is correct at tokamax main `0e51df20`.
 
 ## Gaps and caveats
 - The pin is a moving `main` commit; tokamax publishes no tags. Experimental ops
@@ -62,6 +66,6 @@ it came from and what was left out.
 
 ## Connections
 - Created: the `wiki/codebases/tokamax/` subwiki, [Tokamax hub](../codebases/tokamax.md).
-  Updated: [Pallas Kernel](../kernel/pallas-kernel.md), `index.md`, `log.md`.
+  Updated: the legacy `wiki/kernel/pallas-kernel.md` (since removed), `index.md`, `log.md`.
 - Related: [TorchTPU](../codebases/torch-tpu.md) (the torch_tpu `jax_op` the bridge calls),
   [Pallas](../codebases/pallas.md).

@@ -84,25 +84,6 @@ compute-bound thresholds per generation: [Critical batch size](wiki/concepts/cri
 - [TPU Distributed & Environment Hygiene](wiki/playbooks/tpu-distributed-and-env-hygiene.md) — Switches nccl to tpu_dist and prevents destructive uv sync clobbering.
 - [Static Shapes & Tracing](wiki/playbooks/static-shapes-and-tracing.md) — Enforces static shapes (dynamic=False) and step synchronization barriers for >97% cache hits.
 
-### Pallas Kernels (tpu-kernel-development)
-
-- [Kernel-Optimization Index](wiki/kernel-optimization-index.md) — Router and mental model for TPU Pallas kernel optimization.
-- [Pallas Core Mental Model](wiki/kernel/pallas-core-mental-model.md) — SOTA mental model, SIMD execution, and memory hierarchy for Pallas.
-- [Pallas TPU Reference](wiki/kernel/pallas-tpu-reference.md) — API reference for Pallas on TPU architectures.
-- [Pallas Validation & XProf](wiki/kernel/pallas-validation-and-xprof.md) — Validating and profiling Pallas kernels with XProf and HLO dumps.
-- [Matmul Pallas Architectures](wiki/kernel/matmul-pallas-architectures.md) — Program instance, kernel math, and precision constraints on TPU v6e.
-- [Attention Pallas Data Management](wiki/kernel/attention-pallas-data-management.md) — Data management, asynchronous copies, and double-buffering on TPU v6e.
-- [Kernel Design-Class Catalog](wiki/kernel/design-class-catalog.md) — Problem-invariant mechanisms across kernel classes.
-- [Kernel Attention](wiki/kernel/kernel-attention.md) — Streaming-softmax and KV structure attention kernels.
-- [Kernel Cross-Chip Collective](wiki/kernel/kernel-cross-chip-collective.md) — Ring attention and in-kernel collectives over ICI.
-- [Kernel Dense Near Roofline](wiki/kernel/kernel-dense-near-roofline.md) — Dense compute near roofline for large pure GEMM/conv.
-- [Kernel GEMM Conv Epilogue](wiki/kernel/kernel-gemm-conv-epilogue.md) — GEMM/conv with epilogue chains and fusion scope.
-- [Kernel Grouped Ragged Indirection](wiki/kernel/kernel-grouped-ragged-indirection.md) — Grouped, ragged, MoE, and paged KV kernels.
-- [Kernel State Carry Scan](wiki/kernel/kernel-state-carry-scan.md) — State-carry and chunked scans for SSM and linear attention.
-- [Kernel Streaming Reduction](wiki/kernel/kernel-streaming-reduction.md) — Streaming reductions for norms, cross-entropy, and softmax.
-- [Kernel Briefs](wiki/kernel/briefs.md) — Distilled rules for measurement, parity, and debugging.
-- [Pallas Kernel](wiki/kernel/pallas-kernel.md) — Authoring custom Pallas kernels and compiling to Mosaic.
-
 ### End-to-end optimization
 
 - [Profile a TPU Program Against Its Roofline](wiki/playbooks/profile-tpu-program.md) — Capture a trace, read the dominant HLO ops, predict each from the roofline, classify the gap; the verification step for every other playbook.

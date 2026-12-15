@@ -3,6 +3,22 @@
 Append-only event log. Newest entries at the top.
 Parse recent entries: `grep "^## \[" log.md | head -10`
 
+## [2026-12-15] manual | remove the legacy kernel-optimization-index router
+
+**Operation**: manual (human-directed: review follow-up to the 2026-12-12 entry)
+**Pages created**: none
+**Pages removed**: `wiki/kernel-optimization-index.md`, the router for the `wiki/kernel/` pages removed in the 2026-12-12 entry. The shipped `tpu-knowledge-base/pages/kernel-optimization-index.md` (`kernel-optimization-index`) is a newer copy with the same sections, so no content is lost.
+**Pages updated**: `index.md` (its catalog row and the now-empty Pallas Kernels heading), `SCHEMA.md` (the router dropped from the layout)
+**Notes**: Nothing else in the legacy tree linked to the router. Every other `kernel-optimization-index` reference in the repository names the shipped page. Past log entries keep the old path as a historical record.
+
+## [2026-12-12] manual | remove the wiki/kernel/ pages that duplicate tpu-knowledge-base
+
+**Operation**: manual (human-directed: drop the legacy kernel pages that duplicate the shipped `tpu-knowledge-base/pages/` copies)
+**Pages created**: none
+**Pages removed**: all 15 pages under `wiki/kernel/`. Each one's content now lives in the shipped page of the same name (tpu-knowledge-base id in brackets): `attention-pallas-data-management.md` (`pallas-data-management`), `briefs.md` (`pallas-kernel-briefs`), `design-class-catalog.md` (`pallas-design-class-catalog`), `kernel-attention.md` (`kernel-class-attention`), `kernel-cross-chip-collective.md` (`kernel-class-cross-chip-collective`), `kernel-dense-near-roofline.md` (`kernel-class-dense-near-roofline`), `kernel-gemm-conv-epilogue.md` (`kernel-class-gemm-conv-epilogue`), `kernel-grouped-ragged-indirection.md` (`kernel-class-grouped-ragged-indirection`), `kernel-state-carry-scan.md` (`pallas-state-carry-scan`), `kernel-streaming-reduction.md` (`pallas-streaming-reduction`), `matmul-pallas-architectures.md` (`matmul-pallas-architectures`), `pallas-core-mental-model.md` (`pallas-core-mental-model`), `pallas-kernel.md` (`pallas-kernel-authoring`), `pallas-tpu-reference.md` (`pallas-tpu-reference`), `pallas-validation-and-xprof.md` (`pallas-validation-xprof`)
+**Pages updated**: `index.md` (the 15 catalog rows), `wiki/kernel-optimization-index.md` (every link to a removed page now names its tpu-knowledge-base id), `wiki/codebases/tokamax.md` (its `pallas-kernel` link, likewise), `wiki/sources/2026-10-tokamax-repo.md` (its provenance note now describes the removed legacy page as history), `SCHEMA.md` (the `kernel/` directory dropped from the layout)
+**Notes**: Each shipped page has the same title and subject, and its body is a superset of the legacy one or a corrected version of it, so no content is lost. Two exceptions, both from the tokamax ingest: the legacy `pallas-kernel.md` linked into the tokamax subwiki, which `wiki/codebases/tokamax.md` still links to; and it placed the GMM v2 modules under `ops/experimental/gmm_v2` at pin `3a0a3a34`, which needs no port: upstream moved gmm_v2 out of experimental in `5dd1aa2dec`, and `pallas-kernel-authoring` already names `tokamax._src.ops.gmm_v2`, which is correct at tokamax main `0e51df20`. Past log entries keep the old `wiki/kernel/` and `wiki/MK/` paths as a historical record.
+
 ## [2026-12-11] manual | remove a customer case study
 
 **Operation**: manual (human-directed: KB audit follow-up on the legacy tree)

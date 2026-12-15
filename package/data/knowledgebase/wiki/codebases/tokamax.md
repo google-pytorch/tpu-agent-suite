@@ -3,7 +3,7 @@ title: "Tokamax (JAX TPU and GPU kernel library)"
 type: codebase
 tags: [codebase, kernel, compiler, tokamax, pallas]
 created: 2026-10-02
-updated: 2026-10-02
+updated: 2026-12-11
 sources: 1
 human_reviewed: false
 aliases: [tokamax, openxla/tokamax]
@@ -65,7 +65,7 @@ out = tokamax.ragged_dot(lhs, rhs, group_sizes, implementation="mosaic_tpu_v2") 
   [torch-tpu-bridge](tokamax/concepts/torch-tpu-bridge.md).
 
 ## See also
-- [Pallas Kernel](../kernel/pallas-kernel.md) - authoring mechanics; its repo-link tail points at
+- Pallas Kernel (tpu-knowledge-base `pallas-kernel-authoring`) - authoring mechanics; its repo-link tail points at
   the tokamax kernels.
 - [Pallas](pallas.md) - the kernel language tokamax is written in.
 - [TorchTPU](torch-tpu.md) - the runtime behind the PyTorch bridge
