@@ -68,22 +68,69 @@ py, server_pid = sys.argv[1], int(sys.argv[2])
 plan = json.loads(pathlib.Path("sweep_injob_plan.json").read_text(encoding="utf-8"))
 port = plan["port"]
 
-while True:
+# A pod can lack either loopback (IPv6-only pods have no 127.0.0.1): the
+# first that answers is the address every shape's client is given.
+LOOPBACKS = ("127.0.0.1", "[::1]")
+
+
+_loopback_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def answering_base_url():
+    for host in LOOPBACKS:
+        for path in ("/health", "/v1/models"):
+            try:
+                with _loopback_opener.open(f"http://{host}:{port}{path}", timeout=5) as r:
+                    if 200 <= r.status < 300:
+                        return f"http://{host}:{port}"
+            except Exception:
+                continue
+    return None
+
+
+def with_base_url(argv, url):
+    out = list(argv)
+    for i, arg in enumerate(out):
+        if arg == "--base-url" and i + 1 < len(out):
+            out[i + 1] = url
+        elif arg.startswith("--base-url="):
+            out[i] = f"--base-url={url}"
+    return out
+
+
+base_url = None
+while base_url is None:
     try:
         os.kill(server_pid, 0)
     except OSError:
         sys.exit(1)
-    for path in ("/health", "/v1/models"):
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as r:
-                if 200 <= r.status < 300:
-                    break
-        except Exception:
-            continue
-    else:
+    base_url = answering_base_url()
+    if base_url is None:
         time.sleep(2)
-        continue
-    break
+print(f"serving_sweep: server answers at {base_url}", flush=True)
+
+
+def _client_env():
+    env = dict(os.environ)
+    entries = []
+    for key in ("no_proxy", "NO_PROXY"):
+        for item in env.get(key, "").split(","):
+            item = item.strip()
+            if item and item not in entries:
+                entries.append(item)
+    if "*" in entries:
+        value = "*"
+    else:
+        for addr in ("127.0.0.1", "::1", "localhost"):
+            if addr not in entries:
+                entries.append(addr)
+        value = ",".join(entries)
+    env["no_proxy"] = value
+    env["NO_PROXY"] = value
+    return env
+
+
+client_env = _client_env()
 
 for shape in plan["shapes"]:
     try:
@@ -94,7 +141,7 @@ for shape in plan["shapes"]:
     out_dir = pathlib.Path("shards") / sid / "serving_bench"
     out_dir.mkdir(parents=True, exist_ok=True)
     with open(out_dir / "client.json", "wb") as handle:
-        proc = subprocess.run([py, "serving_benchmark.py", *shape["argv"]], stdout=handle)
+        proc = subprocess.run([py, "serving_benchmark.py", *with_base_url(shape["argv"], base_url)], env=client_env, stdout=handle)
     (out_dir / "exit_code").write_text(f"{proc.returncode}\n", encoding="utf-8")
     print(f"serving_sweep: shape_done {sid} rc={proc.returncode}", flush=True)
 

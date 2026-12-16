@@ -199,6 +199,81 @@ def local_tokenizer(name: str) -> str:
         return fetch_weights.fetch_gcs(name, small_only=True)
 
 
+# A directory a tokenizer can be loaded from has one of these.
+TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json",
+                   "tokenizer.model")
+
+
+def _has_tokenizer(folder: Path) -> bool:
+    return any((folder / name).is_file() for name in TOKENIZER_FILES)
+
+
+def hub_snapshot(repo_id: str,
+                 env: dict[str, str] | None = None) -> str | None:
+    """A cached snapshot of Hub repo `repo_id` in the local Hugging Face cache
+    (HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, HF_HOME/hub, else
+    XDG_CACHE_HOME/huggingface/hub), when it holds a tokenizer.
+
+    Checks `refs/main` first (written by huggingface_hub and pre-staged
+    snapshots). When `refs/main` is absent or lacks a tokenizer, accepts a
+    single unambiguous snapshot under `snapshots/`; if multiple snapshots exist
+    without `refs/main`, returns None so the caller can fall back to the exact
+    directory the server loaded rather than guessing.
+    """
+    env = os.environ if env is None else env
+    xdg = env.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"),
+                                                    ".cache")
+    hf_home = env.get("HF_HOME") or os.path.join(xdg, "huggingface")
+    cache = os.path.expanduser(
+        env.get("HF_HUB_CACHE") or env.get("HUGGINGFACE_HUB_CACHE")
+        or os.path.join(hf_home, "hub"))
+    repo = Path(cache) / ("models--" + repo_id.replace("/", "--"))
+    snapshots_dir = repo / "snapshots"
+    try:
+        rev = (repo / "refs" / "main").read_text(encoding="utf-8").strip()
+    except OSError:
+        rev = ""
+    if rev:
+        snapshot = snapshots_dir / rev
+        if _has_tokenizer(snapshot):
+            return str(snapshot)
+    if snapshots_dir.is_dir():
+        matches = sorted(entry for entry in snapshots_dir.iterdir()
+                         if entry.is_dir() and _has_tokenizer(entry))
+        if len(matches) == 1:
+            return str(matches[0])
+    return None
+
+
+def offline_tokenizer(tokenizer: str | None,
+                      root: str | None,
+                      env: dict[str, str] | None = None) -> str | None:
+    """Where an offline host reads a tokenizer that is named by a Hub ID.
+
+    With HF_HUB_OFFLINE set (a client run inside the server's pod on a
+    backend with no Hub access), a Hub ID -- --tokenizer's, else the name the
+    server loaded -- cannot be fetched, and `vllm bench serve` exits before
+    its first request. Returns the ID's snapshot in the local Hub cache, else
+    the directory the server loaded when --tokenizer named the ID and that
+    directory is on this host with a tokenizer in it. None leaves the name as
+    it is: not offline, a local path, a gs:// folder, or no local copy.
+    """
+    env = os.environ if env is None else env
+    if str(env.get("HF_HUB_OFFLINE")
+           or "").strip().lower() not in ("1", "true", "yes", "on"):
+        return None
+    named = tokenizer or root
+    if not named or named.startswith(GCS_SCHEME) or Path(named).exists():
+        return None
+    snapshot = hub_snapshot(named, env)
+    if snapshot:
+        return snapshot
+    if tokenizer and root and Path(root).is_dir() and _has_tokenizer(
+            Path(root)):
+        return root
+    return None
+
+
 def parse_cells(spec: str) -> list[tuple[int, int]]:
     """Parses "1024:128,2048:256" into [(1024, 128), (2048, 256)]."""
     cells = []
@@ -373,8 +448,29 @@ def shape_ok(shape_cells: list[dict[str, Any]], stop_on_failure: bool) -> bool:
                                                      for c in shape_cells))
 
 
+# Kept in sync with benchmark_fastapi_server._urlopen (both can ship standalone).
+_LOOPBACK_HOSTS = frozenset(("127.0.0.1", "::1", "localhost"))
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _urlopen(url_or_req: str | urllib.request.Request, timeout: float) -> Any:
+    """Opens `url_or_req`, bypassing HTTP proxies for loopback hosts.
+
+    CPython's `proxy_bypass_environment` keeps brackets on IPv6 literals
+    (e.g. `"[::1]"`), so `no_proxy=::1` does not prevent
+    `urllib.request.urlopen` from routing `http://[::1]:<port>` through
+    `http_proxy`.
+    """
+    raw_url = (url_or_req.full_url if isinstance(
+        url_or_req, urllib.request.Request) else url_or_req)
+    host = (urllib.parse.urlsplit(raw_url).hostname or "").lower()
+    if host in _LOOPBACK_HOSTS:
+        return _NO_PROXY_OPENER.open(url_or_req, timeout=timeout)
+    return urllib.request.urlopen(url_or_req, timeout=timeout)
+
+
 def http_json(url: str, timeout: float = 10.0) -> Any:
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
+    with _urlopen(url, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -409,8 +505,7 @@ def fetch_server_environment(
 def _probe_health(base_url: str, timeout: float) -> bool:
     for route in ("/health", "/healthcheck"):
         try:
-            with urllib.request.urlopen(f"{base_url}{route}",
-                                        timeout=timeout) as r:
+            with _urlopen(f"{base_url}{route}", timeout=timeout) as r:
                 return r.status == 200
         except urllib.error.HTTPError as e:
             e.close()
@@ -482,7 +577,7 @@ def reset_prefix_cache(base_url: str, attempts: int = 10) -> bool | None:
             if attempt:
                 time.sleep(1)
             try:
-                with urllib.request.urlopen(request, timeout=30) as resp:
+                with _urlopen(request, timeout=30) as resp:
                     body = resp.read()
             except urllib.error.HTTPError as e:
                 if e.code in (404, 405):
@@ -1997,6 +2092,19 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_SETUP
     if args.model:
         model["id"] = args.model
+    # Offline, a Hub ID is read from its local copy instead (a no-op unless
+    # HF_HUB_OFFLINE is set, as on pods that run the client beside the server).
+    if not args.dry_run:
+        local = offline_tokenizer(args.tokenizer,
+                                  None if fastapi else model["root"])
+        if local:
+            print(
+                "[serving_benchmark] HF_HUB_OFFLINE is set: reading the "
+                f"tokenizer from {local}, not from the Hub ID "
+                f"{args.tokenizer or model['root']}",
+                file=sys.stderr,
+                flush=True)
+            args.tokenizer = local
     # A gs:// checkpoint folder -- named by --tokenizer, or the path the
     # server loaded -- is copied here, tokenizer and config files only, so
     # vllm bench serve and the FastAPI client read a local directory.

@@ -195,6 +195,49 @@ class BenchmarkTest(unittest.TestCase):
             bench.parse_args(
                 ["--base-url", self.url, "--percentile-metrics", "ttft,e2el"])
 
+    def test_send_loopback_ipv6_bypasses_http_proxy(self):
+        self.assertFalse(
+            any(
+                isinstance(h, bench.urllib.request.ProxyHandler)
+                for h in bench._NO_PROXY_OPENER.handlers))
+
+        class _FakeResp:
+
+            def read(self) -> bytes:
+                return b'{"result": "ok"}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with mock.patch.object(bench._NO_PROXY_OPENER,
+                               "open",
+                               return_value=_FakeResp()) as mock_no_proxy, \
+                mock.patch.object(
+                    bench.urllib.request,
+                    "urlopen",
+                    side_effect=AssertionError("must not use default opener")):
+            res = bench.send("http://[::1]:8000/generate", {"prompt": "hi"},
+                             5.0)
+        self.assertEqual(res["error"], "")
+        mock_no_proxy.assert_called_once()
+
+        sentinel = object()
+        req = bench.urllib.request.Request("http://example.invalid/generate",
+                                           data=b"{}",
+                                           method="POST")
+        with mock.patch.object(bench.urllib.request,
+                               "urlopen",
+                               return_value=sentinel) as mock_open, \
+                mock.patch.object(
+                    bench._NO_PROXY_OPENER,
+                    "open",
+                    side_effect=AssertionError("must not bypass proxy")):
+            self.assertIs(bench._urlopen(req, 3.0), sentinel)
+        mock_open.assert_called_once_with(req, timeout=3.0)
+
 
 class PercentileTest(unittest.TestCase):
 

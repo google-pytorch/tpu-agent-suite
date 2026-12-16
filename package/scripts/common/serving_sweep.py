@@ -105,8 +105,9 @@ Kueue readmits a job it preempted, as the cluster's limit restarts. When
 Only backends whose compute driver declares `supports_parallel_sweep` (`gke_job`
 by default when capability metadata is absent) run servers side by side here; a
 server on any other backend is refused. Backends declaring `injob_sweep_client`
-run the benchmark client inside the server's own job against 127.0.0.1 rather
-than colocating a separate client job.
+run the benchmark client inside the server's own job against its loopback
+(127.0.0.1, else [::1] on an IPv6-only pod) rather than colocating a separate
+client job; each shape's raw per-replicate results come back with it.
 
 Everything goes through `<runtime> compute`. The threads share one lock, for
 the queue and the status file; each writes only its own shape's directory.
@@ -1323,6 +1324,10 @@ class Sweep:
         for sid in assigned:
             for f in CLIENT_OUTPUTS:
                 submit += ["--output", f"shards/{sid}/{CLIENT_DIR}/{f}"]
+            # Each replicate's raw result and log (serving_benchmark.py's
+            # <output-dir>/raw), declared as a directory: a job's undeclared
+            # files do not come back.
+            submit += ["--output", f"shards/{sid}/{CLIENT_DIR}/raw"]
 
         job_id, why = self._launch_server_job(server,
                                               name,

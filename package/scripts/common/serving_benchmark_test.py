@@ -463,6 +463,174 @@ class TestPureFunctions(unittest.TestCase):
         self.assertIn("earlier concurrency c=8 failed", fail_err)
 
 
+class TestOfflineTokenizer(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = pathlib.Path(self.tmp.name)
+        self.hub = self.dir / "hub"
+        self.env = {"HF_HUB_OFFLINE": "1", "HF_HUB_CACHE": str(self.hub)}
+        self.weights = self.dir / "weights"
+        self.weights.mkdir()
+        (self.weights / "tokenizer_config.json").write_text("{}")
+
+    def _snapshot(self, repo_id: str, tokenizer: bool = True) -> str:
+        repo = self.hub / ("models--" + repo_id.replace("/", "--"))
+        snap = repo / "snapshots" / "abc123"
+        snap.mkdir(parents=True)
+        (repo / "refs").mkdir()
+        (repo / "refs" / "main").write_text("abc123")
+        if tokenizer:
+            (snap / "tokenizer.json").write_text("{}")
+        return str(snap)
+
+    def test_a_hub_id_resolves_to_its_cached_snapshot_first(self):
+        snap = self._snapshot("org/model")
+        # Add both earlier- and later-sorting snapshots with tokenizers so
+        # refs/main ("abc123") must win over single-snapshot/alphabetical picks.
+        repo = self.hub / "models--org--model" / "snapshots"
+        for extra in ("000000", "zzz999"):
+            other = repo / extra
+            other.mkdir()
+            (other / "tokenizer.json").write_text("{}")
+        pick = serving_benchmark.offline_tokenizer
+        self.assertEqual(pick("org/model", str(self.weights), self.env), snap)
+        # The name the server loaded, when no --tokenizer was given.
+        self.assertEqual(pick(None, "org/model", self.env), snap)
+        # HF_HOME/hub is checked when HF_HUB_CACHE/HUGGINGFACE_HUB_CACHE are unset.
+        self.assertEqual(
+            pick("org/model", str(self.weights), {
+                "HF_HUB_OFFLINE": "1",
+                "HF_HOME": str(self.dir),
+            }), snap)
+
+    def test_a_hub_id_with_no_cached_copy_uses_the_dir_the_server_loaded(self):
+        pick = serving_benchmark.offline_tokenizer
+        self.assertEqual(pick("org/model", str(self.weights), self.env),
+                         str(self.weights))
+        # A snapshot without a tokenizer is no copy to read.
+        self._snapshot("org/model", tokenizer=False)
+        self.assertEqual(pick("org/model", str(self.weights), self.env),
+                         str(self.weights))
+
+    def test_pinned_snapshot_without_refs_main_and_legacy_cache_env(self):
+        repo = self.hub / "models--org--pinned"
+        snap = repo / "snapshots" / "deadbeef"
+        snap.mkdir(parents=True)
+        (snap / "tokenizer.model").write_text("spiece")
+        env = {"HF_HUB_OFFLINE": "1", "HUGGINGFACE_HUB_CACHE": str(self.hub)}
+        pick = serving_benchmark.offline_tokenizer
+        self.assertEqual(pick("org/pinned", None, env), str(snap))
+        with unittest.mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
+            self.assertEqual(
+                pick("org/pinned", None, {
+                    "HF_HUB_OFFLINE": "1",
+                    "HF_HUB_CACHE": "~/hub"
+                }), str(snap))
+        xdg_root = self.dir / "xdg"
+        xdg_snap = (xdg_root / "huggingface" / "hub" / "models--org--xdg" /
+                    "snapshots" / "01234567")
+        xdg_snap.mkdir(parents=True)
+        (xdg_snap / "tokenizer.json").write_text("{}")
+        self.assertEqual(
+            pick("org/xdg", None, {
+                "HF_HUB_OFFLINE": "1",
+                "XDG_CACHE_HOME": str(xdg_root)
+            }), str(xdg_snap))
+        # A second snapshot with a tokenizer makes it ambiguous without
+        # refs/main, so it falls back to the directory the server loaded.
+        snap2 = repo / "snapshots" / "cafebabe"
+        snap2.mkdir()
+        (snap2 / "tokenizer.json").write_text("{}")
+        self.assertEqual(pick("org/pinned", str(self.weights), env),
+                         str(self.weights))
+        self.assertIsNone(pick("org/pinned", None, env))
+
+    def test_everything_else_is_left_as_named(self):
+        pick = serving_benchmark.offline_tokenizer
+        weights = str(self.weights)
+        self._snapshot("org/model")
+        online = {"HF_HUB_CACHE": str(self.hub)}
+        for tokenizer, root, env in (
+            ("org/model", weights, online),  # Not offline.
+            ("org/model", weights, {
+                **online, "HF_HUB_OFFLINE": "0"
+            }),
+            (weights, weights, self.env),  # Already a local path.
+            (None, weights, self.env),
+            ("gs://bucket/m", weights, self.env),  # Copied by fetch_weights.
+            ("org/other", "/weights/not-on-this-host", self.env),
+            (None, "org/other", self.env),  # Nothing local to read.
+            ("org/other", str(self.dir), self.env),  # No tokenizer there.
+        ):
+            with self.subTest(tokenizer=tokenizer, root=root):
+                self.assertIsNone(pick(tokenizer, root, env))
+
+
+class TestLoopbackOpen(unittest.TestCase):
+
+    def test_loopback_hosts_use_proxy_free_opener(self):
+        self.assertFalse(
+            any(
+                isinstance(h, serving_benchmark.urllib.request.ProxyHandler)
+                for h in serving_benchmark._NO_PROXY_OPENER.handlers))
+
+        class _FakeResp:
+            status = 200
+
+            def __init__(self, payload: bytes):
+                self._payload = payload
+
+            def read(self) -> bytes:
+                return self._payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        responses = iter([
+            _FakeResp(b""),
+            _FakeResp(b'{"data": [{"id": "m"}]}'),
+            _FakeResp(b'{"success": true}'),
+        ])
+        with unittest.mock.patch.object(
+                serving_benchmark._NO_PROXY_OPENER,
+                "open",
+                side_effect=lambda *a, **kw: next(responses)) as mock_no_proxy, \
+                unittest.mock.patch.object(
+                    serving_benchmark.urllib.request,
+                    "urlopen",
+                    side_effect=AssertionError("must not use default opener")):
+            self.assertTrue(
+                serving_benchmark._probe_health("http://[::1]:8000", 5.0))
+            self.assertEqual(
+                serving_benchmark.http_json("http://[::1]:8000/v1/models"),
+                {"data": [{
+                    "id": "m"
+                }]})
+            self.assertTrue(
+                serving_benchmark.reset_prefix_cache("http://127.0.0.1:8000"))
+        self.assertEqual(mock_no_proxy.call_count, 3)
+
+        sentinel = object()
+        with unittest.mock.patch.object(
+                serving_benchmark.urllib.request,
+                "urlopen",
+                return_value=sentinel) as mock_open, \
+                unittest.mock.patch.object(
+                    serving_benchmark._NO_PROXY_OPENER,
+                    "open",
+                    side_effect=AssertionError("must not bypass proxy")):
+            self.assertIs(
+                serving_benchmark._urlopen("http://example.invalid/health",
+                                           3.0), sentinel)
+        mock_open.assert_called_once_with("http://example.invalid/health",
+                                          timeout=3.0)
+
+
 class TestEndToEnd(unittest.TestCase):
 
     def setUp(self):
@@ -667,6 +835,32 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(rc, serving_benchmark.EXIT_OK)
         argv = self._calls()[-1]
         self.assertEqual(argv[argv.index("--tokenizer") + 1], "hub-org/model")
+
+    def test_offline_hub_tokenizer_is_read_from_the_dir_the_server_loaded(
+            self):
+        # In the server's pod, offline: --tokenizer names a Hub ID that cannot
+        # be fetched, and the weights the server loaded are on this host.
+        weights = self.dir / "weights"
+        weights.mkdir()
+        (weights / "tokenizer.json").write_text("{}")
+        models = {
+            "data": [{
+                **_FakeServer.models["data"][0], "root": str(weights)
+            }]
+        }
+        env = {
+            "HF_HUB_OFFLINE": "1",
+            "HF_HUB_CACHE": str(self.dir / "empty-hub")
+        }
+        with unittest.mock.patch.object(_FakeServer, "models", models), \
+                unittest.mock.patch.dict(os.environ, env), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = self._main("--isl-osl", "64:8", "--tokenizer",
+                            "hub-org/model")
+        self.assertEqual(rc, serving_benchmark.EXIT_OK)
+        argv = self._calls()[-1]
+        self.assertEqual(argv[argv.index("--tokenizer") + 1], str(weights))
+        self.assertIn("HF_HUB_OFFLINE is set", err.getvalue())
 
     def _fake_fetch_weights(self, copies):
         local = self.dir / "tokenizer-copy"
@@ -927,6 +1121,49 @@ class TestFastAPIEngine(unittest.TestCase):
             str(self.out), "--ready-timeout", "5", "--isl-osl", "8:4",
             "--num-prompts", "3", *extra
         ])
+
+    def test_offline_cached_model_is_not_injected_as_tokenizer(self):
+        hub = pathlib.Path(self.tmp.name) / "hub"
+        snap = hub / "models--org--model" / "snapshots" / "abc123"
+        snap.mkdir(parents=True)
+        (snap / "tokenizer.json").write_text("{}")
+        (hub / "models--org--model" / "refs").mkdir()
+        (hub / "models--org--model" / "refs" / "main").write_text("abc123")
+        env = {"HF_HUB_OFFLINE": "1", "HF_HUB_CACHE": str(hub)}
+        seen_cmds = []
+        real_build = serving_benchmark.build_fastapi_command
+
+        def record_build(*args, **kwargs):
+            cmd = real_build(*args, **kwargs)
+            seen_cmds.append(cmd)
+            return cmd
+
+        with unittest.mock.patch.dict(os.environ, env), \
+                unittest.mock.patch.object(serving_benchmark,
+                                           "build_fastapi_command",
+                                           side_effect=record_build), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            rc = self._main("--concurrency", "1")
+        self.assertEqual(rc, serving_benchmark.EXIT_OK)
+        self.assertTrue(seen_cmds)
+        self.assertNotIn("--tokenizer", seen_cmds[-1])
+        # Passing --tokenizer explicitly still resolves to the cached snapshot.
+        seen_cmds.clear()
+        with unittest.mock.patch.dict(os.environ, env), \
+                unittest.mock.patch.object(serving_benchmark,
+                                           "build_fastapi_command",
+                                           side_effect=record_build), \
+                unittest.mock.patch.object(
+                    serving_benchmark.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0)), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self._main("--concurrency", "1", "--tokenizer", "org/model")
+        self.assertTrue(seen_cmds)
+        cmd = seen_cmds[-1]
+        self.assertEqual(cmd[cmd.index("--tokenizer") + 1], str(snap))
 
     def test_summary_has_the_vllm_names_without_streaming_metrics(self):
         rc = self._main("--concurrency", "1,2", "--replicates", "2")

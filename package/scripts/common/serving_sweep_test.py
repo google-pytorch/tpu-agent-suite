@@ -1598,13 +1598,14 @@ class TestInjobClient(SweepCase):
         py_recipe = self.root / "target_runner.py"
         py_recipe.write_text("print('serve')\n", encoding="utf-8")
         fake = FakeCompute(delay=0.01)
-        _, merged = self._run_injob(fake,
-                                    "--interpreter",
-                                    "/opt/venv/bin/python",
-                                    recipe=py_recipe)
+        sweep, merged = self._run_injob(fake,
+                                        "--interpreter",
+                                        "/opt/venv/bin/python",
+                                        recipe=py_recipe)
         self.assertEqual(merged["status"], "ok")
         self.assertEqual(len(fake.cancelled), 2)
-        submits = [c for c in fake.calls if c[:1] == ["submit"]]
+        submits = [c for c in fake.calls if c and c[0] == "submit"]
+        self.assertEqual(len(submits), 2)
         self.assertTrue(all("--interpreter" not in c for c in submits))
         self.assertTrue(
             all(
@@ -1612,6 +1613,16 @@ class TestInjobClient(SweepCase):
                 for c in submits))
         self.assertTrue(any("--until" in c and "done" in c
                             for c in fake.calls))
+        declared_raw = {
+            c[i + 1]
+            for c in submits
+            for i in range(len(c) - 1)
+            if c[i] == "--output" and c[i + 1].endswith("/raw")
+        }
+        self.assertEqual(declared_raw, {
+            f"shards/{sid}/{serving_sweep.CLIENT_DIR}/raw"
+            for sid in sweep.shapes
+        })
 
     def test_injob_failure_paths_record_failed_not_not_run(self):
         fake = FakeCompute(delay=0.01,

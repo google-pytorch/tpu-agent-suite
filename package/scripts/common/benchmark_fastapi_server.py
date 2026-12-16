@@ -59,6 +59,7 @@ import statistics
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TASK_ENDPOINTS = {"generate": "/generate", "embed": "/embed", "vqa": "/vqa"}
@@ -166,6 +167,25 @@ def completion_text(task: str, body: dict) -> str:
     return ""
 
 
+# Kept in sync with serving_benchmark._urlopen (both can ship standalone).
+_LOOPBACK_HOSTS = frozenset(("127.0.0.1", "::1", "localhost"))
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _urlopen(request: urllib.request.Request, timeout: float):
+    """Opens `request`, bypassing HTTP proxies for loopback hosts.
+
+    CPython's `proxy_bypass_environment` keeps brackets on IPv6 literals
+    (e.g. `"[::1]"`), so `no_proxy=::1` does not prevent
+    `urllib.request.urlopen` from routing `http://[::1]:<port>` through
+    `http_proxy`.
+    """
+    host = (urllib.parse.urlsplit(request.full_url).hostname or "").lower()
+    if host in _LOOPBACK_HOSTS:
+        return _NO_PROXY_OPENER.open(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
 def send(url: str, payload: dict, timeout: float) -> dict:
     """POST one request; return its timing, response and error."""
     request = urllib.request.Request(
@@ -175,7 +195,7 @@ def send(url: str, payload: dict, timeout: float) -> dict:
         method="POST")
     start = time.perf_counter()
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _urlopen(request, timeout=timeout) as response:
             body = json.loads(response.read().decode() or "{}")
         return {
             "start": start,
