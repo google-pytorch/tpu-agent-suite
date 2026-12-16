@@ -888,6 +888,12 @@ class TestJobWait(unittest.TestCase):
             # Up, then dead before the wait looked: not up.
             (["FAILED"], "READY\nRaising signal 7", on_ready, 4, "job_ended",
              "Raising signal 7"),
+            # Host-level startup fault marker ends wait immediately or reports
+            # the matched line when the job ends.
+            (["RUNNING"], "INFRA_HOST_FAULT: host init failed", on_ready, 2,
+             "failure_logged", "INFRA_HOST_FAULT: host init failed"),
+            (["FAILED"], "INFRA_HOST_FAULT: host init failed", on_ready, 4,
+             "job_ended", "INFRA_HOST_FAULT: host init failed"),
             (["COMPLETED"], "bye", on_ready, 4, "job_ended", None),
             (["PENDING"], "", dict(timeout=0), 3, "timed_out", None),
         ]

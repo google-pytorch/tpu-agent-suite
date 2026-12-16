@@ -54,6 +54,7 @@ WAIT_FAIL_PATTERNS = (
     r"Raising signal 7",  # SIGBUS; a full /dev/shm is one cause
     r"RuntimeError: cancelled",
     r"No space left on device",
+    r"INFRA_HOST_FAULT",
 )
 # PENDING this long since submission, `job wait` stops saying only "wait
 # again" and says why, by the backend's details: the fourth consecutive

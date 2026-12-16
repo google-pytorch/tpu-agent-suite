@@ -536,11 +536,11 @@ Query or control asynchronous jobs submitted via `submit`:
 # PENDING with no node and no queue, to inspect or cancel), 4 the job ended
 # without reaching it, and 1 on an error -- including a status that could
 # not be read three times in a row, e.g. an unknown job id. Built-in failure
-# patterns are RESOURCE_EXHAUSTED, SIGBUS, `RuntimeError: cancelled` and "No
-# space left on device"; add with --fail-on-log, drop with
-# --no-default-fail-patterns. For scripted or chunked callers (e.g. sweeps),
-# pass --admission-timeout <sec> to give queue or scheduling wait its own
-# per-spell budget so admission wait does not consume --timeout (which then
+# patterns are RESOURCE_EXHAUSTED, SIGBUS, `RuntimeError: cancelled`, "No
+# space left on device" and INFRA_HOST_FAULT; add with --fail-on-log, drop
+# with --no-default-fail-patterns. For scripted or chunked callers (e.g.
+# sweeps), pass --admission-timeout <sec> to give queue or scheduling wait its
+# own per-spell budget so admission wait does not consume --timeout (which then
 # counts only time starting on a node / running, and resets on preemption for
 # `--until log:<regex>`). Because admission + run time can exceed an agent's
 # ten-minute shell limit, interactive agents should keep single waits within
