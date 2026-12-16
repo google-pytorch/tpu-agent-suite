@@ -588,6 +588,11 @@
             "type": "string",
             "minLength": 1,
             "description": "The serving_sweep.py out-dir that started it; `cleanup` there cancels it."
+          },
+          "verification": {
+            "type": "string",
+            "minLength": 1,
+            "description": "serve: the endpoint check's report (verify_inference.py), carried through from the `serve` result; `stop` ignores it."
           }
         }
       }

@@ -362,6 +362,14 @@ class TestServingBenchSchemas(unittest.TestCase):
             self.assertEqual(utils.validate_instance(replay, schema), [])
             self.assertIn("hardware", replay)
 
+    def test_served_servers_stop_as_returned(self):
+        """`stop` takes the `servers` a `serve` result returned, as is."""
+        req_schema, res_schema = _load(REQUEST), _load(RESULT)
+        served = next(e for e in res_schema["examples"]
+                      if e["status"] == "served")
+        stop = dict(_example(req_schema, "stop"), servers=served["servers"])
+        self.assertEqual(utils.validate_instance(stop, req_schema), [])
+
     def test_each_outcome_owes_its_payload(self):
         schema = _load(RESULT)
         for status, fields in (("measured", ("arms", "replay", "report")),

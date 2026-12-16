@@ -493,7 +493,8 @@ How the sweep works:
     reports it, so a server Kueue preempted and readmitted has it again:
 
     ```bash
-    W=<bench_work>/sweep && mkdir -p "$W" && nohup python3 \
+    W=<bench_work>/sweep && mkdir -p "$W"
+    nohup python3 \
       {{script:common/serving_sweep.py}} run \
       --runtime "{{runtime}}" --package {{package_tag}} \
       --name <deployment name> --port <port> [--leader $JOB_ID] \

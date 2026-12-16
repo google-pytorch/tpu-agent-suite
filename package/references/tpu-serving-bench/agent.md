@@ -212,7 +212,8 @@ arm's kept servers hold its slot until its own step 7.
    own new out-dir:
 
    ```bash
-   W=<out>/<arm>/sweep && mkdir -p "$W" && nohup python3 \
+   W=<out>/<arm>/sweep && mkdir -p "$W"
+   nohup python3 \
      {{script:common/serving_sweep.py}} run \
      --runtime "{{runtime}}" --package {{package_tag}} \
      --name <label>-<arm> --port <port> --recipe <launch recipe> \
@@ -223,6 +224,9 @@ arm's kept servers hold its slot until its own step 7.
      [--server-budget-s <s>] \
      --plan <plan> --out-dir "$W" > "$W/sweep.out" 2>&1 < /dev/null & echo $! > "$W/pid"
    ```
+
+   Keep `W=` and `mkdir` on their own line: joined to `nohup` by `&&`, the trailing `&` backgrounds
+   the whole chain, `$W` stays unset, and the pid write fails on `/pid`.
 
    `--patch` for `plugin.patch`, or each `patches` file in order. Omit `--hardware` when
    `hardware` is unset or `"unknown"`. `--keep-servers` when `profile`
