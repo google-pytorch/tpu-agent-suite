@@ -775,6 +775,70 @@ class SourceAuditAndMicrobenchTest(unittest.TestCase):
                                438.0 / 175.0,
                                places=2)
 
+    def test_env_registry_reads_typed_env_bool_entries(self):
+        # vllm-torchtpu registers most switches with typed helpers and no
+        # `lambda:`; preflight used to call them unknown flags and block the
+        # arm (`unknown_env_flag` ERROR for TPU_*).
+        src = '''
+environment_variables = {
+    # Skip padded tokens in the MoE GMM.
+    "TPU_MOE_SKIP_PADDED_TOKENS": env_bool("TPU_MOE_SKIP_PADDED_TOKENS"),
+    "TPU_MOE_SINGLE_SORT": env_bool("TPU_MOE_SINGLE_SORT", True),
+    "TPU_DP_VOCAB_PARALLEL": lambda: env_bool("TPU_DP_VOCAB_PARALLEL", False),
+    "TPU_EP_CHUNKS": env_int("TPU_EP_CHUNKS", 4),
+    "TPU_PLAN": env_str(
+        "TPU_PLAN",
+        "v1"),
+    "TPU_SPARSE_MLA_CHUNK_TOKENS": env_positive_int_or_none(
+        "TPU_SPARSE_MLA_CHUNK_TOKENS"),
+    "TPU_MLA_SPARSE_SPLIT_Q": env_bool_or_none("TPU_MLA_SPARSE_SPLIT_Q"),
+    "ENABLE_FUSED_MOE_KERNEL": lambda: os.getenv("ENABLE_FUSED_MOE_KERNEL", "0") == "1",
+}
+'''
+        reg = code_gap.parse_env_registry(src)
+        self.assertEqual(reg["TPU_MOE_SKIP_PADDED_TOKENS"].default, "0")
+        self.assertIn("padded tokens", reg["TPU_MOE_SKIP_PADDED_TOKENS"].doc)
+        self.assertEqual(reg["TPU_MOE_SINGLE_SORT"].default, "1")
+        self.assertEqual(reg["TPU_DP_VOCAB_PARALLEL"].default, "0")
+        self.assertEqual(reg["TPU_EP_CHUNKS"].default, "4")
+        self.assertEqual(reg["TPU_PLAN"].default, "v1")
+        self.assertIn("TPU_SPARSE_MLA_CHUNK_TOKENS", reg)
+        self.assertEqual(reg["TPU_MLA_SPARSE_SPLIT_Q"].default, "0")
+        self.assertEqual(reg["ENABLE_FUSED_MOE_KERNEL"].default, "0")
+        findings = preflight.check_launch("generic", {
+            "TPU_MOE_SKIP_PADDED_TOKENS": "1",
+            "TPU_DP_VOCAB_PARALLEL": "1",
+            "TPU_SPARSE_MLA_CHUNK_TOKENS": "96",
+            "TPU_MLA_SPARSE_SPLIT_Q": "1",
+        },
+                                          code_flags=reg)
+        self.assertNotIn("unknown_env_flag", [f.check for f in findings])
+        typo = preflight.check_launch("generic",
+                                      {"TPU_MOE_SKIP_PADED_TOKENS": "1"},
+                                      code_flags=reg)
+        self.assertIn("unknown_env_flag", [f.check for f in typo])
+
+    def test_env_registry_ignores_parentheses_in_comments(self):
+        # `# 1) ...` inside a multi-line typed call used to close the call
+        # early, so the default on the next line was lost.
+        src = '''
+environment_variables = {
+    "TPU_PLAN": env_str(
+        # 1) the first plan; 2) the second.
+        "TPU_PLAN",
+        "v2"),
+    "TPU_NEXT": env_bool("TPU_NEXT", True),
+    "TPU_OLD": lambda: os.getenv(
+        # a) the old switch (kept for b).
+        "TPU_OLD", "7"),
+}
+'''
+        reg = code_gap.parse_env_registry(src)
+        self.assertEqual(reg["TPU_PLAN"].default, "v2")
+        self.assertIn("the first plan", reg["TPU_PLAN"].doc)
+        self.assertEqual(reg["TPU_NEXT"].default, "1")
+        self.assertEqual(reg["TPU_OLD"].default, "7")
+
     def test_code_gap_ports_and_lessons(self):
         served = code_gap.parse_env_registry(SAMPLE_ENVS_SOURCE)
         upstream_src = SAMPLE_ENVS_SOURCE.replace(

@@ -9,6 +9,11 @@
     "status",
     "summary"
   ],
+  "dependentRequired": {
+    "gate": [
+      "delta_pp"
+    ]
+  },
   "status_requires": {
     "measured": [
       "arms",
@@ -20,7 +25,6 @@
       "arms",
       "gate",
       "gate_pp",
-      "delta_pp",
       "report"
     ],
     "served": [
@@ -45,7 +49,7 @@
         "blocked",
         "failed"
       ],
-      "description": "'measured' (bench): every arm's sweep ran, or the arm was settled as `base_mismatch`. 'evaluated' (eval): the stack arm was scored and compared with the baseline. 'served' (serve): every arm's server is up and verified, and left running. 'stopped' (stop): every named server is cancelled and its slot free. 'invalid_input': the request cannot be run as given, an engine with no procedure here included; every gap is in `missing`. 'blocked': a backend with no slot support (`slot_mode: null`), no free slot of the hardware key or `compute_profile`, or a request requiring `isolated_container_jobs: true` (`action: eval`, any `plugin`/`candidate_id` arm, any explicit arm `image`, or a multi-arm request with non-empty `patches`) on a backend lacking it. 'failed': the baseline arm or a server failed past the relaunch limit, an arm of an eval or the baseline arm of a bench hit `base_mismatch`, or a script failed. Except for 'served' (and servers a bench was asked to keep), every server and slot this request started is released before returning."
+      "description": "'measured' (bench): every arm's sweep ran, or the arm was settled as `base_mismatch`. 'evaluated' (eval): the stack arm was scored and compared with the baseline, or a baseline-only eval recorded a baseline score. 'served' (serve): every arm's server is up and verified, and left running. 'stopped' (stop): every named server is cancelled and its slot free. 'invalid_input': the request cannot be run as given, an engine with no procedure here included; every gap is in `missing`. 'blocked': a backend with no slot support (`slot_mode: null`), no free slot of the hardware key or `compute_profile`, or a request requiring `isolated_container_jobs: true` (`action: eval`, any `plugin`/`candidate_id` arm, any explicit arm `image`, or a multi-arm request with non-empty `patches`) on a backend lacking it. 'failed': the baseline arm or a server failed past the relaunch limit, an arm of an eval or the baseline arm of a bench hit `base_mismatch`, or a script failed. Except for 'served' (and servers a bench was asked to keep), every server and slot this request started is released before returning."
     },
     "summary": {
       "type": "string",
@@ -461,7 +465,7 @@
         "fail",
         "inconclusive"
       ],
-      "description": "eval: 'fail' is a drop of more than `gate_pp` below the baseline. 'inconclusive': below --limit 100, a plumbing run, never a pass. A config with no recorded baseline runs its baseline arm live first and is gated against it."
+      "description": "eval: 'fail' is a drop of more than `gate_pp` below the baseline. 'inconclusive': below --limit 100, a plumbing run, or a baseline-only eval with no stack arm — never a pass. A config with no recorded baseline runs its baseline arm live first and is gated against it."
     },
     "gate_pp": {
       "const": 1.5,
@@ -472,7 +476,7 @@
         "number",
         "null"
       ],
-      "description": "eval: stack score minus baseline score, in percentage points."
+      "description": "eval: stack score minus baseline score, in percentage points; null on a baseline-only eval."
     },
     "replay": {
       "type": "string",

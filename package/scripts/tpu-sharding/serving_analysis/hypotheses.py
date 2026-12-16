@@ -39,6 +39,7 @@ rules cannot read is refused as `not_a_serving_change`.
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 import shlex
 from collections.abc import Mapping, Sequence
@@ -62,6 +63,14 @@ _AXES = ('tp', 'dp', 'ep', 'pp', 'dcp', 'pcp')
 _ENV_RE = re.compile(r'^[A-Z][A-Z0-9_]*=.*$', re.S)
 _FLAG_RE = re.compile(r'^--[a-z0-9][a-z0-9-]*(=\S*)?$')
 _BACKTICKS_RE = re.compile(r'`([^`]+)`')
+# A comma before the next `NAME=` or `--flag` separates two settings.
+_NEXT_SETTING_RE = re.compile(r',(?=[A-Z][A-Z0-9_]*=|--[a-z0-9])')
+# `--flag ` / `--flag=` right before an unquoted JSON object or array.
+_JSON_FLAG_START_RE = re.compile(
+    r'(?<![\w-])--[a-z0-9][a-z0-9-]*(?:=|\s+)(?=[{\[])')
+_JSON = json.JSONDecoder()
+_JSON_HOLD = '@@json{}@@'
+_JSON_HOLD_RE = re.compile(r'@@json(\d+)@@')
 # Rules whose refusal is about the model and slice, not a recorded failure.
 _OWN_RULES = ('head_divisibility', 'hbm')
 
@@ -97,19 +106,26 @@ def parse_lever(lever: str) -> tuple[dict[str, str], list[str]] | None:
     The settings are the backticked spans when the lever has any (prose around
     them is ignored), else the whole lever. Each token must be `NAME=value`
     (an env var: upper case), `--flag`, `--flag=value` or `--flag value`;
-    whitespace, commas and semicolons separate, and shell quotes group (so
-    `LIBTPU_INIT_ARGS='--xla_a=1 --xla_b=2'` is one env var). Anything else
-    is not a serving change.
+    whitespace and semicolons separate, and shell quotes group (so
+    `LIBTPU_INIT_ARGS='--xla_a=1 --xla_b=2'` is one env var). A comma
+    separates only where the next setting starts (`A=1,B=2`, `A=4,8,B=1`);
+    inside a value it stays (`TPU_TOKEN_BUCKET_EXTRA=4,8`). A flag's
+    unquoted JSON value (`--compilation-config {"compile_sizes":[1,2]}`) is
+    kept whole. Anything else is not a serving change.
     """
     spans = _BACKTICKS_RE.findall(lever or '')
-    text = ' '.join(spans) if spans else (lever or '')
+    text, json_values = _hold_json_values(' '.join(spans) if spans else (
+        lever or ''))
     lex = shlex.shlex(text, posix=True)
-    lex.whitespace += ',;'
+    lex.whitespace += ';'
     lex.whitespace_split = True
     try:
-        tokens = [t for t in lex if t]
+        raw = [t for t in lex if t]
     except ValueError:  # An unbalanced quote.
         return None
+    tokens = [
+        p for t in raw for p in _NEXT_SETTING_RE.split(t.strip(',')) if p
+    ]
     if not tokens:
         return None
     env: dict[str, str] = {}
@@ -130,7 +146,58 @@ def parse_lever(lever: str) -> tuple[dict[str, str], list[str]] | None:
         else:
             return None
         i += 1
-    return env, args
+    if json_values:
+        env = {k: _put_json_back(v, json_values) for k, v in env.items()}
+        args = [_put_json_back(a, json_values) for a in args]
+    return env, [_compact_json(a) for a in args]
+
+
+def _compact_json(arg: str) -> str:
+    """A JSON flag value written with no whitespace: deployment.py reads a
+    value with whitespace as a note and drops it from the launch recipe."""
+    flag, eq, value = arg.partition('=') if arg.startswith('--') else ('', '',
+                                                                       arg)
+    if value[:1] not in ('{', '['):
+        return arg
+    try:
+        value = json.dumps(json.loads(value),
+                           separators=(',', ':'),
+                           ensure_ascii=False)
+    except ValueError:
+        return arg
+    return flag + eq + value
+
+
+def _hold_json_values(text: str) -> tuple[str, list[str]]:
+    """`text` with each flag's unquoted JSON value swapped for a placeholder
+    (no spaces or commas, so the lexer leaves it whole), and the values.
+
+    A value is the JSON a decoder reads from the `{` or `[` after
+    `--flag ` or `--flag=`, so several JSON flags in one span each keep
+    their own. A quoted value is the lexer's to group; text that does not
+    decode is left as it is.
+    """
+    out: list[str] = []
+    values: list[str] = []
+    pos = 0
+    for m in _JSON_FLAG_START_RE.finditer(text):
+        start = m.end()
+        if start < pos:
+            continue
+        try:
+            _, end = _JSON.raw_decode(text, start)
+        except ValueError:
+            continue
+        out.append(text[pos:start])
+        out.append(_JSON_HOLD.format(len(values)))
+        values.append(text[start:end])
+        pos = end
+    out.append(text[pos:])
+    return ''.join(out), values
+
+
+def _put_json_back(token: str, values: list[str]) -> str:
+    return _JSON_HOLD_RE.sub(lambda m: values[int(m.group(1))], token)
 
 
 def _split_args(args: Sequence[str]) -> tuple[dict[str, str], list[str]]:

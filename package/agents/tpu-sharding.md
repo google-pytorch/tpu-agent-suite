@@ -308,3 +308,12 @@ refusal's `kind`, `rule` and `reason` is often the why). For a
 `workload_dependent` mesh candidate, name the points it is expected to win
 and lose. Every expectation here is a rule's, not a measurement: say so in
 `summary`.
+
+When two or more same-mesh knob candidates compose (no layout move, no code
+patch, no setting two of them set differently), `propose.py` puts them in one
+candidate first, `s-fast-stack-bundle`, with `members`, `bisection_plan` and
+`quality_gate`; the members move to `reported_only` with `bundle_member_of`.
+When the bundle has precision or decoding members, `s-fast-stack-perf` (the
+bundle without them) comes second. Copy these fields as they are: the
+hill-climb benches exactly `candidates` and measures members only through
+`bisection_plan`.

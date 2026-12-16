@@ -95,7 +95,9 @@ eval: `invalid_input` rather than approximating it.
 ## Inputs
 
 - **`arms`**: the stack, plus the baseline (`baseline: true`) when the config has no recorded
-  baseline (Step 0), which then runs live. Each image is pinned by digest; nothing is built.
+  baseline (Step 0), which then runs live; or a `baseline: true` arm alone to measure and record a
+  baseline score before evaluating a config change under a different `vllm_server_cmd`. Each image
+  is pinned by digest; nothing is built.
 - **`config`**, e.g. `qwen3.5-397b-fp8-tp1-dp8-ep`. It selects the protocol and the baseline, and
   must match the layout served. Not the model id: one model has several configs.
 - **`vllm_server_cmd`**: the server under test, the **same** command the gated benchmark used, read
@@ -354,8 +356,10 @@ A baseline arm that fails, or fails these checks, makes the request `failed`.
 ## Step 5: Report
 
 `delta_pp` = (stack − baseline) × 100. `gate`: `fail` below −1.5, else `pass`; `inconclusive`
-below `--limit 100` or against a baseline at another size, whatever the score. Write
-`<out>/accuracy-<config>.md` and return it as `report`:
+below `--limit 100` or against a baseline at another size, whatever the score. For a baseline-only
+eval (no stack arm), write `<out>/accuracy-<config>.md` recording that arm's score as the config's
+baseline and return `evaluated` with `delta_pp: null` and `gate: "inconclusive"` (no stack arm was
+gated). Write `<out>/accuracy-<config>.md` and return it as `report`:
 
 ```
 accuracy:

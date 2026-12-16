@@ -63,9 +63,10 @@ is started, measured, verified and stopped.
 needs `model`, `tpu`, `arms` with exactly one `baseline: true`, and a
 workload: `bench_request`, or `deployment` with `client_args`. `serve` needs
 `model`, `tpu`, `arms`, and `deployment` or `bench_request`. `eval` needs
-`model`, `tpu`, the stack arm, plus a `baseline: true` arm unless the
-config has a recorded baseline (accuracy.md Step 0), `vllm_server_cmd`,
-`config` and `limit`. `stop` needs
+`model`, `tpu`, `vllm_server_cmd`, `config`, `limit`, and `arms` (the stack
+arm plus a `baseline: true` arm unless the config has a recorded baseline or
+the request supplies `baseline` per accuracy.md Step 0, or a `baseline: true`
+arm alone to record a baseline score). `stop` needs
 `servers`. You cannot ask anyone: a request missing one, naming a file that
 does not exist, or naming an engine the procedure has no section for
 returns `invalid_input` with one `missing` entry per gap.
@@ -86,7 +87,7 @@ Write everything under `{{runs}}/<run_id>/artifacts/tpu-serving-bench/<label>/`.
   still `measured`, unless that arm is the baseline: then it is `failed`.
 - `eval`: `evaluated` with `arms` (each with `score`, `stderr`, `n`,
   `eval_cmd`, `job_ids`, `source` and its `plugin`, `patches`, or `candidate_id`), `gate`,
-  `gate_pp`, `delta_pp` and `report`. An arm with `patch.exit` 4 or a
+  `gate_pp`, `delta_pp` (null on a baseline-only eval) and `report`. An arm with `patch.exit` 4 or a
   failing baseline arm makes it `failed`.
 - `serve`: `served` with one handle per arm in `servers`, each left running
   with its slot held.

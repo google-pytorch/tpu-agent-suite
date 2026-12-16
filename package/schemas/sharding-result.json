@@ -275,7 +275,26 @@
             ]
           },
           "torus_mapping": {},
-          "legality": {}
+          "legality": {},
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "s-fast-stack-bundle only: the cand_ids of the same-mesh candidates the bundle applies together."
+          },
+          "bisection_plan": {
+            "type": "object",
+            "description": "s-fast-stack-bundle only: what to measure when the bundle fails to start (`on_startup_failure`), fails the task-accuracy gate (`on_accuracy_failure`) or loses at the target points (`on_throughput_loss`). Each step drops more suspects and keeps the rest. `drop_speculative`, set when the bundle has both a speculative and a precision member, is the one step that drops every speculative member and keeps the precision ones."
+          },
+          "quality_gate": {
+            "type": "object",
+            "description": "s-fast-stack-bundle only: `required` when a member changes precision or speculative decoding; then the bundle is kept only after the task-accuracy rule in `rule` passes."
+          },
+          "bundle_member_of": {
+            "type": "string",
+            "description": "Set on a candidate the bundle applies: measure it only when the bundle fails, as `bisection_plan` says."
+          }
         },
         "oneOf": [
           {

@@ -384,6 +384,23 @@ class TestServingBenchSchemas(unittest.TestCase):
                     payload = {k: v for k, v in example.items() if k != field}
                     self.assertNotEqual(_errors(payload, schema), [])
 
+    def test_baseline_only_eval_result_validates_with_null_delta_pp(self):
+        """A baseline-only eval returns status='evaluated' with delta_pp=None."""
+        schema = _load(RESULT)
+        evaluated = next(e for e in schema["examples"]
+                         if e["status"] == "evaluated")
+        baseline_arm = next(a for a in evaluated["arms"] if a.get("baseline"))
+        payload = dict(
+            evaluated,
+            arms=[baseline_arm],
+            gate="inconclusive",
+            delta_pp=None,
+        )
+        self.assertEqual(_errors(payload, schema), [])
+        # Omitting delta_pp is still rejected by dependentRequired on gate.
+        without_delta = {k: v for k, v in payload.items() if k != "delta_pp"}
+        self.assertNotEqual(_errors(without_delta, schema), [])
+
     def test_failures_owe_nothing(self):
         schema = _load(RESULT)
         for status in ("blocked", "failed"):

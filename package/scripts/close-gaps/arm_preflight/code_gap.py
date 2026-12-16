@@ -34,6 +34,16 @@ _GETENV_DEFAULT_RE = re.compile(
     r'getenv\(\s*"[A-Z0-9_]+"\s*,\s*["\']?([^"\'),]+)["\']?\s*\)')
 _BOOL_ENV_DEFAULT_RE = re.compile(
     r'_bool_env\(\s*"[A-Z0-9_]+"\s*,\s*(True|False|1|0|"1"|"0")\s*\)')
+# A typed helper entry, with or without `lambda:` before it:
+# `"NAME": env_bool("NAME")`, `"NAME": env_int("NAME", 8)`,
+# `"NAME": env_positive_int_or_none("NAME")`. vllm-torchtpu's envs.py registers
+# most switches this way, with more helpers than these; any `env_<kind>(` is
+# read.
+_TYPED_ENV_DEF_RE = re.compile(
+    r'^\s*"([A-Z][A-Z0-9_]+)"\s*:\s*(?:lambda\s*:\s*)?'
+    r'env_([a-z0-9_]+)\s*\((.*)$')
+_TYPED_ENV_ARGS_RE = re.compile(
+    r'^\s*["\']([A-Z0-9_]+)["\']\s*(?:,\s*(?:default\s*=\s*)?([^,)]+))?')
 _REQUIRES_FLAG_RE = re.compile(
     r"(?:requires|when|under|needs|with)\s+`?([A-Z][A-Z0-9_]{5,})`?"
     r"(?:=([0-9A-Za-z_]+))?",
@@ -161,14 +171,47 @@ def parse_env_registry(source: str) -> dict[str, EnvFlag]:
             i += 1
             continue
         key_only = re.match(r'^\s*"([A-Z][A-Z0-9_]+)"\s*:\s*$', raw)
-        if key_only and i + 1 < len(lines) and lines[
-                i + 1].lstrip().startswith("lambda"):
+        if key_only and i + 1 < len(lines) and lines[i +
+                                                     1].lstrip().startswith(
+                                                         ("lambda", "env_")):
             combined = raw.rstrip() + " " + lines[i + 1].lstrip()
             start_line = i + 1
             i += 1
         else:
             combined = raw
             start_line = i + 1
+        typed = _TYPED_ENV_DEF_RE.match(combined)
+        if typed:
+            flag_name, kind, rest = typed.groups()
+            paren_depth = 1 + rest.count("(") - rest.count(")")
+            expr_lines = [rest]
+            while paren_depth > 0 and i + 1 < len(lines):
+                i += 1
+                nxt = lines[i]
+                if nxt.strip().startswith("#"):
+                    # A comment's parentheses (`# 1) ...`) are prose, not
+                    # code: they must not end the scan of the call.
+                    comment_buf.append(nxt.strip().lstrip("# ").strip())
+                else:
+                    expr_lines.append(nxt.strip())
+                    paren_depth += nxt.count("(") - nxt.count(")")
+            m_args = _TYPED_ENV_ARGS_RE.match(" ".join(expr_lines))
+            raw_default = ((m_args.group(2) if m_args else None)
+                           or "").strip().strip("\"'")
+            if "bool" in kind:
+                default = ("1" if raw_default in ("True", "true",
+                                                  "1") else "0")
+            else:
+                default = raw_default
+            registry[flag_name] = EnvFlag(
+                name=flag_name,
+                default=default,
+                doc=" ".join(comment_buf).strip(),
+                line=start_line,
+            )
+            comment_buf = []
+            i += 1
+            continue
         m = re.match(r'^\s*"([A-Z][A-Z0-9_]+)"\s*:\s*lambda\s*:(.*)$',
                      combined)
         if m:
@@ -179,10 +222,12 @@ def parse_env_registry(source: str) -> dict[str, EnvFlag]:
                 i += 1
                 nxt = lines[i]
                 if nxt.strip().startswith("#"):
+                    # A comment's parentheses (`# 1) ...`) are prose, not
+                    # code: they must not end the scan of the call.
                     comment_buf.append(nxt.strip().lstrip("# ").strip())
                 else:
                     expr_lines.append(nxt.strip())
-                paren_depth += nxt.count("(") - nxt.count(")")
+                    paren_depth += nxt.count("(") - nxt.count(")")
             expr = " ".join(expr_lines)
             default = ""
             m_get = _GETENV_DEFAULT_RE.search(expr)

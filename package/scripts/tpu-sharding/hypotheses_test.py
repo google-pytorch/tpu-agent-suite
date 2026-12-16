@@ -76,6 +76,105 @@ class ParseLeverTest(unittest.TestCase):
         self.assertIsNone(hypotheses.parse_lever("raise the RPA block size"))
         self.assertIsNone(hypotheses.parse_lever(""))
 
+    # The two levers a GLM-5.2-FP8 round refused as not_a_serving_change,
+    # verbatim.
+    GOLDEN_ENV = (
+        "`USE_MOE_SPARSE_CORE=1` `ONEHOT_MOE_PERMUTE_THRESHOLD=2048` "
+        "`FUSED_MOE_DECODE_KERNEL=1` `TPU_MOE_SKIP_PADDED_TOKENS=1` "
+        "`TPU_SPARSE_MLA_CHUNK_TOKENS=256` `TPU_STREAMIDX_CHUNK_TOKENS=1024` "
+        "`TPU_ROPE_CACHE_TRUNCATE=1` `TPU_TOKEN_BUCKET_EXTRA=4,8` (env of the "
+        "measured TP1xDP16+EP GLM-5.2-FP8 config on vllm-torchtpu v0.33.0, "
+        "KB golden-config-glm-5-2)")
+    COMPILE_SIZES = (
+        '`--compilation-config {"compile_sizes":[1,2,4,8,16,32,64,128,256,'
+        '512,1024]}` (add buckets between 64 and 1024 so mostly-decode steps '
+        'pad less; measured 87.8% decode-phase waste)')
+
+    def test_a_comma_inside_a_value_stays(self):
+        env, args = hypotheses.parse_lever(self.GOLDEN_ENV)
+        self.assertEqual(len(env), 8)
+        self.assertEqual(env["TPU_TOKEN_BUCKET_EXTRA"], "4,8")
+        self.assertEqual(env["TPU_MOE_SKIP_PADDED_TOKENS"], "1")
+        self.assertEqual(args, [])
+
+    def test_a_comma_before_the_next_setting_separates(self):
+        self.assertEqual(hypotheses.parse_lever("A_X=4,8,B_Y=1"), ({
+            "A_X": "4,8",
+            "B_Y": "1"
+        }, []))
+        self.assertEqual(hypotheses.parse_lever("A_X=1,--foo, B_Y=2,"),
+                         ({
+                             "A_X": "1",
+                             "B_Y": "2"
+                         }, ["--foo"]))
+
+    def test_an_unquoted_json_value_is_kept_whole(self):
+        self.assertEqual(hypotheses.parse_lever(self.COMPILE_SIZES), ({}, [
+            "--compilation-config",
+            '{"compile_sizes":[1,2,4,8,16,32,64,128,256,512,1024]}'
+        ]))
+
+    def test_two_json_flags_in_one_span_keep_their_own_values(self):
+        self.assertEqual(
+            hypotheses.parse_lever(
+                '`--speculative-config {"method": "mtp", '
+                '"num_speculative_tokens": 1} '
+                '--compilation-config={"compile_sizes":[1,64]} FOO_X=1`'),
+            ({
+                "FOO_X": "1"
+            }, [
+                "--speculative-config",
+                '{"method":"mtp","num_speculative_tokens":1}',
+                '--compilation-config={"compile_sizes":[1,64]}',
+            ]))
+
+    def test_quoted_json_is_grouped_by_the_quotes(self):
+        self.assertEqual(
+            hypotheses.parse_lever(
+                "`--speculative-config "
+                "'{\"method\": \"mtp\", \"num_speculative_tokens\": 1}'`"),
+            ({}, [
+                "--speculative-config",
+                '{"method":"mtp","num_speculative_tokens":1}'
+            ]))
+
+    def test_json_values_are_written_with_no_whitespace(self):
+        # deployment.py reads a value with whitespace as a note and drops it
+        # from deployments.json and launch_vllm.sh.
+        self.assertEqual(
+            hypotheses.parse_lever(
+                '`--compilation-config={"compile_sizes": [1, 2]}`'),
+            ({}, ['--compilation-config={"compile_sizes":[1,2]}']))
+
+    def test_levers_that_parsed_before_parse_the_same(self):
+        # Spellings the rules and earlier rounds sent; none holds a comma
+        # inside a value or unquoted JSON, so the result must not change.
+        for lever, want in (
+            ("`USE_MOE_FUSED_EP_KERNEL=1` (SOL ep_overlap_gain_pct 63-94%)", ({
+                "USE_MOE_FUSED_EP_KERNEL":
+                "1"
+            }, [])),
+            ("`--max-num-seqs 96`", ({}, ["--max-num-seqs", "96"])),
+            ("`--max-num-batched-tokens 8192`",
+             ({}, ["--max-num-batched-tokens", "8192"])),
+            ("`--speculative-config '{\"method\":\"mtp\","
+             "\"num_speculative_tokens\":1}'`", ({}, [
+                 "--speculative-config",
+                 '{"method":"mtp","num_speculative_tokens":1}'
+             ])),
+            ("A_X=1, B_Y=2; --async-scheduling", ({
+                "A_X": "1",
+                "B_Y": "2"
+            }, ["--async-scheduling"])),
+            ("`--kv-cache-dtype fp8` `--max-num-seqs=128`",
+             ({}, ["--kv-cache-dtype", "fp8", "--max-num-seqs=128"])),
+        ):
+            with self.subTest(lever=lever):
+                self.assertEqual(hypotheses.parse_lever(lever), want)
+
+    def test_text_that_is_not_json_is_left_alone(self):
+        self.assertIsNone(hypotheses.parse_lever("`--foo {not json`"))
+
 
 class VetTest(unittest.TestCase):
 
@@ -314,6 +413,42 @@ class VetTest(unittest.TestCase):
             hypotheses.vet = real
         (v, ), _ = captured["out"]
         self.assertGreater(v.candidate.score, 0)
+
+    def test_a_hypothesis_with_no_phase_matches_the_target_phase(self):
+        # A whole-model lever (phase unset or `all`) acts on the requested
+        # phase too: it ranks in the target-phase bucket (0), ahead of a
+        # lever for another phase, which is listed first here.
+        real = propose.fast_stack_bundle
+        captured = {}
+
+        def spy(entries, *a, **kw):
+            captured.setdefault("ranked", list(entries))
+            return real(entries, *a, **kw)
+
+        propose.fast_stack_bundle = spy
+        try:
+            self._gpt_oss([
+                dict(_hyp("g20.h1", "`VLLM_TEST_ONLY_DECODE=1`"),
+                     phase="decode"),
+                _hyp("g20.h2", "`VLLM_TEST_ONLY_NONE=1`"),
+                dict(_hyp("g20.h3", "`VLLM_TEST_ONLY_ALL=1`"), phase="all"),
+            ],
+                          target_phase="prefill")
+        finally:
+            propose.fast_stack_bundle = real
+        by_hyp = {
+            h: e
+            for e in captured["ranked"]
+            for h in (e.get("provenance") or {}).get("hypotheses") or []
+        }
+        self.assertFalse(by_hyp["g20.h1"]["target_phase_match"])
+        self.assertTrue(by_hyp["g20.h2"]["target_phase_match"])
+        self.assertTrue(by_hyp["g20.h3"]["target_phase_match"])
+        order = [id(e) for e in captured["ranked"]]
+        self.assertLess(order.index(id(by_hyp["g20.h2"])),
+                        order.index(id(by_hyp["g20.h1"])))
+        self.assertLess(order.index(id(by_hyp["g20.h3"])),
+                        order.index(id(by_hyp["g20.h1"])))
 
     def test_a_hypothesis_merged_into_a_capped_entry_is_reported_only(self):
         real = propose.select_kinds

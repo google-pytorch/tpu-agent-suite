@@ -61,7 +61,7 @@ only `blocked` stops it.
 ```
 0. baseline      tpu-forward-bench: the job twice on the pinned image
 1. triage        tpu-performance-optimization: floors, ranked gaps, hypotheses
-1b. serving      tpu-sharding: up to 5 serving and layout candidates from served traces
+1b. serving      tpu-sharding: up to 3 serving and layout candidates from served traces
                  and triage's flag-env hypotheses, vetted by the same rules
 2. the list      the serving candidates, then the ranked gaps and their hypotheses → the ledger
 3. review        the hypotheses → tpu-critical-review, before any TPU spend
@@ -300,13 +300,43 @@ later step reads its floors from that roofline result. `failed`: send it once mo
 
 ## Step 1b — Serving candidates
 
-For the vllm engine, once per round, after step 1. tpu-sharding runs the serving and
-sharding rules on traces of the served stack and returns at most five gated changes (`max_candidates: 5`): env vars,
+For the vllm engine, after step 1, in round 1 and then only when the serving lane is due (below).
+tpu-sharding runs the serving and
+sharding rules on traces of the served stack and returns at most three gated changes (`max_candidates: 3`): env vars,
 vLLM flags and TP / DP / EP / DCP / PCP layouts. Its traces are a served capture, not the
 microbenchmark's: one per traffic regime, taken on a running server of the stack's serving config.
 Triage's flag-env hypotheses go to the same request, this round, and come back vetted by the
 same rules as tpu-sharding's own candidates: a serving change reaches a server only through
 this step.
+
+**The serving lane's budget: no more than the sharding round before #205.** That round
+captured on the running baseline server, measured at most three candidates once each against the
+baseline's own numbers, and ran once. The lane (steps 1b and 4.6) has the same budget for the
+whole session: **3 server starts**, plus at most one accuracy check for a kept arm that changes
+precision or decoding: the long-context needle probe and the `mmlu_pro` eval of
+{{reference:common/accuracy-protocol.md}}, run once, for that arm (including a baseline-recording
+eval when the config has no recorded score yet; that round gated FP8 the same
+way; a second only in step 4.6's one case, a bundle with MTP and precision members that failed
+its check). Every server the lane starts to explore counts against the 3 (a job the cluster never ran,
+as step 4.6 defines it, started no server, so it does not count, nor does a job whose image never
+pulled):
+a capture server, a stack arm, a candidate arm, a bisection step, an FP8 memory retry. Record
+`serving lane: <used>/3 server starts` in **Spend** after each.
+
+- **Round 1** captures on the onboarding server when tpu-agent left it up (no start; otherwise
+  the capture's serve is one of the 3), asks for `max_candidates: 3`, and runs no stack arm: it
+  judges against the source baseline's `summary.json`, measured on the same image, serving config
+  and points. It measures in two waves (4.6), so at most two server-start waits, where the round
+  before #205 measured its three candidates one after another.
+- **A later round** runs the lane only when at least 2 starts are left (a capture and one arm)
+  and, since the lane last ran, the stack kept a code, kernel or layout change, or a layout is
+  waiting for its one re-measure after a kept FP8 weights, FP8 KV cache or MTP change (step 5
+  below). Its stack arm is step 6's latest measurement of the current stack (no start), and it
+  asks for `max_candidates` equal to the starts left minus the capture.
+- Otherwise skip steps 1b and 4.6 that round: no capture, no proposal, no bench. Record
+  `serving lane: skipped (<reason>)`. Triage's flag-env hypotheses wait on their gaps. Never
+  start the lane when what is left of the session would not cover a server start (as long as the
+  stack's last server took to start), the bench, and the steps 5–7 reserve.
 
 1. **Target points.** The points the round optimizes, `<isl>:<osl>:<concurrency>`: the user's,
    recorded by query understanding; else each regime's peak in the entry baseline (the
@@ -355,6 +385,27 @@ this step.
    `evidence` and `expected_gain_pct` its value. Do not turn a lever into flags yourself and do
    not drop one you doubt: tpu-sharding reads the lever by fixed rules and says what it made of
    it. `kernel` and `code` hypotheses stay on their gaps.
+
+   **The levers the serving round had before #205.** Before #205, tpu-agent's sharding round
+   also acted on these; the climb sends them as hypotheses (`source: hill-climb`, `id: w.<n>`,
+   each with its evidence) in the round the lane runs, for each one the stack does not run yet:
+   - FP8 KV cache: `` `--kv-cache-dtype fp8` ``.
+   - FP8 weights, when the checkpoint's weights are BF16: `` `--quantization fp8` `` (4.6
+     retries it at a lower `--gpu-memory-utilization` when warmup runs out of HBM).
+   - MTP, when `config.json` has next-token prediction layers, `num_nextn_predict_layers` > 0
+     or `mtp_num_hidden_layers` > 0, at its top level or under `text_config` (where multimodal
+     checkpoints such as Qwen3.5 and Qwen3.6 keep it):
+     `` `--speculative-config '{"method":"mtp","num_speculative_tokens":1}'` `` (the JSON in
+     single quotes).
+   - Capacity-frontier batching, when the session's `sol_e2e_sweep.json` has a `peak_capacity`
+     `max_num_seqs_per_replica` above the stack's: `` `--max-num-seqs <that, capped by the KV fit>` ``.
+   - EP overlap, when the stack runs expert parallelism and SOL reports `ep_overlap_gain_pct` of
+     15% or more: `` `USE_MOE_FUSED_EP_KERNEL=1` ``.
+   - Any other serving switch the session has evidence for (a knowledge-base page, arm_preflight's
+     unused-switch scan, a SOL finding), as `NAME=value` or `--flag value`.
+   tpu-sharding vets them like triage's hypotheses, and they compose with the round's other
+   same-mesh levers in the bundle. Step 4.6 judges precision and decoding changes on task accuracy,
+   not token parity. Record their outcomes under **Sent to 1b** only (they have no gap).
 4. **Propose.** Send {{agent:tpu-sharding}} one `sharding-request`, `mode: optimize` and `workload: vllm`:
    `run_id`, the `prompt`, `traces` the capture's `traces` copied verbatim, the same
    `serving_config`, `points`, `target_points`, `target_phase` only when the user named a phase,
@@ -362,8 +413,7 @@ this step.
    TP x DP x PP x PCP from its `deployments_json`, not the slice's count: a layout that switches on
    idle chips is a device-count change, not a serving speedup, so a candidate whose layout uses
    another count is reported, never kept as a win on throughput alone), `accelerator` (the TPU
-   type) and `image` (the pinned digest), `max_candidates: 5` (the round measures every candidate in one bench, 4.6, so
-   it asks for more than the one-shot sharding round's default of 3), `hypotheses` from item 3
+   type) and `image` (the pinned digest), `max_candidates` from the lane's budget (3 in round 1; see **The serving lane's budget**), `hypotheses` from item 3
    (omitted when there are none), and `ttft_sensitive: false`
    when the metric is throughput and the user stated no TTFT limit. Save three files beside each other: the request as `serving/propose-r<round>.request.json`, the sharding-result tpu-sharding returned, whole, as `serving/propose-r<round>.result.json`, and a copy of the `candidates.json` its `candidates_path` names as `serving/propose-r<round>.candidates.json` (its report beside it as `.report.md`). Later steps read the rows from the `.result.json`.
 5. **Rows.** Each `candidates` entry is a row at the top of the list, in tpu-sharding's order:
@@ -372,7 +422,13 @@ this step.
    (`cand_id`, `serving_change`, `deployments_json`, `status`, `per_point_assessment`,
    `rationale`, `provenance`). A candidate whose `serving_change` was already measured on this
    same stack (the row's capture key is the current one) is recorded `closed-by:<rank>`, not
-   re-run; a runner-up from an earlier round is measured again, on the new stack. `nothing_to_propose`, `needs_input`, `needs_profile`
+   re-run; a runner-up from an earlier round is measured again, on the new stack. A layout that
+   lost by at most 5% on an earlier stack is measured once more after the stack's precision or
+   decoding changes (FP8 weights, FP8 KV cache or MTP kept since): its ranking at the old
+   precision does not carry over. When the first candidate is `s-fast-stack-bundle`, its
+   `members` are in `reported_only` with `bundle_member_of`: write each as a row `parked:
+   member of s-fast-stack-bundle`, measured only through the bundle's `bisection_plan` (4.6).
+   `nothing_to_propose`, `needs_input`, `needs_profile`
    or `failed` add no row: record the status and its reasons (`rejected_meshes`,
    `not_argued_for`) in the setup block. None of these stops the climb.
 6. **The hypotheses' outcomes.** For each `vetted_hypotheses` entry, write one line under the
@@ -380,8 +436,8 @@ this step.
    - `candidate` or `merged`: `sent to 1b → s<round>.<n>` (the serving row of its `cand_id`;
      the row's file names the hypothesis in `provenance`). 4.6 measures it; the gap does not
      test it again.
-   - `reported_only` (it passed and did not fit the five): `sent to 1b → not measured:
-     <reason>`. Triage runs again next round and sends it again when it still holds.
+   - `reported_only` (it passed and did not fit the round's `max_candidates`): `sent to 1b →
+     not measured: <reason>`. Triage runs again next round and sends it again when it still holds.
    - `rejected` with `kind: not_a_serving_change`: tpu-sharding could not read the lever as
      settings. It stays on its gap and is tested there by 4.3 when it is an XLA / libtpu flag or
      vllm-torchtpu env var; otherwise it is parked with the reason.
@@ -526,8 +582,12 @@ ceiling and take the next row.
 
 ### 4.6 The serving rows, in one bench
 
-Step 1b's candidates are measured together, against one shared stack arm, and at most one is
-kept: the round's next capture and proposal, on the new stack, decide what composes with it.
+Step 1b's candidates are measured together, one arm each and nothing else, and one is kept.
+The first candidate is usually `s-fast-stack-bundle`: every compatible same-mesh serving change
+in one arm (env switches, flags, batch sizing, FP8 KV, MTP), so one keep adopts several levers.
+When the bundle has precision or decoding members, the second is `s-fast-stack-perf`, the same
+bundle without them. Levers that only pay off together are measured together, and every server
+start counts against the lane's budget of 3 (step 1b).
 
 1. **Gate every candidate.** Write each candidate's knobs as `serving/<rank>.knobs.json`: its
    `serving_change` `env` (each variable as its own `NAME: value` key, or the `env` object as
@@ -544,25 +604,82 @@ kept: the round's next capture and proposal, on the new stack, decide what compo
    Pass `--plugin` only when arm_preflight's `model_plugins.py` has one for the model. CPU only.
    `passed: false` closes the row `blocked:<check>` with the finding and its `outcome:` line
    (below); it launches nothing. With no candidate left, the serving lane is done for the round.
-2. **One bench.** Release your slots, then send {{agent:tpu-serving-bench}} one
-   `serving-bench-request`, `action: bench`, `label: serving-r<round>`, with `engine`, `model`,
+2. **Two waves.** Wave 1 is one bench of the first two candidates: `s-fast-stack-bundle` and
+   `s-fast-stack-perf` when both are there, else the first two. Wave 2 is one more start, chosen
+   from wave 1's result. When a wave-1 arm qualified (item 3), it is the next candidate, usually
+   tpu-sharding's top layout, with the qualifying arm's same-mesh levers applied: a layout is
+   then measured at the settings the stack is about to keep, not at the old ones. Leave out a
+   lever that needs expert parallelism when that layout has none. That composed arm is not a
+   tpu-sharding candidate: run item 1's arm_preflight on it before you bench it. For a composed
+   wave-2 layout arm, copy the layout candidate's `deployments_json` and apply the qualifying arm's
+   same-mesh `serving_change` to each entry of its `deployments` list (saved as
+   `serving/<rank>-w2.deployments.json`); for a `bisection_plan` step (including
+   `drop_speculative`), copy the stack's current `deployments_json` (not the bundle's, so dropped
+   members do not remain), apply only the merged `keep_members` changes (plus any retry
+   `gpu_memory_utilization` on each `deployments` entry when the step runs at a retry value), and
+   save each step to its own path `serving/<rank>-bisect-<step>.deployments.json` (e.g.
+   `-drop-spec`, `-startup1`, `-tput-a`, `-tput-b`, appending `-gmu085` on retry). In either case,
+   pass that copy as item 4's `--deployments` when kept. When no wave-1
+   arm qualified,
+   wave 2 is the first `bisection_plan` step. A lane run after round 1 benches its candidates in
+   one wave. Within a wave, release your slots, then send {{agent:tpu-serving-bench}} one
+   `serving-bench-request`, `action: bench`, `label: serving-r<round>` (wave 2:
+   `serving-r<round>-w2`), with `engine`, `model`,
    `tpu`, `hardware` the stack key, the source's workload as step 6 sends it with `shapes` the
-   target points' `<isl>:<osl>`, and arms on the pinned image with `plugin` from `stack`: `stack`
-   (`baseline: true`, the stack's `server_args`) and one arm per gated candidate whose change is
-   flags only, labelled by its rank (`server_args` the stack's plus the candidate's change:
+   target points' `<isl>:<osl>`, and arms on the pinned image with `plugin` from `stack`: one arm
+   per gated candidate whose change is flags only, labelled by its rank (`server_args` the stack's plus the candidate's change:
    `--tensor-parallel-size`, `--data-parallel-size` and the other parallel sizes for a layout,
    its vLLM flags as written). A candidate that also changes `env` or `patches` cannot be one
-   arm's `server_args`: put each in a **companion request**, `label: serving-r<round>-<rank>`,
+   arm's `server_args`: put each in a **companion request**, `label` the wave's label plus
+   `-<rank>`,
    one arm (`baseline: true`) with `deployment` the launch recipe built from its
-   `deployments_json`, the same workload, and `plan` the main request's result `replay.plan`, so
-   it ran the same cells and seeds as the shared stack arm. Save every request and result as
-   `bench/<label>.request.json` and `.result.json`.
-3. **Judge each candidate** against the shared stack arm, at each target point, with the two
-   arms' `summary_json`:
+   `deployments_json`, the same workload, and `plan` the `plan` in the `replay` request file of
+   the measurement the candidates are judged against, so every arm runs the same cells and
+   seeds. The onboarding result has no `replay` file: in round 1 pass its `sweep_plan` when it
+   has one, else no `plan` and the main request's workload, shapes and seed. A `plan` overrides
+   `shapes`: pass it unchanged (never edit another measurement's plan) and compare only the
+   target points' cells. There is no stack
+   arm: the reference is the onboarding baseline's `summary.json` in round 1, else step 6's latest
+   measurement of the current stack. Put `s-fast-stack-perf` first as `baseline: true` when it was
+   proposed and is in the main request; otherwise, if `s-fast-stack-bundle` is flags only alongside
+   another flags-only candidate, send `s-fast-stack-bundle` in its own single-arm request (`label`
+   the wave's label plus `-<rank>`, `baseline: true`, same `server_args` and workload) so a bundle
+   failure cannot abort the other arms, and mark the first remaining flags-only arm `baseline: true`
+   only because the request needs one; when no candidate is flags only, send only the companion
+   requests. Save every request and result as `bench/<label>.request.json` and `.result.json`:
+   every label is unique in the run, so no request overwrites another's result.
+
+   **An arm the cluster did not run measured nothing.** The cluster did not run an arm only when
+   the result is `blocked` for no free slot (not for a backend that lacks slot support or
+   `isolated_container_jobs`), or the arm `failed` with the scheduler showing its job never ran
+   (not admitted, deactivated, `JOB_NEVER_STARTED`, or preempted before the engine reported ready)
+   and no server log shows an engine error. Check each arm, not only the request's `status`: a wave
+   can come back `measured` with one arm never run. This includes the `baseline: true` arm, which
+   does not trigger the stop rule for a `failed` baseline arm above. A missing log alone is not
+   that evidence. An image pull failure (`ErrImagePull`, `ImagePullBackOff`) is neither the
+   cluster's nor the arm's: every arm runs the same pinned image, so neither a re-send nor a knob
+   bisection fixes it. Stop that wave as an image failure: record each arm it hit
+   `blocked:image <reason>`, re-send nothing, follow no `bisection_plan`, record no member
+   `not a win`, and start nothing more in the lane this round. Its job started no server, so it
+   is not one of the lane's 3 starts. `OOMKilled` or `CrashLoopBackOff` is the arm's own startup
+   failure (`on_startup_failure` below), not the cluster's, even with no traceback in its server
+   log. An arm the cluster did not run did not fail: re-send only those arms (keep every arm
+   that measured) when a slot is free, at most twice per wave and 4 times per session, and only
+   while the session still covers a server start, the bench and the steps 5–7 reserve. Each
+   re-send is its own request, labelled with the label of the request it re-sends plus
+   `-retry<n>` (`serving-r<round>-retry1`, then `-retry2`), and saved as its own request and
+   result files, as step 6 does with `e2e-r2`. Such a job is not one of the lane's 3 starts.
+   Never follow `bisection_plan`, and never record a member `not a win` or `blocked:<check>`, on
+   that result. When an arm still does not run, record it
+   `not measured: cluster (<reason>)`; it stays eligible the next time the lane runs, except an arm
+   recorded that way twice this session, which is dropped for the session.
+3. **Judge each candidate** against that reference, at each target point, with the reference's
+   and the candidate's `summary_json`, each arm's read from the result that measured it (a
+   re-send's, for an arm the cluster did not run the first time):
 
    ```bash
    python3 {{script:close-gaps/arm_verdict/cli.py}} verify \
-     --baseline <stack arm summary.json> --candidate <candidate summary.json> \
+     --baseline <reference summary.json> --candidate <candidate summary.json> \
      --point <isl>:<osl>:<concurrency> --latency-cost tradeoff \
      [--ttft-limit-ms <user's TTFT limit>] [--itl-limit-ms <user's ITL limit>] --json
    ```
@@ -580,12 +697,102 @@ kept: the round's next capture and proposal, on the new stack, decide what compo
    {{agent:tpu-serving-bench}} `action: serve` + port-forward, then `action: stop`), run
    `accuracy_gate.py verdict --change-kind quantization --stage candidate --needle-report serving/<rank>/needle_report.json`,
    and disqualify the candidate if the verdict is not `PASS` (never rejecting quantization on
-   teacher-forced token-level parity). Keep `needle_report.json` for Step 7's final gate.
-4. **Keep the best one.** Of the qualifying candidates, keep only the one with the largest gain
+   teacher-forced token-level parity). Keep `needle_report.json` for Step 7's final gate. The
+   needle probe is part of the lane's one accuracy check: run it only for the candidate about to
+   be kept (for the bundle, only after it beats the comparison in **The bundle** below), together
+   with the accuracy
+   eval below. Its brief `action: serve` is that check's start, not one of the lane's 3. Once the
+   check is spent, a further quantized candidate is recorded `not measured: accuracy budget`.
+
+   **The bundle.** When `s-fast-stack-bundle` has `quality_gate.required` (a member changes
+   precision or decoding), it qualifies only when it also beats `s-fast-stack-perf` beyond the
+   replicate noise (when that twin was benched and qualified; otherwise beating the wave's
+   reference is enough, as with `max_candidates: 1`) and passes the accuracy gate above
+   ({{reference:common/accuracy-protocol.md}} and the gate's `rule`). Only when it beats that
+   comparison do you run the lane's one accuracy eval; otherwise `s-fast-stack-perf` stands in for
+   it, with no eval, and the precision and decoding members are recorded `not a win` (the engine
+   failed at startup, or no gain beyond the throughput levers), except as **MTP and precision in
+   one failed bundle** and **Online FP8 out of HBM at warmup** below say. For the accuracy eval,
+   send {{agent:tpu-serving-bench}} `action: eval`, `label: serving-r<round>-bundle-accuracy`,
+   with step 7's other fields but the bundle's arm, `limit: 100`, and `vllm_server_cmd` the full
+   command the bundle was benched with (not `e2e/launch.sh`, which step 6 writes later): for a
+   flags-only bundle, the reference launch recipe's serve command with the bundle's `server_args`
+   appended; for a companion request, its `deployment` recipe's `env` as `export A=1 B=2 && `
+   before its serve command (matching `accuracy.md` Step 2), keeping any weight-staging step (such
+   as `fetch_weights.py`) and staging helper scripts with `--input` when the launch recipe uses
+   them, and save it as `bench/serving-r<round>-bundle-accuracy.*.json`. With no recorded `mmlu_pro`
+   score yet, both arms of one eval would share `vllm_server_cmd`, so first send a baseline-only
+   eval (`label: serving-r<round>-baseline-accuracy`, only the `baseline: true` arm,
+   `vllm_server_cmd` the reference launch recipe's full serve command with its `env` as
+   `export ... && ` as above, saved as `bench/serving-r<round>-baseline-accuracy.*.json`), and
+   pass that baseline arm's `{score, stderr, n, eval_cmd, source}` as the `baseline` object in
+   `serving-r<round>-bundle-accuracy` (so the bundle eval runs only the bundle arm).
+   Token-level or greedy
+   parity is informational for these levers, never the gate. Only when neither qualifies, and
+   only with starts left in the lane's budget (wave 2 in round 1), follow `bisection_plan`: the
+   `on_startup_failure` (an engine that started and failed, with the error in its server log, or
+   a container `OOMKilled` or in `CrashLoopBackOff` without one) or
+   `on_accuracy_failure` steps in order, each one arm with its `keep_members` applied together
+   (their `serving_change` from `reported_only`, merged), or for `on_throughput_loss` both
+   halves. An `on_accuracy_failure` step that still keeps a precision or decoding member needs
+   its own accuracy eval: with the lane's one eval spent on the bundle, skip it. The first step
+   that qualifies stands in for the bundle in item 4, and the dropped members are recorded
+   `not a win` with the step's evidence. With no starts left, record the members
+   `not measured: lane budget`.
+
+   **MTP and precision in one failed bundle.** When the bundle failed at startup or failed the
+   accuracy check, and its `bisection_plan.drop_speculative` is set (it has both a `speculative`
+   and a `precision` member), the failure may be the speculative member's alone. While a lane
+   start remains, wave 2 is that step, even when `s-fast-stack-perf` qualified, and before the
+   `on_startup_failure` and `on_accuracy_failure` steps: one arm with its `keep_members` applied
+   together (their `serving_change` from `reported_only`, merged), in place of the composed
+   layout arm, which waits for the next lane run. When the bundle ran out of HBM at warmup,
+   **Online FP8 out of HBM at warmup** below says whether a retry of the bundle comes first. A
+   later lane run benches its candidates in one wave, so there `drop_speculative` is the next
+   start after that wave when one is left. It is judged like the bundle: it qualifies
+   only when it beats `s-fast-stack-perf` (when that twin was benched and qualified; otherwise
+   the wave's reference) beyond the replicate noise and passes the accuracy check. After a failed
+   accuracy check, this step gets its own needle probe and eval, the one case where the lane runs
+   a second accuracy check: the bundle's check could not tell which member failed. Keep them
+   apart from the bundle's, which are the evidence for its speculative members: the eval as
+   `label: serving-r<round>-drop-spec-accuracy`, saved as
+   `bench/serving-r<round>-drop-spec-accuracy.*.json`, and the needle report as
+   `serving/<rank>-drop-spec/needle_report.json`. When it qualifies it stands in for the bundle in item 4. Record the precision
+   members `not a win` only after this step, with its evidence; the speculative members are
+   recorded `not a win` with the bundle's. With no start left, record the precision members
+   `not measured: lane budget`.
+
+   **Online FP8 out of HBM at warmup.** When an arm that sets `--quantization fp8` (online
+   quantization of BF16 weights) fails at startup or warmup with an HBM `RESOURCE_EXHAUSTED` (an
+   HBM allocation failure, not a VMEM compile OOM) at a `--gpu-memory-utilization` above 0.80
+   (the default, or the arm's own), re-send that same arm with `--gpu-memory-utilization 0.85`,
+   and when that fails the same way and a start remains, once more with `0.80`; skip a retry
+   whose value is not below the arm's own. When the arm is a bundle whose
+   `bisection_plan.drop_speculative` is set (MTP with online FP8), MTP's draft weights and KV may
+   be what ran out. With one lane start left (round 1 after wave 1 when the capture reused the
+   onboarding server: 0 + 2 starts, 1 left), skip the bundle's retry and spend that start on
+   `drop_speculative` at `--gpu-memory-utilization 0.85`. With two or more left, retry the bundle
+   once at 0.85, and when that fails the same way, the next start is `drop_speculative` at 0.85
+   instead of the 0.80 retry. The retries
+   come before any other `bisection_plan` step and before FP8 is recorded `not a win`, even when
+   `s-fast-stack-perf` qualified. Online quantization frees more HBM than the lower utilization
+   gives up, so the arm still has more KV room than the BF16 baseline. Each retry is a new server
+   start: count it before sending, like a bisection step, and send it as its own request,
+   labelled with the retried request's label plus `-gmu085` or `-gmu080`. Launch it from a copy of
+   the arm's `deployments_json` with `gpu_memory_utilization` set to the retry's value in each
+   entry of its `deployments` list, saved as
+   `serving/<rank>-gmu085.deployments.json` (or `-gmu080`): a flags-only arm also adds the flag to
+   its `server_args`, and a companion request builds its `deployment` from that copy. When the
+   retried arm is kept, that copy is item 4's `--deployments`, so the stack's recipe, step 6 and
+   every later round keep the lower value. It is not a re-send of a job the cluster never ran. With no start left, record the arm `not measured: lane budget`,
+   not `not a win`.
+4. **Keep the best one.** Of the qualifying candidates (the bundle, `s-fast-stack-perf`
+   or a qualifying bisection step counting as one), keep only the one with the largest gain
    in the metric at the target point (with several target points, the largest smallest gain
    across them). It becomes the stack's serving config (**Baselines**). Write the stack's own pair
    first, so no later round's `changes/<cand_id>/deployments.json` or the source recipe can
-   stand in for it:
+   stand in for it (for an arm kept after an FP8 memory retry, the winner's `deployments_json` is
+   the retry's copy):
 
    ```bash
    python3 {{script:tpu-sharding/stack_recipe.py}} \
@@ -600,7 +807,8 @@ kept: the round's next capture and proposal, on the new stack, decide what compo
    the stack arm alone with its new `overrides`, `plan: {top_k: 5}`, `repeats: 2`: its result is
    the stack microbenchmark 4.1 reads from, and the base of every later 4.4 A/B this round.
 5. **The rest.** Every other qualifying candidate is recorded `runner-up`, with its verdicts:
-   not stacked, and re-proposed next round on the new stack if the rules still argue for it.
+   not stacked, and re-proposed when the lane next runs, if it runs and the rules still argue
+   for it.
    The rest are `not a win`, with the reason. Nothing else changes on the stack.
 
 Either way, write one line in each row's file for arm_preflight's prior-outcome check:
@@ -609,12 +817,17 @@ setting per changed knob, always `key=value`: `NAME=value` for an env var, `--fl
 vLLM flag (`--flag=true` for a bare one), `tp=2` / `dp=4` for a layout, so `ledger.py` matches a
 later arm that sets the same flag to the same value.
 
-**Budget.** The serving lane is counted on its own, not against a gap's 12: per round, `1 + N`
-servers, the shared stack arm and one per gated candidate (companion requests included), plus
-step 1b's capture server when it served one, plus one brief `action: serve` needle probe per
-qualifying quantized candidate (stopped immediately after capture), plus the layout win's
-forward-bench jobs. Count them, from the results' job ids, against the campaign's limit like every
-other launch.
+**Budget.** The serving lane is counted on its own, not against a gap's 12: at most 3 server
+starts per session (captures, candidate arms, bisection steps and FP8 memory retries, companion
+requests included) and one accuracy check (the needle probe's brief `action: serve` and the
+`mmlu_pro` eval, both for the arm about to be kept; a second only for `drop_speculative` after
+the bundle failed its check, 4.6), as step 1b sets out, plus the layout win's forward-bench jobs.
+Count them, from the results' job ids, in **Spend** and against the campaign's limit like every
+other launch. Count before every further lane start (wave 2, a bisection step, an FP8 memory
+retry), not only after: a server the serving bench relaunched on its own after that server had
+started (a stall or crash retry) is a start too; a resubmit of a job the cluster never ran is not
+(step 4.6), nor is a job whose image never pulled. When the count reaches 3, start nothing more
+and record the rest `not measured: lane budget`.
 
 ## Step 5 — Combine
 
@@ -735,7 +948,9 @@ whose triage finds no gap above its 0.5% ceiling still runs: ask for the next ra
 - Every arm is the pinned image digest plus one patch from `base`, served with the stack's serving
   config. Never `:latest`, never a build.
 - Serving configuration and layout come only from {{agent:tpu-sharding}}: never
-  write a serving or mesh arm it did not return, and never re-rank its candidates.
+  write a serving or mesh arm it did not return (4.6's `--gpu-memory-utilization` retry of an
+  online FP8 arm, wave-2 composed layout arm, and `bisection_plan` steps derive strictly from
+  tpu-sharding's returned candidates and `reported_only` members), and never re-rank its candidates.
 - Every TPU job goes through a delegate: microbenchmark jobs only through tpu-forward-bench, servers
   and serving benchmarks only through tpu-serving-bench.
 - Never touch the benchmark harness, never edit source and never run git: commits come only from

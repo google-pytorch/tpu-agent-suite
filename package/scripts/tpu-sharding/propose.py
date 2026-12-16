@@ -299,8 +299,25 @@ def _same_change(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """Whether two serving changes set the same values; package patches that
     only make a knob exist are not part of the change."""
 
+    def canonical_args(args: list[Any]) -> list[str]:
+        # `--flag=value` and `--flag value` are one setting: write both as
+        # two words, with the value in its canonical spelling.
+        out: list[str] = []
+        for arg in [str(x) for x in args]:
+            if arg.startswith("--") and "=" in arg:
+                flag, value = arg.split("=", 1)
+                out += [flag, _canonical_value(flag, value)]
+            elif out and out[-1].startswith("--") and not arg.startswith("--"):
+                out.append(_canonical_value(out[-1], arg))
+            else:
+                out.append(arg)
+        return out
+
     def strip(sc: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in sc.items() if k != "patches"}
+        out = {k: v for k, v in sc.items() if k != "patches"}
+        if "vllm_args" in out:
+            out["vllm_args"] = canonical_args(out["vllm_args"] or [])
+        return out
 
     return strip(a) == strip(b)
 
@@ -342,6 +359,372 @@ def _kv_dtype_bytes(bench: dict[str, Any]) -> int | None:
         deployment.split_args([str(a) for a in bench.get("vllm_args") or []]))
     kv_flag = str(flags.get("--kv-cache-dtype") or "").lower()
     return 1 if ("fp8" in kv_flag or "int8" in kv_flag) else None
+
+
+# ---- Fast-stack bundle --------------------------------------------------
+# The hill-climb's serving lane keeps one candidate per round. Same-mesh
+# serving levers that only pay off together (FP8 KV with a larger batch, the
+# MoE env switches a fused-EP stack needs, MTP with a larger token budget)
+# each look like a loss or noise when measured alone, and adopting them one
+# round at a time spends the session on boots and re-captures. The bundle is
+# one candidate that applies every compatible same-mesh knob candidate at once,
+# measured first; its members are fallbacks, measured only when the bundle
+# fails, in the order its `bisection_plan` gives.
+FAST_STACK_BUNDLE_ID = "s-fast-stack-bundle"
+FAST_STACK_PERF_ID = "s-fast-stack-perf"
+_MAX_BUNDLE_MEMBERS = 12
+_SPECULATIVE_KEYS = ("--speculative-config", "--num-speculative-tokens")
+_PRECISION_KEYS = ("--kv-cache-dtype", "--quantization", "--dtype",
+                   "--mamba-ssm-cache-dtype", "MOE_REQUANTIZE_WEIGHT_DTYPE",
+                   "-q", "--calculate-kv-scales", "--fp8-kv-cache")
+# The quantization env switches accuracy-check/accuracy_gate.py classifies
+# (its QUANT_ENV_PREFIXES): a member that sets one changes precision, so it
+# needs the accuracy gate and stays out of the throughput-only twin.
+_PRECISION_ENV_PREFIXES = ("QUANTIZE_ON_LOAD", "VLLM_TPU_KV_CACHE_DTYPE",
+                           "VLLM_FP8_", "TORCH_TPU_QUANT", "REQUANTIZE_",
+                           "MOE_REQUANTIZE_", "MOE_FUSED_EP_ENABLE_W4A8")
+
+
+def _is_precision_key(name: str) -> bool:
+    return name in _PRECISION_KEYS or name.startswith(_PRECISION_ENV_PREFIXES)
+
+
+_MEMORY_KEYS = ("--max-num-seqs", "--gpu-memory-utilization",
+                "--max-num-batched-tokens", "--kv-cache-memory-bytes",
+                "--num-gpu-blocks-override", "--block-size")
+# Drop order when the bundle fails to start (OOM, crash): the riskiest
+# members first.
+_STARTUP_DROP_ORDER = ("speculative", "precision", "memory", "other")
+
+# Spellings vLLM treats as one value, so two members that write them
+# differently do not conflict.
+_SAME_VALUES = {("--kv-cache-dtype", "fp8"): "fp8_e4m3"}
+
+
+def _canonical_value(flag: str, value: str) -> str:
+    return _SAME_VALUES.get((flag, value.strip().lower()), value.strip())
+
+
+def _change_keys(e: dict[str, Any]) -> dict[tuple[str, str], str]:
+    """Every setting a knob candidate changes, as (namespace, name) -> value."""
+    keys: dict[tuple[str, str], str] = {}
+    for k, v in (e.get("argv_set") or {}).items():
+        keys[("arg", str(k))] = _canonical_value(str(k), str(v))
+    for k in e.get("argv_add_flags") or []:
+        # `--no-<flag>` turns `--<flag>` off, as gates.settings_from reads
+        # it: one key, so `--x` and `--no-x` conflict in a bundle.
+        k = str(k)
+        if k.startswith("--no-"):
+            keys[("arg", "--" + k[5:])] = "<off>"
+        else:
+            keys[("arg", k)] = "<on>"
+    for k in e.get("argv_remove_flags") or []:
+        keys[("arg", str(k))] = "<off>"
+    for k, v in (e.get("env_set") or {}).items():
+        keys[("env", str(k))] = str(v)
+    for k, v in (e.get("additional_config_set") or {}).items():
+        keys[("cfg", str(k))] = str(v)
+    return keys
+
+
+def _bundle_eligible(e: dict[str, Any], bench: dict[str, Any]) -> bool:
+    """A same-mesh, image-ready knob candidate with no code patch."""
+    if e.get("kind") != "knob" or e.get("needs_patches"):
+        return False
+    if e.get("status") == "workload_dependent":
+        return False
+    sc = e.get("serving_change") or {}
+    for axis in ("tp", "dp"):
+        if (sc.get(axis) is not None and bench.get(axis) is not None
+                and int(sc[axis]) != int(bench[axis])):
+            return False
+    if list(sc.get("patches") or []) != list(bench.get("patches") or []):
+        return False
+    return bool(_change_keys(e))
+
+
+def bundle_risk(e: dict[str, Any]) -> str:
+    """`speculative`, `precision`, `memory` or `other` for a member."""
+    names = {name for _, name in _change_keys(e)}
+    if any(n in _SPECULATIVE_KEYS or "SPECULATIVE" in n.upper()
+           or n.upper().startswith("MTP") for n in names):
+        return "speculative"
+    if any(_is_precision_key(n) for n in names):
+        return "precision"
+    if any(n in _MEMORY_KEYS for n in names):
+        return "memory"
+    return "other"
+
+
+def _bisection_plan(members: list[dict[str, Any]],
+                    *,
+                    twin_benched: bool = True) -> dict[str, Any]:
+    """What to measure when the bundle fails, without losing the rest of it.
+
+    Each step drops one more suspect and keeps the others; when no step
+    qualifies, the members are measured on their own like any candidate.
+    `twin_benched` is false when `s-fast-stack-perf` is not among the
+    candidates (no slot for it): then the step that equals it is kept.
+    """
+    ids = [m["cand_id"] for m in members]
+    risk = {m["cand_id"]: bundle_risk(m) for m in members}
+
+    def cumulative(order: list[str]) -> list[dict[str, Any]]:
+        steps, dropped = [], []
+        for cid in order:
+            dropped.append(cid)
+            keep = [x for x in ids if x not in dropped]
+            if not keep:
+                break
+            steps.append({
+                "drop_cand_ids": list(dropped),
+                "keep_members": keep
+            })
+        return steps
+
+    startup_order = [
+        cid for cls in _STARTUP_DROP_ORDER for cid in reversed(ids)
+        if risk[cid] == cls
+    ]
+    quality_order = [
+        cid for cls in ("precision", "speculative") for cid in ids
+        if risk[cid] == cls
+    ]
+    half = (len(ids) + 1) // 2
+    perf_only = [
+        cid for cid in ids if risk[cid] not in ("precision", "speculative")
+    ]
+    twin = perf_only if 0 < len(perf_only) < len(ids) else []
+    # The twin also keeps the throughput part of a member that mixes it with
+    # precision or decoding settings; with such a member no step equals it.
+    mixed = any(
+        m["cand_id"] not in perf_only and _without_quality_keys(m) is not None
+        for m in members)
+
+    def not_the_twin(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # A step that keeps exactly the twin re-runs it: wave 1 measured it.
+        if not twin or mixed or not twin_benched:
+            return steps
+        return [st for st in steps if set(st["keep_members"]) != set(twin)]
+
+    startup = not_the_twin(cumulative(startup_order))
+    # A bundle with both MTP and a precision member that fails to start or
+    # fails the accuracy gate may have failed on MTP alone: this step keeps
+    # the precision members (FP8 weights or KV) without any speculative
+    # member, so the hill-climb can measure them before writing them off.
+    speculative = [cid for cid in ids if risk[cid] == "speculative"]
+    keep_precision = [cid for cid in ids if risk[cid] != "speculative"]
+    drop_speculative = ({
+        "drop_cand_ids": speculative,
+        "keep_members": keep_precision,
+    } if speculative and any(risk[cid] == "precision"
+                             for cid in keep_precision) else None)
+    if drop_speculative is not None:
+        # hill-climb.md runs drop_speculative before the startup steps: a
+        # startup step that is the same arm would only re-run it.
+        startup = [
+            st for st in startup
+            if st["keep_members"] != drop_speculative["keep_members"]
+        ]
+    return {
+        # Measured beside the bundle when the bundle has precision or
+        # decoding members: keeps the round's throughput levers if those
+        # members fail or do not pay, with no second boot and no eval.
+        "perf_only":
+        twin,
+        "on_startup_failure":
+        startup,
+        "on_accuracy_failure":
+        not_the_twin(cumulative(quality_order)),
+        "drop_speculative":
+        drop_speculative,
+        "on_throughput_loss": [{
+            "measure_together": [ids[:half], ids[half:]],
+        }] if len(ids) >= 3 else [],
+        "fallback":
+        "measure the members on their own, as single candidates",
+    }
+
+
+def fast_stack_bundle(entries: list[dict[str, Any]],
+                      bench: dict[str, Any],
+                      *,
+                      min_members: int = 2) -> dict[str, Any] | None:
+    """One candidate applying every compatible same-mesh knob candidate.
+
+    `entries` are the ranked, gated candidates. Members are taken in rank
+    order; one that sets a setting another member already sets to a different
+    value, or adds a flag another removes, is left out. None when fewer than
+    two members remain.
+    """
+    members: list[dict[str, Any]] = []
+    merged: dict[tuple[str, str], str] = {}
+    for e in entries:
+        if len(members) >= _MAX_BUNDLE_MEMBERS:
+            break
+        if not _bundle_eligible(e, bench):
+            continue
+        keys = _change_keys(e)
+        # A flag added by one member and removed by another, or set to two
+        # values, is the same key with two values.
+        if any(k in merged and merged[k] != v for k, v in keys.items()):
+            continue
+        # A member that changes nothing the bundle does not already change
+        # (FP8 KV from a detector and from a hypothesis) adds nothing to it
+        # and would only add a step to its bisection.
+        if all(k in merged and merged[k] == v for k, v in keys.items()):
+            continue
+        members.append(e)
+        merged.update(keys)
+    if len(members) < min_members:
+        return None
+    ids = [m["cand_id"] for m in members]
+    argv_set: dict[str, str] = {}
+    add: list[str] = []
+    remove: list[str] = []
+    env: dict[str, str] = {}
+    cfg: dict[str, str] = {}
+    evidence: list[str] = []
+    targets: list[str] = []
+    for m in members:
+        argv_set.update({
+            str(k): str(v)
+            for k, v in (m.get("argv_set") or {}).items()
+        })
+        add += [f for f in m.get("argv_add_flags") or [] if f not in add]
+        remove += [
+            f for f in m.get("argv_remove_flags") or [] if f not in remove
+        ]
+        env.update({
+            str(k): str(v)
+            for k, v in (m.get("env_set") or {}).items()
+        })
+        cfg.update({
+            str(k): str(v)
+            for k, v in (m.get("additional_config_set") or {}).items()
+        })
+        evidence += [x for x in m.get("evidence") or [] if x not in evidence]
+        targets += [
+            t for t in m.get("target_points") or [] if t not in targets
+        ]
+    quality = [
+        m["cand_id"] for m in members
+        if bundle_risk(m) in ("precision", "speculative")
+    ]
+    cand = composer.Candidate(
+        cand_id=FAST_STACK_BUNDLE_ID,
+        skill="serving-optimizer",
+        findings=["FAST_STACK_BUNDLE"],
+        title=f"Fast-stack bundle ({' + '.join(ids)})",
+        rationale=(
+            f"Every compatible same-mesh serving change this round"
+            f" ({', '.join(ids)}) in one arm. Measure it first; if it wins at"
+            " the target points" +
+            (" and passes the task-accuracy gate" if quality else "") +
+            ", keep it and do not measure its members. If it fails, follow"
+            " `bisection_plan`."),
+        argv_set=argv_set,
+        argv_add_flags=add,
+        argv_remove_flags=remove,
+        env_set=env,
+        additional_config_set=cfg,
+        evidence=evidence,
+        target_points=targets,
+        tool="propose.fast_stack_bundle",
+    )
+    entry = cand.to_json(0)
+    entry["kind"] = "knob"
+    entry["status"] = "unmeasured"
+    entry["target_phase_match"] = True
+    entry["serving_change"] = serving_change(cand, bench)
+    entry["members"] = ids
+    entry["bisection_plan"] = _bisection_plan(members)
+    entry["quality_gate"] = {
+        "required":
+        bool(quality),
+        "members":
+        quality,
+        "rule": ("accuracy-protocol.md: mmlu_pro --limit 100 against the"
+                 " recorded baseline, same image, a drop of at most 1.5 pp;"
+                 " quantization members also need accuracy_gate.py's"
+                 " long-context needle; token-level parity is informational"
+                 " only"),
+    }
+    hyps = [
+        h for m in members
+        for h in (m.get("provenance") or {}).get("hypotheses") or []
+    ]
+    if hyps:
+        entry["provenance"]["member_hypotheses"] = hyps
+    return entry
+
+
+def _is_quality_key(name: str) -> bool:
+    return (name in _SPECULATIVE_KEYS or _is_precision_key(name)
+            or "SPECULATIVE" in name.upper() or name.upper().startswith("MTP"))
+
+
+def _without_quality_keys(m: dict[str, Any]) -> dict[str, Any] | None:
+    """`m` without its precision and decoding settings, or None if nothing
+    else is left."""
+    out = dict(m)
+    out["argv_set"] = {
+        k: v
+        for k, v in (m.get("argv_set") or {}).items() if not _is_quality_key(k)
+    }
+    out["argv_add_flags"] = [
+        f for f in m.get("argv_add_flags") or [] if not _is_quality_key(f)
+    ]
+    out["argv_remove_flags"] = [
+        f for f in m.get("argv_remove_flags") or [] if not _is_quality_key(f)
+    ]
+    out["env_set"] = {
+        k: v
+        for k, v in (m.get("env_set") or {}).items() if not _is_quality_key(k)
+    }
+    if not _change_keys(out) or _change_keys(out) == _change_keys(m):
+        return None
+    out["cand_id"] = f"{m['cand_id']}-throughput"
+    return out
+
+
+def perf_only_twin(bundle: dict[str, Any], members: list[dict[str, Any]],
+                   bench: dict[str, Any]) -> dict[str, Any] | None:
+    """The bundle without its precision and decoding settings, or None.
+
+    Benched beside the bundle, so a precision or MTP member that fails to
+    start or does not pay costs no second server start and no accuracy eval:
+    the throughput levers are already measured. A member that mixes both
+    (an HBM-limited batch candidate that also sets FP8 KV) keeps its
+    throughput settings in the twin.
+    """
+    if not (bundle.get("quality_gate") or {}).get("required"):
+        return None
+    keep = set(bundle["bisection_plan"].get("perf_only") or [])
+    sub = []
+    for m in members:
+        if m["cand_id"] in keep:
+            sub.append(m)
+        else:
+            rest = _without_quality_keys(m)
+            if rest is not None:
+                sub.append(rest)
+    if not sub:
+        return None
+    twin = fast_stack_bundle(sub, bench, min_members=1)
+    if twin is None:
+        return None
+    twin["cand_id"] = FAST_STACK_PERF_ID
+    twin.pop("bisection_plan", None)
+    twin["quality_gate"] = {"required": False, "members": [], "rule": ""}
+    twin["rationale"] = (
+        f"{FAST_STACK_BUNDLE_ID} without its precision and decoding settings"
+        f" ({', '.join(twin['members'])}), in the same bench: kept, with no"
+        " accuracy eval, when the full bundle fails to start or does not beat"
+        " it.")
+    twin["provenance"] = dict(twin.get("provenance") or {},
+                              tool="propose.fast_stack_perf")
+    return twin
 
 
 def propose(findings: dict[str, Any] | None,
@@ -472,7 +855,11 @@ def propose(findings: dict[str, Any] | None,
             entry["cand_id"] = f"{entry['cand_id']}-{n + 1}"
         seen.append(entry)
         if hyp is not None:
-            entry["target_phase_match"] = bool(phases and hyp.phase in phases)
+            # A hypothesis that names no phase (a whole-model lever, or a
+            # setting that acts on every step) matches every target phase.
+            entry["target_phase_match"] = bool(
+                not hyp.phase or hyp.phase == "all"
+                or (phases and hyp.phase in phases))
         else:
             prov_findings = (entry.get("provenance")
                              or {}).get("findings") or []
@@ -553,11 +940,49 @@ def propose(findings: dict[str, Any] | None,
     # a superiority tier: a candidate that regresses at some concurrencies must
     # not outrank a higher-scoring candidate that is positive everywhere.
     ranked.sort(key=lambda x: (x[0], x[1]))
-    ranked = select_kinds(ranked, max_candidates)
-    chosen = [e for _, _, e in ranked[:max_candidates]]
+    # The bundle takes the first slot, and its throughput-only twin the second
+    # when the bundle has precision or decoding members. The members go to
+    # `reported_only` with `bundle_member_of`: they are measured only if the
+    # bundle fails. `candidates` is exactly what the bench runs.
+    bundle = fast_stack_bundle([e for _, _, e in ranked], bench)
+    members: list[dict[str, Any]] = []
+    twin = None
+    slots = max_candidates
+    if bundle is not None and max_candidates >= 1:
+        member_ids = set(bundle["members"])
+        covered = _change_keys(bundle)
+        # A knob candidate whose whole change the bundle already makes is
+        # measured by it too.
+        for _, _, e in ranked:
+            keys = _change_keys(e)
+            if (e.get("kind") == "knob" and keys
+                    and all(covered.get(k) == v for k, v in keys.items())):
+                member_ids.add(e["cand_id"])
+        members = [e for _, _, e in ranked if e["cand_id"] in member_ids]
+        ranked = [r for r in ranked if r[2]["cand_id"] not in member_ids]
+        slots = max_candidates - 1
+        if slots >= 1:
+            twin = perf_only_twin(bundle, members, bench)
+            if twin is not None:
+                slots -= 1
+        if twin is None:
+            # No twin is benched, so no step may be skipped as its re-run.
+            bundle["bisection_plan"] = _bisection_plan(
+                [e for e in members if e["cand_id"] in bundle["members"]],
+                twin_benched=False)
+        for e in members:
+            e["bundle_member_of"] = FAST_STACK_BUNDLE_ID
+            e["reason"] = (f"member of {FAST_STACK_BUNDLE_ID}: measured only"
+                           " if the bundle fails (bisection_plan)")
+    else:
+        bundle = None
+    ranked = select_kinds(ranked, slots) if slots else ranked
+    chosen = [x for x in (bundle, twin) if x is not None
+              ] + [e for _, _, e in ranked[:slots]]
     for rank, e in enumerate(chosen, 1):
         e["rank"] = rank
-    for _, _, e in ranked[max_candidates:]:
+    reported.extend(members)
+    for _, _, e in ranked[slots:]:
         e["reason"] = f"beyond the first {max_candidates} candidates"
         reported.append(e)
     for e in chosen + reported:
@@ -571,6 +996,11 @@ def propose(findings: dict[str, Any] | None,
             if any(e is x for x in chosen):
                 log.setdefault("outcome", "candidate")
                 log["rank"] = e["rank"]
+            elif e.get("bundle_member_of") and bundle is not None:
+                # Measured inside the bundle, the first candidate.
+                log["outcome"] = "merged"
+                log["cand_id"] = bundle["cand_id"]
+                log["rank"] = bundle["rank"]
             elif log.get("outcome") in (None, "merged"):
                 # Merged into an entry the cap or a gate left out: nothing
                 # measures it, so it is reported, not merged.

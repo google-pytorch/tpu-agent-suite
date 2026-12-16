@@ -66,7 +66,7 @@
 
 | gap | launches | relaunches | notes |
 | --- | --- | --- | --- |
-| serving r`<r>` | `<1 + N servers, + capture server, + layout-win forward-bench jobs>` | | counted on its own, not against a gap's 12 |
+| serving r`<r>` | `<server starts this round (capture, arms, bisection steps, FP8 memory retries); lane total <used>/3>, + layout-win forward-bench jobs` | | counted on its own, not against a gap's 12; cluster re-sends and image-pull failures are not starts |
 
 ## Combined / E2E
 
