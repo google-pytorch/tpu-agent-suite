@@ -437,6 +437,12 @@ def register_config_parser(sub: Any) -> None:
         "--default",
         action="store_true",
         help="Change environment.json's default instead of this run")
+    p_config_prefix = config_sub.add_parser(
+        "job-name-prefix",
+        parents=[config_common],
+        help="Start the name of every job this run launches with a prefix")
+    p_config_prefix.add_argument(
+        "prefix", help="1-30 lowercase letters, digits or '-'; '' clears it")
     p_config_remove = config_sub.add_parser(
         "remove",
         parents=[config_common],

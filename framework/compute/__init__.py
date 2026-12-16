@@ -31,5 +31,5 @@ from .drivers import (DISCOVERY_ERRORS, DRIVER_REGISTRY,
                       get_registered_drivers, list_drivers, register_driver,
                       validate_field_format)
 from .drivers.jobs import reap_jobs
-from .setup import (apply_setup, config_remove, config_set, config_show,
-                    config_use)
+from .setup import (apply_setup, config_job_name_prefix, config_remove,
+                    config_set, config_show, config_use)

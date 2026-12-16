@@ -363,6 +363,56 @@ class TestComputeSetupApplyAndConfig(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("trajectory sharing is off", err.getvalue())
 
+    def test_a_run_job_name_prefix_names_every_gke_job_in_the_run(self):
+        self.apply("gke", self.GKE)
+        run_id = run_state.start_run(package=self.PKG,
+                                     workspace=self.workspace)["run_id"]
+
+        def prefix(**kwargs):
+            return compute.resolve_driver(workspace=self.workspace,
+                                          package=self.PKG,
+                                          run_id=run_id,
+                                          **kwargs).config.job_name_prefix
+
+        with self.assertRaises(ComputeConfigError):
+            compute.config_job_name_prefix(prefix="Agent-", run_id=run_id)
+        compute.config_job_name_prefix(prefix="agent", run_id=run_id)
+        self.assertEqual(prefix(), "agent")
+        self.assertEqual(
+            compute.config_show(package=self.PKG,
+                                workspace=self.workspace,
+                                run_id=run_id)["job_name_prefix"], "agent")
+        self.assertEqual(prefix(param_overrides={"job_name_prefix": "other"}),
+                         "other")
+        compute.config_job_name_prefix(prefix="", run_id=run_id)
+        self.assertIsNone(prefix())
+
+    def test_a_run_job_name_prefix_labels_jobs_on_other_backends(self):
+        from framework.compute import cli as compute_cli
+        self.apply("gke", self.GKE)
+        self.apply("dev", {"backend": "local"})
+        run_id = run_state.start_run(package=self.PKG,
+                                     workspace=self.workspace)["run_id"]
+
+        def label(name, profile="dev"):
+            driver = compute.resolve_driver(workspace=self.workspace,
+                                            package=self.PKG,
+                                            profile_override=profile,
+                                            run_id=run_id)
+            return compute_cli._prefixed_job_name(driver, run_id, name,
+                                                  "/w/launch_vllm.sh")
+
+        self.assertEqual(label("bench"), "bench")
+        compute.config_job_name_prefix(prefix="agent", run_id=run_id)
+        for name, want in (("bench", "agent-bench"), (None,
+                                                      "agent-launch_vllm"),
+                           ("agent-bench", "agent-bench"), ("agent", "agent"),
+                           ("agentx", "agent-agentx")):
+            with self.subTest(name=name):
+                self.assertEqual(label(name), want)
+        # gke_job names the Job itself from the prefix setting.
+        self.assertEqual(label("bench", profile="gke"), "bench")
+
     def test_config_remove(self):
         for name, answers in (("gke", self.GKE), ("dev", {
                 "backend": "local"

@@ -666,6 +666,7 @@ def config_show(*,
         "default": default,
         "active_profile": active,
         "active_source": source if active else None,
+        "job_name_prefix": config.run_job_name_prefix(run_id),
         "profiles": profiles,
         "backend_capabilities": backend_capabilities,
         "profile_hardware": profile_hardware,
@@ -943,6 +944,44 @@ def config_use(*,
         "scope": "run",
         "run_id": run_id,
         "profile": target
+    }
+
+
+def config_job_name_prefix(*,
+                           prefix: str,
+                           run_id: str | None = None) -> dict[str, Any]:
+    """Name every job run `run_id` starts `<prefix>-...`; "" clears it.
+
+    Stored as `job_name_prefix` in the run's run.json, so it holds for every
+    agent in the run without each passing a flag (see
+    `config.resolve_driver`). 1 to 30 lowercase letters, digits or '-'.
+    """
+    value = (prefix or "").strip()
+    if value and not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?",
+                                  value):
+        raise ComputeConfigError(
+            f"job_name_prefix needs 1 to 30 lowercase letters, digits or '-',"
+            f" not starting or ending with '-', got {prefix!r}.",
+            error_code="INVALID_FIELD")
+    if not run_id:
+        raise ComputeConfigError(
+            "No active run to name jobs in; pass --run-id.",
+            error_code="MISSING_FIELD")
+    run_file = paths.get_run_root(run_id) / "run.json"
+    if not run_file.is_file():
+        raise ComputeConfigError(f"Run {run_id!r} has no run.json.",
+                                 error_code="MISSING_FIELD")
+    doc = jsonio.load_json_or_empty(run_file)
+    if value:
+        doc["job_name_prefix"] = value
+    else:
+        doc.pop("job_name_prefix", None)
+    jsonio.write_json(run_file, doc)
+    return {
+        "status": "ok",
+        "scope": "run",
+        "run_id": run_id,
+        "job_name_prefix": value or None
     }
 
 

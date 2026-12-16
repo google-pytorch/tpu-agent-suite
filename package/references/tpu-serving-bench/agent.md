@@ -33,6 +33,16 @@ same way, one `--patch` per file; an arm with `candidate_id` resolves its flags
 and optional `code_diff` via Hillclimber (below).
 `<out>` is `{{runs}}/<run_id>/artifacts/tpu-serving-bench/<label>/`, `<arm>` an arm's label.
 
+**Host faults.** A server that dies before it serves with a host-level TPU fault in its
+`sweep_status.json` `error`, `sweep.out` or server log failed on the machine, not the arm: an
+`INFRA_HOST_FAULT:` line, or one line naming `tpunetd` or `TearDownMesh` together
+with a connection error (`connection refused`, `UNAVAILABLE`, `failed to connect`); a bare
+`tpunetd` socket path or an `ENABLE_TPUNETD_CLIENT` env dump is not one. Rerun it into a new
+out-dir without spending the arm's one rerun, at most twice per arm; past that, or a fault after
+the server served, it is an ordinary failure. Name each such rerun and the fault line in the arm's
+`summary`. This holds on every route: on `serve` the host-fault reruns come on top of step 2's two
+relaunches, never in place of them.
+
 ## Checks before any job
 
 Each failure returns before any job.

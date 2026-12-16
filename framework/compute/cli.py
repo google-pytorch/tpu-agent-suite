@@ -706,6 +706,25 @@ def _check_script_integrity(path: str, flag: str, *, expected_sha: str | None,
     return script_sha256, script_protected
 
 
+def _prefixed_job_name(driver: ComputeDriver, run_id: str | None,
+                       name: str | None, target: str) -> str | None:
+    """`name` under the run's `job_name_prefix` on a backend without its own.
+
+    gke_job takes the prefix as a setting (see `config.resolve_driver`) and
+    names the Job itself; elsewhere the name is only the job's label, so it
+    gets the prefix here, and an unnamed job is labelled after `target`.
+    """
+    prefix = config.run_job_name_prefix(run_id)
+    # The same check `config.resolve_driver` makes.
+    fields = getattr(type(driver), "SETUP_FIELDS", None)
+    if not prefix or (fields is not None
+                      and "job_name_prefix" in fields.all_fields()):
+        return name
+    name = name or Path(target).stem
+    return name if name == prefix or name.startswith(
+        f"{prefix}-") else f"{prefix}-{name}"
+
+
 def _action_run(driver: ComputeDriver, args: argparse.Namespace) -> int:
     _require_local_file(args.code, "--code")
     code_sha256, code_protected = _check_script_integrity(
@@ -742,7 +761,9 @@ def _action_run(driver: ComputeDriver, args: argparse.Namespace) -> int:
             python_interpreter=getattr(args, "interpreter", None),
             inputs=inputs,
             outputs=outputs,
-            job_name=getattr(args, "name", None),
+            job_name=_prefixed_job_name(driver, run_id,
+                                        getattr(args, "name", None),
+                                        args.code),
         )
     except BaseException:
         guardrails.finish_compute_launch(run_id, res_id, failed=True)
@@ -894,7 +915,8 @@ def _action_submit(driver: ComputeDriver, args: argparse.Namespace) -> int:
     try:
         job_id = driver.submit(
             recipe_path=args.recipe,
-            job_name=args.name,
+            job_name=_prefixed_job_name(driver, run_id, args.name,
+                                        args.recipe),
             args=_strip_leading_delimiter(args.submit_args),
             python_interpreter=getattr(args, "interpreter", None),
             run_id=run_id,
@@ -1736,7 +1758,7 @@ def _print_setup_result(args: argparse.Namespace, result: dict[str,
 
 
 def handle_config_cli(args: argparse.Namespace) -> int:
-    """Run `runtime config [show|set|use|remove]`.
+    """Run `runtime config [show|set|use|job-name-prefix|remove]`.
 
     The run is found the way compute commands find it: `--run-id`, else the
     session's run.
@@ -1759,6 +1781,9 @@ def handle_config_cli(args: argparse.Namespace) -> int:
                                      profile=args.profile_name,
                                      user_confirmed=args.user_confirmed,
                                      run_id=_resolve_run_id(args))
+    elif action == "job-name-prefix":
+        result = setup.config_job_name_prefix(prefix=args.prefix,
+                                              run_id=_resolve_run_id(args))
     else:
         result = setup.config_use(**where,
                                   profile=args.profile_name,

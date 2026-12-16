@@ -177,17 +177,26 @@ def no_profile_lead(package: str | None, profiles: dict[str, Any]) -> str:
             f"has {', '.join(sorted(profiles))}. {use_hint(package)}")
 
 
-def _run_compute_profile(run_id: str | None) -> str | None:
-    """`compute_profile` from run `run_id`'s run.json, if it names one."""
+def _run_field(run_id: str | None, key: str) -> str | None:
+    """String `key` from run `run_id`'s run.json, if it holds one."""
     if not run_id:
         return None
     try:
         run_file = paths.get_run_root(run_id) / "run.json"
     except utils.TpuAgentSuiteError:
         return None
-    profile = jsonio.load_json_or_empty(run_file).get("compute_profile")
-    return profile.strip() if isinstance(profile,
-                                         str) and profile.strip() else None
+    value = jsonio.load_json_or_empty(run_file).get(key)
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _run_compute_profile(run_id: str | None) -> str | None:
+    """`compute_profile` from run `run_id`'s run.json, if it names one."""
+    return _run_field(run_id, "compute_profile")
+
+
+def run_job_name_prefix(run_id: str | None) -> str | None:
+    """`job_name_prefix` from run `run_id`'s run.json (`config job-name-prefix`)."""
+    return _run_field(run_id, "job_name_prefix")
 
 
 def resolve_profile_name(env_data: dict[str, Any],
@@ -305,6 +314,12 @@ def resolve_driver(
             f"{describe_discovery_errors()}",
             error_code="INVALID_BACKEND",
         )
+    # A run's `job_name_prefix` names every job in it on a backend that takes
+    # one (gke_job); `--job-name-prefix` on the command still wins.
+    run_prefix = run_job_name_prefix(run_id)
+    takes_prefix = "job_name_prefix" in driver_cls.SETUP_FIELDS.all_fields()
+    if run_prefix and takes_prefix:
+        clean_overrides.setdefault("job_name_prefix", run_prefix)
     params = driver_cls.merge_params(env_params, clean_overrides)
     if not backend_override and not record:
         from . import setup  # setup imports this module
