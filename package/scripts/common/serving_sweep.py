@@ -21,7 +21,8 @@ recipe, so it takes about as long as the busiest server's share:
     serving_sweep.py run     --runtime "<runtime>" --package P --run-id R \\
         --name gemma --port 8000 --recipe launch_vllm.sh --server-input ... \\
         [--leader JOB[@PROFILE]] [--max-model-len N] [--patch P ...] \\
-        [--hardware KEY] [--keep-servers] --out-dir bench_work \\
+        [--hardware KEY] [--role serving|code] [--slot-wait-s SECONDS] \\
+        [--keep-servers] --out-dir bench_work \\
         -- <serving_benchmark.py's flags: --isl-osl, --concurrency, --engine,
         --model, --tokenizer, --stop-below-gain-pct, --stop-on-failure, ...>
     serving_sweep.py plan    --out sweep_plan.json [--max-model-len N] \\
@@ -93,6 +94,9 @@ run one sweep per kind and compare the summaries.
 
 `--hardware KEY` pins the kind: every server books a slot of that
 tpu_slots.py hardware key, and a leader of another kind is left out.
+`--role serving|code` passes the lane to `tpu_slots.py`, and `--slot-wait-s`
+lets the first server (without `--leader`) wait for a busy slot instead of
+refusing right away.
 
 `--patch P`, repeatable, makes the sweep one arm of a patched A/B: every
 server it starts gets each patch, apply_vllm_patch.sh and a vllm_patches.txt
@@ -129,7 +133,8 @@ the queue and the status file; each writes only its own shape's directory.
 as it goes and `<out-dir>/sweep_result.json` once it ends, each whole, into an
 out-dir no earlier run used. Exit codes: 0 every shape measured cleanly, 1 a
 shape failed or was not run, 2 no server could serve the sweep, or the
-request was invalid, refused or needs input.
+request ended before running (`invalid_input`, `refused`, `stopped`, or
+`needs_input` in `sweep_result.json`).
 
 `wait` blocks until every run named has ended (its sweep_result.json exists)
 or died (its process is gone with no result), or `--max-secs` pass, and
@@ -974,8 +979,9 @@ class Sweep:
             profile, resource = same_profile or self.active_profile, None
             got_kind = kind or self.kind_of(profile)
             if self.slots_path is not None:
+                wait_s = 0.0 if self.servers else self.args.slot_wait_s
                 try:
-                    got = self.claim(holder, kind, same_profile)
+                    got = self.claim(holder, kind, same_profile, wait_s=wait_s)
                 except (tpu_slots.Refused, tpu_slots.NeedsInput) as exc:
                     if not self.servers:
                         raise
@@ -1032,35 +1038,38 @@ class Sweep:
                     remaining.append(sid)
             self.queue[:] = remaining
 
-    def claim(self, holder: str, kind: str | None,
-              same_profile: str | None) -> dict[str, Any]:
+    def claim(self,
+              holder: str,
+              kind: str | None,
+              same_profile: str | None,
+              wait_s: float = 0.0) -> dict[str, Any]:
         """A slot of `kind`, else on `same_profile`, else where most are free."""
         backends = self._parallel_backends()
+        role = self.args.role
+
+        def take(**kw: Any) -> dict[str, Any]:
+            kw.update(run_id=self.args.run_id, backends=backends, role=role)
+            if wait_s <= 0:
+                return tpu_slots.claim(self.slots_path, holder, **kw)
+            return tpu_slots.claim_waiting(self.slots_path,
+                                           holder,
+                                           wait_s,
+                                           stop_event=self.stop,
+                                           **kw)
+
         if kind:
-            return tpu_slots.claim(self.slots_path,
-                                   holder,
-                                   run_id=self.args.run_id,
-                                   hardware=kind,
-                                   backends=backends)
+            return take(hardware=kind)
         if same_profile:
-            return tpu_slots.claim(self.slots_path,
-                                   holder,
-                                   run_id=self.args.run_id,
-                                   profile=same_profile,
-                                   backends=backends)
+            return take(profile=same_profile)
         try:
-            return tpu_slots.claim(self.slots_path,
-                                   holder,
-                                   run_id=self.args.run_id,
-                                   most_available=True,
-                                   backends=backends)
-        except tpu_slots.Refused:
-            # No slot names its kind: take any, and keep the rest on its
-            # profile.
-            return tpu_slots.claim(self.slots_path,
-                                   holder,
-                                   run_id=self.args.run_id,
-                                   backends=backends)
+            return take(most_available=True)
+        except tpu_slots.Refused as exc:
+            if exc.reason != tpu_slots.NO_FIT and (role is not None
+                                                   or wait_s > 0):
+                raise
+            # No slot names its kind (or, with default flags, all keyed slots
+            # are busy): take any free slot, and keep followers on its profile.
+            return take()
 
     def wait(self,
              job_id: str,
@@ -2147,6 +2156,16 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    default=None,
                    metavar="KEY",
                    help="the tpu_slots.py hardware key every server books")
+    r.add_argument("--role",
+                   choices=tpu_slots.ROLES,
+                   default=None,
+                   help="slot lane booked via tpu_slots.py --role; default: "
+                   "none, booked as before")
+    r.add_argument("--slot-wait-s",
+                   type=float,
+                   default=0.0,
+                   help="seconds the first server waits for a busy slot in "
+                   "tpu_slots.py before refusing (default: 0)")
     r.add_argument("--keep-servers",
                    action="store_true",
                    help="leave the servers started here running, slots "
@@ -2208,6 +2227,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
             p.error("--max-servers must be at least 1")
         if args.server_restarts < 0:
             p.error("--server-restarts must be >= 0")
+        if not (math.isfinite(args.slot_wait_s) and args.slot_wait_s >= 0):
+            p.error("--slot-wait-s must be a finite number >= 0")
         if re.search(r"[^a-z0-9-]", args.name.lower()):
             p.error("--name may hold only letters, digits and '-'")
         if not args.plan and not args.client_args:
@@ -2336,14 +2357,21 @@ def main(argv: list[str] | None = None) -> int:
         code = sweep.exit_code(merged)
     except (ValueError, RuntimeError, tpu_slots.Refused,
             tpu_slots.NeedsInput) as exc:
-        status = ("refused" if isinstance(
-            exc, tpu_slots.Refused) else "needs_input" if isinstance(
-                exc, tpu_slots.NeedsInput) else "invalid_input")
-        result = {
-            "status": status,
-            "error": str(exc),
-            "ignored_leaders": sweep.ignored if sweep else []
-        }
+        if isinstance(exc, tpu_slots.Refused):
+            stopped = bool(exc.details.get("stopped"))
+            result = {
+                **exc.payload(),
+                "status": "stopped" if stopped else "refused",
+                "ignored_leaders": sweep.ignored if sweep else [],
+            }
+        else:
+            status = ("needs_input" if isinstance(exc, tpu_slots.NeedsInput)
+                      else "invalid_input")
+            result = {
+                "status": status,
+                "error": str(exc),
+                "ignored_leaders": sweep.ignored if sweep else [],
+            }
         code = EXIT_SETUP
     # An out-dir an earlier run used keeps that run's result.
     target = out / "sweep_result.json"

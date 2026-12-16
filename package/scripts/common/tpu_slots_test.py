@@ -23,6 +23,8 @@ import os
 import pathlib
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import unittest.mock
 
@@ -831,6 +833,189 @@ class TestCli(SlotCase):
             state = json.loads(self.path.read_text(encoding="utf-8"))
             self.assertEqual(state["resources"]["vm-a"]["hardware"],
                              "v6e|2x2|4|-")
+
+
+class TestRoleLanesAndWait(SlotCase):
+
+    def test_role_serving_caps_unkeyed_ranking_and_backend_summary(self):
+
+        def claim(h, **kw):
+            return tpu_slots.claim(self.path, h, **kw)
+
+        # 1/2/3 slots: serving caps at max(1, n-1); code takes the reserve.
+        for slots, cap in ((1, 1), (2, 1), (3, 2)):
+            with self.subTest(slots=slots):
+                self.path.unlink(missing_ok=True)
+                self.open({"gke": _gke(slots=slots)})
+                for i in range(cap):
+                    self.assertEqual(
+                        claim(f"s{i}", role="serving")["role"], "serving")
+                with self.assertRaises(tpu_slots.Busy) as ctx:
+                    claim("s-over", role="serving")
+                self.assertEqual(ctx.exception.details["holders"],
+                                 [f"s{i}" for i in range(cap)])
+                if slots >= 2:
+                    self.assertEqual(ctx.exception.details["lane"], "serving")
+                    with self.assertRaises(tpu_slots.Busy):
+                        claim("s-res", resource=f"gke-{slots}", role="serving")
+                    self.assertEqual(
+                        claim("c1", role="code")["resource"], f"gke-{slots}")
+                tpu_slots.release(self.path, "gke-1", "s0")
+                self.assertIsNone(claim("u1")["role"])
+                self.assertNotIn("role", self.state()["resources"]["gke-1"])
+        with self.assertRaises(ValueError):
+            claim("bad", role="invalid")
+
+        # Unkeyed slots (hardware=None) scope caps per profile, not globally:
+        # two single-slot VMs each get cap 1 (global cap would be 2 - 1 = 1).
+        self.path.unlink()
+        self.open({"vm-a": PROFILES["v6e-a"], "vm-b": PROFILES["v6e-b"]})
+        self.assertEqual(
+            tpu_slots.show(self.path)["hardware"]["unknown"]["free_serving"],
+            2)
+        self.assertEqual(
+            claim("sa", profile="vm-a", role="serving")["resource"], "vm-a")
+        self.assertEqual(
+            tpu_slots.show(self.path)["hardware"]["unknown"]["free_serving"],
+            1)
+        self.assertEqual(
+            claim("sb", profile="vm-b", role="serving")["resource"], "vm-b")
+        unk = tpu_slots.show(self.path)["hardware"]["unknown"]
+        self.assertEqual((unk["free"], unk["free_serving"]), (0, 0))
+
+        # A 2-slot unkeyed profile reserves 1 slot for code, and only its own
+        # holder appears in Busy details (not serving holders on other profiles).
+        self.path.unlink()
+        pool = {"backend": "gke_job", "params": {"slots": 2}}
+        self.open({"vm-a": PROFILES["v6e-a"], "pool": pool})
+        claim("sa", profile="vm-a", role="serving")
+        self.assertEqual(
+            claim("p1", profile="pool", role="serving")["resource"], "pool-1")
+        with self.assertRaises(tpu_slots.Busy) as ctx:
+            claim("p2", profile="pool", role="serving")
+        self.assertEqual(
+            (ctx.exception.details["lane"], ctx.exception.details["holders"]),
+            ("serving", ["p1"]))
+        unk = tpu_slots.show(self.path)["hardware"]["unknown"]
+        self.assertEqual((unk["free"], unk["free_serving"]), (1, 0))
+
+        # Asymmetric min(free, serving_room): 4-slot a-acc with 3 code holders
+        # (free=1, room=3 -> min=1) vs 3-slot free b-acc (free=3, room=2 -> 2).
+        a_key, b_key = f"a-acc|2x2|4|{IMAGE}", f"b-acc|2x2|4|{IMAGE}"
+        self.path.unlink()
+        self.open({
+            "a": _gke("a-acc", "2x2", chips=4, slots=4),
+            "b": _gke("b-acc", "2x2", chips=4, slots=3)
+        })
+        for i in range(3):
+            claim(f"c{i}", hardware=a_key, role="code")
+        self.assertEqual(
+            claim("s-asym", most_available=True, role="serving")["hardware"],
+            b_key)
+
+        # Equal free slots (2 each): serving prefers room=2 over alphabetical a.
+        self.path.unlink()
+        self.open({
+            "a": _gke("a-acc", "2x2", chips=4, slots=3),
+            "b": _gke("b-acc", "2x2", chips=4, slots=3)
+        })
+        claim("a-s", hardware=a_key, role="serving")
+        claim("b-c", hardware=b_key, role="code")
+        u = claim("u1", most_available=True)
+        self.assertEqual(u["hardware"], a_key)
+        tpu_slots.release(self.path, u["resource"], "u1")
+        self.assertEqual(
+            claim("s1", most_available=True, role="serving")["hardware"],
+            b_key)
+
+        # show --backend computes free_serving over the full hardware key.
+        self.path.unlink()
+        pod = {"backend": "gke_pod", "params": {"image": IMAGE}}
+        v7x = {"accelerator": "tpu7x", "topology": "2x2x1", "chips": 4}
+        self.open({"pod": pod, "gke": _gke(slots=1)}, seen=lambda _: v7x)
+        key = f"tpu7x|2x2x1|4|{IMAGE}"
+        claim("pod-s", backends=("gke_pod", ), role="serving")
+        hw = tpu_slots.show(self.path, backends=("gke_job", ))["hardware"][key]
+        self.assertEqual((hw["free"], hw["free_serving"]), (1, 0))
+        with self.assertRaises(tpu_slots.Busy) as ctx:
+            claim("gke-s", backends=("gke_job", ), role="serving")
+        self.assertEqual(ctx.exception.details["holders"], ["pod-s"])
+
+    def test_claim_waiting_stop_event_payload_and_validation(self):
+        self.open({"gke": _gke(slots=1)})
+        tpu_slots.claim(self.path, "h1")
+        now = [0.0]
+        with self.assertRaises(tpu_slots.Busy) as ctx:
+            tpu_slots.claim_waiting(
+                self.path,
+                "w",
+                10,
+                poll=5,
+                sleep=lambda s: now.__setitem__(0, now[0] + s),
+                clock=lambda: now[0])
+        p = ctx.exception.payload()
+        self.assertEqual(
+            (p["status"], p["reason"], p["holders"], p["waited_s"]),
+            ("refused", tpu_slots.SLOT_BUSY, ["h1"], 10.0))
+
+        # Pre-set and mid-poll stop_event wake immediately with reason=stopped.
+        for pre_set in (True, False):
+            ev = threading.Event()
+            if pre_set:
+                ev.set()
+            else:
+                threading.Timer(0.03, ev.set).start()
+            t0 = time.monotonic()
+            with self.assertRaises(tpu_slots.Refused) as st:
+                tpu_slots.claim_waiting(self.path,
+                                        "w",
+                                        30,
+                                        poll=10,
+                                        stop_event=ev)
+            self.assertLess(time.monotonic() - t0, 2.0)
+            self.assertNotIsInstance(st.exception, tpu_slots.Busy)
+            self.assertEqual(
+                (st.exception.reason, st.exception.details["stopped"]),
+                ("stopped", True))
+
+        nan, inf = float("nan"), float("inf")
+        for wait, poll in ((-1, 1), (nan, 1), (inf, 1), (1, 0), (1, -1),
+                           (1, nan), (1, inf)):
+            with self.subTest(wait=wait, poll=poll), \
+                    self.assertRaises(ValueError):
+                tpu_slots.claim_waiting(self.path, "w", wait, poll=poll)
+
+    def test_cli_role_wait_refusal_payload_and_arg_validation(self):
+        self.open({"gke": _gke(slots=2)})
+
+        def run(*argv):
+            with unittest.mock.patch("sys.stdout", new=io.StringIO()) as out:
+                rc = tpu_slots.main([*argv, "--state", str(self.path)])
+            return rc, json.loads(out.getvalue())
+
+        rc, got = run("claim", "--holder", "s1", "--role", "serving")
+        self.assertEqual((rc, got["role"]), (tpu_slots.EXIT_OK, "serving"))
+        rc, body = run("claim", "--holder", "s2", "--role", "serving",
+                       "--wait", "0.02", "--poll-seconds", "0.01")
+        self.assertEqual(
+            (rc, body["reason"], body["lane"], body["holders"]),
+            (tpu_slots.EXIT_REFUSED, tpu_slots.SLOT_BUSY, "serving", ["s1"]))
+        self.assertIn("waited_s", body)
+        self.assertEqual(
+            run("claim", "--holder", "s2", "--hardware", "x")[1]["reason"],
+            tpu_slots.NO_FIT)
+        self.assertEqual(
+            run("set-job", "--resource", "gke-1", "--holder", "no", "--job-id",
+                "j1")[1]["reason"], tpu_slots.NOT_HELD)
+
+        for bad in ("--wait -1", "--wait nan", "--wait inf",
+                    "--wait-seconds 1", "--poll-seconds 0",
+                    "--poll-seconds nan", "--poll-seconds inf"):
+            with self.subTest(bad=bad), \
+                    unittest.mock.patch("sys.stderr", new=io.StringIO()), \
+                    self.assertRaises(SystemExit) as ex:
+                tpu_slots.parse_args(["claim", "--holder", "x", *bad.split()])
+            self.assertEqual(ex.exception.code, 2)
 
 
 if __name__ == "__main__":

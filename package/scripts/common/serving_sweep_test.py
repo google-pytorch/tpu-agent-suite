@@ -1911,5 +1911,91 @@ class TestResilience(SweepCase):
                       "--only-cells", "8192:1024:16")
 
 
+class TestSlotLanesAndWait(SweepCase):
+
+    def test_role_slot_wait_follower_skip_and_unkeyed_fallback_wiring(self):
+        plan = self.plan("--isl-osl", "8192:1024,1024:1024", "--concurrency",
+                         "1")
+        patch, err = unittest.mock.patch.object, contextlib.redirect_stderr
+
+        def mk(*extra, **kw):
+            return self.sweep(plan, FakeCompute(), *extra, **kw)
+
+        # --role serving + --slot-wait-s 5 waits only for s1; follower skips
+        # waiting and leaves the reserved code slot free.
+        self.make_slots(2)
+        sw = mk("--role", "serving", "--slot-wait-s", "5", leader=())
+        with patch(tpu_slots, "claim_waiting",
+                   wraps=tpu_slots.claim_waiting) as wm, err(io.StringIO()):
+            sw.plan_servers()
+        self.assertEqual((len(sw.servers), wm.call_count, wm.call_args.args[2],
+                          wm.call_args.kwargs["role"]), (1, 1, 5.0, "serving"))
+        self.assertIs(wm.call_args.kwargs["stop_event"], sw.stop)
+
+        # --leader + --slot-wait-s 5 against a held slot skips claim_waiting.
+        self.slots.unlink()
+        self.make_slots(1)
+        tpu_slots.claim(self.slots, "other")
+        lead = mk("--slot-wait-s", "5", leader=("lead-1", ))
+        with patch(tpu_slots, "claim_waiting", side_effect=AssertionError), \
+                err(io.StringIO()):
+            lead.plan_servers()
+        self.assertEqual([s["job_id"] for s in lead.servers], ["lead-1"])
+
+        # Default flags fall back to an unkeyed slot when keyed slots are busy;
+        # explicit --role or --slot-wait-s refuses instead of spilling over.
+        profiles = {"keyed": gke(), "unkeyed": {"backend": "gke_job"}}
+        self.slots.unlink()
+        self.make_slots(1, profiles=profiles)
+        tpu_slots.claim(self.slots, "other", resource="keyed-1")
+        default_sw = mk(leader=(), profiles=profiles, active="keyed")
+        with err(io.StringIO()):
+            default_sw.plan_servers()
+        self.assertEqual(default_sw.servers[0]["resource"], "unkeyed-1")
+        tpu_slots.release(self.slots, "unkeyed-1")
+        for extra in (("--role", "serving"), ("--slot-wait-s", "0.02")):
+            with self.subTest(extra=extra), \
+                    self.assertRaises(tpu_slots.Refused) as ctx:
+                mk(*extra, leader=(), profiles=profiles,
+                   active="keyed").plan_servers()
+            self.assertEqual(ctx.exception.reason, tpu_slots.SLOT_BUSY)
+
+    def test_main_writes_refused_and_stopped_payload_and_validates_args(self):
+        patch = unittest.mock.patch.object
+        base = [
+            "run", "--runtime", "rt", "--name", "gemma", "--port", "8000",
+            "--recipe", "r.sh", "--out-dir"
+        ]
+        cfg = {"profiles": GKE, "active_profile": "gke"}
+        for name, exc, want in (
+            ("busy", tpu_slots.Busy("b", holders=["h1"], waited_s=5.0),
+             ("refused", tpu_slots.SLOT_BUSY)),
+            ("stop",
+             tpu_slots.Refused("s", "stopped", stopped=True,
+                               waited_s=1.0), ("stopped", "stopped")),
+        ):
+            out = self.root / f"out_{name}"
+            with self.subTest(case=name), \
+                    patch(tpu_slots, "read_config", return_value=cfg), \
+                    patch(serving_sweep.Sweep, "run", side_effect=exc), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                rc = serving_sweep.main([*base, str(out), "--", *CLIENT])
+            res = json.loads((out / "sweep_result.json").read_text())
+            self.assertEqual((rc, res["status"], res["reason"]),
+                             (serving_sweep.EXIT_SETUP, *want))
+            self.assertIn("waited_s", res)
+
+        for bad in ("-1", "nan", "inf"):
+            with self.subTest(slot_wait_s=bad), \
+                    contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as ex:
+                serving_sweep.parse_args([
+                    *base,
+                    str(self.root / "bad"), "--slot-wait-s", bad, "--", *CLIENT
+                ])
+            self.assertEqual(ex.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

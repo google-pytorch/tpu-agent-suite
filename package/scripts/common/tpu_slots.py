@@ -45,15 +45,24 @@ an existing file is left as it is.
 
 The first server of a set should go where the most servers like it can
 follow: `claim --most-available` takes a slot of the hardware key with the
-most free slots, and `claim --hardware KEY` a slot of that key only.
-`claim --backend B` takes only a slot on a profile of that backend, so work
-that runs on one backend never books another's slot.
+most free slots (or the most remaining serving room when `--role serving`),
+and `claim --hardware KEY` a slot of that key only. `claim --backend B` takes
+only a slot on a profile of that backend, so work that runs on one backend
+never books another's slot.
+
+Lanes. `--role serving` books for the serving lane (its servers and benches)
+and `--role code` for code or kernel work. On a hardware key with two or more
+slots, the serving lane holds at most all of them but one so one slot stays
+free for code work; on a single-slot key, serving may still take it. Unkeyed
+slots (`hardware: null`) are capped per profile rather than grouped across
+profiles. Omitting `--role` preserves the default un-capped behavior. `show`
+reports each key's `free_serving`.
 
 `claim --wait SECONDS` waits for a slot instead of giving up right away. If
-every matching slot is taken, it checks again every few seconds until one
-frees up or SECONDS have passed. This lets agents running in parallel take
-turns on the slots instead of failing. Given `--runtime`, it also frees slots
-that crashed agents left behind: a slot whose job has been ended for 10
+every matching slot is busy, it polls every `--poll-seconds` (10 by default)
+until one frees up or SECONDS have passed. This lets agents running in parallel
+take turns on the slots instead of failing. Given `--runtime`, it also frees
+slots that crashed agents left behind: a slot whose job has been ended for 10
 minutes, or a claim made with `--ttl SECONDS` that still has no job after
 SECONDS.
 
@@ -63,8 +72,9 @@ double-book a slot nor leave a half-written file.
 
     tpu_slots.py claim    --holder H \\
         [--resource NAME | --profile P | --hardware KEY | --most-available] \\
-        [--backend B ...] [--runtime "<runtime>" --package P] \\
-        [--wait SECONDS] [--ttl SECONDS]
+        [--backend B ...] [--role serving|code] \\
+        [--runtime "<runtime>" --package P] \\
+        [--wait SECONDS [--poll-seconds P]] [--ttl SECONDS]
     tpu_slots.py set-job  --resource NAME --holder H --job-id J
     tpu_slots.py release  --resource NAME [--holder H]
     tpu_slots.py show     [--backend B ...]
@@ -74,7 +84,8 @@ session-start hook recorded for the workspace.
 
 Every command prints one JSON object. Exit codes: 0 done, 2 the session lacks
 what is asked for (no parallel.json, no TPU profile, an unknown slot), 3
-refused (every slot held), 1 anything else.
+refused (with `reason`: `slot_busy`, `no_fit`, or `not_held`), 1 anything
+else.
 """
 
 from __future__ import annotations
@@ -113,8 +124,14 @@ SINGLE_SLOT_BACKENDS: tuple[str, ...] = ("gce_tpu_vm", "gke_pod", "local")
 SLOT_BACKENDS: tuple[str, ...] = (*SINGLE_SLOT_BACKENDS, "gke_job")
 CLAIM_FIELDS = ("job", "job_id", "run_id", "since")
 # Optional claim fields, removed when the slot is freed: the claim's TTL while
-# it has no job, and when reaping first saw its job ended.
-CLAIM_EXTRAS = ("ttl_s", "ended_seen")
+# it has no job, when reaping first saw its job ended, and its lane role.
+CLAIM_EXTRAS = ("ttl_s", "ended_seen", "role")
+# The lanes a claim books for. A claim with no role counts as `code`.
+ROLES: tuple[str, ...] = ("serving", "code")
+# Why a claim, or a change to a slot, was refused.
+SLOT_BUSY = "slot_busy"
+NO_FIT = "no_fit"
+NOT_HELD = "not_held"
 # How often `claim --wait` checks whether a slot has freed up.
 POLL_SECONDS = 10.0
 # How often `claim --wait` checks for slots whose job has ended.
@@ -133,11 +150,39 @@ class NeedsInput(Exception):
 
 
 class Refused(Exception):
-    """Nothing free to claim right now."""
+    """Nothing free to claim right now, or not the holder's to change.
+
+    `reason` is SLOT_BUSY, NO_FIT, NOT_HELD, or `"stopped"`; `details` carries
+    structured fields a caller can act on, such as `holders`, `held`, `lane`,
+    `waited_s`, or `stopped`.
+    """
+
+    def __init__(self,
+                 message: str,
+                 reason: str = NO_FIT,
+                 **details: Any) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.details = details
+
+    def payload(self) -> dict[str, Any]:
+        """The refusal as the CLI prints it."""
+        return {
+            "status": "refused",
+            "reason": self.reason,
+            "error": str(self),
+            **self.details,
+        }
 
 
 class Busy(Refused):
     """Every matching slot is taken, but one may free up later."""
+
+    def __init__(self,
+                 message: str,
+                 reason: str = SLOT_BUSY,
+                 **details: Any) -> None:
+        super().__init__(message, reason=reason, **details)
 
 
 def state_path(run_id: str | None, explicit: str | None = None) -> Path:
@@ -354,12 +399,59 @@ def free_slots(
     ]
 
 
-def summarize(state: dict[str, Any]) -> dict[str, dict]:
-    """Slots and the servers that could still start, per hardware key."""
+def reserve_for(slots_on_key: int) -> int:
+    """Slots of a hardware key the serving lane leaves to code jobs."""
+    return 1 if slots_on_key >= 2 else 0
+
+
+def _lane_group(entry: dict[str, Any]) -> tuple[str, str | None]:
+    """Group key for serving-lane capping: hardware key, else profile."""
+    hw = entry.get("hardware") or None
+    return ("hw", hw) if hw else ("profile", entry.get("profile"))
+
+
+def serving_room(state: dict[str, Any],
+                 key: str | None,
+                 profile: str | None = None) -> int:
+    """Slots of `key` the serving lane may still claim.
+
+    Its cap is all the key's slots less the code lane's reserve, less the
+    serving claims that hold one. Unkeyed slots (`key is None`) do not share a
+    cap across profiles, so `profile` is required when `key` is absent.
+    """
+    resources = state.get("resources") or {}
+    if not key:
+        if profile is None:
+            raise ValueError("serving_room requires key or profile")
+        on_key = [
+            e for e in resources.values()
+            if not e.get("hardware") and e.get("profile") == profile
+        ]
+    else:
+        on_key = [e for e in resources.values() if e.get("hardware") == key]
+    cap = len(on_key) - reserve_for(len(on_key))
+    held = sum(1 for e in on_key
+               if e.get("job") and e.get("role") == "serving")
+    return max(0, cap - held)
+
+
+def summarize(state: dict[str, Any],
+              full_state: dict[str, Any] | None = None) -> dict[str, dict]:
+    """Slots and the servers that could still start, per hardware key.
+
+    `free_serving` is how many of the free slots a serving claim may take.
+    When `full_state` is given (e.g. `show --backend`), the serving lane's
+    cap is computed over `full_state` so it matches what `claim` enforces.
+    """
+    cap_state = state if full_state is None else full_state
+    resources = state.get("resources") or {}
     out: dict[str, dict] = {}
     by_key: dict[str, list[str]] = {}
-    for name, entry in (state.get("resources") or {}).items():
-        key = entry.get("hardware") or "unknown"
+    keys: dict[str, str | None] = {}
+    for name, entry in resources.items():
+        hw = entry.get("hardware") or None
+        key = hw or "unknown"
+        keys[key] = hw
         row = out.setdefault(key, {"slots": 0, "free": 0, "profiles": []})
         row["slots"] += 1
         if entry["profile"] not in row["profiles"]:
@@ -368,6 +460,19 @@ def summarize(state: dict[str, Any]) -> dict[str, dict]:
     free = set(free_slots(state))
     for key, names in by_key.items():
         out[key]["free"] = sum(1 for n in names if n in free)
+        hw = keys[key]
+        if hw is None:
+            by_profile: dict[str | None, int] = {}
+            for n in names:
+                if n in free:
+                    p = resources[n].get("profile")
+                    by_profile[p] = by_profile.get(p, 0) + 1
+            out[key]["free_serving"] = sum(
+                min(count, serving_room(cap_state, None, profile=p))
+                for p, count in by_profile.items())
+        else:
+            out[key]["free_serving"] = min(out[key]["free"],
+                                           serving_room(cap_state, hw))
     return out
 
 
@@ -503,6 +608,35 @@ def fill_missing_hardware(
         held["state"] = state
 
 
+def _most_available(
+    state: dict[str, Any],
+    names: list[str],
+    role: str | None = None,
+) -> list[str]:
+    """Slots of `names` on the best hardware key, then best profile.
+
+    Ranks hardware keys by free slots, or by remaining serving room when
+    `role == "serving"`, breaking ties alphabetically by key and then by the
+    profile with the most free slots.
+    """
+    resources = state.get("resources") or {}
+    by_key: dict[str, list[str]] = {}
+    for n in names:
+        by_key.setdefault(resources[n]["hardware"], []).append(n)
+
+    def room(k: str) -> int:
+        if role == "serving":
+            return min(len(by_key[k]), serving_room(state, k))
+        return len(by_key[k])
+
+    key = min(by_key, key=lambda k: (-room(k), k))
+    by_profile: dict[str, list[str]] = {}
+    for n in by_key[key]:
+        by_profile.setdefault(resources[n]["profile"], []).append(n)
+    best = min(by_profile, key=lambda p: (-len(by_profile[p]), p))
+    return by_profile[best]
+
+
 def claim(path: Path,
           holder: str,
           resource: str | None = None,
@@ -511,16 +645,22 @@ def claim(path: Path,
           hardware: str | None = None,
           most_available: bool = False,
           backends: Collection[str] | None = None,
-          ttl: float | None = None) -> dict:
+          ttl: float | None = None,
+          role: str | None = None) -> dict:
     """Take `resource`, or a free slot, for `holder`.
 
-    `profile`, `hardware` and `backends` limit which slots fit. `most_available` takes a
-    slot of the hardware key with room for the most servers, on the profile with the most of that room, so
-    the servers that follow it find room of the same kind. A slot `holder`
-    already has is returned again rather than refused, so a retried claim is
-    harmless. With `ttl`, reaping frees the slot if no job is recorded on it
-    within `ttl` seconds.
+    `profile`, `hardware`, and `backends` limit which slots fit.
+    `most_available` takes a slot of the hardware key with the most free slots
+    (or the most remaining serving room when `role == "serving"`), on the
+    profile with the most of those slots, so servers that follow find room of
+    the same kind. `role` books for a lane (`ROLES`): `serving` leaves one slot
+    free for `code` on keys with two or more slots; `None` applies no cap. A
+    slot `holder` already has is returned again rather than refused, so a
+    retried claim is harmless. With `ttl`, reaping frees the slot if no job is
+    recorded on it within `ttl` seconds.
     """
+    if role not in (None, *ROLES):
+        raise ValueError(f"role {role!r} is not one of {', '.join(ROLES)}")
     allowed = None if backends is None else frozenset(backends)
 
     def on_backend(entry: dict[str, Any]) -> bool:
@@ -547,7 +687,35 @@ def claim(path: Path,
         limits = (("profile", profile), ("hardware", hardware),
                   ("backend", allowed_backend))
         wanted = " ".join(f"{k} {v!r}" for k, v in limits if v)
-        free = free_slots(state, fits)
+        on = f" on {wanted}" if wanted else ""
+
+        def busy(message: str, slot_names: list[str], **more: Any) -> Busy:
+            held_by = [(n, resources[n]) for n in slot_names
+                       if resources[n].get("job")]
+            holders = list(dict.fromkeys(e["job"] for _, e in held_by))
+            return Busy(
+                message,
+                holders=holders,
+                held=[{
+                    "resource": n,
+                    "holder": e["job"],
+                    "role": e.get("role"),
+                    "since": e.get("since"),
+                    "job_id": e.get("job_id"),
+                } for n, e in held_by],
+                **more,
+            )
+
+        def serving_blockers(slot_names: list[str],
+                             candidate_names: list[str]) -> list[str]:
+            groups = {_lane_group(resources[n]) for n in candidate_names}
+            return sorted(
+                set(slot_names) | {
+                    n
+                    for n, e in resources.items() if e.get("job")
+                    and e.get("role") == "serving" and _lane_group(e) in groups
+                })
+
         if resource is None and mine:
             name = mine[0]
         elif resource is not None:
@@ -556,49 +724,69 @@ def claim(path: Path,
                 raise NeedsInput(f"{resource!r} is not a slot in {path} "
                                  f"(known: {known})")
             if not fits(resources[resource]):
-                raise Refused(f"{resource} is not on {wanted}")
+                raise Refused(f"{resource} is not on {wanted}", NO_FIT)
             name = resource
         else:
             if not any(fits(e) for e in resources.values()):
                 # No slot will ever match, so don't let a caller wait for one.
-                on = f" on {wanted}" if wanted else ""
-                raise Refused(f"no slot{on} in {path}")
-            if most_available:
-                if not any(
-                        fits(e) and e.get("hardware")
-                        for e in resources.values()):
-                    # It only takes a slot with a hardware key, and none has
-                    # one, so waiting won't help.
-                    raise Refused(f"no slot with a hardware key in {path}")
-                by_key: dict[str, list[str]] = {}
-                for n in free:
-                    if resources[n].get("hardware"):
-                        by_key.setdefault(resources[n]["hardware"],
-                                          []).append(n)
-                if by_key:
-                    key = min(by_key, key=lambda k: (-len(by_key[k]), k))
-                    by_profile: dict[str, list[str]] = {}
-                    for n in by_key[key]:
-                        by_profile.setdefault(resources[n]["profile"],
-                                              []).append(n)
-                    best = min(by_profile,
-                               key=lambda p: (-len(by_profile[p]), p))
-                    free = by_profile[best]
-                else:
-                    free = []
+                raise Refused(f"no slot{on} in {path}", NO_FIT)
+            if most_available and not any(
+                    fits(e) and e.get("hardware") for e in resources.values()):
+                # It only takes a slot with a hardware key, and none has
+                # one, so waiting won't help.
+                raise Refused(f"no slot{on} with a hardware key in {path}",
+                              NO_FIT)
+            fitting = [
+                n for n, e in sorted(resources.items())
+                if fits(e) and (e.get("hardware") or not most_available)
+            ]
+            free = [n for n in fitting if not resources[n].get("job")]
             if not free:
-                on = f" on {wanted}" if wanted else ""
-                raise Busy(f"no slot{on} in {path} is free")
+                raise busy(f"no slot{on} in {path} is free", fitting)
+            if role == "serving":
+                free_serving = [
+                    n for n in free if serving_room(
+                        state,
+                        resources[n].get("hardware"),
+                        profile=resources[n].get("profile"),
+                    ) > 0
+                ]
+                if not free_serving:
+                    raise busy(
+                        f"the serving lane already holds every slot{on} it "
+                        "may: on a hardware key with two or more slots, one "
+                        "is kept for code and kernel jobs",
+                        serving_blockers(fitting, free),
+                        lane="serving",
+                    )
+                free = free_serving
+            if most_available:
+                free = _most_available(state, free, role=role)
             name = free[0]
         entry = resources[name]
         if entry.get("job") not in (None, holder):
-            raise Busy(f"{name} is held by {entry['job']} since "
-                       f"{entry.get('since')}")
+            raise busy(
+                f"{name} is held by {entry['job']} since {entry.get('since')}",
+                [name],
+            )
         if entry.get("job") is None:
+            if (role == "serving"
+                    and serving_room(state,
+                                     entry.get("hardware"),
+                                     profile=entry.get("profile")) <= 0):
+                raise busy(
+                    f"the serving lane already holds every slot{on} it may: "
+                    "on a hardware key with two or more slots, one is kept "
+                    "for code and kernel jobs",
+                    serving_blockers([name], [name]),
+                    lane="serving",
+                )
             _free(entry)
             entry.update(job=holder, job_id=None, run_id=run_id, since=_now())
             if ttl:
                 entry["ttl_s"] = ttl
+            if role is not None:
+                entry["role"] = role
         held["state"] = state
         key = entry.get("hardware")
         return {
@@ -612,6 +800,8 @@ def claim(path: Path,
             entry.get("backend"),
             "hardware":
             key,
+            "role":
+            entry.get("role"),
             # Servers of the same kind that could still start beside it.
             "free_like_this":
             len(
@@ -625,29 +815,65 @@ def claim(path: Path,
 def claim_waiting(path: Path,
                   holder: str,
                   wait: float,
-                  poll: float = POLL_SECONDS,
-                  sleep: Callable[[float], None] = time.sleep,
+                  poll: float | None = None,
+                  sleep: Callable[[float], Any] = time.sleep,
                   clock: Callable[[], float] = time.monotonic,
                   job_ended: Callable[[str, str | None], bool] | None = None,
+                  stop_event: Any | None = None,
                   **kwargs: Any) -> dict:
-    """Like `claim`, but retries on `Busy` for up to `wait` seconds.
+    """Like `claim`, but retries on `slot_busy` for up to `wait` seconds.
 
     With `job_ended`, it also frees slots that crashed agents left (`reap`).
+    With `stop_event` (e.g. a `threading.Event`), waiting stops immediately
+    with `Refused(..., "stopped", stopped=True)` when set.
     """
-    deadline = clock() + max(wait, 0.0)
-    next_reap = clock()
+    if not (math.isfinite(wait) and wait >= 0):
+        raise ValueError("wait must be a finite number >= 0")
+    if poll is None:
+        poll = POLL_SECONDS
+    if not (math.isfinite(poll) and poll > 0):
+        raise ValueError("poll must be a finite number > 0")
+    start = clock()
+    deadline = start + wait
+    next_reap = start
+
+    def stopped() -> Refused:
+        return Refused(
+            "stopped while waiting for a slot",
+            "stopped",
+            stopped=True,
+            waited_s=round(max(0.0,
+                               clock() - start), 1),
+        )
+
     while True:
+        if stop_event is not None and stop_event.is_set():
+            raise stopped()
         try:
-            return claim(path, holder, **kwargs)
-        except Busy:
+            got = claim(path, holder, **kwargs)
+        except Refused as exc:
+            if exc.reason != SLOT_BUSY:
+                raise
             if job_ended and clock() >= next_reap:
                 next_reap = clock() + REAP_SECONDS
                 if reap(path, job_ended):
                     continue
-            left = deadline - clock()
+            now = clock()
+            left = deadline - now
             if left <= 0:
+                if wait > 0:
+                    exc.details["waited_s"] = round(max(0.0, now - start), 1)
                 raise
-            sleep(min(poll, left))
+            delay = min(poll, left)
+            if stop_event is not None and sleep is time.sleep:
+                if stop_event.wait(delay):
+                    raise stopped()
+            else:
+                sleep(delay)
+            continue
+        if wait > 0:
+            got["waited_s"] = round(max(0.0, clock() - start), 1)
+        return got
 
 
 def reap(path: Path,
@@ -721,7 +947,7 @@ def set_job(path: Path, resource: str, holder: str, job_id: str) -> dict:
         state = _copy(held["state"])
         entry = (state.get("resources") or {}).get(resource)
         if not entry or entry.get("job") != holder:
-            raise Refused(f"{resource} is not held by {holder}")
+            raise Refused(f"{resource} is not held by {holder}", NOT_HELD)
         entry["job_id"] = job_id
         entry.pop("ended_seen", None)
         held["state"] = state
@@ -743,18 +969,27 @@ def release(path: Path, resource: str, holder: str | None = None) -> dict:
 
 def show(path: Path, backends: Collection[str] | None = None) -> dict:
     with locked_state(path, exclusive=False) as held:
-        state = held["state"]
-    if state is None:
+        full_state = held["state"]
+    if full_state is None:
         raise NeedsInput(f"no slots at {path}: claim with --runtime first")
+    state = full_state
     if backends is not None:
         allowed = frozenset(backends)
         resources = {
             n: e
-            for n, e in (state.get("resources") or {}).items()
+            for n, e in (full_state.get("resources") or {}).items()
             if e.get("backend") in allowed
         }
-        state = {**state, "parallel": len(resources), "resources": resources}
-    return {"status": "ok", "path": str(path), "session": state}
+        state = {
+            **full_state, "parallel": len(resources),
+            "resources": resources
+        }
+    return {
+        "status": "ok",
+        "path": str(path),
+        "session": state,
+        "hardware": summarize(state, full_state=full_state),
+    }
 
 
 def _argv(runtime: str) -> list[str]:
@@ -936,6 +1171,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    default=None,
                    help="only a slot on a profile of this compute backend; "
                    "repeat it to allow several")
+    c.add_argument("--role",
+                   choices=ROLES,
+                   default=None,
+                   help="lane the slot is for: serving holds at most all but "
+                   "one slot on keys with two or more slots; code takes any "
+                   "free slot")
     c.add_argument("--runtime",
                    default=None,
                    help="the command that invokes the runtime; with no "
@@ -947,6 +1188,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    metavar="SECONDS",
                    help="if every matching slot is taken, keep checking "
                    "until one frees up or SECONDS have passed")
+    c.add_argument("--poll-seconds",
+                   type=float,
+                   default=POLL_SECONDS,
+                   metavar="SECONDS",
+                   help="while waiting, check again every SECONDS "
+                   f"(default: {POLL_SECONDS:g})")
     c.add_argument("--ttl",
                    type=float,
                    default=None,
@@ -966,7 +1213,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    default=None,
                    help="only slots on profiles of this compute backend; "
                    "repeat it to allow several")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.command == "claim":
+        if not (math.isfinite(args.wait) and args.wait >= 0):
+            p.error("--wait must be a finite number >= 0")
+        if not (math.isfinite(args.poll_seconds) and args.poll_seconds > 0):
+            p.error("--poll-seconds must be a finite number > 0")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -988,6 +1241,7 @@ def main(argv: list[str] | None = None) -> int:
             result = claim_waiting(path,
                                    args.holder,
                                    args.wait,
+                                   poll=args.poll_seconds,
                                    job_ended=job_ended,
                                    resource=args.resource,
                                    run_id=args.run_id,
@@ -995,7 +1249,8 @@ def main(argv: list[str] | None = None) -> int:
                                    hardware=args.hardware,
                                    most_available=args.most_available,
                                    backends=args.backend,
-                                   ttl=args.ttl)
+                                   ttl=args.ttl,
+                                   role=args.role)
         elif args.command == "set-job":
             result = set_job(path, args.resource, args.holder, args.job_id)
         elif args.command == "release":
@@ -1006,7 +1261,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"status": "needs_input", "error": str(exc)}))
         return EXIT_NEEDS_INPUT
     except Refused as exc:
-        print(json.dumps({"status": "refused", "error": str(exc)}))
+        print(json.dumps(exc.payload()))
         return EXIT_REFUSED
     except (OSError, RuntimeError, ValueError) as exc:
         print(json.dumps({"status": "error", "error": str(exc)}))
