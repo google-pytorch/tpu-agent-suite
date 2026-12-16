@@ -31,6 +31,17 @@ structure:
     execution).
 -   Note that mock execution ran the harness with the base kernel bound in as
     `opt_computation` too, since no optimized kernel exists yet.
+-   Report the device-time check from `state.harness_device_check`: per
+    served case, the harness's device time, production's `per_call_us`, the
+    ratio and the verdict, and whether a repair was needed. When its status
+    is `mismatch`, flag it as a warning: say which cases were outside the
+    1.5x band (a tentative threshold, not yet calibrated), in which
+    direction, and that the run continues on them -- the check reports and
+    never stops a run. When it is `unchecked` or
+    `not_applicable`, say plainly that the harness was not checked against
+    production, and why. Never put the mock run's
+    `BASE_TIME_CASE` beside `per_call_us`: one is wall-clock time, the other
+    device time.
 -   State that the harness is ready to be reused, unchanged, for every
     iteration of the self-refinement loop.
 -   Provide the path: {test_file_path}

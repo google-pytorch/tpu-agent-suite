@@ -135,7 +135,7 @@
             "number",
             "string"
           ],
-          "description": "The target op's per-call device time in the served workload, from the profiling result: the production number the base kernel's harness time should be checked against."
+          "description": "The target op's per-call device time in the served workload, from the profiling result. It is device time, so it is never compared with the harness's wall-clock times. Phase 0.10 checks the base kernel's device time in the harness against each `served_calls` case's `per_call_us`, not against this field."
         },
         "profiling_report": {
           "type": "string",
@@ -209,7 +209,7 @@
                   "number",
                   "string"
                 ],
-                "description": "The target's per-call device time in this capture, from the same `hot_ops` row: the production device time of this call."
+                "description": "The target's per-call device time in this capture, from the same `hot_ops` row: the production device time of this call. Phase 0.10 checks the base kernel's device time in the harness against it, so the harness is known to do about the work the served call does."
               },
               "share_pct": {
                 "type": "number",

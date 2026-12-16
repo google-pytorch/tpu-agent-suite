@@ -455,6 +455,7 @@ the `prompt` only for what the fields do not carry.
   "served_calls": null,
   "serving_config": null,
   "library_check": null,
+  "harness_device_check": null,
 
   "history": []
 }
@@ -528,6 +529,25 @@ The new fields, and who fills each one:
     | `"use_failed"` | The Tokamax kernel failed or was not faster than the baseline (see **Control loop** step 1b), so the loop builds one. `summary` says why. |
     | `"build"` | The user wants a new kernel. `summary` describes the Tokamax kernel. |
 
+-   `harness_device_check` stays `null`. The kernel-worker sets it in Phase
+    0.10, when it compares the base kernel's device time in the test harness
+    with each served call's `per_call_us` -- device time with device time.
+    It captures the base kernel's traces, sets `status` to `"pending"` and
+    returns `awaiting_device_check`; you have them read and record where the
+    result is (**Control loop** step 3b); the next dispatch compares and sets
+    the outcome:
+
+    ```json
+    {"status": "match" | "mismatch" | "unchecked" | "not_applicable" | "pending", "repaired": false, "cases": [{"case": 0, "label": "<served case label>", "config": 0, "harness_device_us": 22.0, "production_us": 24.4, "ratio": 0.902, "verdict": "match"}], "result_path": "<work>/harness_check/profiling_result.json", "detail": "<why, for anything but match>"}
+    ```
+
+    `mismatch` means the harness's device time stayed outside 1.5x of the
+    served call's after at most one evidence-backed repair. It is reported in
+    Finish and never stops the run: the 1.5x band is a tentative guess, not
+    yet calibrated on a TPU and may change after more runs, so a gap is
+    flagged, not enforced. A resumed run keeps the
+    value; an older state file without the
+    field reads as `null`, and Finish then reports the harness as unchecked.
 -   `tpu_version` and `tpu_spec` stay `null`. The kernel-worker resolves them once in
     Phase 0 step 3 from `{{runtime}} compute inspect --json` — generation,
     topology, chip and device counts, HBM, and the hardware page to load — and
@@ -617,7 +637,7 @@ state.json.
     those two rules together are an unbounded loop against a target that is
     failing for a reason re-dispatching cannot fix.
 
-3b. **Four kernel-worker endings are not iteration failures, and must not be retried.**
+3b. **These kernel-worker endings are not iteration failures, and must not be retried.**
     Re-read `<work>/state.json` before deciding which you are looking at:
 
     -   **The baseline is awaiting approval.** `state.primary.language` is
@@ -651,6 +671,41 @@ state.json.
         Return a `needs_input` `kernel-result` whose `summary` carries the
         kernel-worker's `error_message` verbatim -- the question and the setup
         command; the caller asks the user and dispatches the run again.
+    -   **The harness's device-time check needs its traces read.** The
+        kernel-worker returned `awaiting_device_check` and
+        `state.harness_device_check.status` is `"pending"` with `result_path`
+        `null`: Phase 0.10 captured the base kernel on each served case's
+        config and stopped before the iteration. Have the traces read, as you
+        have every iteration's: invoke {{agent:tpu-diagnostics}} with one
+        `traces` entry per distinct `trace_dir` in
+        `state.harness_device_check.cases` -- cases checked on the same config
+        share one trace, which is read once -- its `trace_dir` as `path` and
+        its `trace_label` as `label`:
+
+        ```json
+        {"prompt": "Read the base kernel's device time in each test-harness trace below. List in hot_ops the top ops by device time and every custom call, whatever its rank, each with its per_call_us and call_shapes: a base kernel written in plain jax compiles to fusions, not a custom call.", "run_id": "<run_id>", "traces": [{"path": "<trace_dir>", "label": "<trace_label>"}], "report_path": "<work>/harness_check/profile_summary.md", "top_ops": 10}
+        ```
+
+        Write the `profiling-result` it returns, whatever its status, to
+        `<work>/harness_check/profiling_result.json` verbatim -- or, when it
+        returned nothing, `{"status": "failed", "summary": "<what went
+        wrong>"}` -- set `state.harness_device_check.result_path` to that
+        path, write `<work>/state.json` back, and re-dispatch the *same*
+        `target_iteration`. Do not count it as an attempt, and do not compare
+        the numbers yourself: the kernel-worker does that with a script. If it
+        returns `awaiting_device_check` again with `result_path` already set,
+        that is an ordinary failure (step 3a).
+
+        **Read them at most twice in a run**: the first capture and the
+        re-capture after the check's one repair. Count the reads you have
+        made. If the kernel-worker returns `awaiting_device_check` with
+        `result_path` `null` a third time, its one-repair limit did not hold:
+        do not read the traces again. Set `state.harness_device_check.status`
+        to `"unchecked"` and its `detail` to "the check asked for a third
+        capture; stopped after two", write `<work>/state.json` back, and
+        re-dispatch the *same* `target_iteration`, not counted as an attempt.
+        The check only reports, so it ends unchecked rather than stopping the
+        run.
 
 4.  **When the kernel-worker agent returns, get its trace explained.** Re-read
     `<work>/state.json`; take the last entry of `state.history`. If its
@@ -801,6 +856,19 @@ Once `state.iteration == state.max_iterations`:
     close that gap — timing the user's real PyTorch against the kernel needs
     `torch_xla`, which this package does not install — so name the limit rather
     than letting the number stand in for an answer it cannot give.
+
+3d. **When `state.served_calls` is set, say whether the harness was checked
+    against production.** From `state.harness_device_check`: on `match`, give
+    each served case's harness device time, `per_call_us` and ratio. On
+    `mismatch`, give the same, flag it as a warning, say which cases were
+    outside the 1.5x band (a tentative threshold) and in which direction,
+    and that every speedup this run reports was measured on inputs that may
+    do that much more or less work than the served call; point to `<work>/input_provenance.md`
+    for which inputs were reconstructed and from what. On
+    `unchecked`, `not_applicable`, `pending` or `null`, say plainly that the
+    harness was never checked against the served call's device time, and why
+    (`detail`, or "the run predates the check" for `null`). Never set the harness's
+    wall-clock `BASE_TIME` beside `per_call_us` in its place.
 
 4.  Point to the best code file (`state.best_code_path`) as the result of the
     loop, spelled out as its fully resolved path. When

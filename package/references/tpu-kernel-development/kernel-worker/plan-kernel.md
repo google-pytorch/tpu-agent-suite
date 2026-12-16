@@ -143,11 +143,23 @@ Identify whether you are creating a **NEW plan** (Iteration 0) or performing a *
     in part because it broke the RMSNorm's fusion into the first matmul. So
     either take the fused neighbours into the kernel, or count the lost fusion
     against the expected gain in §6 of the plan. Its `per_call_us` is the
-    production time of the target op: when the harness times the base kernel
-    far from it, say so in the plan, because the harness is then not measuring
-    the op the profile ranked.
+    production **device** time of the target op. Never compare `per_call_us`
+    with the harness's `BASE_TIME` or `RESULT_TIME`: those are wall-clock
+    times of the whole step.
 1d. **Read `state.served_calls` and `<work>/input_provenance.md` when they
-    exist.** The harness configs
+    exist, and `state.harness_device_check` whenever it is set** -- with or
+    without `state.fusion_context`, which the caller omits when it could not
+    determine the fusion. Phase 0.10 compared each served case's
+    `per_call_us` with the base kernel's device time in the harness and
+    recorded the result there. When its status is `mismatch` or
+    `unchecked`, say so in the plan, because the harness may not be
+    measuring the calls the server makes; `not_applicable` (no served call
+    to check) needs no mention. On `mismatch`, give each out-of-band case's
+    ratio and its direction: the harness does that much more or less work
+    than the served call, so a speedup measured on it may not carry over in
+    full.
+
+    The harness configs
     labelled with a served-call case are the calls the server makes, under the
     configuration `state.serving_config` names; the others are coverage. Weigh the cases by their
     `share_pct` when you choose what to optimize -- a large speedup on a case

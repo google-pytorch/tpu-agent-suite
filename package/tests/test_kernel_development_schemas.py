@@ -808,3 +808,244 @@ class TestNeedsInputStagingGate(unittest.TestCase):
                       "compute setup verify"):
             with self.subTest(token=token):
                 self.assertIn(token, text)
+
+
+def _flat(*parts):
+    return " ".join((PACKAGE_DIR.joinpath(*parts)).read_text().split())
+
+
+class TestHarnessMatchesTheServedCall(unittest.TestCase):
+    """A harness on empty inputs is caught, and checked on the device clock.
+
+    A run built `get_inputs()` from a compile probe: every length, page and
+    tensor zero. Every correctness check compared zeros with zeros, and every
+    timing measured a call with no work, while `per_call_us` -- production's
+    device time -- went unused.
+    """
+
+    def test_inputs_are_random_and_describe_the_work(self):
+        text = _flat("references", "tpu-kernel-development", "kernel-worker",
+                     "generate-test-file.md")
+        for phrase in (
+                "**The arrays that describe the work must describe it.**",
+                "the way the caller's own wrapper derives them",
+                "give every live sequence its own pages",
+                "Never derive one from a formula of your own",
+                "is a probe, not a source.**",
+                "from `jax.random` with a fixed key, never with "
+                "constants",
+                "The **first** config is the call being optimized"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn("jnp.zeros", text)
+        self.assertNotIn("(zeros, ones, random inputs)", text)
+
+    def test_worker_treats_degenerate_inputs_as_a_validation_error(self):
+        text = _flat("agents", "kernel-worker.md")
+        self.assertIn("`DEGENERATE_INPUT` or `DEGENERATE_OUTPUT`", text)
+        self.assertIn("Never pass it as a warning", text)
+        template = (PACKAGE_DIR / "scripts" / "tpu-kernel-development" /
+                    "test_harness_template.py").read_text()
+        self.assertIn("DEGENERATE_OUTPUT", template)
+        self.assertIn("if idx == 0:", template)
+
+    def test_worker_checks_device_time_against_device_time(self):
+        text = _flat("agents", "kernel-worker.md")
+        for phrase in ("scripts/tpu-kernel-development/check_device_time.py",
+                       "--configs <j> --runs 20",
+                       "**One such repair for the whole run**",
+                       "never fall back to comparing `BASE_TIME_CASE_<i>` "
+                       "with `per_call_us`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_tpu_diagnostics_reads_the_harness_traces(self):
+        """The worker captures; only tpu-diagnostics reads a trace."""
+        worker = _flat("agents", "kernel-worker.md")
+        for phrase in ("You capture the traces, but you never read one",
+                       "**stop here and return `awaiting_device_check`**",
+                       "Phase 1 does not start until the comparison is done",
+                       "go to step 5b's **Compare**"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, worker)
+        loop = _flat("agents", "tpu-kernel-development.md")
+        for phrase in ("**The harness's device-time check needs its traces "
+                       "read.**",
+                       "`<work>/harness_check/profiling_result.json`",
+                       "do not compare the numbers yourself"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, loop)
+        schema = jsonio.load_json(PACKAGE_DIR / "schemas" /
+                                  "kernel-worker-result.json")
+        self.assertIn("awaiting_device_check",
+                      schema["properties"]["status"]["enum"])
+
+    def test_repairs_need_a_cited_departure(self):
+        text = _flat("references", "tpu-kernel-development", "kernel-worker",
+                     "fix-test-script.md")
+        self.assertIn("Diagnose; do not tune.", text)
+        self.assertIn("makes the check pass by construction", text)
+
+    def test_the_device_check_never_stops_a_run(self):
+        """The band is uncalibrated: every layer reports a gap, none stops."""
+        worker = _flat("agents", "kernel-worker.md")
+        for phrase in (
+                "**The check only reports. No verdict stops the run.**",
+                "`mismatch` when any case ended `too_fast` or `too_slow`",
+                "a `mismatch` is reported, never a reason to return "
+                "`failed`.",
+                "or there is no cited departure to correct, record the "
+                "case's `DETAIL` and continue.",
+                "has not been calibrated on a TPU yet",
+                "The 1.5x band is tentative"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, worker)
+        for phrase in ("stays a mismatch", "`drift`", "--stop-band",
+                       '`state.harness_device_check.status` is `"mismatch"`'):
+            with self.subTest(absent=phrase):
+                self.assertNotIn(phrase, worker)
+        loop = _flat("agents", "tpu-kernel-development.md")
+        self.assertIn("never stops the run", loop)
+        self.assertIn("flag it as a warning", loop)
+        for phrase in ("**The test harness does not reproduce the served "
+                       "call.**", "`drift`"):
+            with self.subTest(absent=phrase):
+                self.assertNotIn(phrase, loop)
+        for parts in (("references", "tpu-kernel-development", "kernel-worker",
+                       "plan-kernel.md"),
+                      ("references", "tpu-kernel-development", "kernel-worker",
+                       "test-script-validation-summary.md")):
+            with self.subTest(file=parts[-1]):
+                text = _flat(*parts)
+                self.assertIn("`mismatch`", text)
+                self.assertNotIn("`drift`", text)
+        script = (PACKAGE_DIR / "scripts" / "tpu-kernel-development" /
+                  "check_device_time.py").read_text()
+        self.assertNotIn("stop_band", script)
+        self.assertIn("no verdict stops", script)
+
+    def test_the_checked_config_is_the_served_call(self):
+        worker = _flat("agents", "kernel-worker.md")
+        for phrase in ("for case 0 that is config 0",
+                       "never pick an edge case or a full-occupancy config",
+                       "`SHAPES: differ` means the profiled config is not the "
+                       "served call.",
+                       "A config built for a served-call case is never an "
+                       "edge case"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, worker)
+        fixer = _flat("references", "tpu-kernel-development", "kernel-worker",
+                      "fix-test-script.md")
+        self.assertIn("**`SHAPES: differ`**", fixer)
+
+    def test_the_check_captures_once_per_config(self):
+        """One capture records every kernel a config launches.
+
+        A ragged attention call runs three same-config kernels; capturing
+        per case profiled config 0 three times.
+        """
+        worker = _flat("agents", "kernel-worker.md")
+        for phrase in ("**Capture once per config, not once per case.**",
+                       "<work>/harness_check/profile_base_config<j>.py "
+                       "--configs <j> --runs 20", "--trace-label config<j>",
+                       "cases checked on the same config carry the same "
+                       "`trace_label` and `trace_dir`",
+                       "&& rm -f <work>/harness_check/config<j>/trace.tar.gz",
+                       "rm -rf <work>/harness_check/config<j>/tensorboard"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, worker)
+        for phrase in ("profile_base_case<i>.py", "case<i>/trace.tar.gz",
+                       "--trace-label case<i>"):
+            with self.subTest(absent=phrase):
+                self.assertNotIn(phrase, worker)
+        loop = _flat("agents", "tpu-kernel-development.md")
+        self.assertIn("one `traces` entry per distinct `trace_dir`", loop)
+
+    def test_the_one_repair_survives_the_loop(self):
+        """`repaired` is on disk before the re-capture, and the loop caps it.
+
+        Capture keeps `repaired` from state.json; a repair only in the
+        worker's head reset to false and could repeat without end.
+        """
+        worker = _flat("agents", "kernel-worker.md")
+        self.assertIn(
+            'Write `"repaired": true` into `harness_device_check` in '
+            "`<work>/state.json` first.", worker)
+        self.assertIn("together to", worker)
+        loop = _flat("agents", "tpu-kernel-development.md")
+        for phrase in ("**Read them at most twice in a run**",
+                       "the check asked for a third capture; stopped after "
+                       "two"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, loop)
+
+    def test_a_rejected_harness_is_validated_again_on_retry(self):
+        """A retry never skips the guard that rejected the harness."""
+        worker = _flat("agents", "kernel-worker.md")
+        self.assertIn("Go to step 5 and validate it again, mock run included",
+                      worker)
+        self.assertIn("Never go straight to step 5b or Phase 1 from here.",
+                      worker)
+        self.assertNotIn("Run step 5b, then continue from step 6.", worker)
+
+    def test_unknown_shapes_cost_no_repair(self):
+        worker = _flat("agents", "kernel-worker.md")
+        self.assertIn("`SHAPES: unknown` is not a difference", worker)
+        self.assertIn("never spend the repair on it", worker)
+
+    def test_an_existing_generator_never_supplies_constant_tensors(self):
+        text = _flat("references", "tpu-kernel-development", "kernel-worker",
+                     "generate-test-file.md")
+        self.assertIn("Tensor data is the exception", text)
+        self.assertNotIn("you MUST reuse those exact shapes/values", text)
+
+    def test_the_fixer_may_record_provenance(self):
+        """Fixes that say to record a departure may write the record."""
+        fixer = _flat("references", "tpu-kernel-development", "kernel-worker",
+                      "fix-test-script.md")
+        self.assertIn(
+            "and to `<work>/input_provenance.md` where a fix above says to "
+            "record", fixer)
+        self.assertNotIn("This is the only file you can touch", fixer)
+        self.assertIn("A step 5b repair is not this case", fixer)
+        worker = _flat("agents", "kernel-worker.md")
+        self.assertNotIn("It only ever edits `{get_inputs_path}`.", worker)
+
+    def test_the_planner_reads_the_check_without_fusion_context(self):
+        """`fusion_context` can be omitted while served_calls is set."""
+        plan = _flat("references", "tpu-kernel-development", "kernel-worker",
+                     "plan-kernel.md")
+        fusion_step = plan.split("1c. ", 1)[1].split("1d. ", 1)[0]
+        served_step = plan.split("1d. ", 1)[1].split("2. ", 1)[0]
+        self.assertNotIn("harness_device_check", fusion_step)
+        self.assertIn("`state.harness_device_check` whenever it is set",
+                      served_step)
+        self.assertIn("`mismatch`", served_step)
+
+    def test_nan_is_degenerate_too(self):
+        template = (PACKAGE_DIR / "scripts" / "tpu-kernel-development" /
+                    "test_harness_template.py").read_text()
+        self.assertIn("DEGENERATE_OUTPUT: the base kernel returned NaN",
+                      template)
+        self.assertIn("DEGENERATE_INPUT: a floating-point input contains NaN",
+                      template)
+        self.assertIn(
+            "constant or NaN",
+            _flat("references", "tpu-kernel-development", "kernel-worker",
+                  "fix-test-script.md"))
+
+    def test_orchestrator_reports_the_check(self):
+        text = _flat("agents", "tpu-kernel-development.md")
+        self.assertIn('"harness_device_check": null', text)
+        self.assertIn(
+            "say whether the harness was checked against "
+            "production.**", text)
+
+    def test_per_call_us_is_named_as_device_time(self):
+        schema = jsonio.load_json(PACKAGE_DIR / "schemas" /
+                                  "kernel-request.json")
+        description = schema["properties"]["fusion_context"]["properties"][
+            "per_call_us"]["description"]
+        self.assertIn("device time in the harness", description)
+        self.assertIn("never compared with the harness's wall-clock",
+                      description)

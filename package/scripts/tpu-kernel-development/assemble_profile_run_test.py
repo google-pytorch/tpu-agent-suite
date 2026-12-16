@@ -19,6 +19,8 @@ here rather than left to review.
 """
 
 import ast
+import contextlib
+import io
 import os
 import runpy
 import sys
@@ -337,6 +339,67 @@ class TestAssembleProfileRun(unittest.TestCase):
                     """))
         exit_code, _, _ = self._run_assembled()
         self.assertEqual(exit_code, 1)
+
+    def _record_lowered_shapes(self):
+        with open(os.path.join(self.stub_root, "jax", "__init__.py"),
+                  "a") as handle:
+            handle.write(
+                textwrap.dedent("""
+
+                    def _lower(self, *args):
+                        CALLS.append(("lower", [getattr(a, "shape", None)
+                                                for a in args]))
+                        return _Lowered(self.fn)
+
+
+                    _Jitted.lower = _lower
+                    """))
+        with open(self.inputs_path, "w") as handle:
+            handle.write(
+                textwrap.dedent("""
+                    def get_inputs():
+                        return [([jnp.ones((n, n), dtype=jnp.float32)], [2.0])
+                                for n in (8, 16, 32)]
+                    """))
+
+    def test_every_config_is_traced_by_default(self):
+        """Phase 4's capture is unchanged: no --configs, every config."""
+        self._record_lowered_shapes()
+        self.assertIn("CONFIG_INDICES = None", self._assemble())
+        exit_code, calls, _ = self._run_assembled()
+        self.assertEqual(exit_code, 0)
+        lowered = {tuple(c[1][0]) for c in calls if c[0] == "lower"}
+        self.assertEqual(lowered, {(8, 8), (16, 16), (32, 32)})
+
+    def test_configs_traces_only_the_named_configs(self):
+        """The device-time check reads one config, so it captures only it."""
+        self._record_lowered_shapes()
+        self.assertIn("CONFIG_INDICES = [1]", self._assemble(configs=[1]))
+        exit_code, calls, _ = self._run_assembled()
+        self.assertEqual(exit_code, 0)
+        lowered = {tuple(c[1][0]) for c in calls if c[0] == "lower"}
+        self.assertEqual(lowered, {(16, 16)})
+
+    def test_a_config_index_past_the_end_fails_the_capture(self):
+        self._record_lowered_shapes()
+        self._assemble(configs=[3])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(
+                io.StringIO()):
+            exit_code, _, _ = self._run_assembled()
+        self.assertEqual(exit_code, 1)
+        self.assertIn("PROFILE_OK: False", out.getvalue())
+
+    def test_rejects_an_empty_or_negative_config_list(self):
+        for configs in ([], [-1], [0, -2]):
+            with self.subTest(configs=configs):
+                with self.assertRaises(ValueError):
+                    self._assemble(configs=configs)
+
+    def test_configs_flag_parses_indices(self):
+        self.assertEqual(assemble_profile_run._config_indices("0,2"), [0, 2])
+        with self.assertRaises(Exception):
+            assemble_profile_run._config_indices("a,b")
 
     def test_rejects_a_profile_with_no_warm_up(self):
         """Zero warm-ups traces the compilation; fail loudly at assembly time."""

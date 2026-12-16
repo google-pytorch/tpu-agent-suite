@@ -45,6 +45,11 @@ TRACE_DIR = "tensorboard"
 TRACE_ARCHIVE = "trace.tar.gz"
 NUM_WARMUPS = 3
 NUM_RUNS = 3
+# Which of `get_inputs()`'s configs to trace, by index; None traces them all.
+# Every config compiles the same wrapped function, so two configs can share a
+# module name in the trace; a device time read for one config needs a capture
+# of that config alone.
+CONFIG_INDICES = None
 
 # LLO debug info: without it a Pallas kernel is a single opaque op in the
 # trace. Not --xla_xprof_enable_custom_call_tracing: it adds only runtime LLO
@@ -94,8 +99,10 @@ def _profile_options():
 def main():
     try:
         steps = []
-        for dynamic_args, static_args in input_configs(
-                get_inputs()):  # noqa: F821
+        configs = input_configs(get_inputs())  # noqa: F821
+        if CONFIG_INDICES is not None:
+            configs = [configs[i] for i in CONFIG_INDICES]
+        for dynamic_args, static_args in configs:
             args = tuple(dynamic_args) + tuple(static_args)
             static_argnums = tuple(range(len(dynamic_args), len(args)))
             # The benchmark's compile path, not a fresh jax.jit: the trace has

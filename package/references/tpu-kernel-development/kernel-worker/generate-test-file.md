@@ -39,7 +39,8 @@ list_directory or search for files.
 ## Tool Usage
 
 1.  `read`: To read the base kernel (to learn its signature/shapes only),
-    `<work>/state.json`, and the serving-configuration files it names.
+    `<work>/state.json`, the serving-configuration files it names, and the
+    caller's wrapper code that builds the kernel's arguments.
 2.  `write`: To write `get_inputs()` to `{get_inputs_path}`, and, when the
     caller recorded the served workload, `<work>/input_provenance.md`.
 
@@ -54,8 +55,14 @@ list_directory or search for files.
 
 2.  **CRITICAL: Check for an existing input generation function or test
     cases.** If the base kernel already defines a `get_inputs()` (or similar)
-    or specific test shapes, you MUST reuse those exact shapes/values --
-    adapt them into the required format below rather than inventing new ones.
+    or specific test shapes, you MUST reuse its shapes, dtypes and non-tensor
+    values -- lengths, offsets, page tables, static arguments, constants --
+    adapting them into the required format below rather than inventing new
+    ones. Tensor data is the exception: always draw it from `jax.random` as
+    step 3 says, even when the existing generator fills its tensors with a
+    constant -- all zeros, all ones, any one value. Keep each such tensor's
+    shape and dtype and replace only the fill; config 0 on constant data
+    fails the harness with `DEGENERATE_INPUT`.
 
     Read `state.primary.language` from `<work>/state.json`. When it is
     `"pytorch"` or `"cuda"`, `base.py` is a port, and the canonical shapes live
@@ -149,6 +156,28 @@ list_directory or search for files.
         light occupancy, with a second config of the same shape at full
         occupancy, and label both. A full call and a mostly padded call of the
         same shape can differ several-fold in time.
+    -   **The arrays that describe the work must describe it.** Per-sequence
+        lengths, offsets, cumulative lengths, page tables and batch splits
+        are what a ragged kernel iterates over: a zero length is a sequence
+        it skips, and a page table that sends every sequence to page 0 tests
+        no paging. Fill them for the live sequences and context lengths you
+        chose above, the way the caller's own wrapper derives them from its
+        batch -- find that code in the served kernel's package or the base
+        kernel's callers and read it -- and give every live sequence its own
+        pages. Shapes say how big a buffer is, not how much of it is in use,
+        and a kernel's time follows the part in use.
+    -   **Take the model constants the kernel is configured with** -- softmax
+        scale, mask value, soft-cap, sliding window -- from the served model's
+        configuration or the caller's wrapper, and name the file and line in
+        `input_provenance.md`. Never derive one from a formula of your own: a
+        run that computed `1/sqrt(head_dim)` tested a scale production never
+        used, because that model normalizes its queries and runs at 1.0.
+    -   **A script you ran to see whether the kernel compiles or runs with
+        these shapes is a probe, not a source.** Its values are
+        placeholders. Never copy a probe into `get_inputs()`: build every
+        value from the sources above. A run did exactly that, and its harness
+        timed a call with zero lengths and zero data for every iteration
+        while `input_provenance.md` described contexts of about 1024 tokens.
     -   **Keep the production sizes**, including the cache, unless they do not
         fit in device memory -- the harness donates in-place buffers, so a
         large cache is not copied on every call. If you shrink a dimension,
@@ -165,7 +194,10 @@ list_directory or search for files.
     manifest) and edge cases come **after** the served-call configs, never in
     their place. Take the edge cases from the configuration where it gives
     them -- a sequence at the maximum context, the batch sizes the server
-    allows -- rather than from round numbers.
+    allows -- rather than from round numbers. Phase 0.10 times the base kernel
+    on the device for each served-call case and compares it with that case's
+    `per_call_us`, so in `input_provenance.md` name, per case, the config
+    built at its **typical** reading: that is the one it is checked on.
 
 3.  **Write `get_inputs()`**:
     -   Import necessary libraries (`jax`, `jax.numpy as jnp`).
@@ -175,23 +207,37 @@ list_directory or search for files.
         -   `static_args`: scalars/config values (block sizes, etc.) passed as
             `static_argnums` -- values the kernel branches on at trace time,
             not array data.
-    -   Cover multiple sizes and edge cases (zeros, ones, random inputs) if no
-        existing input generator was found.
+    -   Fill tensor data -- activations, weights, caches -- from
+        `jax.random` with a fixed key, never with constants. Two all-zero
+        outputs match for any kernel, correct or not, so a comparison on
+        constant data proves nothing.
+    -   The **first** config is the call being optimized: the first served
+        call when there is one, otherwise a realistic size. The harness exits
+        with `DEGENERATE_INPUT` when every floating-point input of config 0
+        is constant or any holds NaN, and with `DEGENERATE_OUTPUT` when every
+        floating-point output the base kernel returns for it is constant or
+        any holds NaN. Every served-call config is real data: none of them
+        may be an edge case.
+    -   Cover more sizes if no existing input generator was found. A
+        zero-length or empty batch is an edge case: add it only after the
+        real configs, and label it as one in a comment and in
+        `input_provenance.md`. The harness names such a config with a
+        `DEGENERATE_CASE_<i>` line, and Phase 0.10 checks the label.
     -   Example:
         ```python
         import jax
         import jax.numpy as jnp
 
         def get_inputs():
-            key = jax.random.PRNGKey(0)
+            k1, k2, k3, k4 = jax.random.split(jax.random.PRNGKey(0), 4)
             cases = []
 
-            x1 = jax.random.normal(key, (1024, 1024), dtype=jnp.float32)
-            y1 = jax.random.normal(key, (1024, 1024), dtype=jnp.float32)
+            x1 = jax.random.normal(k1, (1024, 1024), dtype=jnp.float32)
+            y1 = jax.random.normal(k2, (1024, 1024), dtype=jnp.float32)
             cases.append(([x1, y1], []))
 
-            x2 = jnp.zeros((256, 256), dtype=jnp.float32)
-            y2 = jnp.zeros((256, 256), dtype=jnp.float32)
+            x2 = jax.random.normal(k3, (256, 256), dtype=jnp.float32)
+            y2 = jax.random.normal(k4, (256, 256), dtype=jnp.float32)
             cases.append(([x2, y2], []))
 
             return cases

@@ -29,7 +29,7 @@ exact are copied by a tool, and the only LLM-authored input is the same
 Layout of the emitted file:
 
   1. `profile_harness_template.py`, byte-for-byte, with TRACE_DIR/
-     TRACE_ARCHIVE/NUM_WARMUPS/NUM_RUNS substituted.
+     TRACE_ARCHIVE/NUM_WARMUPS/NUM_RUNS/CONFIG_INDICES substituted.
   2. the run's `get_inputs()` source, at module level, where it can see the
      template's `jax` / `jnp` imports.
   3. the optimized kernel, `exec()`d into its own namespace and bound as
@@ -40,6 +40,12 @@ Usage:
     python3 assemble_profile_run.py \\
         <optimized_kernel_path> <get_inputs_path> <output_path> \\
         [--trace-dir DIR] [--trace-archive FILE] [--warmups N] [--runs N]
+        [--configs I,J,...]
+
+The kernel bound in is whichever file is passed first: an iteration's
+optimized kernel in Phase 4, or `base.py` itself for Phase 0.10's check of
+the harness's device time against production (`--configs` then names the one
+config that check reads).
 
 Both target-side paths are relative: `compute run` addresses staged files by
 a path relative to the script's working directory on the target, and the
@@ -66,6 +72,7 @@ def assemble(
     trace_archive: str = "trace.tar.gz",
     warmups: int = 3,
     runs: int = 3,
+    configs: "list[int] | None" = None,
 ) -> None:
     opt_kernel_src = Path(optimized_kernel_path).read_text()
     if "def computation" not in opt_kernel_src:
@@ -86,11 +93,17 @@ def assemble(
             " compiles, so a trace without a warm-up attributes compilation"
             " time to the kernel.")
 
+    if configs is not None and (not configs or any(i < 0 for i in configs)):
+        raise ValueError(
+            f"--configs must name at least one config index, none negative,"
+            f" got {configs}.")
+
     template_src = TEMPLATE_PATH.read_text()
     for name, value in (("TRACE_DIR", repr(trace_dir)), ("TRACE_ARCHIVE",
                                                          repr(trace_archive)),
-                        ("NUM_WARMUPS", repr(warmups)), ("NUM_RUNS",
-                                                         repr(runs))):
+                        ("NUM_WARMUPS", repr(warmups)),
+                        ("NUM_RUNS", repr(runs)), ("CONFIG_INDICES",
+                                                   repr(configs))):
         template_src, count = re.subn(rf"^{name} = .*$",
                                       f"{name} = {value}",
                                       template_src,
@@ -137,6 +150,14 @@ def assemble(
     print(f"Assembled profile run at {output_path} (trace dir: {trace_dir})")
 
 
+def _config_indices(text):
+    try:
+        return [int(part) for part in text.split(",")]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"expected comma-separated config indices, got {text!r}") from exc
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Assemble this iteration's runnable profile script.")
@@ -158,6 +179,13 @@ def main():
     )
     parser.add_argument("--warmups", type=int, default=3)
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument(
+        "--configs",
+        type=_config_indices,
+        default=None,
+        help=("Comma-separated indices of the `get_inputs()` configs to"
+              " trace, e.g. `0` or `0,2`. Default: every config."),
+    )
     args = parser.parse_args()
 
     try:
@@ -169,6 +197,7 @@ def main():
             trace_archive=args.trace_archive,
             warmups=args.warmups,
             runs=args.runs,
+            configs=args.configs,
         )
     except Exception as e:  # pylint: disable=broad-except
         print(f"Failed to assemble profile run: {e}", file=sys.stderr)

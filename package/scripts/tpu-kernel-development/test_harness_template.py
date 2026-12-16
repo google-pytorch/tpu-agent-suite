@@ -80,6 +80,75 @@ def benchmark(func, args, static_argnums, num_runs=20, num_warmups=5):
     return (end - start) / num_runs
 
 
+def _floats(tree):
+    return [
+        x for x in jax.tree_util.tree_leaves(tree) if hasattr(x, "dtype")
+        and jnp.issubdtype(x.dtype, jnp.floating) and getattr(x, "size", 0) > 0
+    ]
+
+
+def _all_constant(tree):
+    """True when `tree` has floating-point arrays and every one is constant.
+
+    A correctness comparison on constant data proves nothing: zeros in, zeros
+    out, and any kernel -- correct or not -- matches a base that also returns
+    zeros. A ragged kernel handed all-zero lengths and all-zero data does no
+    work at all, so its timing is the cost of an empty call. One run tuned a
+    decode-attention kernel for 135 minutes on exactly that.
+
+    NaN is left out of the comparison: `nan != nan`, so an all-NaN array
+    would otherwise count as varying. An array holding nothing but NaN is
+    constant.
+
+    Integer arrays are not judged: an all-zero offset or page table can be
+    real, and only `input_provenance.md` says which integers are lengths.
+    Checked on the device, and stops at the first array that varies.
+    """
+    floats = [x for x in _floats(tree) if x.size > 1]
+    if not floats:
+        return False
+    for x in floats:
+        varies, _ = _float_stats(x)
+        if bool(varies):
+            return False
+    return True
+
+
+@jax.jit
+def _float_stats(x):
+    """(its non-NaN values differ, it holds a NaN), as two device scalars.
+
+    One compiled reduction, so XLA fuses the NaN mask and the min and max into
+    a single pass over `x`. Run op by op, each array cost a full-size mask and
+    a full-size copy, which for a production KV cache is gigabytes of device
+    memory beside the base kernel's outputs.
+    """
+    real = ~jnp.isnan(x)
+    low = jnp.min(jnp.where(real, x, jnp.inf))
+    high = jnp.max(jnp.where(real, x, -jnp.inf))
+    return jnp.any(real) & (low != high), ~jnp.all(real)
+
+
+def _has_nan(tree):
+    return any(bool(_float_stats(x)[1]) for x in _floats(tree))
+
+
+def _degenerate(dynamic_args, out_base):
+    """Why a config's inputs or base outputs prove nothing, else None."""
+    if _all_constant(dynamic_args):
+        return "DEGENERATE_INPUT: every floating-point input is constant"
+    if _has_nan(dynamic_args):
+        return "DEGENERATE_INPUT: a floating-point input contains NaN"
+    if _all_constant(out_base):
+        return ("DEGENERATE_OUTPUT: every floating-point output of the base"
+                " kernel is constant")
+    if _has_nan(out_base):
+        # NaN never compares equal, so no kernel can match this output; it
+        # usually means the inputs send the kernel to memory nothing wrote.
+        return "DEGENERATE_OUTPUT: the base kernel returned NaN"
+    return None
+
+
 def main():
     try:
         raw_inputs = get_inputs(
@@ -98,7 +167,23 @@ def main():
 
             jit_base = jax.jit(base_computation,
                                static_argnums=static_argnums)  # noqa: F821
-            out_base = jax.device_get(jax.block_until_ready(jit_base(*args)))
+            out_base = jax.block_until_ready(jit_base(*args))
+
+            # Config 0 is the call being optimized (a served call when there
+            # is one), so constant or NaN data there fails the run before
+            # anything is timed. A later config may be a deliberate edge
+            # case, such as an empty batch: it is named, and
+            # input_provenance.md must label it.
+            degenerate = _degenerate(dynamic_args, out_base)
+            if degenerate:
+                print(f"DEGENERATE_CASE_{idx}: {degenerate}")
+                if idx == 0:
+                    print(f"{degenerate.split(':', 1)[0]}: input config 0 --"
+                          " a comparison on constant or NaN data proves"
+                          " nothing; build get_inputs() from random data and"
+                          " real lengths")
+                    sys.exit(1)
+            out_base = jax.device_get(out_base)
 
             jit_opt = jax.jit(opt_computation,
                               static_argnums=static_argnums)  # noqa: F821
