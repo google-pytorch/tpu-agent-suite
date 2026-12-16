@@ -25,6 +25,7 @@ from typing import Any
 
 import collective_cost
 import e2e_sweep
+import expr
 import hf_model
 import hlo_collectives
 import roofline_model
@@ -790,8 +791,30 @@ def analyze_single_tpu_phase(
     else:
         traces, modules = xprof_reader.read_session(session_dir)
     steps = tpu_attribution.find_step_programs(traces, roof.env, prog)
-    rows, _ = tpu_attribution.compiled_collectives(modules, steps)
-    chk = hlo_collectives.check(colls, roof.env, rows) if rows else None
+    xr = tpu_attribution.analyze(traces,
+                                 prog,
+                                 roof.env,
+                                 steps,
+                                 modules=modules)
+    fused_comm_counts = {
+        rk: round(rm.fused_kernels)
+        for rk, rm in xr.rows.items()
+        if rm.fused_into and rk in _OVERLAPPED_COMM_KEYS
+    }
+    colls_to_check = []
+    for c in colls:
+        fused_n = fused_comm_counts.get(c.row, 0)
+        if fused_n <= 0:
+            colls_to_check.append(c)
+            continue
+        exp_n = round(expr.evaluate(c.count, roof.env))
+        rem_n = max(0, exp_n - fused_n)
+        if rem_n > 0:
+            colls_to_check.append(dataclasses.replace(c, count=str(rem_n)))
+    rows, missing = tpu_attribution.compiled_collectives(modules, steps)
+    has_main_hlo = bool(rows) or (steps.main not in missing)
+    chk = (hlo_collectives.check(colls_to_check, roof.env, rows)
+           if has_main_hlo else None)
     chk_ok = chk.ok() if chk is not None else None
     chk_detail = ''
     if chk is not None and not chk.ok():
@@ -802,11 +825,6 @@ def analyze_single_tpu_phase(
             if m.matched_count != round(m.expected_count) or any(
                 abs(p - m.expected_payload) > 0.30 * m.expected_payload
                 for p in m.hlo_payloads))
-    xr = tpu_attribution.analyze(traces,
-                                 prog,
-                                 roof.env,
-                                 steps,
-                                 modules=modules)
     return xr, roof, colls, chk_ok, chk_detail
 
 
@@ -875,8 +893,10 @@ def analyze_tpu_e2e_gaps(
         pf_preloaded[0], pf_roof_init.env, pf_ex.program)
     dec_inferred = tpu_attribution.infer_compiled_tokens(
         dec_preloaded[0], dec_roof_init.env, dec_ex.program)
-    pf_want = round(pf_roof_init.env.get('tokens', 0.0))
-    dec_want = round(dec_roof_init.env.get('tokens', 0.0))
+    pf_want = round(
+        pf_roof_init.env.get('hf_tok', pf_roof_init.env.get('tokens', 0.0)))
+    dec_want = round(
+        dec_roof_init.env.get('hf_tok', dec_roof_init.env.get('tokens', 0.0)))
     raw_serving: dict[str, Any] = json.loads(eff_serving_text)
     changed_pf = pf_inferred is not None and pf_inferred != pf_want
     changed_dec = dec_inferred is not None and dec_inferred != dec_want
@@ -911,6 +931,16 @@ def analyze_tpu_e2e_gaps(
         )
         extra_warnings.append(msg)
         print(f'[sol_analyzer] Note: {msg}', file=sys.stderr)
+        if (pf_inferred is not None and dec_inferred == pf_inferred
+                and dec_inferred >= 512 and dec_want > 0
+                and dec_inferred >= 4 * dec_want):
+            pad_msg = (
+                f'Decode trace compiled for {dec_inferred} tokens/replica'
+                f' (matching prefill chunk {pf_inferred}, >> requested'
+                f' {dec_want}); verify whether decode capture hit a prefill'
+                ' or padded bucket.')
+            extra_warnings.append(pad_msg)
+            print(f'[sol_analyzer] Warning: {pad_msg}', file=sys.stderr)
         raw_serving['batch'] = aligned_slice_c
         eff_conc = aligned_slice_c
     if changed_pf or changed_dec or changed_act_dtype:

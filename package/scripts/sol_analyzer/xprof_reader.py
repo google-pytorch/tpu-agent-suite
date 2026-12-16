@@ -352,6 +352,7 @@ class RowMeasure:
     ms: float = 0.0
     kernels: float = 0.0
     calls: float = 0.0
+    fused_kernels: float = 0.0
     by_label: dict[str, float] = dataclasses.field(
         default_factory=lambda: collections.defaultdict(float))
     fused_roles: dict[str, float] = dataclasses.field(

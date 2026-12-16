@@ -230,9 +230,14 @@ def _post_hlo_telemetry_attr(
         if (row in ('attn_core', 'attn_prefill', 'attn_decode')
                 and 'attn_kv_write' in ctx.rows):
             fused = ('attn_kv_write', )
+        elif kk == 'moe_fused_ep':
+            fused = tuple(k for k in ('moe_gate_up', 'moe_permute',
+                                      'moe_combine', 'moe_comm_in',
+                                      'moe_comm_out') if k in ctx.rows)
+        region = 'ffn' if kk.startswith('moe_') else 'attn'
         return _Attr(row,
                      _label(op),
-                     'attn',
+                     region,
                      src='telemetry',
                      fused_roles=fused)
     if _is_gemm(op):
@@ -419,18 +424,104 @@ def _program_runs(
     return out
 
 
+def _is_all_gather_op(op: xprof_reader.Op) -> bool:
+    return op.category in ('all-gather', 'all-gather-done') or (
+        op.category == 'async-done' and
+        ('all-gather' in op.name or 'all_gather' in op.tf_op))
+
+
+def _is_reduce_scatter_op(op: xprof_reader.Op) -> bool:
+    return op.category in ('reduce-scatter', 'reduce-scatter-done') or (
+        op.category == 'async-done' and
+        ('reduce-scatter' in op.name or 'reduce_scatter' in op.tf_op))
+
+
+def _trailing_matches_d_model(res: Sequence[int], d_model: int) -> bool:
+    """True if a proper trailing suffix of `res` has product == `d_model`.
+
+    Matches both flat `[..., d_model]` and TPU-tiled `[..., d_model // 128, 128]`
+    hidden layouts while rejecting router/metadata collectives such as
+    `[ep_dp * T, n_experts]` or `[ep_dp, 1, meta]`.
+    """
+    if len(res) < 2 or d_model <= 0:
+        return False
+    prod = 1
+    for dim in reversed(res[1:]):
+        if dim <= 0:
+            return False
+        prod *= dim
+        if prod == d_model:
+            return True
+        if prod > d_model:
+            return False
+    return False
+
+
+def _out_proj_ks(ctx: tpu_op_match.DagContext) -> frozenset[int]:
+    """Contracting dims `K` of layer output-proj GEMMs (`N == d_model`)."""
+    return frozenset(g.k for g in ctx.gemms
+                     if g.n == ctx.d_model and g.row != 'unembed')
+
+
+def _out_proj_gemm_tokens(
+    op: xprof_reader.Op,
+    d_model: int,
+    out_proj_ks: frozenset[int],
+) -> int | None:
+    """Returns token dim `T` if `op` is a `[T, d_model]` layer output-proj GEMM."""
+    if not _is_gemm(op) or not out_proj_ks or d_model <= 0:
+        return None
+    res = [x for x in xprof_reader.result_shape(op.text) if x != 1]
+    if len(res) != 2 or res[1] != d_model:
+        return None
+    tok = res[0]
+    if tok <= 0:
+        return None
+    for shape in xprof_reader.operand_shapes(op.text):
+        s = [x for x in shape if x != 1]
+        if len(s) != 2 or d_model not in s:
+            continue
+        k = s[0] if s[1] == d_model else s[1]
+        if k in out_proj_ks:
+            return tok
+    return None
+
+
+def _pick_tp1_tokens(
+    by_tok: Mapping[int, Mapping[int, int]],
+    min_ops: int,
+    want_tokens: int,
+    n_runs: Mapping[int, int],
+) -> int | None:
+    """Selects compiled per-replica token count from a TP=1 `(tok -> pid -> count)` map."""
+
+    def _best(tok: int) -> tuple[int, int] | None:
+        counts = by_tok.get(tok)
+        if not counts:
+            return None
+        qual = [(n_runs[pid], cnt) for pid, cnt in counts.items()
+                if cnt >= min_ops]
+        return max(qual) if qual else None
+
+    if _best(want_tokens) is not None:
+        return want_tokens
+    matched = [(score, tok) for tok in by_tok
+               if (score := _best(tok)) is not None]
+    return max(matched)[1] if matched else None
+
+
 def infer_compiled_tokens(
     traces: Sequence[xprof_reader.CoreTrace],
     env: Mapping[str, float],
     program: program_mod.PhaseProgram,
 ) -> int | None:
-    """Infers the compiled per-replica token count from layer all-reduce shapes."""
+    """Infers the compiled per-replica token count from trace op shapes."""
     ctx = tpu_op_match.make_context(env, program)
+    if ctx.d_model <= 0:
+        return None
     n_layers = len(program.layer_kinds)
     want_ar = (1 if ctx.vocab_tp > 1 else 0) + (2 * n_layers
                                                 if ctx.attn_tp > 1 else 0)
-    if want_ar <= 0 or ctx.d_model <= 0:
-        return None
     runs = [_program_runs(t) for t in traces]
     sample: dict[int, list[xprof_reader.Op]] = {}
     n_runs: collections.Counter[int] = collections.Counter()
@@ -440,6 +531,64 @@ def infer_compiled_tokens(
             if pid not in sample:
                 sample[pid] = trace.ops_in(run.start_ps, run.end_ps)
     if not sample:
+        return None
+
+    if want_ar <= 0:
+        n_moe = int(round(env.get('n_moe_layers', 0.0)))
+        ep_dp = int(round(env.get('hf_ep_dp', 0.0)))
+        if ep_dp <= 1:
+            ep_dp = int(round(env.get('ep', 1.0)))
+        out_proj_ks = _out_proj_ks(ctx)
+        ep_ag_by_tok: dict[int, dict[int, int]] = {}
+        ep_rs_by_tok: dict[int, dict[int, int]] = {}
+        fused_by_tok: dict[int, dict[int, int]] = {}
+        gemm_by_tok: dict[int, dict[int, int]] = {}
+        for pid, ops in sample.items():
+            for op in ops:
+                if n_moe > 0 and ep_dp > 1:
+                    if _is_all_gather_op(op):
+                        res = xprof_reader.result_shape(op.text)
+                        num = tpu_op_match.numel(res)
+                        denom = ep_dp * ctx.d_model
+                        if (_trailing_matches_d_model(res, ctx.d_model)
+                                and num > 0 and num % denom == 0):
+                            tok = num // denom
+                            pc = ep_ag_by_tok.setdefault(tok, {})
+                            pc[pid] = pc.get(pid, 0) + 1
+                    elif _is_reduce_scatter_op(op):
+                        res = xprof_reader.result_shape(op.text)
+                        num = tpu_op_match.numel(res)
+                        if _trailing_matches_d_model(res,
+                                                     ctx.d_model) and num > 0:
+                            tok = num // ctx.d_model
+                            pc = ep_rs_by_tok.setdefault(tok, {})
+                            pc[pid] = pc.get(pid, 0) + 1
+                if n_moe > 0 and tpu_op_match.kernel_kind_from_op(
+                        op, d_model=ctx.d_model) == 'moe_fused_ep':
+                    res = xprof_reader.result_shape(op.text)
+                    num = tpu_op_match.numel(res)
+                    if len(res) == 2 and res[-1] == ctx.d_model and num > 0:
+                        tok = num // ctx.d_model
+                        pc = fused_by_tok.setdefault(tok, {})
+                        pc[pid] = pc.get(pid, 0) + 1
+                gtok = _out_proj_gemm_tokens(op, ctx.d_model, out_proj_ks)
+                if gtok is not None:
+                    pc = gemm_by_tok.setdefault(gtok, {})
+                    pc[pid] = pc.get(pid, 0) + 1
+
+        moe_min = n_moe if n_moe <= 4 else max(1, (n_moe * 4) // 5)
+        layer_min = n_layers if n_layers <= 4 else max(1, (n_layers * 4) // 5)
+        for table, thresh in (
+            (ep_ag_by_tok, moe_min),
+            (ep_rs_by_tok, moe_min),
+            (fused_by_tok, moe_min),
+            (gemm_by_tok, layer_min),
+        ):
+            if thresh <= 0 or not table:
+                continue
+            picked = _pick_tp1_tokens(table, thresh, ctx.tokens, n_runs)
+            if picked is not None:
+                return picked
         return None
 
     by_tok: dict[int, dict[int, int]] = {}
@@ -539,15 +688,41 @@ def find_step_programs(
             pid: sum(_is_ffn_exit_op(op) for op in ops)
             for pid, ops in sample.items()
         }
+        n_moe = int(round(env.get('n_moe_layers', 0.0)))
+        moe_min = (n_moe if n_moe <= 4 else max(
+            1, n_moe - max(2, n_moe // 20))) if n_moe > 0 else 0
         exact = [pid for pid in downs if downs[pid] == n_layers]
         if exact:
             main = max(exact, key=lambda p: n_runs[p])
+        elif not has_parallel_dense_moe and moe_min > 0 and any(
+                downs[pid] >= moe_min for pid in downs):
+            moe_cands = [pid for pid in downs if downs[pid] >= moe_min]
+            main = max(moe_cands, key=lambda p: (downs[p], n_runs[p]))
         else:
-            main = max(downs, key=lambda p: (downs[p], n_runs[p]))
+            max_down = max(downs.values(), default=0)
+            if max_down > 0:
+                main = max(downs, key=lambda p: (downs[p], n_runs[p]))
+                detail = f'{downs[main]} of them'
+            else:
+                out_proj_ks = _out_proj_ks(ctx)
+                out_projs = {
+                    pid:
+                    sum(
+                        _out_proj_gemm_tokens(op, ctx.d_model, out_proj_ks) ==
+                        ctx.tokens for op in ops)
+                    for pid, ops in sample.items()
+                }
+                if max(out_projs.values(), default=0) > 0:
+                    main = max(out_projs,
+                               key=lambda p: (out_projs[p], n_runs[p]))
+                    detail = f'{out_projs[main]} output-proj GEMMs'
+                else:
+                    main = max(downs, key=lambda p: (downs[p], n_runs[p]))
+                    detail = f'{downs[main]} of them'
             warns.append(
                 f'no TP=1 program has {n_layers} mlp_down/moe_down ops at'
                 f' tokens={ctx.tokens}; main program = {names[main]}'
-                f' ({downs[main]} of them)')
+                f' ({detail})')
 
     main_durs = [
         r.end_ps - r.start_ps for pruns in runs for pid, r in pruns
@@ -843,6 +1018,7 @@ def analyze(
         'comm_ms': 0.0,
     } for p in range(n_passes)]
     for _, ks in samples:
+        seen_fused_layers: set[tuple[str, int]] = set()
         for k in ks:
             ms = k.excl_ns / 1e6 / n
             m = rows.setdefault(k.row, xprof_reader.RowMeasure(k.row))
@@ -854,6 +1030,10 @@ def analyze(
                 m.fused_roles[fr] += ms
                 fm = rows.setdefault(fr, xprof_reader.RowMeasure(fr))
                 fm.fused_into[k.row] += ms
+                if k.layer < 0 or (fr, k.layer) not in seen_fused_layers:
+                    if k.layer >= 0:
+                        seen_fused_layers.add((fr, k.layer))
+                    fm.fused_kernels += 1 / n
             if k.coll_key:
                 c = colls.setdefault(k.coll_key,
                                      xprof_reader.RowMeasure(k.coll_key))
