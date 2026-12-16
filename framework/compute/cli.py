@@ -1231,6 +1231,136 @@ def _wait_outcome(status: str, logs: str, ready: re.Pattern[str] | None,
     return None
 
 
+def _awaiting_admission(status: str, details: dict[str, Any]) -> bool:
+    """Whether a PENDING job is waiting for queue or cluster admission.
+
+    Uses the driver-neutral `pending_reason` contract: a job on a node
+    (`PENDING_STARTING`) is starting up rather than waiting for admission; any
+    other PENDING state (`queued`, `admitted_no_node`, `unscheduled`, or a
+    driver that reports no reason) counts as waiting for admission.
+    """
+    return (status == "PENDING"
+            and details.get("pending_reason") != base.PENDING_STARTING)
+
+
+class _WaitBudget:
+    """Tracks run, per-spell admission, and session wall-clock wait budgets."""
+
+    def __init__(self, *, started: float, run_timeout: float,
+                 admission_timeout: int | None, wall_limit: float | None,
+                 clamped_to_wall: bool, reset_active_on_preempt: bool) -> None:
+        self.started = started
+        self.run_timeout = run_timeout
+        self.admission_timeout = admission_timeout
+        self.deadline = started + run_timeout
+        self.wall_deadline = ((started +
+                               wall_limit) if wall_limit is not None else None)
+        self.clamped_to_wall = clamped_to_wall
+        self.reset_active_on_preempt = reset_active_on_preempt
+        self.prev_ts = started
+        self.in_admission: bool | None = None
+        self.admission_spell_sec = 0.0
+        self.admission_wait_sec = 0.0
+        self.active_sec = 0.0
+        self.active_spell_sec = 0.0
+        self.timed_out_in: str | None = None
+
+    @classmethod
+    def start(cls, *, wait_run_id: str, timeout: int | None,
+              admission_timeout: int | None, package: str, workspace: Any,
+              reset_active_on_preempt: bool) -> _WaitBudget:
+        """Build a wait budget clamped to any active run wall-clock cap."""
+        effective_wait, clamped = guardrails.check_wait_wall_clock(
+            wait_run_id,
+            requested_timeout=(timeout
+                               if admission_timeout is None else float("inf")),
+            default_timeout=WAIT_TIMEOUT_SEC,
+            package=package,
+            workspace=workspace,
+        )
+        if admission_timeout is None:
+            run_timeout = effective_wait
+            wall_limit = effective_wait if clamped else None
+            clamped_to_wall = clamped
+        else:
+            run_timeout = float(WAIT_TIMEOUT_SEC if timeout is
+                                None else timeout)
+            wall_limit = effective_wait if clamped else None
+            clamped_to_wall = False
+        return cls(
+            started=time.monotonic(),
+            run_timeout=run_timeout,
+            admission_timeout=admission_timeout,
+            wall_limit=wall_limit,
+            clamped_to_wall=clamped_to_wall,
+            reset_active_on_preempt=reset_active_on_preempt,
+        )
+
+    def record(self, now: float, *, status: str, details: dict[str, Any],
+               read_failed: bool) -> None:
+        """Attribute elapsed time since the previous poll to its phase."""
+        if self.admission_timeout is None:
+            return
+        dt = max(0.0, now - self.prev_ts)
+        self.prev_ts = now
+        awaiting = (self.in_admission if read_failed else _awaiting_admission(
+            status, details))
+        was_admission = awaiting if self.in_admission is None else self.in_admission
+        if was_admission:
+            self.admission_wait_sec += dt
+            if awaiting:
+                self.admission_spell_sec += dt
+        else:
+            self.active_sec += dt
+            self.active_spell_sec += dt
+        if (not read_failed and self.in_admission is not None
+                and awaiting != self.in_admission):
+            self.admission_spell_sec = 0.0
+            if awaiting and self.reset_active_on_preempt:
+                # Preempted before the ready log line appeared: the next
+                # container reloads from scratch, so give startup a fresh
+                # --timeout spell (keep --until done cumulative).
+                self.active_spell_sec = 0.0
+        self.in_admission = awaiting
+
+    def mark_final_wall_timeout(self) -> None:
+        """Record that a final wall-clock poll expired without settling."""
+        if self.admission_timeout is not None:
+            self.timed_out_in = "wall_clock"
+            self.clamped_to_wall = True
+
+    def next_sleep(self, now: float,
+                   next_step: float) -> tuple[float | None, bool]:
+        """Return (sleep_seconds, final_poll), or (None, False) on timeout."""
+        if self.admission_timeout is None:
+            if now + next_step > self.deadline:
+                if self.clamped_to_wall and now < self.deadline:
+                    # Sleep to the wall-clock deadline and run one final poll so
+                    # a job finishing in the last seconds isn't discarded.
+                    return self.deadline - now, True
+                return None, False
+            return WAIT_POLL_SEC, False
+        if self.in_admission:
+            phase_remaining = self.admission_timeout - self.admission_spell_sec
+            phase_name = "admission"
+        else:
+            phase_remaining = self.run_timeout - self.active_spell_sec
+            phase_name = "run"
+        wall_remaining = ((self.wall_deadline -
+                           now) if self.wall_deadline is not None else None)
+        if (wall_remaining is not None and next_step > wall_remaining
+                and wall_remaining <= phase_remaining):
+            if wall_remaining > 0:
+                return wall_remaining, True
+            self.timed_out_in = "wall_clock"
+            self.clamped_to_wall = True
+            return None, False
+        if next_step > phase_remaining:
+            self.timed_out_in = phase_name
+            return None, False
+        return WAIT_POLL_SEC, False
+
+
 def _action_job_wait(driver: ComputeDriver, args: argparse.Namespace) -> int:
     """Block until a job reaches a state, logs a line, or visibly fails.
 
@@ -1251,26 +1381,31 @@ def _action_job_wait(driver: ComputeDriver, args: argparse.Namespace) -> int:
         _compile(p, "--fail-on-log")
         for p in (*defaults, *(getattr(args, "fail_on_log", None) or ()))
     ]
+    admission_timeout = getattr(args, "admission_timeout", None)
+    if admission_timeout is not None and admission_timeout < 0:
+        raise base.ComputeConfigError(
+            f"--admission-timeout must be >= 0, got {admission_timeout}",
+            error_code="INVALID_FIELD")
     timeout = getattr(args, "timeout", None)
     record = jobs.JobRecord.load(args.job_id)
     wait_run_id = (getattr(args, "run_id", None)
                    or (record.run_id if record else "")
                    or _resolve_run_id(args))
-    effective_wait, clamped_to_wall = guardrails.check_wait_wall_clock(
-        wait_run_id,
-        requested_timeout=timeout,
-        default_timeout=WAIT_TIMEOUT_SEC,
+    budget = _WaitBudget.start(
+        wait_run_id=wait_run_id,
+        timeout=timeout,
+        admission_timeout=admission_timeout,
         package=getattr(args, "package", None) or "",
         workspace=getattr(args, "workspace", None),
+        reset_active_on_preempt=ready is not None,
     )
-    started = time.monotonic()
-    deadline = started + effective_wait
     status, last, failures, slowest = "UNKNOWN", None, 0, 0.0
     details: dict[str, Any] = {}
     final_poll = False
 
     while True:
         poll_started = time.monotonic()
+        read_failed = False
         try:
             read = driver.get_status(args.job_id)
             error = read.error if read.status == "UNKNOWN" else None
@@ -1281,6 +1416,7 @@ def _action_job_wait(driver: ComputeDriver, args: argparse.Namespace) -> int:
         except Exception as exc:  # noqa: BLE001 - retried, then raised
             error = str(exc)
         if error:
+            read_failed = True
             failures += 1
             if failures >= WAIT_READ_ATTEMPTS:
                 raise base.ComputeConfigError(
@@ -1301,38 +1437,44 @@ def _action_job_wait(driver: ComputeDriver, args: argparse.Namespace) -> int:
                 except Exception:  # noqa: BLE001 - no logs this poll
                     pass
             settled = _wait_outcome(status, logs, ready, fail, until)
+
+        now = time.monotonic()
+        budget.record(now,
+                      status=status,
+                      details=details,
+                      read_failed=read_failed)
         if settled:
             outcome, code, line = settled
             break
         if final_poll:
+            budget.mark_final_wall_timeout()
             outcome, code, line = "timed_out", WAIT_TIMED_OUT, None
             break
         # Stop while the next poll, as slow as the slowest yet, would still
         # finish in time; one slow poll must not carry it past the shell.
-        slowest = max(slowest, time.monotonic() - poll_started)
-        now = time.monotonic()
-        if now + WAIT_POLL_SEC + slowest > deadline:
-            if clamped_to_wall and now < deadline:
-                # Sleep to the wall-clock deadline and run one final poll so a
-                # job finishing in the last seconds isn't discarded as expired.
-                time.sleep(deadline - now)
-                final_poll = True
-                continue
+        slowest = max(slowest, now - poll_started)
+        sleep_sec, final_poll = budget.next_sleep(now, WAIT_POLL_SEC + slowest)
+        if sleep_sec is None:
             outcome, code, line = "timed_out", WAIT_TIMED_OUT, None
             break
-        time.sleep(WAIT_POLL_SEC)
+        time.sleep(sleep_sec)
 
     result: dict[str, Any] = {
         "job_id": args.job_id,
         "outcome": outcome,
         "status": status,
-        "waited_sec": round(time.monotonic() - started),
+        "waited_sec": round(time.monotonic() - budget.started),
     }
+    if admission_timeout is not None:
+        result["admission_wait_sec"] = round(budget.admission_wait_sec)
+        result["active_sec"] = round(budget.active_sec)
+        if budget.timed_out_in is not None:
+            result["timed_out_in"] = budget.timed_out_in
     if line is not None:
         result["line"] = line
     if error:
         result["error"] = error
-    if outcome == "timed_out" and clamped_to_wall:
+    if outcome == "timed_out" and budget.clamped_to_wall:
         halt = guardrails.expire_wall_clock_after_wait(
             wait_run_id,
             package=getattr(args, "package", None) or "",

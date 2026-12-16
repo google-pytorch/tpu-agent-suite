@@ -943,6 +943,117 @@ class TestJobWait(unittest.TestCase):
             with self.assertRaises(ComputeConfigError):
                 self.wait(_ScriptedJob(["RUNNING"]), until=until)
 
+    _QUEUED = ("PENDING", "Job is suspended: queued", {
+        "pending_reason": base.PENDING_QUEUED,
+    })
+    _STARTING = ("PENDING", "pulling image", {
+        "pending_reason": base.PENDING_STARTING,
+    })
+
+    def test_admission_timeout_phases_and_preemption(self):
+        # Every non-starting PENDING state (and bare PENDING) pauses --timeout.
+        pending_states = [
+            ("queued", self._QUEUED),
+            ("admitted_no_node", ("PENDING", "no node fits", {
+                "pending_reason":
+                base.PENDING_ADMITTED_NO_NODE,
+            })),
+            ("unscheduled", ("PENDING", "no node", {
+                "pending_reason": base.PENDING_UNSCHEDULED,
+            })),
+            ("bare_pending", "PENDING"),
+        ]
+        for label, state in pending_states:
+            with self.subTest(pending=label):
+                states = [state] * 5 + ["RUNNING", "RUNNING", "RUNNING"]
+                rc, result = self.wait(_ScriptedJob(
+                    states, lambda reads: "READY\n"
+                    if reads >= 8 else "loading\n"),
+                                       until="log:READY",
+                                       timeout=30,
+                                       admission_timeout=60)
+                self.assertEqual(
+                    (rc, result["outcome"], result["line"],
+                     result["admission_wait_sec"], result["active_sec"],
+                     result["waited_sec"]),
+                    (0, "reached", "READY", 50, 20, 70),
+                )
+                self.assertNotIn("timed_out_in", result)
+
+        preempt_done = [
+            self._QUEUED, self._QUEUED, self._QUEUED, "RUNNING", "RUNNING",
+            self._QUEUED, self._QUEUED, "RUNNING", "COMPLETED"
+        ]
+        preempt_log = [
+            self._QUEUED, "RUNNING", "RUNNING", self._QUEUED, "RUNNING",
+            "RUNNING", "RUNNING"
+        ]
+        # (name, states, logs, until, timeout, adm_timeout, want_rc,
+        #  want_timed_out_in, want_adm_sec, want_active_sec)
+        cases = [
+            ("admission_expires", [self._QUEUED], "", "log:READY", 120, 30, 3,
+             "admission", 30, 0),
+            ("read_blip_counts_as_admission",
+             [self._QUEUED,
+              RuntimeError("blip"), self._QUEUED,
+              "RUNNING"], "READY\n", "log:READY", 20, 60, 0, None, 30, 0),
+            ("starting_burns_run_timeout", [self._STARTING], "", "log:READY",
+             20, 120, 3, "run", 0, 20),
+            ("preempt_resets_admission_spell", preempt_done, "", "done", 40,
+             30, 0, None, 50, 30),
+            ("preempt_keeps_done_timeout_cumulative", preempt_done, "", "done",
+             25, 30, 3, "run", 50, 20),
+            ("preempt_resets_log_startup_timeout", preempt_log,
+             lambda reads: "READY\n" if reads >= 7 else "loading\n",
+             "log:READY", 30, 30, 0, None, 20, 40),
+        ]
+        for (label, states, logs, until, timeout, adm_timeout, want_rc,
+             want_in, want_adm, want_act) in cases:
+            with self.subTest(case=label):
+                rc, result = self.wait(_ScriptedJob(states, logs),
+                                       until=until,
+                                       timeout=timeout,
+                                       admission_timeout=adm_timeout)
+                self.assertEqual(
+                    (rc, result.get("timed_out_in"),
+                     result["admission_wait_sec"], result["active_sec"]),
+                    (want_rc, want_in, want_adm, want_act),
+                )
+
+    def test_admission_timeout_validation_parser_and_wall_clock(self):
+        with self.assertRaises(ComputeConfigError):
+            self.wait(_ScriptedJob(["PENDING"]), admission_timeout=-1)
+
+        parsed = runtime.build_runtime_parser().parse_args([
+            "compute", "job", "wait", "--job-id", "j-1", "--timeout", "120",
+            "--admission-timeout", "600"
+        ])
+        self.assertEqual((parsed.timeout, parsed.admission_timeout),
+                         (120, 600))
+
+        cli = sys.modules[compute.handle_compute_cli.__module__]
+        cases = [
+            ("queued_wall", [self._QUEUED], 25.0, 100, "wall_clock", 25, True),
+            ("running_wall", ["RUNNING"], 25.0, 100, "wall_clock", 25, True),
+            ("admission_first", [self._QUEUED], 500.0, 20, "admission", 20,
+             False),
+        ]
+        for label, states, wall_rem, adm_t, want_in, want_wait, want_exp in cases:
+            with self.subTest(case=label), \
+                 patch.object(cli.guardrails, "check_wait_wall_clock",
+                              return_value=(wall_rem, True)) as mock_wall, \
+                 patch.object(cli.guardrails, "expire_wall_clock_after_wait",
+                              return_value=None) as mock_expire:
+                rc, result = self.wait(_ScriptedJob(states),
+                                       timeout=100,
+                                       admission_timeout=adm_t)
+            self.assertEqual(
+                (rc, result["timed_out_in"], result["waited_sec"]),
+                (3, want_in, want_wait))
+            self.assertEqual(mock_wall.call_args.kwargs["requested_timeout"],
+                             float("inf"))
+            self.assertEqual(mock_expire.call_count, 1 if want_exp else 0)
+
 
 class TestReapJobs(unittest.TestCase):
     """`reap_jobs` hands every live job to its own backend's driver."""

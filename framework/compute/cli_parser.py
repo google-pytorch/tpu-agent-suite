@@ -286,6 +286,15 @@ def register_compute_parser(sub: Any) -> None:
         help="For wait: seconds before exit 3 (default: 540)",
     )
     p_job.add_argument(
+        "--admission-timeout",
+        type=int,
+        default=None,
+        help=("For wait: per-spell seconds a job may wait for admission/"
+              "scheduling before exit 3 (resets after each preemption; when "
+              "set, admission wait does not count toward --timeout, and "
+              "--until log: also resets --timeout on preemption)"),
+    )
+    p_job.add_argument(
         "--no-refresh",
         action="store_true",
         help=("For list: show each job's recorded status without asking its "
