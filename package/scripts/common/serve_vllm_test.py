@@ -34,7 +34,8 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       "serve_vllm.sh")
 TIMEOUT_ENVS = ("VLLM_ENGINE_READY_TIMEOUT_S",
                 "VLLM_ENGINE_ITERATION_TIMEOUT_S",
-                "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS")
+                "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS",
+                "VLLM_HTTP_TIMEOUT_KEEP_ALIVE")
 LLO_ENVS = ("LIBTPU_INIT_ARGS", "VLLM_PROFILE_LLO")
 PROFILER_ENVS = ("USE_PHASED_PROFILER", "PYTHON_TRACER_LEVEL",
                  "VLLM_PROFILE_MAX_ITERATIONS")
@@ -54,7 +55,7 @@ esac
 STUB_VLLM = """#!/bin/bash
 {
   for arg in "$@"; do printf 'ARG %s\\n' "$arg"; done
-  env | grep -E '^(VLLM_(ENGINE|EXECUTE)|LIBTPU_INIT_ARGS=|RAY_ADDRESS=|USE_PHASED_PROFILER=|PYTHON_TRACER_LEVEL=|TORCH_TPU_(SLICEBUILDER_ADDRESSES|DP_MASTER_PORT)=)' | sed 's/^/ENV /'
+  env | grep -E '^(VLLM_(ENGINE|EXECUTE|HTTP_TIMEOUT_KEEP_ALIVE)|LIBTPU_INIT_ARGS=|RAY_ADDRESS=|USE_PHASED_PROFILER=|PYTHON_TRACER_LEVEL=|TORCH_TPU_(SLICEBUILDER_ADDRESSES|DP_MASTER_PORT)=)' | sed 's/^/ENV /'
 } > "$STUB_OUT"
 """
 # Logs each patch it is given, and fails the one named in STUB_BAD_PATCH as
@@ -164,6 +165,7 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
                 "VLLM_ENGINE_READY_TIMEOUT_S": "3600",
                 "VLLM_ENGINE_ITERATION_TIMEOUT_S": "1800",
                 "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "1800",
+                "VLLM_HTTP_TIMEOUT_KEEP_ALIVE": "120",
                 "LIBTPU_INIT_ARGS": LLO_ON,
                 "USE_PHASED_PROFILER": "true",
                 "PYTHON_TRACER_LEVEL": "0",
@@ -180,16 +182,20 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
                 "ignore_frontend": True,
             })
         self.assertIn("serve_vllm: timeouts engine_ready=3600s", stderr)
+        self.assertIn("http_keep_alive=120s", stderr)
         self.assertIn("USE_PHASED_PROFILER=true", stderr)
         self.assertIn("max_iterations=5", stderr)
 
     def test_caller_values_are_kept(self):
-        argv, envs, _ = self._serve(VLLM_ENGINE_READY_TIMEOUT_S="9600",
-                                    VLLM_DISTRIBUTED_TIMEOUT_S="2400",
-                                    USE_PHASED_PROFILER="false",
-                                    PYTHON_TRACER_LEVEL="1")
+        argv, envs, stderr = self._serve(VLLM_ENGINE_READY_TIMEOUT_S="9600",
+                                         VLLM_HTTP_TIMEOUT_KEEP_ALIVE="300",
+                                         VLLM_DISTRIBUTED_TIMEOUT_S="2400",
+                                         USE_PHASED_PROFILER="false",
+                                         PYTHON_TRACER_LEVEL="1")
         self.assertEqual(envs["VLLM_ENGINE_READY_TIMEOUT_S"], "9600")
         self.assertEqual(envs["VLLM_ENGINE_ITERATION_TIMEOUT_S"], "1800")
+        self.assertEqual(envs["VLLM_HTTP_TIMEOUT_KEEP_ALIVE"], "300")
+        self.assertIn("http_keep_alive=300s", stderr)
         self.assertEqual(envs["USE_PHASED_PROFILER"], "false")
         self.assertEqual(envs["PYTHON_TRACER_LEVEL"], "1")
         i = argv.index("--distributed-timeout-seconds")

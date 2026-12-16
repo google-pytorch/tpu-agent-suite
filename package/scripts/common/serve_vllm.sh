@@ -44,6 +44,7 @@
 #              VLLM_ENGINE_READY_TIMEOUT_S (default 3600),
 #              VLLM_ENGINE_ITERATION_TIMEOUT_S (default 1800),
 #              VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS (default 1800),
+#              VLLM_HTTP_TIMEOUT_KEEP_ALIVE (default 120),
 #              VLLM_DISTRIBUTED_TIMEOUT_S (default 1800, passed as
 #                --distributed-timeout-seconds when this vLLM has the flag);
 #              a timeout the caller sets, or passes as a flag, is kept;
@@ -101,12 +102,16 @@ fi
 # the 600 s engine-ready, 60 s iteration and 300 s execute-model defaults, and
 # a timeout there kills a healthy server that is still compiling: the most
 # common failed first launch in onboarding runs (gemma-4-31B-it, Qwen3.8-27B).
+# Also raise HTTP keep-alive above vllm bench serve's 60 s aiohttp pool timeout
+# (uvicorn defaults to 5 s) so burst starts do not reuse server-closed sockets.
 export VLLM_ENGINE_READY_TIMEOUT_S="${VLLM_ENGINE_READY_TIMEOUT_S:-3600}"
 export VLLM_ENGINE_ITERATION_TIMEOUT_S="${VLLM_ENGINE_ITERATION_TIMEOUT_S:-1800}"
 export VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS="${VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS:-1800}"
+export VLLM_HTTP_TIMEOUT_KEEP_ALIVE="${VLLM_HTTP_TIMEOUT_KEEP_ALIVE:-120}"
 echo "serve_vllm: timeouts engine_ready=${VLLM_ENGINE_READY_TIMEOUT_S}s" \
   "iteration=${VLLM_ENGINE_ITERATION_TIMEOUT_S}s" \
-  "execute_model=${VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS}s" >&2
+  "execute_model=${VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS}s" \
+  "http_keep_alive=${VLLM_HTTP_TIMEOUT_KEEP_ALIVE}s" >&2
 
 if [ -f vllm_patches.txt ]; then
   N=0
