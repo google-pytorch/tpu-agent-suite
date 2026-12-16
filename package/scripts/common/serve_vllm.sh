@@ -53,7 +53,12 @@
 #                --nnodes/--headless launch),
 #              TPU_MULTIHOST_JOIN_TIMEOUT_S (default 900; how long a host
 #                waits for the others before failing),
-#              TPU_MULTIHOST_RAY_PORT (default 6379)
+#              TPU_MULTIHOST_RAY_PORT (default 6379);
+#              single host with --data-parallel-size > 1:
+#                TPU_SINGLEHOST_DP_PORT_BASE (default 9200; 0 pins nothing):
+#                the first of the fixed ports given to vllm_torchtpu as
+#                TORCH_TPU_SLICEBUILDER_ADDRESSES and TORCH_TPU_DP_MASTER_PORT;
+#                either the caller sets is kept
 # Patches: when the working directory holds vllm_patches.txt, each line names
 # a patch file there, applied in order with apply_vllm_patch.sh (beside this
 # script) before vLLM starts; one that does not apply (exit 4) fails the server.
@@ -156,12 +161,37 @@ for _ in range(15):
 PY
 }
 _dp_size=1
+_tp_size=1
+_pp_size=1
+_pcp_size=1
+_dp_local=""
+_nnodes=1
 for ((i = 0; i < ${#ARGS[@]}; i++)); do
   case "${ARGS[i]}" in
     --data-parallel-size | -dp)
       ((i + 1 < ${#ARGS[@]})) && _dp_size="${ARGS[i + 1]}" ;;
     --data-parallel-size=* | -dp=*)
       _dp_size="${ARGS[i]#*=}" ;;
+    --data-parallel-size-local | -dpl)
+      ((i + 1 < ${#ARGS[@]})) && _dp_local="${ARGS[i + 1]}" ;;
+    --data-parallel-size-local=* | -dpl=*)
+      _dp_local="${ARGS[i]#*=}" ;;
+    --tensor-parallel-size | -tp)
+      ((i + 1 < ${#ARGS[@]})) && _tp_size="${ARGS[i + 1]}" ;;
+    --tensor-parallel-size=* | -tp=*)
+      _tp_size="${ARGS[i]#*=}" ;;
+    --pipeline-parallel-size | -pp)
+      ((i + 1 < ${#ARGS[@]})) && _pp_size="${ARGS[i + 1]}" ;;
+    --pipeline-parallel-size=* | -pp=*)
+      _pp_size="${ARGS[i]#*=}" ;;
+    --prefill-context-parallel-size | -pcp)
+      ((i + 1 < ${#ARGS[@]})) && _pcp_size="${ARGS[i + 1]}" ;;
+    --prefill-context-parallel-size=* | -pcp=*)
+      _pcp_size="${ARGS[i]#*=}" ;;
+    --nnodes | -n)
+      ((i + 1 < ${#ARGS[@]})) && _nnodes="${ARGS[i + 1]}" ;;
+    --nnodes=* | -n=*)
+      _nnodes="${ARGS[i]#*=}" ;;
     --data-parallel-address)
       if ((i + 1 < ${#ARGS[@]})); then
         _ip="$(resolve_dp_addr "${ARGS[i + 1]}")"
@@ -176,6 +206,54 @@ if [ "${TPU_MULTIHOST_BACKEND:-}" = mp ] && [ -n "${TPU_HEAD_HOST:-}" ] \
   && [[ "$_dp_size" =~ ^[0-9]+$ ]] && [ "$_dp_size" -gt 1 ]; then
   _ip="$(resolve_dp_addr "$TPU_HEAD_HOST")"
   [ -n "$_ip" ] && TPU_HEAD_HOST="$_ip"
+fi
+# Data parallel on one host: vllm_torchtpu picks the SliceBuilder ports and the
+# DP master port with portpicker and releases them long before its replicas
+# bind them, so another process can take one meanwhile ("TPU initialization
+# failed: Failed to start the gRPC server"). Fixed ports are not handed out in
+# that window: one SliceBuilder port per rank (TP x PP x PCP x DP, matching
+# world_size_across_dp) from the base (base..base+ranks-1), and the master port
+# at base+ranks+2 (leaving a 2-port gap above the last SliceBuilder port as
+# headroom, e.g. 9200..9207 and 9210 for 8 ranks). The default base keeps them
+# inside the 8080-9299 range allowed in restricted-port pods. Underscore
+# flags (e.g. --data_parallel_size) and sizes set via --config stay unpinned.
+_is_multihost_flag=0
+if [[ "$_nnodes" =~ ^[0-9]+$ ]] && [ "$_nnodes" -gt 1 ]; then
+  _is_multihost_flag=1
+elif [[ "$_dp_local" =~ ^[0-9]+$ ]] && [[ "$_dp_size" =~ ^[0-9]+$ ]] \
+  && [ "$_dp_local" -lt "$_dp_size" ]; then
+  _is_multihost_flag=1
+fi
+if [[ "${TPU_NUM_HOSTS:-1}" =~ ^[0-9]+$ ]] && [ "${TPU_NUM_HOSTS:-1}" -le 1 ] \
+  && [ "$_is_multihost_flag" -eq 0 ] \
+  && [[ "$_dp_size" =~ ^[0-9]+$ ]] && [ "$_dp_size" -gt 1 ] \
+  && [[ "$_tp_size" =~ ^[0-9]+$ ]] && [ "$_tp_size" -ge 1 ] \
+  && [[ "$_pp_size" =~ ^[0-9]+$ ]] && [ "$_pp_size" -ge 1 ] \
+  && [[ "$_pcp_size" =~ ^[0-9]+$ ]] && [ "$_pcp_size" -ge 1 ]; then
+  _port_base="${TPU_SINGLEHOST_DP_PORT_BASE:-9200}"
+  if [[ "$_port_base" =~ ^[0-9]+$ ]] && [ "$_port_base" -gt 0 ]; then
+    _ranks=$((10#$_dp_size * 10#$_tp_size * 10#$_pp_size * 10#$_pcp_size))
+    _port_base_num=$((10#$_port_base))
+    if ((_port_base_num + _ranks + 2 > 65535)); then
+      echo "serve_vllm: warning: TPU_SINGLEHOST_DP_PORT_BASE=${_port_base} + ${_ranks} + 2 exceeds 65535; skipping port pinning" >&2
+    else
+      if [ -z "${TPU_SINGLEHOST_DP_PORT_BASE:-}" ] \
+        && ((_port_base_num + _ranks + 2 > 9299)); then
+        echo "serve_vllm: warning: default pinned ports exceed 9299 (${_port_base_num}..$((_port_base_num + _ranks + 2))); set TPU_SINGLEHOST_DP_PORT_BASE if restricted" >&2
+      fi
+      if [ -z "${TORCH_TPU_SLICEBUILDER_ADDRESSES:-}" ]; then
+        _addrs=""
+        for ((r = 0; r < _ranks; r++)); do
+          _addrs+="${_addrs:+,}localhost:$((_port_base_num + r))"
+        done
+        export TORCH_TPU_SLICEBUILDER_ADDRESSES="$_addrs"
+      fi
+      export TORCH_TPU_DP_MASTER_PORT="${TORCH_TPU_DP_MASTER_PORT:-$((_port_base_num + _ranks + 2))}"
+      echo "serve_vllm: single-host data parallel (${_ranks} ranks):" \
+        "TORCH_TPU_SLICEBUILDER_ADDRESSES=$TORCH_TPU_SLICEBUILDER_ADDRESSES" \
+        "TORCH_TPU_DP_MASTER_PORT=$TORCH_TPU_DP_MASTER_PORT" >&2
+    fi
+  fi
 fi
 OWN_CONFIG=""
 for arg in "$@"; do

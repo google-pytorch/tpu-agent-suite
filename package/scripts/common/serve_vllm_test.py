@@ -54,7 +54,7 @@ esac
 STUB_VLLM = """#!/bin/bash
 {
   for arg in "$@"; do printf 'ARG %s\\n' "$arg"; done
-  env | grep -E '^(VLLM_(ENGINE|EXECUTE)|LIBTPU_INIT_ARGS=|RAY_ADDRESS=|USE_PHASED_PROFILER=|PYTHON_TRACER_LEVEL=)' | sed 's/^/ENV /'
+  env | grep -E '^(VLLM_(ENGINE|EXECUTE)|LIBTPU_INIT_ARGS=|RAY_ADDRESS=|USE_PHASED_PROFILER=|PYTHON_TRACER_LEVEL=|TORCH_TPU_(SLICEBUILDER_ADDRESSES|DP_MASTER_PORT)=)' | sed 's/^/ENV /'
 } > "$STUB_OUT"
 """
 # Logs each patch it is given, and fails the one named in STUB_BAD_PATCH as
@@ -105,9 +105,9 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
                 os.remove(p)
         full_env = {
             k: v
-            for k, v in os.environ.items()
-            if k not in TIMEOUT_ENVS + LLO_ENVS + PROFILER_ENVS and k !=
-            "VLLM_DISTRIBUTED_TIMEOUT_S" and not k.startswith(("TPU_", "RAY_"))
+            for k, v in os.environ.items() if k not in TIMEOUT_ENVS +
+            LLO_ENVS + PROFILER_ENVS and k != "VLLM_DISTRIBUTED_TIMEOUT_S"
+            and not k.startswith(("TPU_", "RAY_", "TORCH_TPU_"))
         }
         full_env.update({
             "TPU_AGENT_SUITE_PYTHON": self.python,
@@ -309,6 +309,101 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
         self.assertEqual(self._applied(), ["01-rpa.patch", "02-gate.py"])
         self.assertIn("serve_vllm: patch does not apply: 02-gate.py", stderr)
         self.assertFalse(os.path.exists(self.out))
+
+    def test_single_host_data_parallel_pins_slicebuilder_and_master_ports(
+            self):
+        _, envs, stderr = self._serve("--tensor-parallel-size", "2",
+                                      "--data-parallel-size", "4")
+        self.assertEqual(envs["TORCH_TPU_SLICEBUILDER_ADDRESSES"],
+                         ",".join(f"localhost:{9200 + r}" for r in range(8)))
+        self.assertEqual(envs["TORCH_TPU_DP_MASTER_PORT"], "9210")
+        self.assertIn("single-host data parallel (8 ranks)", stderr)
+        self.assertNotIn("default pinned ports exceed 9299", stderr)
+        # Every port (including the DP master port) fits inside 8080-9299.
+        all_ports = [
+            int(a.rsplit(":", 1)[1])
+            for a in envs["TORCH_TPU_SLICEBUILDER_ADDRESSES"].split(",")
+        ] + [int(envs["TORCH_TPU_DP_MASTER_PORT"])]
+        self.assertTrue(all(8080 <= p <= 9299 for p in all_ports))
+        # The = and short spellings, and a caller base (with leading zero to
+        # verify 10# decimal parsing, and > 9299 without emitting the default
+        # base warning).
+        _, envs, stderr = self._serve("-tp=2",
+                                      "--data-parallel-size=4",
+                                      TPU_SINGLEHOST_DP_PORT_BASE="029000")
+        self.assertEqual(envs["TORCH_TPU_SLICEBUILDER_ADDRESSES"],
+                         ",".join(f"localhost:{29000 + r}" for r in range(8)))
+        self.assertEqual(envs["TORCH_TPU_DP_MASTER_PORT"], "29010")
+        self.assertNotIn("default pinned ports exceed 9299", stderr)
+        # No --tensor-parallel-size: one rank per replica.
+        _, envs, _ = self._serve("-dp", "2")
+        self.assertEqual(envs["TORCH_TPU_SLICEBUILDER_ADDRESSES"],
+                         "localhost:9200,localhost:9201")
+        self.assertEqual(envs["TORCH_TPU_DP_MASTER_PORT"], "9204")
+        # Pipeline and prefill-context parallelism multiply into rank count.
+        _, envs, _ = self._serve("-dp", "2", "-pp", "2", "-pcp=2")
+        self.assertEqual(envs["TORCH_TPU_SLICEBUILDER_ADDRESSES"],
+                         ",".join(f"localhost:{9200 + r}" for r in range(8)))
+        self.assertEqual(envs["TORCH_TPU_DP_MASTER_PORT"], "9210")
+        # --data-parallel-size-local equal to --data-parallel-size still pins.
+        _, envs, _ = self._serve("-dp", "4", "--data-parallel-size-local", "4")
+        self.assertEqual(envs["TORCH_TPU_SLICEBUILDER_ADDRESSES"],
+                         ",".join(f"localhost:{9200 + r}" for r in range(4)))
+        self.assertEqual(envs["TORCH_TPU_DP_MASTER_PORT"], "9206")
+        # Leading zeros (e.g. -tp 08) are parsed as decimal, not octal; when
+        # the default 9200 base exceeds 9299 (128 ranks -> 9330), warn on
+        # stderr without skipping pinning.
+        _, envs, stderr = self._serve("-dp", "16", "-tp", "08")
+        self.assertEqual(envs["TORCH_TPU_SLICEBUILDER_ADDRESSES"],
+                         ",".join(f"localhost:{9200 + r}" for r in range(128)))
+        self.assertEqual(envs["TORCH_TPU_DP_MASTER_PORT"], "9330")
+        self.assertIn("default pinned ports exceed 9299", stderr)
+
+    def test_ports_are_pinned_only_for_single_host_data_parallel(self):
+        pinned = ("TORCH_TPU_SLICEBUILDER_ADDRESSES",
+                  "TORCH_TPU_DP_MASTER_PORT")
+        for name, args, env in (
+            ("no data parallel", ("--tensor-parallel-size", "8"), {}),
+            ("dp 1", ("--data-parallel-size", "1"), {}),
+            ("turned off", ("--data-parallel-size", "4"), {
+                "TPU_SINGLEHOST_DP_PORT_BASE": "0"
+            }),
+            ("multi-host", ("--data-parallel-size", "4"), {
+                "TPU_NUM_HOSTS": "2",
+                "TPU_WORKER_ID": "1",
+                "TPU_HEAD_HOST": "127.0.0.1",
+                "TPU_MULTIHOST_BACKEND": "mp"
+            }),
+            ("-n > 1 without TPU_NUM_HOSTS", ("-dp", "4", "-n", "2"), {}),
+            ("dp-local < dp without TPU_NUM_HOSTS",
+             ("-dp", "4", "--data-parallel-size-local", "2"), {}),
+            ("port base overflow", ("-dp", "4"), {
+                "TPU_SINGLEHOST_DP_PORT_BASE": "65530"
+            }),
+        ):
+            with self.subTest(name):
+                _, envs, stderr = self._serve(*args, **env)
+                for var in pinned:
+                    self.assertNotIn(var, envs)
+                self.assertNotIn("single-host data parallel", stderr)
+                self.assertNotIn("integer expression expected", stderr)
+                if name == "port base overflow":
+                    self.assertIn("exceeds 65535; skipping port pinning",
+                                  stderr)
+        # What the caller set is kept, each on its own.
+        _, envs, _ = self._serve(
+            "--data-parallel-size",
+            "2",
+            TORCH_TPU_SLICEBUILDER_ADDRESSES="localhost:8100,localhost:8101")
+        self.assertEqual(envs["TORCH_TPU_SLICEBUILDER_ADDRESSES"],
+                         "localhost:8100,localhost:8101")
+        self.assertEqual(envs["TORCH_TPU_DP_MASTER_PORT"], "9204")
+        _, envs, _ = self._serve("--data-parallel-size",
+                                 "2",
+                                 TORCH_TPU_DP_MASTER_PORT="8200")
+        self.assertEqual(envs["TORCH_TPU_DP_MASTER_PORT"], "8200")
+        self.assertEqual(envs["TORCH_TPU_SLICEBUILDER_ADDRESSES"],
+                         "localhost:9200,localhost:9201")
 
     def test_multihost_leader_and_worker(self):
 
