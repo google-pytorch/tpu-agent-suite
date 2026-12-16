@@ -126,9 +126,11 @@ class FakeCompute:
                  start_lines=None,
                  server_logs=None,
                  lost_after_first=(),
-                 health_timeout_once=()):
+                 health_timeout_once=(),
+                 wait_responses=None):
         self.lock = threading.Lock()
         self.calls, self.cancelled = [], []
+        self.call_timeouts = []
         self.records, self.ready, self.submitted_at = {}, {}, {}
         self.delay, self.client_delay = delay, client_delay
         self.fail_start, self.no_summary = set(fail_start), set(no_summary)
@@ -145,6 +147,10 @@ class FakeCompute:
         self.server_logs = dict(server_logs or {})
         self.lost_after_first = set(lost_after_first)
         self.health_timeout_once = set(health_timeout_once)
+        self.wait_responses = {
+            k: list(v)
+            for k, v in (wait_responses or {}).items()
+        }
         self.ran = {}
         self.n = 0
         for job_id in ("lead-1", "lead-2"):
@@ -171,6 +177,7 @@ class FakeCompute:
         argv = list(args) + (tail or [])
         with self.lock:
             self.calls.append(tuple(argv))
+            self.call_timeouts.append((tuple(argv), timeout))
         action, job_id = args[1], _flag(argv, "--job-id")
         job = self.records.get(job_id, {})
         if action == "wait":
@@ -240,6 +247,13 @@ class FakeCompute:
     def wait(self, job_id, job, argv):
         time.sleep(self.delay)
         if not job["client"]:
+            scripted = self.wait_responses.get(job["name"])
+            if scripted:
+                rc, body = scripted.pop(0)
+                if rc == 0:
+                    with self.lock:
+                        self.ready.setdefault(job_id, time.monotonic())
+                return rc, dict(body)
             if (job["name"] in self.fail_start
                     and _flag(argv, "--until").startswith(self.fail_at)):
                 # As job wait: the line comes back only for a stage that
@@ -1602,6 +1616,12 @@ class TestCompute(unittest.TestCase):
             rc, body = compute("job", "status", "--job-id", "x")
             self.assertNotEqual(rc, 0)
             self.assertIn("error", body)
+        with tempfile.TemporaryDirectory() as tmp:
+            compute = self.runtime(tmp, "sleep 2\n")
+            rc, body = compute("job", "wait", "--job-id", "x", timeout=0.05)
+            self.assertEqual(rc, -1)
+            self.assertTrue(body.get("subprocess_timed_out"))
+            self.assertIn("timed out", body.get("error", ""))
 
 
 class TestInjobClient(SweepCase):
@@ -1909,6 +1929,156 @@ class TestResilience(SweepCase):
         with self.assertRaisesRegex(ValueError, "8192:1024:16"):
             self.plan("--isl-osl", "8192:1024", "--concurrency", "1,8",
                       "--only-cells", "8192:1024:16")
+
+    @staticmethod
+    def _wait_chunk(phase=None, adm=0, act=0, rc=3, outcome="timed_out"):
+        body = dict(outcome=outcome, admission_wait_sec=adm, active_sec=act)
+        return rc, ({**body, "timed_out_in": phase} if phase else body)
+
+    def test_admission_timeout_wiring_and_recording(self):
+        c = self._wait_chunk
+        fake = FakeCompute(
+            wait_responses={
+                "gemma-s1": [
+                    c("admission", adm=110),
+                    c("admission", adm=90),
+                    c(rc=0, outcome="reached", adm=50, act=10),
+                    c(rc=0, outcome="reached", act=20),
+                ]
+            })
+        sweep, merged = self.one_slot(fake, "--start-timeout", "150",
+                                      "--admission-timeout", "600")
+        self.assertEqual(merged["status"], "ok", merged["error"])
+        self.assertEqual(merged["servers"][0]["admission_wait_s"], 250.0)
+        status = json.loads((sweep.out / "sweep_status.json").read_text())
+        self.assertEqual(status["servers"][0]["admission_wait_s"], 250.0)
+        waits = [(a, t) for a, t in fake.call_timeouts
+                 if "--admission-timeout" in a]
+        self.assertGreaterEqual(len(waits), 3)
+        self.assertEqual(waits[0][1], 360)
+        for argv, timeout in waits:
+            self.assertGreaterEqual(
+                timeout,
+                int(_flag(argv, "--timeout")) +
+                int(_flag(argv, "--admission-timeout")) + 120)
+
+        fake_fail = FakeCompute(
+            wait_responses={"gemma-s1": [c("admission", adm=92)]})
+        _, failed = self.one_slot(fake_fail, "--start-timeout", "60",
+                                  "--admission-timeout", "100")
+        self.assertEqual(failed["status"], "failed")
+        self.assertNotEqual(failed["failure_class"], "deterministic")
+        self.assertIn("admission_timed_out", failed["servers"][0]["error"])
+
+    def test_wait_timeout_outcome_decisions(self):
+        fn = serving_sweep._wait_timeout_outcome
+        adm, to = "admission_timed_out", "timed_out"
+        stalled = {"no_split_progress": True}
+        no_split = {"has_split": False, "saw_split": False}
+        subproc = dict(admission_used=120, active_used=30, has_split=False)
+
+        def d(phase, lim, alim, has_split=True, saw_split=True, **kw):
+            return fn(timed_out_in=phase,
+                      limit_s=lim,
+                      admission_limit_s=alim,
+                      has_split=has_split,
+                      saw_split=saw_split,
+                      **kw)
+
+        rows = (
+            ("adm_tail", d("admission", 60, 100, admission_used=92), adm),
+            ("adm_0s", d("admission", 60, 100, **stalled), adm),
+            ("adm_ok", d("admission", 60, 600, admission_used=110), None),
+            ("run_tail", d("run", 150, 600, active_used=142), to),
+            ("run_0s", d("run", 150, 600, **stalled), to),
+            ("active_exhausted", d(None, 100, 600, active_used=100), to),
+            ("adm0_run_ok", d("run", 300, 0, active_used=110), None),
+            ("adm0_run_end", d("run", 150, 0, active_used=142), to),
+            ("adm0_pending", d("admission", 300, 0), adm),
+            ("subproc_adm", d(None, 300, 120, elapsed_s=150, **subproc), None),
+            ("split_adm", d(None, 300, 120, admission_used=120), adm),
+            ("split_adm_tail", d(None, 300, 100, admission_used=92,
+                                 **stalled), adm),
+            ("split_0s", d(None, 300, 120, **stalled), to),
+            ("hard_run", d("run", 100, 100, active_used=3, elapsed_s=210), to),
+            ("hard_adm", d("admission", 100, 100, elapsed_s=210), adm),
+            ("wall_clock", d("wall_clock", 3600, 3600), to),
+            ("no_split_ok", d(None, 100, 600, elapsed_s=50, **no_split), None),
+            ("no_split_end", d(None, 100, 600, elapsed_s=101, **no_split), to),
+            ("plain_ok", d(None, 100, None, elapsed_s=50), None),
+            ("plain_end", d(None, 100, None, elapsed_s=101), to),
+        )
+        for name, got, want in rows:
+            with self.subTest(case=name):
+                self.assertEqual(got, want)
+
+    def test_wait_loop_recovery_and_ceilings(self):
+        c = self._wait_chunk
+        plan = self.plan("--isl-osl", "8192:1024", "--concurrency", "1")
+        to_rc, ok_rc = serving_sweep.Wait.TIMED_OUT, serving_sweep.Wait.REACHED
+        adm_o, to_o = "admission_timed_out", "timed_out"
+        sub_to = (-1, {"error": "timed out", "subprocess_timed_out": True})
+        ok_resp = c(rc=0, outcome="reached", act=15)
+        plain = (3, {"outcome": to_o})
+        hard_t = [0.0, 0.0, 50.0, 50.0, 120.0, 120.0, 210.0, 210.0]
+        plain_t = [0.0, 0.0, 50.0, 50.0, 60.0, 105.0, 105.0]
+        # Each expected call is (timeout_flag, admission_timeout_flag, timeout).
+        cases = (
+            ("subproc_recovery", 300, 120,
+             [c("run", 120, 30), sub_to,
+              ok_resp], None, (ok_rc, "reached", 3), [(120, 120, 360),
+                                                      (120, 0, 240),
+                                                      (120, 0, 240)]),
+            ("adm_no_spin", 60, 100,
+             [c("admission", 89), c("admission")] * 2, None, (to_rc, adm_o, 2),
+             [(60, 100, 280), (60, 11, 191)]),
+            ("run_no_spin", 100, 600,
+             [c("run", 0, 89), c("run")] * 2, None, (to_rc, to_o,
+                                                     2), [(100, 120, 340),
+                                                          (11, 120, 251)]),
+            ("active_exhausted", 100, 600, [c(None, 0, 60),
+                                            c(None, 0, 40)], None,
+             (to_rc, to_o, 2), [(100, 120, 340), (40, 120, 280)]),
+            ("adm0_running", 150, 0, [c("run", 0, 110),
+                                      c("run", 0, 32)], None, (to_rc, to_o, 2),
+             [(120, 0, 240), (40, 0, 160)]),
+            ("hard_cap_run", 100, 100, [c("run", 0, 1)] * 10, hard_t,
+             (to_rc, to_o, 3), None),
+            ("hard_cap_adm", 100, 100, [c("admission", 1)] * 10, hard_t,
+             (to_rc, adm_o, 3), None),
+            ("no_split_fallback", 100, 600, [plain] * 5, plain_t, (to_rc, to_o,
+                                                                   2), None),
+        )
+        for name, lim, adm, resps, ticks, want, want_calls in cases:
+            with self.subTest(case=name):
+                q = list(resps)
+                seen_calls = []
+
+                def stub(*a, **kw):
+                    tail = kw.get("tail") or []
+                    seen_calls.append((
+                        int(_flag(tail, "--timeout")),
+                        int(_flag(tail, "--admission-timeout")),
+                        kw.get("timeout"),
+                    ))
+                    return q.pop(0)
+
+                sweep = self.sweep(plan, stub, leader=())
+                patch = (unittest.mock.patch.object(
+                    serving_sweep.time,
+                    "monotonic",
+                    side_effect=iter(ticks).__next__)
+                         if ticks else contextlib.nullcontext())
+                with patch:
+                    rc, body = sweep.wait("j-1",
+                                          "running",
+                                          None,
+                                          lim,
+                                          admission_limit_s=adm)
+                self.assertEqual(
+                    (rc, body.get("outcome"), len(resps) - len(q)), want)
+                if want_calls is not None:
+                    self.assertEqual(seen_calls, want_calls)
 
 
 class TestSlotLanesAndWait(SweepCase):

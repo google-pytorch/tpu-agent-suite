@@ -79,8 +79,11 @@ started here is replaced on its slot, up to `--server-restarts` times (default
 0, opt-in), after a transient infra failure or mid-shape loss; a deterministic
 failure (HBM OOM, VMEM OOM, `ShapeSpecializationError`, invalid flag, patch
 mismatch) fails cleanly without retrying unchanged, and stops the sweep when no
-server has served. `failure_class`, `failure_kind`, and `failure_reason` are
-recorded in `sweep_status.json`, `sweep_result.json`, and the merged summary.
+server has served. Cluster admission wait is tracked separately under
+`--admission-timeout` (default 4h) so queue stalls do not burn
+`--start-timeout`; `admission_wait_s`, `failure_class`, `failure_kind`, and
+`failure_reason` are recorded in `sweep_status.json`, `sweep_result.json`, and
+the merged summary.
 
 Every server is one kind of TPU: tpu_slots.py's hardware key (accelerator,
 topology, chips per job, image), whichever profiles reach it, since a shape
@@ -194,6 +197,10 @@ class Wait(enum.IntEnum):
 
 # One `job wait` call; short, so a stop request is seen within a poll or two.
 WAIT_CHUNK_S = 120
+# Matches `framework/compute/cli.py`'s WAIT_POLL_SEC: `job wait` stops a phase
+# once less than one poll interval (plus slowest poll latency) remains, so a
+# chunk of this size or smaller exits after one poll (often reporting 0s).
+WAIT_POLL_S = 10
 # Tries of one shape -- a client submit that failed, or a server lost during
 # it -- before the shape counts as failed.
 SHAPE_TRIES = 2
@@ -235,13 +242,18 @@ CLIENT_OUTPUTS = ("summary.json", "summary.md", "client.json", "exit_code")
 # caller's (one shape each, at its own seed).
 SET_HERE = ("--base-url", "--output-dir", "--resume-cells")
 PER_SHAPE = ("--isl-osl", "--seed", "--only-cells")
+# Total seconds a server may wait for cluster admission without counting
+# against --start-timeout; the sweep enforces this cumulative budget across
+# WAIT_CHUNK_S (120s) chunks passed to `compute job wait --admission-timeout`.
+ADMISSION_TIMEOUT_S = 4 * 3600.0
 # The cells a lost shape's next client keeps, shipped beside it.
 RESUME_INPUT = "resume_cells.json"
 # A server's fields in the merged summary: the first eight always, the rest
 # when the sweep recorded them.
 SERVER_FIELDS = ("label", "job_id", "profile", "hardware", "resource", "owned",
                  "state", "error", "served", "restarts", "starts", "lost",
-                 "failure_kind", "failure_class", "failure_reason")
+                 "admission_wait_s", "failure_kind", "failure_class",
+                 "failure_reason")
 
 
 def utc_now() -> str:
@@ -536,6 +548,7 @@ class Compute:
                   "w", encoding="utf-8") as fo, open(err,
                                                      "w",
                                                      encoding="utf-8") as fe:
+            timed_out = False
             try:
                 rc = subprocess.run(argv,
                                     stdin=subprocess.DEVNULL,
@@ -545,6 +558,7 @@ class Compute:
                                     check=False).returncode
             except subprocess.TimeoutExpired:
                 rc = -1
+                timed_out = True
             except OSError as exc:
                 rc = -1
                 fe.write(f"{exc}\n")
@@ -556,8 +570,14 @@ class Compute:
             except ValueError:
                 continue
         if rc and not body:
-            body = {"error": err.read_text(encoding="utf-8").strip()[-600:]}
-        return rc, body if isinstance(body, dict) else {"result": body}
+            err_text = err.read_text(encoding="utf-8").strip()[-600:]
+            if timed_out and not err_text:
+                err_text = f"command timed out after {timeout}s"
+            body = {"error": err_text}
+        result = body if isinstance(body, dict) else {"result": body}
+        if timed_out:
+            result.setdefault("subprocess_timed_out", True)
+        return rc, result
 
     def submit_job(self,
                    *args: str,
@@ -609,6 +629,59 @@ def age_s(start_time: str | None) -> float | None:
 
 
 # ------------------------------------------------------------------ run
+
+
+def _wait_timeout_outcome(
+    *,
+    timed_out_in: str | None,
+    limit_s: float,
+    admission_limit_s: float | None,
+    has_split: bool,
+    saw_split: bool,
+    active_used: float = 0.0,
+    admission_used: float = 0.0,
+    elapsed_s: float = 0.0,
+    no_split_progress: bool = False,
+) -> str | None:
+    """Decide whether a timed-out `job wait` chunk ends the wait.
+
+    Returns `"admission_timed_out"`, `"timed_out"`, or `None` to poll again.
+    """
+    if timed_out_in == "wall_clock":
+        return "timed_out"
+    if admission_limit_s is None:
+        return "timed_out" if elapsed_s > limit_s else None
+
+    adm_remaining = admission_limit_s - admission_used
+    active_remaining = limit_s - active_used
+    stalled = has_split and no_split_progress
+    min_chunk = WAIT_POLL_S + 1
+
+    # Admission phase exhausted, or remaining tail is too short to poll again.
+    if timed_out_in == "admission":
+        if adm_remaining < min_chunk or stalled:
+            return "admission_timed_out"
+    elif has_split and timed_out_in is None and admission_limit_s > 0:
+        if adm_remaining <= 0 or (stalled and adm_remaining < min_chunk):
+            return "admission_timed_out"
+
+    # Active phase exhausted, stalled without a phase label, or wall-clock
+    # fallback when the backend never emits split timing fields.
+    if active_remaining <= 0:
+        return "timed_out"
+    if timed_out_in == "run" and (active_remaining < min_chunk or stalled):
+        return "timed_out"
+    if timed_out_in is None and stalled:
+        return "timed_out"
+    if not saw_split and elapsed_s > limit_s:
+        return "timed_out"
+
+    # Unconditional wall-clock ceiling so under-reported split chunks cannot
+    # spin unboundedly.
+    if elapsed_s > limit_s + admission_limit_s:
+        return ("admission_timed_out"
+                if timed_out_in == "admission" else "timed_out")
+    return None
 
 
 class Sweep:
@@ -1071,24 +1144,53 @@ class Sweep:
             # are busy): take any free slot, and keep followers on its profile.
             return take()
 
-    def wait(self,
-             job_id: str,
-             until: str,
-             profile: str | None,
-             limit_s: float,
-             fail_on: str | None = None,
-             default_fail: bool = True,
-             alive: Callable[[], bool] | None = None) -> tuple[int, dict]:
+    def wait(
+        self,
+        job_id: str,
+        until: str,
+        profile: str | None,
+        limit_s: float,
+        fail_on: str | None = None,
+        default_fail: bool = True,
+        alive: Callable[[], bool] | None = None,
+        admission_limit_s: float | None = None,
+        on_admission_wait: Callable[[float], None] | None = None
+    ) -> tuple[int, dict]:
         """`job wait` in short calls until it settles, `limit_s` or a stop.
 
         With `alive`, it is asked between calls; once it says no, the wait
         ends with SERVER_GONE. A client pinned beside a server whose node was
         reclaimed can never be scheduled, so its own wait would run to
-        `limit_s` (hours) while nothing is measured.
+        `limit_s` (hours) while nothing is measured. With `admission_limit_s`,
+        cluster admission wait reported by `compute job wait --admission-timeout`
+        is tracked separately from `limit_s` so shared-queue stalls do not burn
+        the startup timeout.
         """
-        deadline = time.monotonic() + limit_s
+        started = time.monotonic()
+        admission_used = 0.0
+        active_used = 0.0
+        saw_split = False
         while True:
-            tail = ["--until", until, "--timeout", str(WAIT_CHUNK_S)]
+            chunk_start = time.monotonic()
+            if admission_limit_s is not None:
+                active_chunk = max(
+                    1, int(min(WAIT_CHUNK_S, max(1.0, limit_s - active_used))))
+                adm_chunk = max(
+                    0,
+                    int(
+                        min(WAIT_CHUNK_S,
+                            max(0.0, admission_limit_s - admission_used))))
+                tail = [
+                    "--until", until, "--timeout",
+                    str(active_chunk), "--admission-timeout",
+                    str(adm_chunk)
+                ]
+                # `job wait` tracks admission and active spells separately and
+                # resets them on preemption, so one call can span both phases.
+                wait_timeout = active_chunk + adm_chunk + 120
+            else:
+                tail = ["--until", until, "--timeout", str(WAIT_CHUNK_S)]
+                wait_timeout = WAIT_CHUNK_S + 120
             if fail_on:
                 tail += ["--fail-on-log", fail_on]
             if not default_fail:
@@ -1098,11 +1200,47 @@ class Sweep:
                                     "--job-id",
                                     job_id,
                                     profile=profile,
-                                    timeout=WAIT_CHUNK_S + 120,
+                                    timeout=wait_timeout,
                                     tail=tail)
+            if rc == -1 and body.get("subprocess_timed_out"):
+                rc = Wait.TIMED_OUT
+            has_split = (body.get("admission_wait_sec") is not None
+                         or body.get("active_sec") is not None)
+            adm_sec = 0.0
+            act_sec = 0.0
+            if admission_limit_s is not None:
+                if has_split:
+                    saw_split = True
+                    adm_sec = float(body.get("admission_wait_sec") or 0.0)
+                    act_sec = float(body.get("active_sec") or 0.0)
+                    admission_used += adm_sec
+                    active_used += act_sec
+                    if adm_sec > 0 and on_admission_wait is not None:
+                        on_admission_wait(adm_sec)
+                else:
+                    active_used += max(0.0, time.monotonic() - chunk_start)
             if rc != Wait.TIMED_OUT:
                 return rc, body
-            if self.stop.is_set() or time.monotonic() > deadline:
+            if self.stop.is_set():
+                return Wait.TIMED_OUT, body
+            decision = _wait_timeout_outcome(
+                timed_out_in=body.get("timed_out_in"),
+                limit_s=limit_s,
+                admission_limit_s=admission_limit_s,
+                active_used=active_used,
+                admission_used=admission_used,
+                elapsed_s=time.monotonic() - started,
+                has_split=has_split,
+                saw_split=saw_split,
+                no_split_progress=(has_split and adm_sec <= 0
+                                   and act_sec <= 0),
+            )
+            if decision == "admission_timed_out":
+                return Wait.TIMED_OUT, {
+                    **body,
+                    "outcome": "admission_timed_out",
+                }
+            if decision == "timed_out":
                 return Wait.TIMED_OUT, body
             if alive is not None and not alive():
                 return Wait.SERVER_GONE, {"outcome": "server_gone"}
@@ -1124,9 +1262,20 @@ class Sweep:
             # A recipe that skips serve_vllm.sh would serve the bare image.
             stages.append((f"log:{PATCHES_APPLIED}", SERVER_FAILED))
         stages.append((f"log:{SERVER_READY}", SERVER_FAILED))
+
+        def record_admission(seconds: float) -> None:
+            total = round(
+                float(server.get("admission_wait_s") or 0.0) + seconds, 1)
+            self.note(server, admission_wait_s=total)
+
         for until, fail_on in stages:
-            rc, body = self.wait(job_id, until, server["profile"],
-                                 self.args.start_timeout, fail_on)
+            rc, body = self.wait(job_id,
+                                 until,
+                                 server["profile"],
+                                 self.args.start_timeout,
+                                 fail_on,
+                                 admission_limit_s=self.args.admission_timeout,
+                                 on_admission_wait=record_admission)
             if rc != Wait.REACHED:
                 why = body.get("line") or body.get("outcome") or body.get(
                     "error") or f"job wait exit {rc}"
@@ -2178,7 +2327,17 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    action="store_true",
                    help="book nothing: every server uses the active profile")
     r.add_argument("--colocate-requests", default="cpu=4,memory=16Gi")
-    r.add_argument("--start-timeout", type=float, default=3600.0)
+    r.add_argument(
+        "--start-timeout",
+        type=float,
+        default=3600.0,
+        help="seconds a server may take to serve once admitted; "
+        "cluster admission wait is tracked under --admission-timeout")
+    r.add_argument("--admission-timeout",
+                   type=float,
+                   default=ADMISSION_TIMEOUT_S,
+                   help="seconds a server may wait for cluster admission "
+                   "without counting against --start-timeout")
     r.add_argument("--server-restarts",
                    type=int,
                    default=SERVER_RESTARTS,
@@ -2229,6 +2388,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
             p.error("--server-restarts must be >= 0")
         if not (math.isfinite(args.slot_wait_s) and args.slot_wait_s >= 0):
             p.error("--slot-wait-s must be a finite number >= 0")
+        if args.admission_timeout < 0:
+            p.error("--admission-timeout must be >= 0")
         if re.search(r"[^a-z0-9-]", args.name.lower()):
             p.error("--name may hold only letters, digits and '-'")
         if not args.plan and not args.client_args:

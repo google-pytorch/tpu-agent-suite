@@ -301,7 +301,8 @@ arm's kept servers hold its slot until its own step 7.
    materialized, `patches` as `[plugin.patch]`, `[candidate_<cid>.patch]` when non-empty, the arm's
    `patches`, or none, `hardware`, `sweep`, `results_json`), `<out>/REPORT.md` (one table per shape:
    cells x arms, deltas, servers per arm, each arm's plugin ref and sha, `patches`, or
-   `candidate_id`, its `server_args` and its patch outcome, hardware), and
+   `candidate_id`, its `server_args` and its patch outcome, hardware, plus per-server `restarts`
+   and `admission_wait_s` when recorded in `sweep_status.json`), and
    `<out>/serving_bench_request.json`: the request with `hardware` and `plan` filled, each arm's
    `plugin`, `patches`, or `candidate_id` as sent. When `shards[].hardware` is `null`, set the
    `measured` result's top-level `hardware` to `"unknown"` only, and omit `hardware` from
