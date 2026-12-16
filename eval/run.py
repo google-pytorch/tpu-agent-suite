@@ -36,6 +36,7 @@ import threading
 import time
 import tomllib
 import urllib.request
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -2767,8 +2768,8 @@ def resolve_env_slug(run_label: str | None = None) -> str:
     run_id = os.environ.get("GITHUB_RUN_ID")
     if run_id:
         return f"gh-{run_id}"
-    build_id = os.environ.get("BUILD_ID")
-    if build_id:
+    build_id = (os.environ.get("BUILD_ID") or "").strip()
+    if build_id and not build_id.startswith("$"):
         return f"cb-{build_id[:8]}"
     return "local"
 
@@ -2783,7 +2784,8 @@ def generate_job_name(
     kb_blackout: dict[str, Any] | None = None,
 ) -> str:
     """Generate a clean, descriptive Harbor job name: {target}_{sut}_{env}_{timestamp}."""
-    ts = timestamp or datetime.now().strftime("%Y%m%d-%H%M%S")
+    ts = timestamp or (
+        f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}")
     if getattr(args, "job_name", None):
         if kb_blackout:
             # Each blackout spec runs as its own job from the same config; the

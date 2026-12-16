@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -3043,6 +3044,23 @@ class TestJobNameGeneration(unittest.TestCase):
         self.assertEqual(
             name, "smoke-check_agy-agent-suite-v6e_local_20260930-050000")
 
+    def test_generate_job_name_unique_within_same_second(self) -> None:
+        cfg = {"agents": [{"name": "claude-code"}]}
+        cfg_path = Path("eval/configs/claude-code/agent-suite.yaml")
+        fixed_now = datetime(2026, 12, 15, 17, 45, 0)
+        with patch.object(_RUN_MOD, "datetime") as mock_dt:
+            mock_dt.now.return_value = fixed_now
+            for job_name in (None, "manual-hc"):
+                args = argparse.Namespace(task=None,
+                                          suite=None,
+                                          dataset="smoke-check",
+                                          job_name=job_name)
+                n1 = generate_job_name(cfg, cfg_path, args)
+                n2 = generate_job_name(cfg, cfg_path, args)
+                self.assertNotEqual(n1, n2)
+                self.assertRegex(n1, r"_20261215-174500-[0-9a-f]{6}$")
+                self.assertRegex(n2, r"_20261215-174500-[0-9a-f]{6}$")
+
     def test_accelerator_slug_resolution(self) -> None:
         self.assertEqual(resolve_accelerator_slug({}), "")
         self.assertEqual(
@@ -5161,6 +5179,8 @@ class TestGcsDataset(unittest.TestCase):
         with patch.dict(os.environ, {"BUILD_ID": "0123456789abcdef"},
                         clear=True):
             self.assertEqual(resolve_env_slug(), "cb-01234567")
+        with patch.dict(os.environ, {"BUILD_ID": "$BUILD_ID"}, clear=True):
+            self.assertEqual(resolve_env_slug(), "local")
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(resolve_env_slug(), "local")
         # A run label stays one `_`-separated segment of the job name.
@@ -5263,8 +5283,9 @@ class TestGcsDataset(unittest.TestCase):
         self.assertEqual(data["dataset"]["uri"], self.URI)
         self.assertRegex(data["dataset"]["digest"], r"^sha256:[0-9a-f]{64}$")
         job = data["jobs"][0]
-        self.assertRegex(job.pop("job_name"),
-                         r"^csat_cc-agent-suite_v0\.8\.0-rc1_\d{8}-\d{6}$")
+        self.assertRegex(
+            job.pop("job_name"),
+            r"^csat_cc-agent-suite_v0\.8\.0-rc1_\d{8}-\d{6}-[0-9a-f]{6}$")
         self.assertEqual(
             job, {
                 "config": str(self.temp_dir / "cfg.yaml"),
