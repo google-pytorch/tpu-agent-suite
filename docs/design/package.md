@@ -192,7 +192,9 @@ exists.
 
 `package.release.json` describes a release. It does not describe the prose units in it.
 
-- **Identity:** `name`, `version`, `display_name`, `description` and `author`.
+- **Identity:** `name`, `version`, `display_name`, `description`, `author`, and
+  optional `logo` (a package-relative image path that must also be covered by
+  `copy`).
 - **What ships:** `skills`, a list of names, and `copy`, for files that no
   prose unit declares but that must ship anyway, such as `schemas` and
   `data/tpu-knowledge-base`.

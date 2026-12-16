@@ -4,12 +4,14 @@
   "display_name": "TPU agent suite train",
   "description": "Experimental training optimization build of tpu-agent-suite",
   "author": "Accelerator Agents Team",
+  "logo": "assets/logo.svg",
   "skills": [
     "tpu-train-hillclimb",
     "tpu-agent-export-trajectory",
     "tpu-train-roofline"
   ],
   "copy": [
+    "assets",
     "schemas",
     "environment",
     "data/tpu-knowledge-base"

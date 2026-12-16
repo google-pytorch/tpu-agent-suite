@@ -126,26 +126,26 @@ class AntigravityBuild(base.HarnessBuild):
         declared_tools = package_loader.get_declared_tools(
             package_dir, manifest)
         tool_map = self.tool_map()
-        jsonio.write_json(
-            output / "plugin.json",
-            {
-                "name":
-                manifest["name"],
-                "displayName":
-                manifest.get("display_name", manifest["name"]),
-                "version":
-                manifest["version"],
-                "description":
-                manifest["description"],
-                "author":
-                harness_rules.package_author(manifest),
-                "suggestedPrompts": [
-                    str(p)[:128]
-                    for p in (manifest.get("suggested_prompts")
-                              or [harness_rules.default_prompt(package_dir)])
-                ],
-            },
-        )
+        plugin_manifest: dict[str, Any] = {
+            "name":
+            manifest["name"],
+            "displayName":
+            manifest.get("display_name", manifest["name"]),
+            "version":
+            manifest["version"],
+            "description":
+            manifest["description"],
+            "author":
+            harness_rules.package_author(manifest),
+            "suggestedPrompts": [
+                str(p)[:128]
+                for p in (manifest.get("suggested_prompts")
+                          or [harness_rules.default_prompt(package_dir)])
+            ],
+        }
+        if manifest.get("logo"):
+            plugin_manifest["logo"] = manifest["logo"]
+        jsonio.write_json(output / "plugin.json", plugin_manifest)
 
         prompt_contracts.write_skill_documents(output / "skills", package_dir,
                                                manifest, target)

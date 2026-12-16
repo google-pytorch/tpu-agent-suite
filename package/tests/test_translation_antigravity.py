@@ -77,6 +77,8 @@ class TestAntigravityTranslationParity(TranslationParityBase,
         self.assertEqual(plugin["name"], self.manifest["name"])
         self.assertEqual(plugin["version"], self.manifest["version"])
         self.assertEqual(plugin["description"], self.manifest["description"])
+        self.assertEqual(plugin.get("logo"), self.manifest["logo"])
+        self.assertTrue((self.dist_dir / self.manifest["logo"]).is_file())
 
     def test_install_plan_writes_only_workspace_memory(self):
         """Antigravity needs no settings merge or TOML write, only the memory block."""

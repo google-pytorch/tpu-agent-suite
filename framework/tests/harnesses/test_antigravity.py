@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import pathlib
 import sys
+import tempfile
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -25,6 +26,9 @@ if str(REPO_ROOT) not in sys.path:
 
 from framework import frontmatter  # noqa: E402
 from framework import harnesses  # noqa: E402
+from framework import jsonio  # noqa: E402
+from framework import utils  # noqa: E402
+from framework.builder import package_loader  # noqa: E402
 from framework.tests.harnesses import conformance  # noqa: E402
 
 
@@ -78,6 +82,55 @@ class AntigravityTest(conformance.HarnessConformance):
             builder.frontmatter(quoted, [], tool_map), "sample-agent.md")
         self.assertEqual(parsed["name"], "sample-agent")
         self.assertEqual(parsed["description"], quoted["description"])
+
+    def test_load_package_rejects_missing_or_unbundled_logo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = pathlib.Path(tmp) / "pkg"
+            (pkg / "skills" / "entry").mkdir(parents=True)
+            (pkg / "skills" / "entry" / "SKILL.md").write_text(
+                "---\nname: entry\ndescription: Entry\n---\nBody.\n",
+                encoding="utf-8")
+            (pkg / "environment").mkdir()
+            (pkg / "environment" / "questions.json").write_text(
+                '{"questions": []}\n', encoding="utf-8")
+            (pkg / "schemas").mkdir()
+            (pkg / "schemas" / "env.json").write_text('{"type": "object"}\n',
+                                                      encoding="utf-8")
+            base_manifest = {
+                "name":
+                "sample-pkg",
+                "version":
+                "1.0.0",
+                "description":
+                "Test",
+                "skills": ["entry"],
+                "copy": ["schemas", "environment"],
+                "environment": {
+                    "questions": "environment/questions.json",
+                    "schema": "schemas/env.json",
+                },
+                "compatibility_targets": [{
+                    "name": "antigravity-1.0",
+                    "harness": "antigravity",
+                    "versions": ">=1.0.0,<2.0.0",
+                }],
+            }
+            jsonio.write_json(pkg / "package.release.json", {
+                **base_manifest, "logo": "assets/missing.svg"
+            })
+            with self.assertRaisesRegex(utils.TpuAgentSuiteError,
+                                        "missing manifest logo"):
+                package_loader.load_package(pkg)
+
+            (pkg / "assets").mkdir()
+            (pkg / "assets" / "logo.svg").write_text("<svg/>",
+                                                     encoding="utf-8")
+            jsonio.write_json(pkg / "package.release.json", {
+                **base_manifest, "logo": "assets/logo.svg"
+            })
+            with self.assertRaisesRegex(utils.TpuAgentSuiteError,
+                                        "not covered by 'copy'"):
+                package_loader.load_package(pkg)
 
 
 if __name__ == "__main__":

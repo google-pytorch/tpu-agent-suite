@@ -524,6 +524,17 @@ def load_package(package_dir: Path,
         package_checks.validate_resource_tokens(block, package_dir, label,
                                                 shipped_by_any, assets)
 
+    logo_rel = manifest.get("logo")
+    if logo_rel is not None:
+        logo_path = utils.rooted(package_dir, logo_rel, "manifest logo")
+        if not logo_path.is_file():
+            raise utils.TpuAgentSuiteError(
+                f"missing manifest logo file: {logo_path}")
+        if not package_checks.covers(assets, logo_rel, package_dir):
+            raise utils.TpuAgentSuiteError(
+                f"manifest logo {logo_rel!r} is not covered by 'copy' and will not ship"
+            )
+
     return manifest
 
 

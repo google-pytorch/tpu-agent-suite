@@ -207,6 +207,7 @@ class TrainManifestParityTest(unittest.TestCase):
     SHARED_KEYS = (
         "version",
         "author",
+        "logo",
         "copy",
         "environment",
         "hillclimber",

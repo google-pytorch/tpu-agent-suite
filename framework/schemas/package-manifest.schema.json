@@ -26,6 +26,11 @@
       "type": "string",
       "description": "Author or owning team."
     },
+    "logo": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Package-relative path to a bundled plugin logo asset (e.g. assets/logo.svg); must also be covered by 'copy'."
+    },
     "copy": {
       "type": "array",
       "items": { "type": "string" },
