@@ -426,6 +426,104 @@ class TestPureFunctions(unittest.TestCase):
         self.assertIn("--avoid rule 8192:*:64", skipped[0]["error"])
         self.assertIn("max_concurrency_limit 64", skipped[1]["error"])
 
+    def test_only_cells_keeps_the_points_and_their_seeds(self):
+        rules = serving_benchmark.parse_avoid_rules("8192:1024:512",
+                                                    "--only-cells")
+        kept, skipped = serving_benchmark.filter_c_range(8192,
+                                                         1024,
+                                                         [256, 512, 1024],
+                                                         only_cells=rules)
+        self.assertEqual(kept, [512])
+        self.assertEqual([s["concurrency"] for s in skipped], [256, 1024])
+        self.assertTrue(
+            all(s["error"] == serving_benchmark.NOT_A_SCREENING_POINT
+                for s in skipped))
+        self.assertTrue(serving_benchmark.screened_out(skipped))
+        self.assertFalse(serving_benchmark.screened_out([]))
+        with self.assertRaisesRegex(ValueError, "--only-cells rule"):
+            serving_benchmark.parse_avoid_rules("8192:1024", "--only-cells")
+        args = serving_benchmark.parse_args([
+            "--output-dir", "o", "--isl-osl", "8192:1024", "--concurrency",
+            "256,512,1024", "--only-cells", "8192:1024:512",
+            "--prompts-per-concurrency", "4"
+        ])
+        self.assertEqual(serving_benchmark.sweep_mode(args), "screening")
+        self.assertEqual(serving_benchmark.prompts_for(args, 512), 2048)
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()):
+            serving_benchmark.parse_args([
+                "--output-dir", "o", "--workload", "agentx", "--only-cells",
+                "8192:1024:512"
+            ])
+
+    def test_only_cells_rejects_rules_matching_no_grid_cell(self):
+        cases = (
+            (
+                "missing concurrency",
+                "512:128",
+                "1,4,8",
+                "512:128:16",
+                "512:128:16",
+            ),
+            (
+                "one missing concurrency among multiple rules",
+                "512:128",
+                "1,4,8",
+                "512:128:4,512:128:16",
+                "512:128:16",
+            ),
+            (
+                "missing shape",
+                "512:128",
+                "1,4,8",
+                "1024:128:4",
+                "1024:128:4",
+            ),
+            (
+                "empty rule list",
+                "512:128",
+                "1,4,8",
+                " , ",
+                "names no cell",
+            ),
+        )
+        for label, isl_osl, conc, only_cells, expected in cases:
+            with self.subTest(case=label):
+                stderr = io.StringIO()
+                with self.assertRaises(SystemExit), \
+                        contextlib.redirect_stderr(stderr):
+                    serving_benchmark.parse_args([
+                        "--output-dir", "o", "--isl-osl", isl_osl,
+                        "--concurrency", conc, "--only-cells", only_cells
+                    ])
+                self.assertIn(expected, stderr.getvalue())
+
+    def test_only_cells_runs_before_max_model_len_for_unselected_shapes(self):
+        # An unselected shape exceeding max_model_len is screened out, not failed.
+        rules = serving_benchmark.parse_avoid_rules("512:128:4",
+                                                    "--only-cells")
+        kept, skipped = serving_benchmark.filter_c_range(32768,
+                                                         1024, [1, 4, 8],
+                                                         max_model_len=8192,
+                                                         only_cells=rules)
+        self.assertEqual(kept, [])
+        self.assertEqual([s["concurrency"] for s in skipped], [1, 4, 8])
+        self.assertTrue(serving_benchmark.screened_out(skipped))
+
+        # A selected cell exceeding max_model_len still fails with max_model_len.
+        over_rules = serving_benchmark.parse_avoid_rules(
+            "32768:1024:4", "--only-cells")
+        kept2, skipped2 = serving_benchmark.filter_c_range(
+            32768, 1024, [1, 4, 8], max_model_len=8192, only_cells=over_rules)
+        self.assertEqual(kept2, [])
+        self.assertFalse(serving_benchmark.screened_out(skipped2))
+        by_c = {s["concurrency"]: s for s in skipped2}
+        self.assertEqual(by_c[1]["error"],
+                         serving_benchmark.NOT_A_SCREENING_POINT)
+        self.assertIn("max_model_len 8192", by_c[4]["error"])
+        self.assertEqual(by_c[8]["error"],
+                         serving_benchmark.NOT_A_SCREENING_POINT)
+
     def test_check_early_stop(self):
 
         def _cell(conc: int, tps: float) -> dict[str, object]:
@@ -769,6 +867,7 @@ class TestEndToEnd(unittest.TestCase):
                         "--replicates", "2")
         self.assertEqual(rc, serving_benchmark.EXIT_OK)
         full = json.loads((self.out / "summary.json").read_text())
+        # As the client wrote it when its server went during c=4.
         lost = dict(full,
                     status="failed",
                     error="the server stopped "
@@ -791,11 +890,31 @@ class TestEndToEnd(unittest.TestCase):
         cells = {c["cell"]: c for c in summary["cells"]}
         self.assertTrue(cells["isl512_osl128_c1"]["resumed"])
         self.assertEqual(cells["isl512_osl128_c1"]["seeds"], [42, 43])
+        # c=4 failed and c=8 had other seeds: both run again, at the seeds
+        # the full grid gives them.
         seeds = [c[c.index("--seed") + 1] for c in self._calls()]
         self.assertEqual(seeds, ["44", "45", "46", "47"])
         self.assertEqual(cells["isl512_osl128_c8"]["seeds"], [46, 47])
         self.assertNotIn("resumed_cells", summary["settings"])
         self.assertEqual(summary["settings"], full["settings"])
+
+    def test_only_cells_runs_the_screening_points(self):
+        rc = self._main("--isl-osl", "512:128,1024:128,2048:256",
+                        "--concurrency", "1,4,8", "--only-cells", "512:128:4")
+        self.assertEqual(rc, serving_benchmark.EXIT_OK)
+        summary = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual(summary["status"], "ok")
+        self.assertEqual(summary["settings"]["sweep_mode"], "screening")
+        by_cell = {c["cell"]: c for c in summary["cells"]}
+        self.assertEqual(by_cell["isl512_osl128_c4"]["status"], "ok")
+        self.assertEqual(by_cell["isl1024_osl128_c4"]["status"], "skipped")
+        # 2048:256 exceeds max_model_len, but is screened out so it fails nothing.
+        self.assertEqual(by_cell["isl2048_osl256_c4"]["status"], "skipped")
+        self.assertEqual(by_cell["isl2048_osl256_c4"]["error"],
+                         serving_benchmark.NOT_A_SCREENING_POINT)
+        # The one cell run has the seed the full grid gives it.
+        (call, ) = self._calls()
+        self.assertEqual(call[call.index("--seed") + 1], "43")
 
     def test_healthcheck_only_proxy_serves_and_503_health_does_not_fall_back(
             self):

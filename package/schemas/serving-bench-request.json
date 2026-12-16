@@ -391,6 +391,20 @@
       },
       "description": "bench: only these isl:osl shapes of the workload's --isl-osl. Absent: every shape."
     },
+    "points": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^\\d+:\\d+:\\d+$"
+      },
+      "description": "bench: a screening read of only these isl:osl:concurrency cells, on one plan for every arm. The workload's --isl-osl stays unchanged and the cells go to the client's --only-cells (serving_benchmark.py), which keeps each cell's seed from the full grid. A point whose shape or concurrency the workload lacks is invalid_input. Absent: every cell."
+    },
+    "prompts_per_concurrency": {
+      "type": "integer",
+      "minimum": 4,
+      "description": "bench: serving_benchmark.py --prompts-per-concurrency for every cell, in place of the workload's (10 when it sets none). A screening read uses 4."
+    },
     "profile": {
       "type": "boolean",
       "default": true,
@@ -746,6 +760,39 @@
           "sweep_dir": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-serving-bench/accuracy/stack/sweep"
         }
       ]
+    },
+    {
+      "run_id": "20260921T120000Z-abcdef012345",
+      "action": "bench",
+      "engine": "vllm",
+      "label": "serving-r1",
+      "model": "zai-org/GLM-5.2-FP8",
+      "tpu": {
+        "accelerator_type": "tpu7x-8",
+        "topology": "2x2x2"
+      },
+      "hardware": "tpu7x|2x2x1|8|<registry>/vllm-torchtpu@sha256:3f2a",
+      "arms": [
+        {
+          "label": "stack",
+          "baseline": true,
+          "image": "<registry>/vllm-torchtpu@sha256:3f2a"
+        },
+        {
+          "label": "s1-1-mns256",
+          "image": "<registry>/vllm-torchtpu@sha256:3f2a",
+          "server_args": [
+            "--max-num-seqs=256"
+          ]
+        }
+      ],
+      "bench_request": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-model-onboarding/inference/bench_request.json",
+      "points": [
+        "1024:1024:32",
+        "1024:1024:64"
+      ],
+      "prompts_per_concurrency": 4,
+      "profile": false
     }
   ]
 }

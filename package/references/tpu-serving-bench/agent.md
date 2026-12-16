@@ -115,6 +115,13 @@ Client args without `--model` or `--tokenizer` get `--model <model> --tokenizer 
 reports its local weights path, which the client pod does not have.
 With `shapes`, keep only those `isl:osl` pairs in `--isl-osl`; a listed shape the workload lacks is
 `invalid_input`. The arm's `image` and patches replace any image or patches the record names.
+With `points`, keep `--isl-osl` unchanged (so each kept cell keeps its seed from the full grid) and
+add `--only-cells <the points, comma-joined>` to the client args; a point whose shape or
+concurrency the workload lacks is `invalid_input` (`serving_benchmark.py` rejects it). With
+`prompts_per_concurrency`, set `--prompts-per-concurrency <n>` in the client args in place of the
+workload's, and drop any `--num-prompts`. Both go into the plan, so every arm, and a companion
+request given that `plan`, runs the same cells and seeds. A bench with `points` is a screening
+read: say so in `summary` and `REPORT.md`.
 
 The session's slots are the ones its compute profiles declare, never measured: the first claim or
 sweep writes `parallel.json` from them when there is none. How slots are selected depends on

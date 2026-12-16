@@ -298,7 +298,9 @@ def parse_ints(spec: str) -> list[int]:
 
 
 def parse_avoid_rules(
-        spec: str) -> list[tuple[int | None, int | None, int | None, str]]:
+    spec: str,
+    flag: str = "--avoid"
+) -> list[tuple[int | None, int | None, int | None, str]]:
     """Parses comma-separated 'isl:osl:c' patterns ('*' matches any value)."""
     rules: list[tuple[int | None, int | None, int | None, str]] = []
     for raw in (spec or "").split(","):
@@ -308,7 +310,7 @@ def parse_avoid_rules(
         parts = raw.split(":")
         if len(parts) != 3:
             raise ValueError(
-                f"--avoid rule must be isl:osl:c (use * for any), got {raw!r}")
+                f"{flag} rule must be isl:osl:c (use * for any), got {raw!r}")
         parsed: list[int | None] = []
         for p in parts:
             p = p.strip()
@@ -331,7 +333,7 @@ def avoid_rule_for(
     concurrency: int,
     rules: list[tuple[int | None, int | None, int | None, str]],
 ) -> str | None:
-    """Returns the first matching --avoid rule string, or None."""
+    """Returns the first matching isl:osl:c rule string, or None."""
     for r_isl, r_osl, r_c, raw in rules:
         if ((r_isl is None or r_isl == isl) and (r_osl is None or r_osl == osl)
                 and (r_c is None or r_c == concurrency)):
@@ -352,6 +354,11 @@ def skipped_cell(isl: int, osl: int, concurrency: int,
     }
 
 
+# Why a cell `--only-cells` leaves out is skipped. A shape it leaves no cell
+# of is not run, and fails nothing.
+NOT_A_SCREENING_POINT = "not a screening point (--only-cells)"
+
+
 def filter_c_range(
     isl: int,
     osl: int,
@@ -361,21 +368,30 @@ def filter_c_range(
     range_ratio: float = 0.0,
     max_concurrency_limit: int | None = None,
     avoid_rules: list[tuple[int | None, int | None, int | None, str]] = (),
+    only_cells: list[tuple[int | None, int | None, int | None, str]] = (),
 ) -> tuple[list[int], list[dict[str, Any]]]:
     """Static filter: adjusts c_range for (isl, osl) before running.
+
+    `only_cells`, when given, keeps only the cells one of its rules matches;
+    the cells kept keep their place, so their seeds, in the full grid.
 
     Returns (kept_c_range, skipped_cells).
     """
     needed = (max_sampled_len(isl, range_ratio) +
               max_sampled_len(osl, range_ratio))
-    if max_model_len and needed > max_model_len:
-        err = (f"ISL+OSL up to {needed} tokens exceeds the server's "
-               f"max_model_len {max_model_len}")
-        return [], [skipped_cell(isl, osl, c, err) for c in c_range]
+    over_len = (f"ISL+OSL up to {needed} tokens exceeds the server's "
+                f"max_model_len {max_model_len}"
+                if max_model_len and needed > max_model_len else None)
 
     kept: list[int] = []
     skipped: list[dict[str, Any]] = []
     for c in c_range:
+        if only_cells and avoid_rule_for(isl, osl, c, only_cells) is None:
+            skipped.append(skipped_cell(isl, osl, c, NOT_A_SCREENING_POINT))
+            continue
+        if over_len is not None:
+            skipped.append(skipped_cell(isl, osl, c, over_len))
+            continue
         if max_concurrency_limit is not None and c > max_concurrency_limit:
             skipped.append(
                 skipped_cell(
@@ -432,6 +448,13 @@ def check_early_stop(
                     f"({gain_curr:+.1f}% < {stop_below_gain_pct:.1f}% vs best "
                     f"{best_curr:.1f} for 2 steps)")
     return None
+
+
+def screened_out(shape_cells: list[dict[str, Any]]) -> bool:
+    """Whether `--only-cells` left this shape no cell: it is not judged."""
+    return bool(shape_cells) and all(
+        c.get("status") == "skipped"
+        and c.get("error") == NOT_A_SCREENING_POINT for c in shape_cells)
 
 
 def shape_ok(shape_cells: list[dict[str, Any]], stop_on_failure: bool) -> bool:
@@ -614,8 +637,11 @@ def client_name(args: argparse.Namespace) -> str:
 
 
 def sweep_mode(args: argparse.Namespace) -> str:
-    """`exploratory` when any flag may skip a point, else `fixed`: only a
-    fixed sweep is comparable across a study's arms."""
+    """`screening` for an `--only-cells` read of some cells; else
+    `exploratory` when any flag may skip a point, else `fixed`: only a fixed
+    sweep is comparable across a study's arms."""
+    if getattr(args, "only_cells_rules", None):
+        return "screening"
     return ("exploratory" if args.stop_below_gain_pct is not None
             or args.stop_on_failure or args.avoid_rules else "fixed")
 
@@ -1986,6 +2012,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    default="",
                    help="Static filter: comma-separated isl:osl:c rules to "
                    "skip (* matches any, e.g. 8192:*:64)")
+    p.add_argument("--only-cells",
+                   default="",
+                   help="Static filter: comma-separated isl:osl:c cells to "
+                   "run (* matches any); every other cell is skipped. The "
+                   "cells kept keep their full-grid seeds; the sweep is a "
+                   "`screening` read")
     p.add_argument("--resume-cells",
                    type=Path,
                    default=None,
@@ -2043,6 +2075,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             flag for flag, value in (
                 ("--isl-osl", args.isl_osl),
                 ("--avoid", args.avoid),
+                ("--only-cells", args.only_cells),
                 ("--resume-cells", args.resume_cells),
                 ("--stop-below-gain-pct", args.stop_below_gain_pct),
                 ("--stop-on-failure", args.stop_on_failure),
@@ -2070,8 +2103,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         args.cells = parse_cells(args.isl_osl or "1024:128")
         args.concurrencies = parse_ints(args.concurrency)
         args.avoid_rules = parse_avoid_rules(args.avoid)
+        args.only_cells_rules = parse_avoid_rules(args.only_cells,
+                                                  "--only-cells")
     except ValueError as e:
         p.error(str(e))
+    if args.only_cells and not args.only_cells_rules:
+        p.error(f"--only-cells names no cell: {args.only_cells!r}")
+    if args.only_cells_rules:
+        unmatched = [
+            rule[3] for rule in args.only_cells_rules if not any(
+                avoid_rule_for(isl, osl, c, [rule]) is not None
+                for isl, osl in args.cells for c in args.concurrencies)
+        ]
+        if unmatched:
+            p.error("--only-cells rule(s) match no cell in "
+                    f"--isl-osl x --concurrency: {', '.join(unmatched)}")
     if args.engine == "custom_fastapi":
         if not args.model:
             p.error("--engine custom_fastapi needs --model: the server has "
@@ -2230,6 +2276,10 @@ def main(argv: list[str] | None = None) -> int:
             args.max_concurrency_limit,
             "avoid":
             args.avoid or None,
+            "only_cells":
+            args.only_cells or None,
+            "prompts_per_concurrency":
+            args.prompts_per_concurrency,
             "stop_below_gain_pct":
             args.stop_below_gain_pct,
             "stop_on_failure":
@@ -2276,6 +2326,7 @@ def main(argv: list[str] | None = None) -> int:
             range_ratio=args.range_ratio,
             max_concurrency_limit=args.max_concurrency_limit,
             avoid_rules=args.avoid_rules,
+            only_cells=args.only_cells_rules,
         ))
         ok_cells: list[dict[str, Any]] = []
         stop_error: str | None = None
@@ -2333,7 +2384,9 @@ def main(argv: list[str] | None = None) -> int:
                         cells +
                         sorted(shape_cells, key=lambda c: c["concurrency"])
                     })
-        if not shape_ok(shape_cells, args.stop_on_failure):
+        if not shape_ok(
+                shape_cells,
+                args.stop_on_failure) and not screened_out(shape_cells):
             shapes_ok = False
         shape_cells.sort(key=lambda c: c["concurrency"])
         cells.extend(shape_cells)

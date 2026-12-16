@@ -362,7 +362,9 @@ class FakeCompute:
             max_model_len=MODEL["max_model_len"],
             max_concurrency_limit=int(limit) if limit else None,
             avoid_rules=serving_benchmark.parse_avoid_rules(
-                _flag(argv, "--avoid") or ""))
+                _flag(argv, "--avoid") or ""),
+            only_cells=serving_benchmark.parse_avoid_rules(
+                _flag(argv, "--only-cells") or "", "--only-cells"))
         seed = int(_flag(argv, "--seed"))
         resumed = {}
         if _flag(argv, "--resume-cells"):
@@ -403,6 +405,8 @@ class FakeCompute:
             "seed": seed,
             "stop_on_failure": False
         }
+        if _flag(argv, "--only-cells"):
+            settings["only_cells"] = _flag(argv, "--only-cells")
         if sid in self.lost_after_first:
             self.lost_after_first.discard(sid)
             server["status"] = "FAILED"
@@ -1869,6 +1873,42 @@ class TestResilience(SweepCase):
         text = (sweep.out / "servers" / "s1.log").read_text()
         self.assertIn("returned nothing", text)
         self.assertIn("Traceback", text)
+
+    def test_only_cells_screens_out_unselected_shapes(self):
+        self.make_slots(1)
+        plan = self.plan(
+            "--isl-osl",
+            "8192:1024,1024:1024,32768:1024",
+            "--concurrency",
+            "1,8",
+            "--only-cells",
+            "8192:1024:8,1024:1024:1",
+            "--prompts-per-concurrency",
+            "4",
+        )
+        # 32768:1024 exceeds max_model_len, but is screened out by --only-cells.
+        self.assertEqual(set(plan["queue"]), {self.SID, "isl1024_osl1024"})
+        self.assertEqual(plan["settings"]["sweep_mode"], "screening")
+        self.assertEqual(plan["settings"]["prompts_per_concurrency"], 4)
+        fake = FakeCompute()
+        sweep = self.sweep(plan, fake, leader=())
+        # Each queued shape's client argv must pass serving_benchmark.parse_args.
+        for sid in plan["queue"]:
+            argv = sweep._shape_argv(sweep.by_id[sid], "http://127.0.0.1:8000",
+                                     "serving_bench")
+            parsed = serving_benchmark.parse_args(argv)
+            self.assertEqual(serving_benchmark.sweep_mode(parsed), "screening")
+        merged = self.run_quietly(sweep)
+        self.assertEqual(merged["status"], "ok", merged["error"])
+        self.assertEqual(merged["settings"]["sweep_mode"], "screening")
+        self.assertEqual(merged["settings"]["only_cells"],
+                         "8192:1024:8,1024:1024:1")
+        self.assertEqual(fake.ran[self.SID], [[f"{self.SID}_c8"]])
+        self.assertEqual(fake.ran["isl1024_osl1024"], [["isl1024_osl1024_c1"]])
+        # Unmatched --only-cells rules fail fast during plan creation.
+        with self.assertRaisesRegex(ValueError, "8192:1024:16"):
+            self.plan("--isl-osl", "8192:1024", "--concurrency", "1,8",
+                      "--only-cells", "8192:1024:16")
 
 
 if __name__ == "__main__":

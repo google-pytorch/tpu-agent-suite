@@ -370,6 +370,36 @@ class TestServingBenchSchemas(unittest.TestCase):
         stop = dict(_example(req_schema, "stop"), servers=served["servers"])
         self.assertEqual(utils.validate_instance(stop, req_schema), [])
 
+    def test_a_screening_read_names_its_cells_and_prompts(self):
+        """A screening read names target cells and prompts per concurrency."""
+        schema = _load(REQUEST)
+        screening = [e for e in schema["examples"] if "points" in e]
+        self.assertTrue(screening)
+        request = dict(
+            _example(schema, "bench"),
+            label="serving-r1",
+            points=["8192:1024:512", "8192:1024:1024"],
+            prompts_per_concurrency=4,
+            profile=False,
+        )
+        self.assertEqual(utils.validate_instance(request, schema), [])
+        for omitted in ("points", "prompts_per_concurrency"):
+            with self.subTest(omitted=omitted):
+                partial = {k: v for k, v in request.items() if k != omitted}
+                self.assertEqual(utils.validate_instance(partial, schema), [])
+        bad_cases = (
+            ("points", []),
+            ("points", ["8192:1024"]),
+            ("points", ["isl8192_osl1024_c512"]),
+            ("prompts_per_concurrency", 3),
+            ("prompts_per_concurrency", 4.5),
+        )
+        for field, bad in bad_cases:
+            with self.subTest(field=field, value=bad):
+                self.assertNotEqual(
+                    utils.validate_instance(dict(request, **{field: bad}),
+                                            schema), [])
+
     def test_each_outcome_owes_its_payload(self):
         schema = _load(RESULT)
         for status, fields in (("measured", ("arms", "replay", "report")),

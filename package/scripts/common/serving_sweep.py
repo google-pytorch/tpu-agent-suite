@@ -229,7 +229,7 @@ CLIENT_OUTPUTS = ("summary.json", "summary.md", "client.json", "exit_code")
 # Client flags this script sets: for every shape, and per shape from the
 # caller's (one shape each, at its own seed).
 SET_HERE = ("--base-url", "--output-dir", "--resume-cells")
-PER_SHAPE = ("--isl-osl", "--seed")
+PER_SHAPE = ("--isl-osl", "--seed", "--only-cells")
 # The cells a lost shape's next client keeps, shipped beside it.
 RESUME_INPUT = "resume_cells.json"
 # A server's fields in the merged summary: the first eight always, the rest
@@ -382,6 +382,26 @@ def shape_cost(client: argparse.Namespace, isl: int, osl: int,
         (osl + isl / 8) for c in c_range)
 
 
+def shape_only_cells(plan: dict[str, Any], shape: dict[str,
+                                                       Any]) -> str | None:
+    """The plan's `--only-cells` rules that match at least one cell of `shape`."""
+    spec = (plan.get("settings") or {}).get("only_cells")
+    if not spec:
+        return None
+    rules = serving_benchmark.parse_avoid_rules(spec, "--only-cells")
+    concs = sorted({
+        *shape.get("c_range", ()),
+        *(c["concurrency"] for c in shape.get("skipped", ())),
+    })
+    matched = [
+        rule[3] for rule in rules if any(
+            serving_benchmark.avoid_rule_for(shape["isl"], shape["osl"], c,
+                                             [rule]) is not None
+            for c in concs)
+    ]
+    return ",".join(matched) if matched else None
+
+
 def make_plan(client_args: list[str],
               max_model_len: int | None) -> dict[str, Any]:
     """The shapes to run, each with what its client will keep, and its seed."""
@@ -397,6 +417,7 @@ def make_plan(client_args: list[str],
             range_ratio=client.range_ratio,
             max_concurrency_limit=client.max_concurrency_limit,
             avoid_rules=client.avoid_rules,
+            only_cells=client.only_cells_rules,
         )
         shapes.append({
             "id":
@@ -440,6 +461,8 @@ def make_plan(client_args: list[str],
             "seed": client.seed,
             "max_concurrency_limit": client.max_concurrency_limit,
             "avoid": client.avoid or None,
+            "only_cells": client.only_cells or None,
+            "prompts_per_concurrency": client.prompts_per_concurrency,
             "stop_below_gain_pct": client.stop_below_gain_pct,
             "stop_on_failure": client.stop_on_failure,
             "sweep_mode": serving_benchmark.sweep_mode(client),
@@ -1330,14 +1353,30 @@ class Sweep:
 
     # -------------------------------------------------- shapes
 
+    def _shape_argv(self, shape: dict[str, Any], base_url: str,
+                    output_dir: str) -> list[str]:
+        """The caller's client flags, scoped to one shape and target URL."""
+        argv = without_flags(self.plan["client_args"], PER_SHAPE) + [
+            "--base-url",
+            base_url,
+            "--isl-osl",
+            f"{shape['isl']}:{shape['osl']}",
+            "--seed",
+            str(shape["seed"]),
+            "--output-dir",
+            output_dir,
+        ]
+        only_cells = shape_only_cells(self.plan, shape)
+        if only_cells:
+            argv += ["--only-cells", only_cells]
+        return argv
+
     def client_argv(self, server: dict[str, Any],
                     shape: dict[str, Any]) -> list[str]:
         """The caller's client flags, for this shape and this server."""
-        return without_flags(self.plan["client_args"], PER_SHAPE) + [
-            "--base-url", f"http://{server['job_id']}:{self.args.port}",
-            "--isl-osl", f"{shape['isl']}:{shape['osl']}", "--seed",
-            str(shape["seed"]), "--output-dir", CLIENT_DIR
-        ]
+        return self._shape_argv(shape,
+                                f"http://{server['job_id']}:{self.args.port}",
+                                CLIENT_DIR)
 
     def run_shape(self, server: dict[str, Any], sid: str) -> bool:
         """One shape's client beside `server`. False when the server is gone."""
@@ -1508,16 +1547,11 @@ class Sweep:
                     "id":
                     sid,
                     "argv":
-                    without_flags(self.plan["client_args"], PER_SHAPE) + [
-                        "--base-url",
+                    self._shape_argv(
+                        self.by_id[sid],
                         f"http://127.0.0.1:{args.port}",
-                        "--isl-osl",
-                        f"{self.by_id[sid]['isl']}:{self.by_id[sid]['osl']}",
-                        "--seed",
-                        str(self.by_id[sid]["seed"]),
-                        "--output-dir",
                         f"shards/{sid}/{CLIENT_DIR}",
-                    ],
+                    ),
                 } for sid in assigned],
             })
         seen_inputs: set[str] = set()
@@ -1814,8 +1848,10 @@ def merge(plan: dict[str, Any],
                     shape_cells.append(cell)
             else:
                 reason = "the plan left no concurrency to run"
-            # As in one sweep: a shape with no measured cell fails it.
-            errors.append(f"{sid}: {reason}")
+            # As in one sweep: a shape with no measured cell fails it,
+            # unless --only-cells screened every cell of this shape out.
+            if not serving_benchmark.screened_out(shape_cells):
+                errors.append(f"{sid}: {reason}")
         shape_cells.sort(key=lambda c: c["concurrency"])
         cells += shape_cells
         server = by_label.get(got.get("server", ""), {})
@@ -1860,6 +1896,8 @@ def merge(plan: dict[str, Any],
         **((base or {}).get("settings") or {})
     }
     settings["seed"] = plan["settings"]["seed"]
+    if "only_cells" in plan.get("settings", {}):
+        settings["only_cells"] = plan["settings"]["only_cells"]
     resolved_image = image
     if not resolved_image:
         for s in servers:
@@ -1912,7 +1950,8 @@ def _comparable(summary: dict[str, Any]) -> tuple:
     """What must match across shapes for them to be one sweep."""
     settings = {
         k: v
-        for k, v in (summary.get("settings") or {}).items() if k != "seed"
+        for k, v in (summary.get("settings") or {}).items()
+        if k not in ("seed", "only_cells")
     }
     return (json.dumps(settings, sort_keys=True),
             json.dumps(summary.get("model"),
