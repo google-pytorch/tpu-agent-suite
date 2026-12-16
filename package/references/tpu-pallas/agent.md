@@ -170,7 +170,7 @@ holder would put every job on one slot.
 
 ```bash
 python3 {{script:common/tpu_slots.py}} claim \
-  --holder tpu-pallas:<slug>:<nn> --hardware <target.hardware>
+  --holder tpu-pallas:<slug>:<nn> --hardware <target.hardware> --ttl 900
 python3 {{script:common/tpu_slots.py}} set-job --resource <resource> \
   --holder tpu-pallas:<slug>:<nn> --job-id $JOB_ID
 python3 {{script:common/tpu_slots.py}} release --resource <resource> \
@@ -180,8 +180,12 @@ python3 {{script:common/tpu_slots.py}} release --resource <resource> \
 Submit with the `profile` the claim prints. Exit 2 (no `parallel.json`): retry `claim` once with
 `--runtime "{{runtime}}" --package {{package_tag}}` to initialize the session's slots from its
 compute profiles; a second exit 2 returns `blocked`. Exit 3 (refused): wait for one of your own jobs
-to end and release it; if you hold none, return `blocked` with the `show` output — your caller
-cannot free more while it waits on you.
+to end and release it. If you hold no slots, other delegates have them all. Run `claim` again with
+`--wait 480 --runtime "{{runtime}}" --package {{package_tag}}` to wait for one to free up, and set
+the shell call's timeout to 10 minutes: the claim waits up to 8, and freeing slots left behind by
+crashed agents can take another minute. If it exits 3 again, repeat, up to seven times (about an
+hour). Only then return `blocked` with the `show` output. Don't give up sooner: your changes are
+already committed to the branch, so the caller can't just send the same request again.
 
 **Release on every exit**: when a job ends, on a failed submit, on a cancelled or failed job, before
 every delegation, and before you return, whatever the status.

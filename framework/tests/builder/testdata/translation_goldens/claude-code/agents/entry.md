@@ -21,7 +21,8 @@ Ask via AskUserQuestion on claude-code.
 - A launch that fails with `Concurrent subagent limit reached` started nothing: launch it again once one of your subagents has reported.
 - Delegate in whole pieces: pass a self-contained task that says what to produce and how it will be checked. You won't see the subagent's intermediate steps, and its intermediate output stays in its context.
 - Allowed delegation targets: valid-pkg:worker.
-- Run sequentially. Never weaken inherited permissions or approvals.
+- Never weaken inherited permissions or approvals.
+- Run one delegation at a time, unless a reference you follow says to run some in parallel. Then follow that reference's limits.
 
 ### Delegation request payloads
 

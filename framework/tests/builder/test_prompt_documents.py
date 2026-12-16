@@ -86,6 +86,66 @@ class HeartbeatTest(unittest.TestCase):
             heartbeat(dataclasses.replace(read, idle_limit_s=None)))
 
 
+class SequentialDelegationTest(unittest.TestCase):
+    """Nested agents always delegate one at a time; only a root may not."""
+
+    NESTED_RULE = "Run one delegation at a time: wait for each subagent's result"
+    ROOT_RULE = "unless a reference you follow says to run some in parallel"
+    MANIFEST = {
+        "name":
+        "pkg",
+        "version":
+        "1.0.0",
+        "skills": [{
+            "name": "entry",
+            "tools": [],
+            "delegates": ["worker"]
+        }],
+        "agents": [
+            # The skill's agent twin, which a run can start from: a root.
+            {
+                "name": "entry",
+                "tools": [],
+                "delegates": ["worker"]
+            },
+            {
+                "name": "worker",
+                "tools": ["read"],
+                "delegates": ["helper"]
+            },
+            {
+                "name": "helper",
+                "tools": ["read"],
+                "delegates": []
+            },
+        ],
+    }
+
+    def contract(self, name: str, kind: str = "agent") -> str:
+        units = self.MANIFEST["skills" if kind == "skill" else "agents"]
+        unit = next(u for u in units if u["name"] == name)
+        build = (prompt_contracts.skill_package_contract if kind == "skill"
+                 else prompt_contracts.agent_execution_contract)
+        return build(self.MANIFEST, unit, "claude-code")
+
+    def test_a_nested_agent_that_delegates_gets_the_strict_rule(self):
+        text = self.contract("worker")
+        self.assertIn(self.NESTED_RULE, text)
+        self.assertNotIn(self.ROOT_RULE, text)
+
+    def test_a_root_gets_the_rule_with_the_reference_exception(self):
+        for name, kind in (("entry", "skill"), ("entry", "agent")):
+            with self.subTest(kind=kind):
+                text = self.contract(name, kind)
+                self.assertIn(self.ROOT_RULE, text)
+                self.assertNotIn(self.NESTED_RULE, text)
+
+    def test_an_agent_that_does_not_delegate_gets_neither(self):
+        text = self.contract("helper")
+        self.assertNotIn(self.NESTED_RULE, text)
+        self.assertNotIn(self.ROOT_RULE, text)
+
+
 class ExplainTest(unittest.TestCase):
 
     def test_lists_blocks_then_rendered_text(self):

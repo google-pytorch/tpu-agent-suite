@@ -49,13 +49,22 @@ most free slots, and `claim --hardware KEY` a slot of that key only.
 `claim --backend B` takes only a slot on a profile of that backend, so work
 that runs on one backend never books another's slot.
 
+`claim --wait SECONDS` waits for a slot instead of giving up right away. If
+every matching slot is taken, it checks again every few seconds until one
+frees up or SECONDS have passed. This lets agents running in parallel take
+turns on the slots instead of failing. Given `--runtime`, it also frees slots
+that crashed agents left behind: a slot whose job has been ended for 10
+minutes, or a claim made with `--ttl SECONDS` that still has no job after
+SECONDS.
+
 The file is read under a shared lock and changed only under an exclusive one,
 and replaced whole, so concurrent claims from threads or processes neither
 double-book a slot nor leave a half-written file.
 
     tpu_slots.py claim    --holder H \\
         [--resource NAME | --profile P | --hardware KEY | --most-available] \\
-        [--backend B ...] [--runtime "<runtime>" --package P]
+        [--backend B ...] [--runtime "<runtime>" --package P] \\
+        [--wait SECONDS] [--ttl SECONDS]
     tpu_slots.py set-job  --resource NAME --holder H --job-id J
     tpu_slots.py release  --resource NAME [--holder H]
     tpu_slots.py show     [--backend B ...]
@@ -71,6 +80,8 @@ refused (every slot held), 1 anything else.
 from __future__ import annotations
 
 import argparse
+import calendar
+import concurrent.futures
 import contextlib
 import fcntl
 import functools
@@ -101,6 +112,20 @@ EXIT_REFUSED = 3
 SINGLE_SLOT_BACKENDS: tuple[str, ...] = ("gce_tpu_vm", "gke_pod", "local")
 SLOT_BACKENDS: tuple[str, ...] = (*SINGLE_SLOT_BACKENDS, "gke_job")
 CLAIM_FIELDS = ("job", "job_id", "run_id", "since")
+# Optional claim fields, removed when the slot is freed: the claim's TTL while
+# it has no job, and when reaping first saw its job ended.
+CLAIM_EXTRAS = ("ttl_s", "ended_seen")
+# How often `claim --wait` checks whether a slot has freed up.
+POLL_SECONDS = 10.0
+# How often `claim --wait` checks for slots whose job has ended.
+REAP_SECONDS = 300.0
+# Job statuses after which a job no longer uses its slot.
+ENDED_JOB_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
+# How long a job must have looked ended before reaping frees its slot. A
+# holder that cancels and relaunches on its slot gets this long to do it.
+ENDED_GRACE_SECONDS = 600.0
+# Timeout for one `compute job status` call made while reaping.
+STATUS_TIMEOUT_SECONDS = 60
 
 
 class NeedsInput(Exception):
@@ -109,6 +134,10 @@ class NeedsInput(Exception):
 
 class Refused(Exception):
     """Nothing free to claim right now."""
+
+
+class Busy(Refused):
+    """Every matching slot is taken, but one may free up later."""
 
 
 def state_path(run_id: str | None, explicit: str | None = None) -> Path:
@@ -182,8 +211,11 @@ def _copy(state: dict | None) -> dict:
     return json.loads(json.dumps(state or {}))
 
 
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
 def _now() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return time.strftime(TIME_FORMAT, time.gmtime())
 
 
 class Hardware(NamedTuple):
@@ -478,14 +510,16 @@ def claim(path: Path,
           profile: str | None = None,
           hardware: str | None = None,
           most_available: bool = False,
-          backends: Collection[str] | None = None) -> dict:
+          backends: Collection[str] | None = None,
+          ttl: float | None = None) -> dict:
     """Take `resource`, or a free slot, for `holder`.
 
     `profile`, `hardware` and `backends` limit which slots fit. `most_available` takes a
     slot of the hardware key with room for the most servers, on the profile with the most of that room, so
     the servers that follow it find room of the same kind. A slot `holder`
     already has is returned again rather than refused, so a retried claim is
-    harmless.
+    harmless. With `ttl`, reaping frees the slot if no job is recorded on it
+    within `ttl` seconds.
     """
     allowed = None if backends is None else frozenset(backends)
 
@@ -525,7 +559,17 @@ def claim(path: Path,
                 raise Refused(f"{resource} is not on {wanted}")
             name = resource
         else:
+            if not any(fits(e) for e in resources.values()):
+                # No slot will ever match, so don't let a caller wait for one.
+                on = f" on {wanted}" if wanted else ""
+                raise Refused(f"no slot{on} in {path}")
             if most_available:
+                if not any(
+                        fits(e) and e.get("hardware")
+                        for e in resources.values()):
+                    # It only takes a slot with a hardware key, and none has
+                    # one, so waiting won't help.
+                    raise Refused(f"no slot with a hardware key in {path}")
                 by_key: dict[str, list[str]] = {}
                 for n in free:
                     if resources[n].get("hardware"):
@@ -544,14 +588,17 @@ def claim(path: Path,
                     free = []
             if not free:
                 on = f" on {wanted}" if wanted else ""
-                raise Refused(f"no slot{on} in {path} is free")
+                raise Busy(f"no slot{on} in {path} is free")
             name = free[0]
         entry = resources[name]
         if entry.get("job") not in (None, holder):
-            raise Refused(f"{name} is held by {entry['job']} since "
-                          f"{entry.get('since')}")
+            raise Busy(f"{name} is held by {entry['job']} since "
+                       f"{entry.get('since')}")
         if entry.get("job") is None:
+            _free(entry)
             entry.update(job=holder, job_id=None, run_id=run_id, since=_now())
+            if ttl:
+                entry["ttl_s"] = ttl
         held["state"] = state
         key = entry.get("hardware")
         return {
@@ -575,6 +622,99 @@ def claim(path: Path,
         }
 
 
+def claim_waiting(path: Path,
+                  holder: str,
+                  wait: float,
+                  poll: float = POLL_SECONDS,
+                  sleep: Callable[[float], None] = time.sleep,
+                  clock: Callable[[], float] = time.monotonic,
+                  job_ended: Callable[[str, str | None], bool] | None = None,
+                  **kwargs: Any) -> dict:
+    """Like `claim`, but retries on `Busy` for up to `wait` seconds.
+
+    With `job_ended`, it also frees slots that crashed agents left (`reap`).
+    """
+    deadline = clock() + max(wait, 0.0)
+    next_reap = clock()
+    while True:
+        try:
+            return claim(path, holder, **kwargs)
+        except Busy:
+            if job_ended and clock() >= next_reap:
+                next_reap = clock() + REAP_SECONDS
+                if reap(path, job_ended):
+                    continue
+            left = deadline - clock()
+            if left <= 0:
+                raise
+            sleep(min(poll, left))
+
+
+def reap(path: Path,
+         job_ended: Callable[[str, str | None], bool],
+         now: Callable[[], float] = time.time) -> list:
+    """Free slots that crashed agents left behind, and return their names.
+
+    That is a slot whose job has looked ended for `ENDED_GRACE_SECONDS`, or a
+    claim with a TTL that still has no job once the TTL has passed.
+    """
+    with locked_state(path, exclusive=False) as held:
+        resources = (held["state"] or {}).get("resources") or {}
+        recorded = [(n, e["job"], e["job_id"], e.get("profile"))
+                    for n, e in sorted(resources.items())
+                    if e.get("job") and e.get("job_id")]
+        unrecorded = [
+            (n, e["job"], e.get("since"), e["ttl_s"])
+            for n, e in sorted(resources.items())
+            if e.get("job") and not e.get("job_id") and e.get("ttl_s")
+        ]
+    # Status calls are slow, so they run in parallel and without the lock.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        flags = list(pool.map(lambda r: job_ended(r[2], r[3]), recorded))
+    ended = [r[:3] for r, flag in zip(recorded, flags) if flag]
+    t = now()
+    expired = [(n, holder, since) for n, holder, since, ttl in unrecorded
+               if t - _epoch(since) >= ttl]
+    if not ended and not expired:
+        return []
+    freed = []
+    with locked_state(path) as held:
+        state = _copy(held["state"])
+        resources = state.get("resources") or {}
+        # Each check skips a slot that changed while the lock was released.
+        for name, holder, job_id in ended:
+            entry = resources.get(name) or {}
+            if (entry.get("job"), entry.get("job_id")) != (holder, job_id):
+                continue
+            if "ended_seen" not in entry:
+                entry["ended_seen"] = t
+            elif t - entry["ended_seen"] >= ENDED_GRACE_SECONDS:
+                _free(entry)
+                freed.append(name)
+        for name, holder, since in expired:
+            entry = resources.get(name) or {}
+            if (entry.get("job"), entry.get("job_id"),
+                    entry.get("since")) == (holder, None, since):
+                _free(entry)
+                freed.append(name)
+        held["state"] = state
+    return freed
+
+
+def _epoch(stamp: str | None) -> float:
+    """Seconds since the epoch for a `_now()` stamp; 0 if it can't be read."""
+    try:
+        return float(calendar.timegm(time.strptime(stamp or "", TIME_FORMAT)))
+    except ValueError:
+        return 0.0
+
+
+def _free(entry: dict[str, Any]) -> None:
+    entry.update({k: None for k in CLAIM_FIELDS})
+    for k in CLAIM_EXTRAS:
+        entry.pop(k, None)
+
+
 def set_job(path: Path, resource: str, holder: str, job_id: str) -> dict:
     """Record the compute job that `holder` runs on its slot."""
     with locked_state(path) as held:
@@ -583,6 +723,7 @@ def set_job(path: Path, resource: str, holder: str, job_id: str) -> dict:
         if not entry or entry.get("job") != holder:
             raise Refused(f"{resource} is not held by {holder}")
         entry["job_id"] = job_id
+        entry.pop("ended_seen", None)
         held["state"] = state
     return {"status": "ok", "resource": resource, "job_id": job_id}
 
@@ -595,7 +736,7 @@ def release(path: Path, resource: str, holder: str | None = None) -> dict:
         released = bool(entry and entry.get("job")
                         and holder in (None, entry.get("job")))
         if released:
-            entry.update({k: None for k in CLAIM_FIELDS})
+            _free(entry)
             held["state"] = state
     return {"status": "ok", "resource": resource, "released": released}
 
@@ -668,6 +809,39 @@ def read_inspect(runtime: str, package: str | None,
             return None
 
     return inspect
+
+
+def read_job_ended(runtime: str, package: str | None,
+                   run_id: str | None) -> Callable[[str, str | None], bool]:
+    """Whether a job has ended, from `<runtime> compute job status`.
+
+    If the status can't be read, the job counts as still running, so a slot
+    is never freed by mistake.
+    """
+
+    def ended(job_id: str, profile: str | None) -> bool:
+        argv = _argv(runtime) + [
+            "compute", "job", "status", "--job-id", job_id, "--json"
+        ]
+        if profile:
+            argv += ["--profile", profile]
+        if package:
+            argv += ["--package", package]
+        if run_id:
+            argv += ["--run-id", run_id]
+        try:
+            proc = subprocess.run(argv,
+                                  capture_output=True,
+                                  text=True,
+                                  timeout=STATUS_TIMEOUT_SECONDS,
+                                  check=False)
+            body = json.loads(proc.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return False
+        return (proc.returncode == 0 and isinstance(body, dict)
+                and body.get("status") in ENDED_JOB_STATUSES)
+
+    return ended
 
 
 def prepare_slots(path: Path,
@@ -767,6 +941,18 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    help="the command that invokes the runtime; with no "
                    "parallel.json yet, write it from the compute profiles")
     c.add_argument("--package", default=None)
+    c.add_argument("--wait",
+                   type=float,
+                   default=0.0,
+                   metavar="SECONDS",
+                   help="if every matching slot is taken, keep checking "
+                   "until one frees up or SECONDS have passed")
+    c.add_argument("--ttl",
+                   type=float,
+                   default=None,
+                   metavar="SECONDS",
+                   help="let reaping free this claim if no job is recorded "
+                   "on it (set-job) within SECONDS")
     j = sub.add_parser("set-job", parents=[common])
     j.add_argument("--resource", required=True)
     j.add_argument("--holder", required=True)
@@ -797,14 +983,19 @@ def main(argv: list[str] | None = None) -> int:
                               backends=args.backend,
                               profile=args.profile,
                               resource=args.resource)
-            result = claim(path,
-                           args.holder,
-                           resource=args.resource,
-                           run_id=args.run_id,
-                           profile=args.profile,
-                           hardware=args.hardware,
-                           most_available=args.most_available,
-                           backends=args.backend)
+            job_ended = (read_job_ended(args.runtime, args.package,
+                                        args.run_id) if args.runtime else None)
+            result = claim_waiting(path,
+                                   args.holder,
+                                   args.wait,
+                                   job_ended=job_ended,
+                                   resource=args.resource,
+                                   run_id=args.run_id,
+                                   profile=args.profile,
+                                   hardware=args.hardware,
+                                   most_available=args.most_available,
+                                   backends=args.backend,
+                                   ttl=args.ttl)
         elif args.command == "set-job":
             result = set_job(path, args.resource, args.holder, args.job_id)
         elif args.command == "release":

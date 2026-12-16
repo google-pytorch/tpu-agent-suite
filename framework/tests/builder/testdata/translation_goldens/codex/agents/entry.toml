@@ -15,11 +15,13 @@ Ask via ask the user on codex.
 - Reject artifact paths that escape the run's artifacts directory.
 - Materialize durable outputs.
 - Delegate by calling the `spawn_agent` tool. Reading an agent's definition and following it yourself is not delegation: it discards the isolation delegating exists to provide, and is never the fallback when the call seems unavailable.
-- `spawn_agent` returns a handle, not a result: call `wait_agent` (repeating on `"timed_out": true`) until the subagent finishes; ending your turn early aborts it.
-- If the subagent limit is reached, wait for one to finish (and call `close_agent` if available) before retrying.
+- `spawn_agent` returns a handle, not a result. Call `wait_agent` on every subagent still running, and call it again on `"timed_out": true`. Ending your turn while any subagent is running aborts it.
+- As soon as a subagent finishes, call `close_agent` on it if available. Finished subagents count toward the thread limit until they are closed.
+- If the subagent limit is reached, wait for one to finish and close it before retrying.
 - Delegate in whole pieces: pass a self-contained task that says what to produce and how it will be checked. You won't see the subagent's intermediate steps, and its intermediate output stays in its context.
 - Allowed delegation targets: worker.
-- Run sequentially. Never weaken inherited permissions or approvals.
+- Never weaken inherited permissions or approvals.
+- Run one delegation at a time, unless a reference you follow says to run some in parallel. Then follow that reference's limits.
 
 ### Delegation request payloads
 

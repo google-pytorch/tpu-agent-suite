@@ -100,7 +100,7 @@ An arm whose patch does not apply (applier exit 4) is in `arms` with verdict
 is still `measured`, unless that arm is the baseline: then it is `failed`.
 
 Return `blocked` for an adapter you wrote that fails validation (naming the
-failing rows), an unsupported backend, a two-host plan, or no slot of the
-hardware key; `failed` when the baseline arm fails past the
+failing rows), an unsupported backend, a two-host plan, or no slot with that
+hardware key in the session; `failed` when the baseline arm fails past the
 relaunch limit or a script fails. Both carry `failure_reason`. Release every
 slot before returning, whatever the status.

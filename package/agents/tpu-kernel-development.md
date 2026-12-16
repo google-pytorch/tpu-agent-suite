@@ -166,11 +166,11 @@ claims a slot:
 
 You are the only writer of `<kernels>`. You have no shell, so the write cannot
 be made atomic with a temporary file and a rename; the index instead relies on
-the caller running one tpu-kernel-development call at a time in a session, which the
-router's contract states. If that rule is broken anyway, two checks catch the
-lost append that follows: step 4, when the other call's write lands before your
-read-back, and the ownership check at the top of every control-loop iteration,
-when it lands after.
+the caller running one tpu-kernel-development call at a time in a session. The
+tpu-agent skill, your only caller, has that rule. If it is broken anyway, two
+checks catch the lost append that follows: step 4, when the other call's write
+lands before your read-back, and the ownership check at the top of every
+control-loop iteration, when it lands after.
 
 Never write session output anywhere else — in particular, never into a
 `workspace/` directory relative to your current working directory, and never

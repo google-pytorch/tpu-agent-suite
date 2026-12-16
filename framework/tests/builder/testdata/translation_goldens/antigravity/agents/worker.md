@@ -23,7 +23,7 @@ Run ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/scripts/custom.py via python3 ~/
 - Wait for slow work inside the command that started it, not by asking again in a later turn. Every turn resends the whole conversation, so polling for a result costs a full context each time to learn one bit.
 - When a command will outlast your shell call's timeout or wait window, raise it for the call past the command's own `--timeout`, or sleep inside the command. Polling is what is left when neither is done, not a technique in its own right.
 - Allowed delegation targets: none.
-- Run sequentially. Never weaken inherited permissions or approvals.
+- Never weaken inherited permissions or approvals.
 
 ### Response deliverable format
 

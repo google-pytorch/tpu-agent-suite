@@ -108,7 +108,7 @@ this engine's procedure.
 
    ```bash
    python3 {{script:common/tpu_slots.py}} claim --run-id <run_id> \
-     --holder forward-bench:<source_job>:<label>:<arm>:r<n> --hardware <hardware>
+     --holder forward-bench:<source_job>:<label>:<arm>:r<n> --hardware <hardware> --ttl 900
    python3 {{script:common/tpu_slots.py}} set-job --run-id <run_id> --resource <resource> \
      --holder forward-bench:<source_job>:<label>:<arm>:r<n> --job-id <job_id>
    python3 {{script:common/tpu_slots.py}} release --run-id <run_id> --resource <resource> \
@@ -119,8 +119,11 @@ this engine's procedure.
      later claim uses the key it prints, which the result returns.
    - Exit 2 (no `parallel.json`): retry `claim` once with `--runtime "{{runtime}}" --package
      {{package_tag}}` to initialize the session's slots from its compute profiles; a second exit 2
-     is `blocked`. Exit 3 (refused): wait for one of your jobs to end; holding none, it is
-     `blocked`.
+     is `blocked`. Exit 3 (refused): wait for one of your jobs to end. If you hold no slots, other
+     delegates have them all. Run `claim` again with `--wait 480 --runtime "{{runtime}}" --package
+     {{package_tag}}` to wait for one to free up, and set the shell call's timeout to 10 minutes:
+     the claim waits up to 8, and freeing slots left behind by crashed agents can take another
+     minute. If it exits 3 again, repeat, up to seven times (about an hour). Then return `blocked`.
    - **Release on every exit:** the job ended, the submit failed, the patch did not apply, the job
      failed or was cancelled, before a relaunch, and before you return.
 3. **Run.** Per arm, one recipe, submitted `repeats` times, every arm launched together:

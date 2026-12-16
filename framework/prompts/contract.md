@@ -31,26 +31,30 @@
 <!-- requires: delegates, antigravity -->
 - `{{delegate_tool}}` returns a handle (the subagent's conversation id), not a result. The result arrives later as a message that wakes you. A subagent that dies sends no result, only a system message that it went idle without reporting, stopped, or failed to start: that message is its result, a failure, not a result still to come.
 <!-- requires: delegates, antigravity, heartbeat -->
-- Before ending the turn, call `schedule` with `DurationSeconds: {{heartbeat_s}}` and `TimerCondition` set to that conversation id: a headless run drops a root agent idle for {{idle_limit_min}} minutes, and this wakes you first. It cancels itself when the result arrives.
+- Before ending a turn while any subagent is still running, call `schedule` with `DurationSeconds: {{heartbeat_s}}` and `TimerCondition: "any"`. A headless run drops a root agent that is idle for {{idle_limit_min}} minutes, and this heartbeat wakes you first. Any message cancels it, so arm a new one each time you end a turn with a subagent still running.
 <!-- requires: delegates, antigravity | note: staying in the turn or reading the transcript instead is a context-filling busy-wait -->
-- Then end your turn and wait idle: never read the subagent's transcript, never check on it, and never act on a result that has not arrived. Act on the result when its message wakes you. Use `manage_subagents` only to stop a subagent no longer needed.
+- Then end your turn and wait idle: never read a subagent's transcript, never check on it, and never act on a result that has not arrived. Act on each result when its message wakes you. Use `manage_subagents` only to stop a subagent no longer needed.
 <!-- requires: delegates, antigravity, heartbeat -->
-- The heartbeat is the one exception to not checking, and the only other use of `manage_subagents`. If it wakes you with no result yet, make one `manage_subagents` call (`Action: list`), then end the turn either way: still running, re-arm the heartbeat first; not running, report it as stopped without a result and don't re-arm.
-- If a failure message wakes you instead, cancel the heartbeat with `manage_task` (`Action: kill`, the task id `schedule` returned) before you report; otherwise the run stays open until it fires.
+- The heartbeat is the one exception to not checking, and the only other use of `manage_subagents`. When it wakes you, make one `manage_subagents` call (`Action: list`). Report each subagent you are still waiting on that is no longer running as stopped without a result. If any are still running, arm a new heartbeat, then end the turn.
+- A failure message means that subagent has failed. If no other subagent is still running and the heartbeat is still armed, cancel it with `manage_task` (`Action: kill`, the task id `schedule` returned) before you report; otherwise the run stays open until it fires.
 <!-- requires: delegates, claude-code | note: naming both modes keeps a headless subagent from backgrounding everything and hitting the idle gate -->
 - `{{delegate_tool}}` runs the subagent and returns its report as the tool result. With `run_in_background: true` it returns a handle instead and the report reaches you later; use that only if you have a shell to wait with, otherwise the launch is refused.
 - A launch that fails with `Concurrent subagent limit reached` started nothing: launch it again once one of your subagents has reported.
 <!-- requires: delegates, codex -->
-- `{{delegate_tool}}` returns a handle, not a result: call `wait_agent` (repeating on `"timed_out": true`) until the subagent finishes; ending your turn early aborts it.
-- If the subagent limit is reached, wait for one to finish (and call `close_agent` if available) before retrying.
+- `{{delegate_tool}}` returns a handle, not a result. Call `wait_agent` on every subagent still running, and call it again on `"timed_out": true`. Ending your turn while any subagent is running aborts it.
+- As soon as a subagent finishes, call `close_agent` on it if available. Finished subagents count toward the thread limit until they are closed.
+- If the subagent limit is reached, wait for one to finish and close it before retrying.
 <!-- requires: delegates -->
 - Delegate in whole pieces: pass a self-contained task that says what to produce and how it will be checked. You won't see the subagent's intermediate steps, and its intermediate output stays in its context.
 <!-- requires: agent -->
 - Allowed delegation targets: {{delegates}}.
-- Run sequentially. Never weaken inherited permissions or approvals.
+- Never weaken inherited permissions or approvals.
+<!-- requires: delegates, nested -->
+- Run one delegation at a time: wait for each subagent's result before you start the next.
+<!-- requires: delegates, root | note: hill-climb's Step 4 is the one reference that runs delegations in parallel, with its own limits -->
+- Run one delegation at a time, unless a reference you follow says to run some in parallel. Then follow that reference's limits.
 <!-- requires: skill -->
 - Direct delegation targets: {{delegates}}. Do not invoke any other package agent directly.
-- Run one branch at a time. A subagent may wait for its one nested helper; do not run sibling branches in parallel.
 - Store durable outputs below `{{runs_home}}/<run_id>/artifacts/`; never overwrite an existing artifact.
 <!-- requires: payloads -->
 

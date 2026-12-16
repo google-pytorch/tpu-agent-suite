@@ -262,7 +262,7 @@ class TestClaim(SlotCase):
 
     def test_release_and_set_job_belong_to_the_holder(self):
         self.open()
-        name = tpu_slots.claim(self.path, "sweep:a")["resource"]
+        name = tpu_slots.claim(self.path, "sweep:a", ttl=900)["resource"]
         tpu_slots.set_job(self.path, name, "sweep:a", "job-1")
         self.assertEqual(self.state()["resources"][name]["job_id"], "job-1")
         with self.assertRaises(tpu_slots.Refused):
@@ -272,6 +272,7 @@ class TestClaim(SlotCase):
         self.assertTrue(
             tpu_slots.release(self.path, name, "sweep:a")["released"])
         self.assertIsNone(self.state()["resources"][name]["job"])
+        self.assertNotIn("ttl_s", self.state()["resources"][name])
 
     def test_most_available_takes_the_kind_with_room_for_the_most(self):
         self.open({
@@ -288,8 +289,11 @@ class TestClaim(SlotCase):
         self.assertEqual(follower["hardware"], got["hardware"])
         self.path.unlink()
         self.open({"gke": {"backend": "gke_job", "params": {"slots": 2}}})
-        with self.assertRaises(tpu_slots.Refused):
+        # No slot has a hardware key, so this can never succeed: fail at
+        # once rather than make a waiting claim wait for nothing.
+        with self.assertRaises(tpu_slots.Refused) as refused:
             tpu_slots.claim(self.path, "leader", most_available=True)
+        self.assertNotIsInstance(refused.exception, tpu_slots.Busy)
 
     def test_a_backend_filter_leaves_other_backends_slots_alone(self):
 
@@ -364,6 +368,169 @@ class TestClaim(SlotCase):
         unfiltered = tpu_slots.claim(self.path, "any:s1", profile="gke")
         self.assertEqual(unfiltered["free_like_this"], 1)
 
+    def test_a_waiting_claim_takes_the_slot_a_holder_releases(self):
+        self.open({"vm": PROFILES["v6e-a"]})
+        tpu_slots.claim(self.path, "sibling")
+        now = [0.0]
+        slept = []
+
+        def sleep(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+            if len(slept) == 2:
+                # The sibling's job ends while the claim waits.
+                tpu_slots.release(self.path, "vm", "sibling")
+
+        got = tpu_slots.claim_waiting(self.path,
+                                      "writer",
+                                      60,
+                                      poll=10,
+                                      sleep=sleep,
+                                      clock=lambda: now[0])
+        self.assertEqual((got["resource"], slept), ("vm", [10, 10]))
+        self.assertEqual(self.state()["resources"]["vm"]["job"], "writer")
+
+    def test_a_waiting_claim_gives_up_after_its_wait(self):
+        self.open({"vm": PROFILES["v6e-a"]})
+        tpu_slots.claim(self.path, "sibling")
+        now = [0.0]
+        slept = []
+
+        def sleep(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+
+        with self.assertRaises(tpu_slots.Busy):
+            tpu_slots.claim_waiting(self.path,
+                                    "writer",
+                                    25,
+                                    poll=10,
+                                    sleep=sleep,
+                                    clock=lambda: now[0])
+        # The last look lands on the deadline, never past it.
+        self.assertEqual(slept, [10, 10, 5])
+        # No wait is the plain claim: refused at once.
+        with self.assertRaises(tpu_slots.Busy):
+            tpu_slots.claim_waiting(self.path, "writer", 0, sleep=sleep)
+        self.assertEqual(len(slept), 3)
+
+    def test_a_claim_that_can_never_fit_is_not_waited_out(self):
+        self.open({"vm": PROFILES["v6e-a"], "gke": _gke()})
+
+        def sleep(_):
+            raise AssertionError("waited for a slot that cannot fit")
+
+        with self.assertRaises(tpu_slots.Refused) as refused:
+            tpu_slots.claim_waiting(self.path,
+                                    "writer",
+                                    60,
+                                    sleep=sleep,
+                                    resource="vm",
+                                    backends=("gke_job", ))
+        self.assertNotIsInstance(refused.exception, tpu_slots.Busy)
+        # A hardware key no slot has fails at once too, even with every slot
+        # held, instead of waiting for a slot that will never match.
+        tpu_slots.claim(self.path, "a")
+        tpu_slots.claim(self.path, "b")
+        with self.assertRaises(tpu_slots.Refused) as refused:
+            tpu_slots.claim_waiting(self.path,
+                                    "writer",
+                                    60,
+                                    sleep=sleep,
+                                    hardware="nope")
+        self.assertNotIsInstance(refused.exception, tpu_slots.Busy)
+
+    def test_reap_frees_an_ended_job_after_the_grace_period(self):
+        self.open({"vm": PROFILES["v6e-a"], "gke": _gke()})
+        # Two crashed holders: one job has ended, the other still runs.
+        for holder, job_id in (("crashed", "job-done"), ("live", "job-run")):
+            name = tpu_slots.claim(self.path, holder)["resource"]
+            tpu_slots.set_job(self.path, name, holder, job_id)
+
+        def job_ended(job_id, _profile):
+            return job_id == "job-done"
+
+        grace = tpu_slots.ENDED_GRACE_SECONDS
+        # The first look only notes the job ended; the slot is freed once the
+        # grace period has passed.
+        self.assertEqual(tpu_slots.reap(self.path, job_ended, lambda: 0), [])
+        self.assertEqual(
+            tpu_slots.reap(self.path, job_ended, lambda: grace - 1), [])
+        freed = tpu_slots.reap(self.path, job_ended, lambda: grace)
+        self.assertEqual(len(freed), 1)
+        entry = self.state()["resources"][freed[0]]
+        self.assertIsNone(entry["job"])
+        self.assertNotIn("ended_seen", entry)
+        self.assertIn("live",
+                      {e["job"]
+                       for e in self.state()["resources"].values()})
+
+    def test_a_relaunch_on_the_same_slot_is_not_reaped(self):
+        self.open({"vm": PROFILES["v6e-a"]})
+        tpu_slots.claim(self.path, "serve")
+        tpu_slots.set_job(self.path, "vm", "serve", "job-1")
+        ended = {"job-1"}
+        tpu_slots.reap(self.path, lambda j, _: j in ended, lambda: 0)
+        # The holder cancels job-1 and relaunches on its slot within the grace.
+        tpu_slots.set_job(self.path, "vm", "serve", "job-2")
+        # Even once job-2 ends too, it gets its own grace period.
+        ended.add("job-2")
+        self.assertEqual(
+            tpu_slots.reap(self.path, lambda j, _: j in ended, lambda: 1e6),
+            [])
+        self.assertEqual(self.state()["resources"]["vm"]["job"], "serve")
+
+    def test_reap_frees_a_claim_with_no_job_after_its_ttl(self):
+        self.open({"vm": PROFILES["v6e-a"], "gke": _gke()})
+        tpu_slots.claim(self.path, "crashed", resource="vm", ttl=900)
+        # No TTL: a claim held without a job, like onboarding's, is kept.
+        tpu_slots.claim(self.path, "onboarding", resource="gke-1")
+        since = tpu_slots._epoch(self.state()["resources"]["vm"]["since"])
+
+        def job_ended(*_):
+            raise AssertionError("no job to look up")
+
+        self.assertEqual(
+            tpu_slots.reap(self.path, job_ended, lambda: since + 899), [])
+        self.assertEqual(
+            tpu_slots.reap(self.path, job_ended, lambda: since + 900), ["vm"])
+        resources = self.state()["resources"]
+        self.assertNotIn("ttl_s", resources["vm"])
+        self.assertEqual(resources["gke-1"]["job"], "onboarding")
+
+    def test_a_waiting_claim_takes_a_slot_reaping_frees(self):
+        self.open({"vm": PROFILES["v6e-a"]})
+        tpu_slots.claim(self.path, "crashed")
+        tpu_slots.set_job(self.path, "vm", "crashed", "job-1")
+        state = self.state()
+        state["resources"]["vm"]["ended_seen"] = 0  # long past the grace
+        self.path.write_text(json.dumps(state), encoding="utf-8")
+
+        def sleep(_):
+            raise AssertionError("waited although a slot could be freed")
+
+        got = tpu_slots.claim_waiting(self.path,
+                                      "writer",
+                                      60,
+                                      sleep=sleep,
+                                      job_ended=lambda *_: True)
+        self.assertEqual(self.state()["resources"][got["resource"]]["job"],
+                         "writer")
+
+    def test_reap_skips_a_slot_that_changed_hands(self):
+        self.open({"vm": PROFILES["v6e-a"]})
+        tpu_slots.claim(self.path, "crashed")
+        tpu_slots.set_job(self.path, "vm", "crashed", "job-1")
+
+        def job_ended(_job_id, _profile):
+            # The holder releases and another claims while status is read.
+            tpu_slots.release(self.path, "vm", "crashed")
+            tpu_slots.claim(self.path, "next")
+            return True
+
+        self.assertEqual(tpu_slots.reap(self.path, job_ended), [])
+        self.assertEqual(self.state()["resources"]["vm"]["job"], "next")
+
     def test_concurrent_claims_never_share_a_slot(self):
         self.open({**PROFILES, "gke": _gke(slots=4)})
         slots = len(self.state()["resources"])
@@ -385,6 +552,27 @@ class TestClaim(SlotCase):
 
 
 class TestCli(SlotCase):
+
+    def test_job_ended_reads_compute_job_status(self):
+        ended = tpu_slots.read_job_ended("rt", "pkg", "run-1")
+        cases = (
+            (0, '{"status": "FAILED"}', True),
+            (0, '{"status": "RUNNING"}', False),
+            (1, '{"status": "COMPLETED"}', False),
+            (0, "not json", False),
+        )
+        for rc, stdout, want in cases:
+            with self.subTest(rc=rc, stdout=stdout):
+                done = unittest.mock.Mock(returncode=rc, stdout=stdout)
+                with unittest.mock.patch.object(tpu_slots.subprocess,
+                                                "run",
+                                                return_value=done) as run:
+                    self.assertEqual(ended("job-1", "gke"), want)
+                self.assertEqual(run.call_args.args[0], [
+                    "rt", "compute", "job", "status", "--job-id", "job-1",
+                    "--json", "--profile", "gke", "--package", "pkg",
+                    "--run-id", "run-1"
+                ])
 
     def test_a_quoted_runtime_gets_its_tilde_expanded(self):
         argv = tpu_slots._argv("python3 ~/pkg/framework/runtime.py")

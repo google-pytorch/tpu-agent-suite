@@ -41,8 +41,9 @@ Path = pathlib.Path
 #   a clean exit and partial output. Short delegations pass; long ones are
 #   silently abandoned. So the root (the
 #   skill, and its agent twin that `--agent` starts from) is also granted
-#   `schedule` and arms a heartbeat on the subagent id that wakes it before
-#   the cap and cancels itself when the result arrives. Nested delegators
+#   `schedule` and arms a heartbeat that wakes it before the cap. Any
+#   message cancels it, so one heartbeat covers every running subagent, and
+#   the root re-arms it while any is still running. Nested delegators
 #   need none: their idleness ends nothing. Staying in the turn and reading
 #   the transcript instead is a context-filling busy-wait.
 DELEGATION_TOOLS = ["invoke_subagent", "manage_subagents"]

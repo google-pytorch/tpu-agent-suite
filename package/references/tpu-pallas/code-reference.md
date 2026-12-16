@@ -61,13 +61,22 @@ tree, so dropping `--depth 1` costs only commits and trees:
 
 ```bash
 cd "$ROOT" && mkdir -p code-reference && cd code-reference
+# Rename a finished clone into place; if another delegate's got there first, keep theirs.
+place() { python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$1" "$2" 2>/dev/null || rm -rf "$1"; }
 
 # tokamax — blobless, FULL history. ~1240 commits; measured 14 MB on disk, ~4 s.
-git clone --filter=blob:none https://github.com/openxla/tokamax.git
+tmp=$(mktemp -d .tokamax.XXXXXX)
+git clone --filter=blob:none https://github.com/openxla/tokamax.git "$tmp" && place "$tmp" tokamax
 
 # jax — blobless, depth 1. 187 MB of upstream git history nobody here needs.
-git clone --depth 1 --filter=blob:none https://github.com/jax-ml/jax.git
+tmp=$(mktemp -d .jax.XXXXXX)
+git clone --depth 1 --filter=blob:none https://github.com/jax-ml/jax.git "$tmp" && place "$tmp" jax
 ```
+
+Other delegates in the run can fetch at the same time, so each clone goes into its own temp
+directory and is renamed into place only when it's finished. A clone at `code-reference/<repo>` is
+therefore always complete, and a `.<repo>.*` directory is someone's clone in progress: never use,
+fix or delete one.
 
 Measured 2026-09-10: tokamax 14 MB in 4 s, jax 76 MB in 16 s. A result far off those is a wrong
 clone; check the filter was accepted before you trust the tree.

@@ -79,7 +79,7 @@ and layout candidate (env, vLLM flags, TP / DP / EP / DCP / PCP) to
 {{agent:tpu-sharding}},
 all XProf to {{agent:tpu-diagnostics}}, every later floor to {{agent:tpu-roofline}}, every kernel
 to {{agent:tpu-pallas}}, every other plugin code change to {{agent:tpu-code-arm}}, every git action
-on the campaign repo to {{agent:tpu-code-stack}} with `caller: hill-climb`. Delegations run one at a time.
+on the campaign repo to {{agent:tpu-code-stack}} with `caller: hill-climb`.
 
 ## Start
 
@@ -215,14 +215,22 @@ tpu-serving-bench, tpu-pallas and tpu-code-arm book their own from the session's
 
 - The stack hardware key is the `hardware` step 0's forward-bench result returns; record it in
   the ledger's stack block. Every later request uses it.
-- **Before every delegation**, release any slot you hold: delegation is foreground, so a child
-  waiting on a slot you hold never gets it.
+- **Before every delegation**, release any slot you hold so a child is never waiting on a slot its
+  caller holds.
 
   ```bash
   python3 {{script:common/tpu_slots.py}} release --resource <resource> --holder <holder>
   ```
 
   Slot bookkeeping only. No source edits, no xprof CLI, no raw XPlane reads, no floors.
+
+- **At most 2 delegates at once**, counting every kind, not just TPU ones. This keeps token
+  cost, slot contention and rebase churn low while parallel runs are validated on real TPUs, and
+  keeps the whole tree, delegates' own subagents included, well under the harness's limit of 20
+  running subagents.
+- **Waiting for slots.** You don't count slots yourself: delegates book them with
+  `tpu_slots.py`, and if all are taken, writers and `tpu-forward-bench` wait up to about an hour
+  for one to free up. If none does, they return `blocked`. Treat that like any other `blocked`.
 
 ## Resume
 
@@ -470,12 +478,14 @@ hypothesis list, step 1b's serving candidates included with their rationale, as 
 (`{"spread_pct": <spread>, "source": <the result it came from>}`). Drop each hypothesis it
 refutes (class `refuted`, the review as its artifact) and carry its corrections into the gap file.
 
-## Step 4 — Test each row, top to bottom
+## Step 4 — Test each row
 
-Step 1b's serving rows first, all together, by 4.6; then the gaps one at a time, in list order,
-by 4.1–4.5. The serving rows run on servers and are decided at the target points; a gap runs on
-the microbenchmark and is decided by `T_mix`. Measure against the stack head (the pinned image plus branch
-`stack`), not the original baseline. Each hypothesis is branch `hyp/<rank>-<slug>` off `stack`,
+Step 1b's serving rows first, all together, by 4.6; then the gaps by 4.1–4.5. You may test
+several gaps in parallel, delegating for each at the same time, within the limits in **Slots** and
+the one-at-a-time rule for tpu-code-stack below. The serving rows run on servers and are decided
+at the target points; a gap runs on the microbenchmark and is decided by `T_mix`. Measure against
+the stack head (the pinned image plus branch `stack`), not the original baseline. Each hypothesis
+is branch `hyp/<rank>-<slug>` off `stack`,
 cut by a tpu-code-stack `branch`, each test a commit on it. An arm's `plugin` is always
 "`plugin` from <ref>": the `plugin` the last tpu-code-stack action on that ref returned (`init`
 or `win` for `stack`, the writer's result for a branch), or a `ref` for it. The stack arm's ref is
@@ -537,6 +547,9 @@ and on a loss there `discard` one test per entry of its `evidence.commits`. `ref
 with its `reason`; `failed` with a base mismatch is handled as for a kernel.
 
 You never edit source and never run git: every change to the repo is a tpu-code-stack action.
+Send `branch`, `discard`, `win` and `stack` to tpu-code-stack one at a time, waiting for each to
+finish before sending the next. They all change the same repo, so running them at once can break
+it. Writers' `commit` actions don't count: each one only touches its own branch's worktree.
 
 ### 4.4 A/B against the stack head
 
@@ -554,8 +567,13 @@ rebased onto `stack`. `conflict` is recorded and the hypothesis redone on the ne
 2. Write `closed % = (before − after) / (before − floor)` and `gain % = speedup − 1` (served,
    modelled) with `noise_spread_pct` beside it, and the arm's `plugin.sha` and `patch` outcome
    under the stack block.
-3. **Win** (verdict `win`): send `win` with the branch, record its `plugin` as the new `stack`, the
-   request, result and job ids and cumulative `T_mix`. The next A/B runs on the new head.
+3. **Win** (verdict `win`): first make sure `stack` hasn't changed since the A/B started. Compare
+   the A/B's `stack` arm `plugin.sha` with the current `stack` sha (at `base`, neither has one).
+   If they differ, another gap won while this A/B was running, so this result is out of date.
+   Send `branch` again to rebase onto the new `stack`, redo 4.1, and rerun the A/B. Only send
+   `win` for a result measured on the current `stack`. Then send `win` with the branch, record its
+   `plugin` as the new `stack`, the request, result and job ids and cumulative `T_mix`. The next
+   A/B runs on the new head.
    `conflict`: record the files and redo the hypothesis on the new stack. **Not a win**: `discard`
    the test (`what: test`, tagged `tried/…` and reset), record what was learned, back to 4.2. A
    hypothesis given up is a `discard` with `what: hypothesis` (tagged `discarded/…`).
@@ -578,7 +596,7 @@ A stop with a class other than `floor` and closed under 50% goes to {{agent:tpu-
 with `kind: stop`, the claim, the A/B artifacts, job ids, noise floor, `termination_class` and
 `budget_left`. Run its continuations as
 one extension of 6 launches; a second stop on the gap is final. Then re-sort the open tail by e2e
-ceiling and take the next row.
+ceiling and continue with the remaining open rows.
 
 ### 4.6 The serving rows, in one bench
 

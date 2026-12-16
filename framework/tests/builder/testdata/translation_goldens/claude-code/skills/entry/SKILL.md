@@ -15,8 +15,8 @@ Ask via AskUserQuestion on claude-code.
 - `Agent` runs the subagent and returns its report as the tool result. With `run_in_background: true` it returns a handle instead and the report reaches you later; use that only if you have a shell to wait with, otherwise the launch is refused.
 - A launch that fails with `Concurrent subagent limit reached` started nothing: launch it again once one of your subagents has reported.
 - Delegate in whole pieces: pass a self-contained task that says what to produce and how it will be checked. You won't see the subagent's intermediate steps, and its intermediate output stays in its context.
+- Run one delegation at a time, unless a reference you follow says to run some in parallel. Then follow that reference's limits.
 - Direct delegation targets: valid-pkg:worker. Do not invoke any other package agent directly.
-- Run one branch at a time. A subagent may wait for its one nested helper; do not run sibling branches in parallel.
 - Store durable outputs below `~/.tpu-agent-suite/runs/<run_id>/artifacts/`; never overwrite an existing artifact.
 
 ### Delegation request payloads

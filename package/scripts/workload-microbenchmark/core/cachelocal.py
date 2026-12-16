@@ -24,11 +24,13 @@ inside the tarball; this one only decides which tarball to hand over.
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import hashlib
 import json
 import os
 import shutil
+import tempfile
 
 ROOT = os.path.expanduser("~/.xla_cache")
 
@@ -89,17 +91,40 @@ def store(job_dir: str,
             "plan with `cache-pull <job> --steps <plan>.steps.json`")
     d = entry_dir(image, r["engine_argv"], env, patches)
     os.makedirs(d, exist_ok=True)
-    shutil.copy2(tgz, os.path.join(d, "compile_cache.tgz"))
-    json.dump(
-        {
-            "image": image,
-            "engine_argv": r["engine_argv"],
-            "plan_env": env,
-            "patches": patches or [],
-            "from_job_dir": job_dir,
-            "warm_boot_s": r.get("warm_boot_s"),
-            "boot_s": r.get("boot_s")
-        },
-        open(os.path.join(d, "meta.json"), "w"),
-        indent=1)
+    meta = {
+        "image": image,
+        "engine_argv": r["engine_argv"],
+        "plan_env": env,
+        "patches": patches or [],
+        "from_job_dir": job_dir,
+        "warm_boot_s": r.get("warm_boot_s"),
+        "boot_s": r.get("boot_s")
+    }
+    _replace(os.path.join(d, "compile_cache.tgz"),
+             lambda tmp: shutil.copy2(tgz, tmp))
+    _replace(os.path.join(d, "meta.json"), lambda tmp: _dump_json(meta, tmp))
     return d
+
+
+def _dump_json(obj: dict, path: str) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=1)
+
+
+def _replace(path: str, write) -> None:
+    """Write `path` by calling `write` on a temp file next to it, then
+    renaming it into place.
+
+    Two A/Bs can share a key, so two stores can write one entry at once. The
+    rename means a reader never sees a half-written file.
+    """
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path),
+                               prefix=f".{os.path.basename(path)}.")
+    os.close(fd)
+    try:
+        write(tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise

@@ -58,16 +58,17 @@ gap.
 - {{agent:tpu-diagnostics}} reads a trace when a probe captures one.
 
 Run everything else — source reading, output comparison, timing parsing — in
-your own shell. Start no other subagent: each one counts against the
-caller's three concurrent delegates.
+your own shell. Start no other subagent: each one counts against your
+caller's limit on concurrent delegates.
 
 ## Slots
 
 Claim a slot from the request's run before each TPU job, under the holder
 `tpu-code-arm:<slug>:<nn>`, and release it when the job ends. Release every
-slot before every delegation and before you return, whatever the status. A
-refused claim while you hold no slot returns `blocked`. Every TPU job goes
-through `{{runtime}} compute`.
+slot before every delegation and before you return, whatever the status. If
+a claim is refused while you hold no slot, wait for one to free up as
+`agent.md` describes, and return `blocked` only if none frees up within about
+an hour. Every TPU job goes through `{{runtime}} compute`.
 
 ## Outputs
 

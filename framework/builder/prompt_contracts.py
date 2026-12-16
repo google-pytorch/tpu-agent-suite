@@ -253,6 +253,12 @@ _TAGS: dict[str, Callable[[_Unit], bool]] = {
     _is_agent,
     "skill":
     lambda u: u.kind == "skill",
+    # Where the run starts: a skill, or a skill's agent twin.
+    "root":
+    lambda u: u.root,
+    # An agent another unit delegated to.
+    "nested":
+    lambda u: _is_agent(u) and not u.root,
     # Same condition under which antigravity/build.py grants `schedule`.
     "heartbeat":
     lambda u: u.root and u.idle_limit_s is not None,

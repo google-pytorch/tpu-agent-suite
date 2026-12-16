@@ -79,10 +79,9 @@ def sigterm_raises():
 
 # One advisory lock per target, held for the duration of a `run`.
 #
-# `run` is synchronous and every caller's contract says to run sequentially,
-# but nothing enforced that ACROSS callers: two sessions pointed at one TPU VM
-# both SSH in and both start a workload, and the accelerator is not
-# time-shared. Colliding runs do not merely fail -- an autotune sweep whose
+# `run` is synchronous, but without this lock concurrent delegates or sessions
+# collide on the same target: two callers pointed at one TPU VM both SSH in
+# and both start a workload, and the accelerator is not time-shared. Colliding runs do not merely fail -- an autotune sweep whose
 # trials collide reports a `best_config` skewed toward whichever trials
 # happened to run alone, which is a wrong answer rather than an error.
 #

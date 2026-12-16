@@ -106,9 +106,12 @@ The worktree must be on a `hyp/` branch (`git -C <worktree> branch --show-curren
 ```bash
 git -C <worktree> status --porcelain        # any path outside <prefix>/vllm_torchtpu/: refused
 git -C <worktree> add -A -- <prefix>/vllm_torchtpu
-git -C <worktree> commit -F <work>/commit-msg.txt  # message written to a file, never inlined
+git -C <worktree> commit -F <work>/<branch with / as ->.commit-msg.txt  # never inlined
 python3 {{script:common/plugin_source.py}} diff <repo> <branch> <patch>
 ```
+
+Each branch has its own message file, so writers committing at the same time never overwrite each
+other's message. It sits in `<work>`, outside the worktree, so `status` doesn't see it.
 
 A change outside the plugin returns `refused` listing the paths, before anything is staged. No
 change under the plugin is `refused` too: there is nothing to commit. `diff` exit 6 here means the
