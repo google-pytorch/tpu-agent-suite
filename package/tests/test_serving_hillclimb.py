@@ -19,6 +19,8 @@ from pathlib import Path
 
 _HILLCLIMB_TEST = (Path(__file__).resolve().parents[1] / "scripts" /
                    "close-gaps" / "arm_gates_test.py")
+_LESSONS_OOM_TEST = (Path(__file__).resolve().parents[1] / "scripts" /
+                     "close-gaps" / "arm_lessons_oom_test.py")
 
 
 def _load_script_module(name: str, path: Path):
@@ -31,6 +33,11 @@ def _load_script_module(name: str, path: Path):
 
 
 _hillclimb_test = _load_script_module("hillclimb_test", _HILLCLIMB_TEST)
+_lessons_oom_test = _load_script_module("lessons_oom_test", _LESSONS_OOM_TEST)
+
+
+class TestTorchTpuOom(_lessons_oom_test.TorchTpuOomTest):
+    """Wire TorchTpuOomTest into package discovery."""
 
 
 class TestHillclimbMetricsAndHistory(_hillclimb_test.MetricsAndHistoryTest):

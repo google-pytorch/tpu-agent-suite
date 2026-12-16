@@ -349,7 +349,7 @@ All modules in `arm_preflight/` and `arm_verdict/` are pure Python standard libr
 | `arm_verdict/metrics.py` | shared (`arm_verdict`) | `ServingMetrics`, `Mtok/$` at a caller-supplied chip-hour rate, and relative deltas that need no rate. |
 | `arm_verdict/run_history.py` | shared (`arm_verdict`) | `RunRecord` JSONL store and strict `(perf_knobs, concurrency)` `noise_estimate`. |
 | `arm_verdict/ledger.py` | shared (`arm_verdict`) | Reads `outcome:` lines from the close-gaps `ledger.md` and `gaps/*.md`; keeps no state. |
-| `arm_verdict/lessons.py` | shared (`arm_verdict`) | Failure log regex classifier (`vmem_oom` before `hbm_oom`, a bare `RESOURCE_EXHAUSTED` is not an HBM OOM, `core_halt_engine_init` is a code failure that restarts only repeat, bucket asserts, timeouts) and prior-outcome matching. |
+| `arm_verdict/lessons.py` | shared (`arm_verdict`) | Failure log regex classifier (`vmem_oom` before `hbm_oom`, `RuntimeBufferAllocationFailure` and `Error allocating device buffer: Attempting to allocate ... HBM` are `hbm_oom`, a bare `RESOURCE_EXHAUSTED` is not an HBM OOM, `core_halt_engine_init` is a code failure that restarts only repeat, bucket asserts, timeouts) and prior-outcome matching. |
 | `arm_preflight/switch_scan.py` | `arm_preflight` | `envs.py` switch parser and never-enabled / upstream-value-differs scan over the run history. |
 | `arm_preflight/preflight.py` | `arm_preflight` | Pre-launch config validator (live `--repo` `ROW_BUCKETS` with `serving_analysis.limits` static fallback, asymmetric P/D DCP, VMEM OOM, off-leg arms, prior outcomes). |
 | `arm_preflight/legs.py` | `arm_preflight` | 1P1D prefill vs decode bottleneck analyzer from Prometheus `/metrics` or CSV exports. |
@@ -365,3 +365,5 @@ All modules in `arm_preflight/` and `arm_verdict/` are pure Python standard libr
 | `serving_analysis/gates.py` | `arm_preflight` | Known-bad setting combinations, each tied to the public source line it cites. |
 | `arm_verdict/stall.py` | `arm_verdict` | Interactivity bands whose last arms all missed (verdicts JSONL + run history). |
 | `arm_verdict/verify.py` | `arm_verdict` | Provenance checks, `serving_analysis`-aware mechanism verification, and the advisory `KEEP` / `DISCARD` / `INCONCLUSIVE` reading. |
+
+`arm_verdict/lessons.py` imports `HBM_OOM_PATTERNS` and `VMEM_OOM_PATTERNS` directly from `common/oom_signatures.py`, the same shared signatures `serving_sweep.py` uses to fail cleanly on warmup HBM OOM instead of retrying unchanged.
