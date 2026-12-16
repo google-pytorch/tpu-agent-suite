@@ -3,6 +3,7 @@ description: The hill-climb on one served job whose engine both benches list (to
 # The serving lane gates its arms with arm_preflight and judges them with
 # arm_verdict, which import serving_analysis gates and limits.
 scripts:
+- scripts/common/oom_signatures.py
 - scripts/common/tpu_slots.py
 - scripts/close-gaps/arm_preflight/__init__.py
 - scripts/close-gaps/arm_preflight/cli.py

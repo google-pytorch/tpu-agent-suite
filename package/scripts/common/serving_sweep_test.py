@@ -23,6 +23,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -121,7 +122,11 @@ class FakeCompute:
                  raise_on_submit=(),
                  stranded_once=(),
                  fail_line="Traceback",
-                 fail_at="log:"):
+                 fail_at="log:",
+                 start_lines=None,
+                 server_logs=None,
+                 lost_after_first=(),
+                 health_timeout_once=()):
         self.lock = threading.Lock()
         self.calls, self.cancelled = [], []
         self.records, self.ready, self.submitted_at = {}, {}, {}
@@ -136,6 +141,11 @@ class FakeCompute:
         self.stranded = set()
         self.fail_line = fail_line
         self.fail_at = fail_at
+        self.start_lines = {k: list(v) for k, v in (start_lines or {}).items()}
+        self.server_logs = dict(server_logs or {})
+        self.lost_after_first = set(lost_after_first)
+        self.health_timeout_once = set(health_timeout_once)
+        self.ran = {}
         self.n = 0
         for job_id in ("lead-1", "lead-2"):
             self.add_server(job_id)
@@ -168,6 +178,11 @@ class FakeCompute:
         if action == "artifacts":
             self.artifacts(job, pathlib.Path(_flag(argv, "--out-dir")))
         elif action == "logs":
+            base = job.get("base", job.get("name"))
+            if job.get("name") in self.server_logs:
+                return 0, {"logs": self.server_logs[job["name"]]}
+            if base in self.server_logs:
+                return 0, {"logs": self.server_logs[base]}
             return 0, {"logs": f"log of {job_id}\n"}
         elif action == "cancel":
             with self.lock:
@@ -203,12 +218,17 @@ class FakeCompute:
             job_id = f"{name}-{self.n}"
             self.records[job_id] = {
                 "name": name,
+                "base": re.sub(r"-r\d+$", "", name),
                 "client": client,
                 "serve": "--serve" in argv,
                 "profile": profile,
                 "argv": argv,
                 "status": "RUNNING"
             }
+            if not client:
+                base = self.records[job_id]["base"]
+                lines = self.start_lines.get(base)
+                self.records[job_id]["fail"] = lines.pop(0) if lines else None
             self.submitted_at[job_id] = time.monotonic()
         return job_id, {"job_id": job_id}
 
@@ -227,6 +247,8 @@ class FakeCompute:
                 if "--fail-on-log" not in argv:
                     return 2, {"outcome": "job_ended"}
                 return 2, {"outcome": "failure_logged", "line": self.fail_line}
+            if job.get("fail") and _flag(argv, "--until").startswith("log:"):
+                return 2, {"outcome": "failure_logged", "line": job["fail"]}
             with self.lock:
                 self.ready.setdefault(job_id, time.monotonic())
             return 0, {"outcome": "reached"}
@@ -314,6 +336,11 @@ class FakeCompute:
             self.lost_once.discard(sid)
             server["status"] = "FAILED"
             return client_failed("server stopped answering", 2)
+        if sid in self.health_timeout_once:
+            self.health_timeout_once.discard(sid)
+            return client_failed(
+                f"{_flag(argv, '--base-url')}/health (or /healthcheck) did "
+                "not answer within 60s", 2)
         if not server["serve"]:
             return client_failed("unreachable", 2)
         if "--interpreter" in argv:
@@ -337,9 +364,24 @@ class FakeCompute:
             avoid_rules=serving_benchmark.parse_avoid_rules(
                 _flag(argv, "--avoid") or ""))
         seed = int(_flag(argv, "--seed"))
+        resumed = {}
+        if _flag(argv, "--resume-cells"):
+            local = next(
+                i.rsplit(":", 1)[0] for i in _flags(argv, "--input")
+                if i.endswith(":" + _flag(argv, "--resume-cells")))
+            resumed = {
+                c["cell"]: c
+                for c in json.loads(pathlib.Path(local).read_text())["cells"]
+            }
+        measured = []
         for c in kept:
+            name = f"isl{isl}_osl{osl}_c{c}"
+            if name in resumed:
+                cells.append({**resumed[name], "resumed": True})
+                continue
+            measured.append(name)
             cells.append({
-                "cell": f"isl{isl}_osl{osl}_c{c}",
+                "cell": name,
                 "isl": isl,
                 "osl": osl,
                 "concurrency": c,
@@ -353,12 +395,35 @@ class FakeCompute:
                 },
                 "replicates": []
             })
+        with self.lock:
+            self.ran.setdefault(sid, []).append(measured)
         settings = {
             "engine": "vllm",
             "num_prompts": _flag(argv, "--num-prompts"),
             "seed": seed,
             "stop_on_failure": False
         }
+        if sid in self.lost_after_first:
+            self.lost_after_first.discard(sid)
+            server["status"] = "FAILED"
+            first = next(i for i, c in enumerate(cells) if c["status"] == "ok")
+            lost = [{
+                **c, "status": "skipped",
+                "error": "not run: the server stopped answering"
+            } for c in cells[first + 1:]]
+            (base / "summary.json").write_text(
+                json.dumps({
+                    "status":
+                    "failed",
+                    "error":
+                    "the server stopped answering http://x:8000"
+                    f"/health during {cells[first]['cell']}",
+                    "settings":
+                    settings,
+                    "cells":
+                    cells[:first + 1] + lost,
+                }))
+            return
         (base / "summary.json").write_text(
             json.dumps({
                 "status": "ok",
@@ -1578,7 +1643,8 @@ class TestInjobClient(SweepCase):
 
     def test_injob_sweep_and_keep_servers(self):
         fake = FakeCompute(delay=0.01)
-        sweep, merged = self._run_injob(fake, "--keep-servers")
+        sweep, merged = self._run_injob(fake, "--keep-servers",
+                                        "--server-restarts", "2")
         self.assertEqual(merged["status"], "ok")
         self.assertEqual((len(merged["shards"]), len(fake.servers_started())),
                          (3, 2))
@@ -1587,6 +1653,7 @@ class TestInjobClient(SweepCase):
         self.assertTrue(
             all(sh["base_url"] == "http://127.0.0.1:8000"
                 for sh in merged["shards"]))
+        self.assertTrue(all(sh.get("lost", 0) == 0 for sh in merged["shards"]))
         self.assertTrue(
             any(f"log:{serving_sweep.INJOB_SHAPES_DONE}" in c
                 for c in fake.calls))
@@ -1638,6 +1705,170 @@ class TestInjobClient(SweepCase):
                          "failed")
         self.assertIn("no summary.json",
                       status["shapes"]["isl1024_osl8192"]["error"])
+
+    def test_injob_failed_server_start_records_failure_class(self):
+        oom = ("RESOURCE_EXHAUSTED: Ran out of memory in memory space vmem "
+               "while allocating on stack")
+        fake = FakeCompute(delay=0.01, start_lines={"gemma-s1": [oom]})
+        _, merged = self._run_injob(fake)
+        self.assertEqual(merged["status"], "failed")
+        self.assertEqual(merged["failure_class"], "deterministic")
+        self.assertEqual(merged["failure_kind"], "vmem_oom")
+
+
+class TestResilience(SweepCase):
+    """Cell-level preemption resume and shared OOM/failure classification."""
+
+    SID = "isl8192_osl1024"
+    RUNTIME_OOM = (
+        "E0000 00:00:1796585104.291129   14871 materialize.cc:583] "
+        "[MaterializationWorker] ExecutionTask failed: RESOURCE_EXHAUSTED: "
+        "failed to run executable -- e0100: RuntimeBufferAllocationFailure:")
+    ALLOC_LINE = (
+        "Error allocating device buffer: Attempting to allocate 85.00M. "
+        "That was not possible. There are 69.92M free.; (0x0x0_HBM1)")
+
+    def recipe(self, flags: str) -> str:
+        path = self.root / f"launch_{len(list(self.root.glob('launch_*')))}.sh"
+        path.write_text(f"#!/bin/bash\nexec bash serve_vllm.sh /m {flags}\n")
+        return str(path)
+
+    def one_slot(self, fake, *extra):
+        self.make_slots(1)
+        plan = self.plan("--isl-osl", "8192:1024", "--concurrency", "1,8,64")
+        sweep = self.sweep(plan, fake, *extra, leader=())
+        return sweep, self.run_quietly(sweep)
+
+    def names(self, fake):
+        return [
+            fake.records[j]["name"]
+            for j in sorted(fake.servers_started(), key=fake.submitted_at.get)
+        ]
+
+    def test_cell_level_resume_replaces_lost_server_and_keeps_ok_cells(self):
+        fake = FakeCompute(lost_after_first={self.SID})
+        sweep, merged = self.one_slot(fake, "--server-restarts", "2")
+        self.assertEqual(merged["status"], "ok", merged["error"])
+        self.assertEqual(self.names(fake), ["gemma-s1", "gemma-s1-r1"])
+        self.assertEqual(fake.ran[self.SID], [
+            [f"{self.SID}_c1", f"{self.SID}_c8", f"{self.SID}_c64"],
+            [f"{self.SID}_c8", f"{self.SID}_c64"],
+        ])
+        resume_file = sweep.out / "resume" / f"{self.SID}.json"
+        self.assertEqual(resume_file.stat().st_mode & 0o777, 0o644)
+        first, second = sorted(fake.clients(),
+                               key=lambda j: _flag(j["argv"], "--base-url"))
+        self.assertEqual(_flag(first["argv"], "--seed"),
+                         _flag(second["argv"], "--seed"))
+        self.assertEqual(_flag(second["argv"], "--resume-cells"),
+                         serving_sweep.RESUME_INPUT)
+        cells = {c["cell"]: c for c in merged["cells"]}
+        self.assertTrue(cells[f"{self.SID}_c1"]["resumed"])
+        self.assertNotIn("resumed", cells[f"{self.SID}_c8"])
+        self.assertEqual(merged["servers"][0]["restarts"], 1)
+        self.assertEqual(merged["shards"][0]["lost"], 1)
+        self.assertIsNone(merged["failure_class"])
+        self.assertTrue(self.slots_free())
+        self.assertEqual(
+            sorted(p.name for p in (sweep.out / "servers").iterdir()),
+            ["s1.log", "s1.try1.log", "s1.try2.log"])
+
+    def test_warmup_oom_and_deterministic_failures_fail_cleanly_no_retry(self):
+        vmem = ("RESOURCE_EXHAUSTED: Ran out of memory in memory space vmem "
+                "while allocating on stack")
+        mtp = ("torch._dynamo.exc.ShapeSpecializationError: Could not guard "
+               "on data-dependent expression")
+        cases = {
+            "hbm oom":
+            ("--quantization fp8", self.RUNTIME_OOM, "deterministic_startup"),
+            "vmem oom": ("--quantization fp8", vmem, "vmem_oom"),
+            "mtp shapes": ("--max-num-seqs 128", mtp, "deterministic_startup"),
+        }
+        for name, (flags, line, kind) in cases.items():
+            with self.subTest(name):
+                self.make_slots(2)
+                fake = FakeCompute(start_lines={"gemma-s1": [line] * 3})
+                sweep = self.sweep(self.plan(),
+                                   fake,
+                                   "--server-restarts",
+                                   "2",
+                                   "--recipe",
+                                   self.recipe(flags),
+                                   leader=())
+                merged = self.run_quietly(sweep)
+                # No recipe rewrite and no replacement server submitted.
+                self.assertEqual(self.names(fake), ["gemma-s1"])
+                self.assertEqual(
+                    (merged["failure_class"], merged["failure_kind"]),
+                    ("deterministic", kind))
+                self.assertIn(line[:30], merged["failure_reason"])
+                self.assertEqual({s["state"]
+                                  for s in sweep.shapes.values()}, {"not_run"})
+                self.assertEqual(sweep.exit_code(merged),
+                                 serving_sweep.EXIT_SETUP)
+                status = json.loads(
+                    (sweep.out / "sweep_status.json").read_text())
+                self.assertEqual(status["failure"]["failure_class"],
+                                 "deterministic")
+
+    def test_transient_infra_start_failure_replaces_up_to_limit(self):
+        line = "FATAL: START_SESSION failed: slice not ready"
+        fake = FakeCompute(start_lines={"gemma-s1": [line]})
+        _, merged = self.one_slot(fake, "--server-restarts", "2")
+        self.assertEqual(merged["status"], "ok", merged["error"])
+        self.assertEqual(self.names(fake), ["gemma-s1", "gemma-s1-r1"])
+        self.assertEqual(merged["servers"][0]["restarts"], 1)
+        fake = FakeCompute(start_lines={"gemma-s1": [line] * 5})
+        _, merged = self.one_slot(fake, "--server-restarts", "1")
+        self.assertEqual(self.names(fake), ["gemma-s1", "gemma-s1-r1"])
+        self.assertEqual(merged["failure_class"], "transient")
+        self.assertTrue(self.slots_free())
+
+    def test_default_zero_restarts_retries_once_on_other_healthy_server(self):
+        self.make_slots(2)
+        plan = self.plan("--isl-osl", "8192:1024,1024:1024", "--concurrency",
+                         "1,8,64")
+        fake = FakeCompute(delay=0.01, lost_after_first={self.SID})
+        sweep = self.sweep(plan, fake, leader=())
+        merged = self.run_quietly(sweep)
+        self.assertEqual(merged["status"], "ok", merged["error"])
+        self.assertEqual(fake.ran[self.SID], [
+            [f"{self.SID}_c1", f"{self.SID}_c8", f"{self.SID}_c64"],
+            [f"{self.SID}_c8", f"{self.SID}_c64"],
+        ])
+        self.assertFalse(any("-r1" in n for n in self.names(fake)))
+
+    def test_deterministic_mid_shape_crash_does_not_replace_server(self):
+        fake = FakeCompute(
+            lost_after_first={self.SID},
+            server_logs={
+                "gemma-s1":
+                f"INFO up\n{self.RUNTIME_OOM}\n{self.ALLOC_LINE}\n",
+            })
+        _, merged = self.one_slot(fake, "--server-restarts", "2")
+        self.assertEqual(merged["status"], "failed")
+        self.assertEqual(merged["failure_class"], "deterministic")
+        self.assertEqual(self.names(fake), ["gemma-s1"])
+        cells = {c["cell"]: c for c in merged["cells"]}
+        self.assertEqual((cells[f"{self.SID}_c1"]["status"],
+                          cells[f"{self.SID}_c1"]["resumed"]), ("ok", True))
+        self.assertEqual(cells[f"{self.SID}_c8"]["status"], "skipped")
+
+    def test_health_timeout_while_pod_running_is_replaced(self):
+        fake = FakeCompute(health_timeout_once={self.SID})
+        sweep, merged = self.one_slot(fake, "--server-restarts", "2")
+        self.assertEqual(merged["status"], "ok", merged["error"])
+        self.assertEqual(self.names(fake), ["gemma-s1", "gemma-s1-r1"])
+        self.assertEqual(sweep.shapes[self.SID]["lost"], 1)
+
+    def test_empty_job_logs_writes_diagnostic_fallback(self):
+        fake = FakeCompute(
+            start_lines={"gemma-s1": ["Traceback (most recent"]},
+            server_logs={"gemma-s1": ""})
+        sweep, _ = self.one_slot(fake, "--server-restarts", "2")
+        text = (sweep.out / "servers" / "s1.log").read_text()
+        self.assertIn("returned nothing", text)
+        self.assertIn("Traceback", text)
 
 
 if __name__ == "__main__":

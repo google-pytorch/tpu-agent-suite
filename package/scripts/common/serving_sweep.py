@@ -34,8 +34,8 @@ recipe, so it takes about as long as the busiest server's share:
 
 The client flags after `--` are serving_benchmark.py's, read by its own
 parser, so they mean and default to what they would in one run. This script
-sets `--base-url` and `--output-dir` for each shape's client, and its
-`--isl-osl` and `--seed`.
+sets `--base-url`, `--output-dir`, and (when resuming finished cells)
+`--resume-cells` for each shape's client, and its `--isl-osl` and `--seed`.
 
 The unit of work is a whole shape. serving_benchmark.py stops a shape early
 by comparing each concurrency with the ones before it, so one shape's
@@ -64,9 +64,22 @@ so the compile cache and weights it leaves on a shared volume are warm for the
 rest. They are cancelled however the run ends; a run that died before it could
 cancel them is cleaned up with `cleanup`, from its sweep_status.json.
 
-A shape whose server stopped serving goes back in the queue, once, for
-another server; a shape whose client could not start (exit 2 with the server
-still serving) fails without one, since it would fail the same way again.
+A shape whose server stopped serving on a side-by-side backend goes back in the
+queue for another server (unless the server died from a deterministic failure
+that would repeat), keeping the cells it finished: its next client is given
+them (`serving_benchmark.py --resume-cells`), keeps each at the seed it had,
+and runs only the rest. A shape whose client could not start (exit 2 with the
+server still serving) fails without one, since it would fail the same way
+again.
+
+Failures. Every failed or lost owned server is classified (oom_signatures.py)
+from the `job wait` line and its log. On side-by-side backends, a server
+started here is replaced on its slot, up to `--server-restarts` times (default
+0, opt-in), after a transient infra failure or mid-shape loss; a deterministic
+failure (HBM OOM, VMEM OOM, `ShapeSpecializationError`, invalid flag, patch
+mismatch) fails cleanly without retrying unchanged, and stops the sweep when no
+server has served. `failure_class`, `failure_kind`, and `failure_reason` are
+recorded in `sweep_status.json`, `sweep_result.json`, and the merged summary.
 
 Every server is one kind of TPU: tpu_slots.py's hardware key (accelerator,
 topology, chips per job, image), whichever profiles reach it, since a shape
@@ -149,6 +162,7 @@ from typing import Any, Callable
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import oom_signatures  # noqa: E402  # pylint: disable=wrong-import-position
 import serving_benchmark  # noqa: E402  # pylint: disable=wrong-import-position
 import tpu_slots  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -178,6 +192,9 @@ WAIT_CHUNK_S = 120
 # Tries of one shape -- a client submit that failed, or a server lost during
 # it -- before the shape counts as failed.
 SHAPE_TRIES = 2
+# Default replacement servers per slot after transient/unknown infra loss
+# (0 keeps default `main` behavior; pass e.g. --server-restarts 2 to opt in).
+SERVER_RESTARTS = 0
 # Default parallel backend when `config show --json` capability metadata is
 # absent (e.g. direct unit-test calls). Runtime calls use driver-declared
 # capabilities (`supports_parallel_sweep`, `injob_sweep_client`,
@@ -187,8 +204,11 @@ PARALLEL_BACKENDS: tuple[str, ...] = ("gke_job", )
 # How a server is known to serve, or to have failed to.
 SERVER_READY = "Application startup complete"
 SERVER_FAILED = (r"WEIGHTS FAILED|Traceback \(most recent call last\)|"
-                 r"serve_vllm: patch (does not apply|failed)")
+                 r"serve_vllm: patch (does not apply|failed)|"
+                 r"RuntimeBufferAllocationFailure|CompileTimeHbmOom|VmemOom|"
+                 r"ShapeSpecializationError")
 PATCH_FAILED = re.compile(r"patch (does not apply|failed)")
+HEALTH_TIMEOUT = re.compile(r"did not answer within \d+s")
 PATCHES_APPLIED = "serve_vllm: applied"
 INJOB_SHAPES_DONE = "serving_sweep: all_shapes_done"
 APPLIER = HERE / "vllm_patches" / "apply_vllm_patch.sh"
@@ -208,8 +228,15 @@ CLIENT_INPUTS = (
 CLIENT_OUTPUTS = ("summary.json", "summary.md", "client.json", "exit_code")
 # Client flags this script sets: for every shape, and per shape from the
 # caller's (one shape each, at its own seed).
-SET_HERE = ("--base-url", "--output-dir")
+SET_HERE = ("--base-url", "--output-dir", "--resume-cells")
 PER_SHAPE = ("--isl-osl", "--seed")
+# The cells a lost shape's next client keeps, shipped beside it.
+RESUME_INPUT = "resume_cells.json"
+# A server's fields in the merged summary: the first eight always, the rest
+# when the sweep recorded them.
+SERVER_FIELDS = ("label", "job_id", "profile", "hardware", "resource", "owned",
+                 "state", "error", "served", "restarts", "starts", "lost",
+                 "failure_kind", "failure_class", "failure_reason")
 
 
 def utc_now() -> str:
@@ -602,6 +629,12 @@ class Sweep:
         self.image: str | None = args.server_image
         self._patch_inputs: list[str] = []
         self.patch_sha256: list[str] = []
+        # The failure that decides the sweep's `failure_class`: the first
+        # deterministic one, else the last.
+        self.failure: dict[str, Any] | None = None
+        # Each lost shape's finished cells, which its next client keeps.
+        self.resume: dict[str, list[dict[str, Any]]] = {}
+        self._injob_shapes: set[str] = set()
 
     def submit(self,
                *args: str,
@@ -638,6 +671,9 @@ class Sweep:
                     **({
                         "image": self.image
                     } if self.image else {}),
+                    **({
+                        "failure": dict(self.failure)
+                    } if self.failure else {}),
                     **self.pinned(),
                 }
             status_path = self.out / "sweep_status.json"
@@ -729,20 +765,60 @@ class Sweep:
             self.shapes[sid].update(fields)
         self.save_status()
 
-    def requeue(self, sid: str, why: str) -> bool:
-        """Put a shape back for another try; False when it has had its tries."""
+    def requeue(self, sid: str, why: str, lost: bool = False) -> bool:
+        """Put a shape back for another try; False when it has had its tries.
+
+        A try its server was lost in counts apart from the rest: up to
+        max(1, --server-restarts) tries, so a lost shape still gets one retry
+        onto another healthy server even when --server-restarts is 0.
+        """
         with self.lock:
+            if sid in self._injob_shapes:
+                return False
             shape = self.shapes[sid]
-            if shape["attempts"] >= SHAPE_TRIES or self.stop.is_set():
+            if lost:
+                shape["lost"] = shape.get("lost", 0) + 1
+            shape.setdefault("causes", []).append(why[:300])
+            spent = (shape.get("lost", 0) > max(1, self.args.server_restarts)
+                     if lost else shape["attempts"] -
+                     shape.get("lost", 0) >= SHAPE_TRIES)
+            if spent or self.stop.is_set():
                 return False
             shape.update(state="queued", error=why)
             self.queue.insert(0, sid)
         self.save_status()
         return True
 
-    def retry_or_fail(self, sid: str, why: str) -> None:
-        if not self.requeue(sid, why):
+    def retry_or_fail(self, sid: str, why: str, lost: bool = False) -> None:
+        if not self.requeue(sid, why, lost):
             self.set_shape(sid, state="failed", error=why)
+
+    def keep_cells(self, sid: str, summary: dict[str, Any] | None) -> None:
+        """Keep the cells a lost try of `sid` finished, for its next client."""
+        if not isinstance(summary, dict):
+            return
+        with self.lock:
+            kept = {c["cell"]: c for c in self.resume.get(sid, [])}
+            for cell in summary.get("cells") or []:
+                if (isinstance(cell, dict) and cell.get("status") == "ok"
+                        and cell.get("cell")):
+                    kept[cell["cell"]] = {
+                        k: v
+                        for k, v in cell.items() if k != "resumed"
+                    }
+            if not kept:
+                return
+            ordered = sorted(kept.values(),
+                             key=lambda c: c.get("concurrency", 0))
+            self.resume[sid] = ordered
+            self.shapes[sid]["resumed_cells"] = [c["cell"] for c in ordered]
+        # compute's kubectl may run as another user and reads every --input.
+        resume_dir = self.out / "resume"
+        resume_dir.mkdir(parents=True, exist_ok=True)
+        write_atomic(resume_dir / f"{sid}.json",
+                     json.dumps({"cells": ordered}, indent=2) + "\n",
+                     mode=0o644)
+        self.save_status()
 
     # -------------------------------------------------- servers
 
@@ -1062,22 +1138,166 @@ class Sweep:
                                   server["holder"], job_id)
         return job_id, ""
 
+    def save_log(self, server: dict[str, Any], why: str = "") -> str:
+        """Fetch `server`'s log and cancel its job once; returns the log text."""
+        job_id = server.get("job_id")
+        if not job_id:
+            return ""
+        with self.lock:
+            if server.get("_retired") == job_id:
+                return server.get("_log", "")
+            server["_retired"] = job_id
+        profile = server["profile"]
+        rc, body = self.compute("job",
+                                "logs",
+                                "--job-id",
+                                job_id,
+                                profile=profile,
+                                timeout=300)
+        text = body.get("logs") or "" if rc == 0 else ""
+        self.compute("job",
+                     "cancel",
+                     "--job-id",
+                     job_id,
+                     profile=profile,
+                     timeout=300)
+        if not text.strip():
+            text = (f"[serving_sweep] `job logs` returned nothing for "
+                    f"{job_id}; its last state: "
+                    f"{why or server.get('error') or server.get('state')}\n")
+        servers_dir = self.out / "servers"
+        servers_dir.mkdir(parents=True, exist_ok=True)
+        tries = sum(1 for s in server.get("starts", []) if s.get("job_id"))
+        latest = servers_dir / f"{server['label']}.log"
+        if tries > 1:
+            before = servers_dir / f"{server['label']}.try{tries - 1}.log"
+            if latest.exists() and not before.exists():
+                write_atomic(before, latest.read_text(encoding="utf-8"))
+            write_atomic(servers_dir / f"{server['label']}.try{tries}.log",
+                         text)
+        write_atomic(latest, text)
+        with self.lock:
+            server["_log"] = text
+        return text
+
+    def retire(self, server: dict[str, Any],
+               why: str) -> oom_signatures.Failure:
+        """Cancel `server`'s job, save its log, and classify why it ended."""
+        log = self.save_log(server, why) if server.get("job_id") else ""
+        text = f"{why}\n{log}" if log else why
+        failure = oom_signatures.classify(text)
+        with self.lock:
+            if server.get("starts"):
+                server["starts"][-1].update(outcome="failed",
+                                            error=why[:300],
+                                            failure_kind=failure.kind,
+                                            failure_class=failure.arm_class)
+        self.note(server, state="failed", error=why)
+        return failure
+
+    def take_restart(self, server: dict[str, Any]) -> bool:
+        """Count one more replacement job for `server`, if it has one left."""
+        with self.lock:
+            if (not server.get("owned") or self.stop.is_set()
+                    or server.get("restarts", 0) >= self.args.server_restarts):
+                return False
+            server["restarts"] = server.get("restarts", 0) + 1
+        self.log(f"{server['label']}: restart {server['restarts']} of "
+                 f"{self.args.server_restarts}")
+        return True
+
+    def record_failure(self, server: dict[str, Any],
+                       fields: dict[str, Any]) -> None:
+        with self.lock:
+            if (self.failure and self.failure["failure_class"]
+                    == oom_signatures.DETERMINISTIC):
+                return
+            self.failure = {**fields, "server": server["label"]}
+        self.save_status()
+
+    def fail_server(self,
+                    server: dict[str, Any],
+                    failure: oom_signatures.Failure,
+                    why: str,
+                    state: str = "failed") -> None:
+        """Fail `server` for good, and record the sweep's failure_class."""
+        fields = {
+            "failure_kind": failure.kind,
+            "failure_class": failure.arm_class,
+            "failure_reason": failure.evidence or why[:300],
+        }
+        self.note(server, state=state, error=why, **fields)
+        self.record_failure(server, fields)
+        if (failure.arm_class == oom_signatures.DETERMINISTIC and not any(
+                s.get("served") or not s.get("owned") for s in self.servers)):
+            self.stop.set()
+
     def start_server(self, server: dict[str, Any]) -> bool:
-        """Submit a follower from the recipe and wait until it serves."""
+        """Submit a follower from the recipe and wait until it serves.
+
+        A failed start is classified via oom_signatures.py: transient infra
+        failures replace the server on its slot up to --server-restarts;
+        deterministic failures (e.g. HBM/VMEM OOM, bad flags) fail cleanly
+        without retrying.
+        """
         args = self.args
         if not self._wait_first_ready(server):
             return False
-        name = f"{args.name}-{server['label']}"
-        # --serve for the Service its clients reach it by; it is cancelled
-        # here, or by `cleanup` from the status file.
-        submit = ["--recipe", args.recipe, "--name", name, "--serve"]
-        for spec in args.server_input + self._patch_inputs:
-            submit += ["--input", spec]
-        job_id, _ = self._launch_server_job(server, name, submit)
-        if not job_id:
+        while not self.stop.is_set():
+            tries = len(server.get("starts", []))
+            name = f"{args.name}-{server['label']}" + (f"-r{tries}"
+                                                       if tries else "")
+            # --serve for the Service its clients reach it by; it is cancelled
+            # here, or by `cleanup` from the status file.
+            submit = ["--recipe", args.recipe, "--name", name, "--serve"]
+            for spec in args.server_input + self._patch_inputs:
+                submit += ["--input", spec]
+            job_id, why = self._launch_server_job(server, name, submit)
+            if not job_id:
+                with self.lock:
+                    server["job_id"] = None
+                    server.setdefault("starts", []).append({
+                        "job_id":
+                        None,
+                        "recipe":
+                        Path(args.recipe).name,
+                    })
+                ok = False
+            else:
+                with self.lock:
+                    server.setdefault("starts", []).append({
+                        "job_id":
+                        job_id,
+                        "recipe":
+                        Path(args.recipe).name,
+                    })
+                ok, why = self._wait_server_ready(server, job_id)
+            if ok:
+                return True
+            failure = self.retire(server, why)
+            if (failure.kind == oom_signatures.TRANSIENT_INFRA
+                    and self.take_restart(server)):
+                continue
+            self.fail_server(server, failure, why)
             return False
-        ok, _ = self._wait_server_ready(server, job_id)
-        return ok
+        return False
+
+    def recover(self, server: dict[str, Any], sid: str) -> bool:
+        """`server` stopped answering during `sid`; True once replaced."""
+        why = f"stopped answering during {sid}"
+        if not server.get("owned"):
+            self.note(server, state="lost", error=why)
+            return False
+        with self.lock:
+            server.setdefault("lost", []).append({"during": sid})
+        self.note(server, state="lost", error=why)
+        failure = self.retire(server, why)
+        infra = failure.kind in (oom_signatures.TRANSIENT_INFRA,
+                                 oom_signatures.UNKNOWN)
+        if infra and self.take_restart(server):
+            return self.start_server(server)
+        self.fail_server(server, failure, why, "lost" if infra else "failed")
+        return False
 
     def server_running(self, server: dict[str, Any]) -> bool:
         rc, body = self.compute("job",
@@ -1099,24 +1319,8 @@ class Sweep:
                 server["kept"] = True
                 return
             server["released"] = True
-        job_id = server.get("job_id")
-        if job_id:
-            log = self.out / "servers" / f"{server['label']}.log"
-            rc, body = self.compute("job",
-                                    "logs",
-                                    "--job-id",
-                                    job_id,
-                                    profile=server["profile"],
-                                    timeout=300)
-            if rc == 0 and body.get("logs"):
-                log.parent.mkdir(parents=True, exist_ok=True)
-                write_atomic(log, body["logs"])
-            self.compute("job",
-                         "cancel",
-                         "--job-id",
-                         job_id,
-                         profile=server["profile"],
-                         timeout=300)
+        if server.get("job_id"):
+            self.save_log(server)
         if self.slots_path is not None and server.get("resource"):
             tpu_slots.release(self.slots_path, server["resource"],
                               server["holder"])
@@ -1153,13 +1357,19 @@ class Sweep:
         ]
         for path in CLIENT_INPUTS:
             submit += ["--input", f"{path}:{path.name}"]
+        argv = self.client_argv(server, shape)
+        resume_file = self.out / "resume" / f"{sid}.json"
+        with self.lock:
+            has_resume = bool(self.resume.get(sid))
+        if has_resume and resume_file.is_file():
+            submit += ["--input", f"{resume_file}:{RESUME_INPUT}"]
+            argv += ["--resume-cells", RESUME_INPUT]
         for f in CLIENT_OUTPUTS:
             submit += ["--output", f"{CLIENT_DIR}/{f}"]
         job_id, body = self.submit(*submit,
                                    name=name,
                                    profile=server["profile"],
-                                   tail=["--"] +
-                                   self.client_argv(server, shape))
+                                   tail=["--"] + argv)
         if not job_id:
             self.retry_or_fail(
                 sid, "client submit failed: "
@@ -1230,14 +1440,18 @@ class Sweep:
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
             if summary.get("error"):
                 # It gave up on a server that stopped answering /health.
-                self.retry_or_fail(sid, f"server lost: {summary['error']}")
+                self.keep_cells(sid, summary)
+                self.retry_or_fail(sid,
+                                   f"server lost: {summary['error']}",
+                                   lost=True)
                 return False
             if summary.get("status") == "partial":
                 # The client's job ended mid-sweep (its node was lost, or it
                 # timed out): the cells it finished came back, not the shape.
                 why = "the client ended before its last cell"
+                self.keep_cells(sid, summary)
                 if not self.server_running(server):
-                    self.retry_or_fail(sid, f"server lost: {why}")
+                    self.retry_or_fail(sid, f"server lost: {why}", lost=True)
                     return False
                 self.retry_or_fail(sid, why)
                 return True
@@ -1250,8 +1464,8 @@ class Sweep:
                or body.get("outcome") or f"job wait exit {rc}")
         if client.is_file():
             why = client.read_text(encoding="utf-8").strip()[-400:] or why
-        if not self.server_running(server):
-            self.retry_or_fail(sid, f"server lost: {why}")
+        if not self.server_running(server) or HEALTH_TIMEOUT.search(why):
+            self.retry_or_fail(sid, f"server lost: {why}", lost=True)
             return False
         if code == serving_benchmark.EXIT_SETUP:
             why = f"the client could not start: {why}"
@@ -1334,6 +1548,8 @@ class Sweep:
                                               submit,
                                               include_interpreter=False)
         if not job_id:
+            failure = self.retire(server, why)
+            self.fail_server(server, failure, why)
             for sid in assigned:
                 self.set_shape(sid,
                                state="failed",
@@ -1343,7 +1559,8 @@ class Sweep:
         for sid in assigned:
             with self.lock:
                 # In-job shapes are not requeued onto self.queue on failure.
-                self.shapes[sid]["attempts"] = SHAPE_TRIES
+                self._injob_shapes.add(sid)
+                self.shapes[sid]["attempts"] = 1
             self.set_shape(sid,
                            state="running",
                            server=server["label"],
@@ -1351,6 +1568,8 @@ class Sweep:
 
         ok, err = self._wait_server_ready(server, job_id)
         if not ok:
+            failure = self.retire(server, err)
+            self.fail_server(server, failure, err)
             for sid in assigned:
                 self.set_shape(sid, state="failed", error=f"server {err}")
             return
@@ -1411,10 +1630,8 @@ class Sweep:
                     return
             while (sid := self.next_shape(server)) is not None:
                 if not self.run_shape(server, sid):
-                    self.note(server,
-                              state="lost",
-                              error=f"stopped answering during {sid}")
-                    return
+                    if not self.recover(server, sid):
+                        return
         except Exception as exc:  # noqa: BLE001 - recorded, then cleaned up
             why = f"{type(exc).__name__}: {exc}"
             # The shape(s) in hand are failed, not left looking like they run.
@@ -1481,11 +1698,17 @@ class Sweep:
             for server in self.servers:
                 self.stop_server(server)
             with self.lock:
+                failure = self.failure or {}
                 for sid in self.queue:
-                    self.shapes[sid].update(
-                        state="not_run",
-                        error="no server was left to run it" if
-                        not self.stop_requested else "the sweep was stopped")
+                    why = ("no server was left to run it"
+                           if not self.stop_requested else
+                           "the sweep was stopped")
+                    extra = {}
+                    if failure and not self.stop_requested:
+                        extra["failure_class"] = failure.get("failure_class")
+                    self.shapes[sid].update(state="not_run",
+                                            error=why,
+                                            **extra)
                 self.queue.clear()
             self.save_status()
         merged = merge(self.plan,
@@ -1493,7 +1716,8 @@ class Sweep:
                        self.shapes,
                        self.servers,
                        self.pinned(),
-                       image=self.image)
+                       image=self.image,
+                       failure=self.failure)
         mirror_file(self.out, self.mirror,
                     self.out / CLIENT_DIR / "summary.json")
         mirror_file(self.out, self.mirror,
@@ -1511,12 +1735,27 @@ class Sweep:
 # ------------------------------------------------------------------ merge
 
 
+def _resumed(out: Path, sid: str) -> dict[str, dict[str, Any]]:
+    """The cells a lost try of `sid` finished, by name, as the sweep kept."""
+    try:
+        kept = json.loads(
+            (out / "resume" / f"{sid}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {
+        c["cell"]: c
+        for c in kept.get("cells") or []
+        if isinstance(c, dict) and c.get("cell")
+    }
+
+
 def merge(plan: dict[str, Any],
           out: Path,
           shapes: dict[str, dict[str, Any]] | None = None,
           servers: list[dict[str, Any]] | None = None,
           pinned: dict[str, Any] | None = None,
-          image: str | None = None) -> dict[str, Any]:
+          image: str | None = None,
+          failure: dict[str, Any] | None = None) -> dict[str, Any]:
     """The shapes' summaries as one serving_benchmark.py summary.json.
 
     Each shape is judged as the client judges it, by `shape_ok`; the sweep is
@@ -1557,10 +1796,16 @@ def merge(plan: dict[str, Any],
             shape_cells = list(shape["skipped"])
             if shape["c_range"]:
                 # A shape whose client failed is failed; one no server
-                # reached was not run.
+                # reached was not run. Cells a lost try finished are kept.
                 reason = got.get("error") or "the sweep ended before it ran"
                 failed = got.get("state") == "failed"
+                kept = _resumed(out, sid)
                 for c in shape["c_range"]:
+                    name = serving_benchmark.cell_name(shape["isl"],
+                                                       shape["osl"], c)
+                    if name in kept:
+                        shape_cells.append({**kept[name], "resumed": True})
+                        continue
                     cell = serving_benchmark.skipped_cell(
                         shape["isl"], shape["osl"], c,
                         reason if failed else f"not run: {reason}")
@@ -1591,6 +1836,8 @@ def merge(plan: dict[str, Any],
             shape["seed"],
             "tries":
             got.get("attempts"),
+            "lost":
+            got.get("lost", 0),
             "state":
             got.get("state") or ("skipped" if not shape["c_range"] else None),
             "base_url":
@@ -1621,11 +1868,18 @@ def merge(plan: dict[str, Any],
                 resolved_image = hw.image
                 break
     environment = {**shard_env, **image_environment(resolved_image)}
+    failure_info = failure if not ok and failure else {}
     merged = {
         "status":
         "ok" if ok else "failed",
         "error":
         "; ".join(errors) or None,
+        "failure_kind":
+        failure_info.get("failure_kind"),
+        "failure_class":
+        failure_info.get("failure_class"),
+        "failure_reason":
+        failure_info.get("failure_reason"),
         "warnings":
         warnings,
         "created_at":
@@ -1644,8 +1898,7 @@ def merge(plan: dict[str, Any],
         shards,
         "servers": [{
             k: s.get(k)
-            for k in ("label", "job_id", "profile", "hardware", "resource",
-                      "owned", "state", "error")
+            for k in SERVER_FIELDS if k in SERVER_FIELDS[:8] or k in s
         } for s in servers],
         **(pinned or {}),
     }
@@ -1868,6 +2121,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    help="book nothing: every server uses the active profile")
     r.add_argument("--colocate-requests", default="cpu=4,memory=16Gi")
     r.add_argument("--start-timeout", type=float, default=3600.0)
+    r.add_argument("--server-restarts",
+                   type=int,
+                   default=SERVER_RESTARTS,
+                   help="replacement servers per slot after transient or "
+                   "unknown infra loss (default: 0, disables replacement)")
     r.add_argument("--server-budget-s",
                    type=float,
                    default=None,
@@ -1909,6 +2167,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     if args.command == "run":
         if args.max_servers < 1:
             p.error("--max-servers must be at least 1")
+        if args.server_restarts < 0:
+            p.error("--server-restarts must be >= 0")
         if re.search(r"[^a-z0-9-]", args.name.lower()):
             p.error("--name may hold only letters, digits and '-'")
         if not args.plan and not args.client_args:
@@ -1987,6 +2247,7 @@ def main(argv: list[str] | None = None) -> int:
                 for k in ("patches", "patch_sha256", "hardware") if k in state
             },
             image=state.get("image"),
+            failure=state.get("failure"),
         )
         print(
             json.dumps({
@@ -2024,6 +2285,9 @@ def main(argv: list[str] | None = None) -> int:
         result = {
             "status": merged["status"],
             "error": merged["error"],
+            "failure_kind": merged.get("failure_kind"),
+            "failure_class": merged.get("failure_class"),
+            "failure_reason": merged.get("failure_reason"),
             "warnings": merged["warnings"],
             "summary": str(out / CLIENT_DIR / "summary.json"),
             "shards": merged["shards"],

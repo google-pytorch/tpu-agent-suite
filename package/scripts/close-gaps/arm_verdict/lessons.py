@@ -22,12 +22,37 @@ its ledger and gap files (`ledger.read`) against the settings of a new arm for
 """
 
 import dataclasses
+import importlib.util
+import pathlib
 import re
+import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from arm_preflight import code_gap
 from arm_verdict import ledger, run_history
+
+
+def _load_oom_signatures():
+    """Loads shared OOM patterns from `scripts/common/oom_signatures.py`."""
+    if "oom_signatures" in sys.modules:
+        return sys.modules["oom_signatures"]
+    path = pathlib.Path(__file__).resolve().parents[2] / "common" / (
+        "oom_signatures.py")
+    spec = importlib.util.spec_from_file_location("oom_signatures", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["oom_signatures"] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop("oom_signatures", None)
+        raise
+    return mod
+
+
+_OOM_SIGNATURES = _load_oom_signatures()
 
 INFRA = "infra"
 CAPACITY = "capacity"
@@ -108,12 +133,7 @@ PATTERNS: tuple[FailurePattern, ...] = (
     FailurePattern(
         name="vmem_oom",
         category=CONFIG,
-        regexes=(
-            r"Ran out of memory in memory space vmem",
-            r"Exceeded vmem capacity",
-            r"(?i)out of memory.{0,50}\bvmem\b",
-            r"(?i)\bvmem\b.{0,50}(?:exceed|out of memory|64\s*MiB|63\.94M)",
-        ),
+        regexes=_OOM_SIGNATURES.VMEM_OOM_PATTERNS,
         lesson=(
             "XLA compilation exceeded per-core VMEM (64 MiB on tpu7x), NOT "
             "HBM: a Pallas kernel window or scratch buffer is too wide for "
@@ -127,19 +147,18 @@ PATTERNS: tuple[FailurePattern, ...] = (
     FailurePattern(
         name="hbm_oom",
         category=CONFIG,
-        regexes=(
-            # The bare status is also quota, rate-limit or storage
-            # exhaustion; only a memory or allocation failure is HBM.
-            r"(?i)RESOURCE_EXHAUSTED.{0,120}(?:out of memory|\bhbm\b|allocat)",
-            r"Ran out of memory in memory space hbm",
-            r"(?i)out of memory.{0,40}\bhbm\b",
-        ),
+        regexes=_OOM_SIGNATURES.HBM_OOM_PATTERNS,
         lesson=(
             "Device HBM ran out during weight loading, KV cache allocation, "
             "or XLA buffer assignment."),
         retry=(
             "Lower PREFILL_KV_BYTES / DECODE_KV_BYTES / gpu_memory_utilization "
-            "or disable flags whose documentation warns about extra HBM."),
+            "or disable flags whose documentation warns about extra HBM. For "
+            "an arm that quantizes BF16 weights at load (--quantization fp8, "
+            "QUANTIZE_ON_LOAD_PREFIXES) and fails in warmup after its KV "
+            "cache was sized, rerun explicitly with a lower "
+            "--gpu-memory-utilization (e.g. 0.80 conservative fallback, or "
+            "0.85 once verified). Never rerun it unchanged."),
         preventable=True,
     ),
     FailurePattern(

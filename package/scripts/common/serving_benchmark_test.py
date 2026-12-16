@@ -763,6 +763,40 @@ class TestEndToEnd(unittest.TestCase):
         summary = json.loads((self.out / "summary.json").read_text())
         self.assertEqual(summary["settings"]["prefix_cache"], "reset per run")
 
+    def test_resume_cells_keeps_cells_measured_at_this_runs_seeds(self):
+        """A shape whose server was lost runs only the cells it had left."""
+        rc = self._main("--isl-osl", "512:128", "--concurrency", "1,4,8",
+                        "--replicates", "2")
+        self.assertEqual(rc, serving_benchmark.EXIT_OK)
+        full = json.loads((self.out / "summary.json").read_text())
+        lost = dict(full,
+                    status="failed",
+                    error="the server stopped "
+                    "answering during isl512_osl128_c4")
+        lost["cells"] = [
+            full["cells"][0], {
+                **full["cells"][1], "status": "failed"
+            }, {
+                **full["cells"][2], "seeds": [0, 1]
+            }
+        ]
+        prior = self.dir / "prior.json"
+        prior.write_text(json.dumps(lost))
+        (self.dir / "calls.jsonl").unlink()
+        rc = self._main("--isl-osl", "512:128", "--concurrency", "1,4,8",
+                        "--replicates", "2", "--resume-cells", str(prior))
+        self.assertEqual(rc, serving_benchmark.EXIT_OK)
+        summary = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual(summary["resumed_cells"], ["isl512_osl128_c1"])
+        cells = {c["cell"]: c for c in summary["cells"]}
+        self.assertTrue(cells["isl512_osl128_c1"]["resumed"])
+        self.assertEqual(cells["isl512_osl128_c1"]["seeds"], [42, 43])
+        seeds = [c[c.index("--seed") + 1] for c in self._calls()]
+        self.assertEqual(seeds, ["44", "45", "46", "47"])
+        self.assertEqual(cells["isl512_osl128_c8"]["seeds"], [46, 47])
+        self.assertNotIn("resumed_cells", summary["settings"])
+        self.assertEqual(summary["settings"], full["settings"])
+
     def test_healthcheck_only_proxy_serves_and_503_health_does_not_fall_back(
             self):
         # vllm-torchtpu's toy_proxy_server.py exposes /healthcheck, not /health.

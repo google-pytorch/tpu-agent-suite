@@ -1,5 +1,6 @@
 ---
 scripts:
+  - scripts/common/oom_signatures.py
   - scripts/close-gaps/arm_preflight/__init__.py
   - scripts/close-gaps/arm_preflight/cli.py
   - scripts/close-gaps/arm_preflight/extensions/__init__.py

@@ -32,6 +32,7 @@
   "hillclimber": {
     "e2e_sweep_script": "scripts/common/serving_sweep.py",
     "e2e_sweep_companions": [
+      "scripts/common/oom_signatures.py",
       "scripts/common/serving_benchmark.py",
       "scripts/common/tpu_slots.py",
       "scripts/common/serving_sweep_client.sh",

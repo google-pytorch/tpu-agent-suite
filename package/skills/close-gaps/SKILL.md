@@ -2,6 +2,7 @@
 name: close-gaps
 description: A simple optimization loop for one served job — microbenchmark the job, rank its gaps with decompose-optimization, then work the list top to bottom, digging into each gap until it is closed (XLA / libtpu flag tuning, env knobs, a code change, a kernel via write-tpu-kernels, and the ops around it), verifying every gain with a workload-microbenchmark A/B, then stacking every win, projecting the combined gain and confirming it with one end-to-end rerun of the original job. Use when asked to "close the gaps on job j-…", "optimize this job end to end", "work the decompose list", "go deep on each problem". Runs as an autonomous loop from start to E2E with no human gates — one ledger file, stops only when done or blocked. Runs in the main thread.
 scripts:
+- scripts/common/oom_signatures.py
 - scripts/common/serve_vllm.sh
 - scripts/close-gaps/arm_preflight/__init__.py
 - scripts/close-gaps/arm_preflight/cli.py

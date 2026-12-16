@@ -29,6 +29,7 @@ scripts:
   # Referenced by {{script:...}} in references/tpu-serving-bench/accuracy.md.
   - scripts/accuracy-check/accuracy_gate.py
   - scripts/common/serve_vllm.sh
+  - scripts/common/oom_signatures.py
   - scripts/common/serving_sweep.py
   - scripts/common/serving_sweep_client.sh
   - scripts/common/serving_sweep_injob.sh

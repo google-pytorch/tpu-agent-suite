@@ -1091,6 +1091,32 @@ def evaluate_pareto_reproduction(
     }
 
 
+def resumable_cells(summary: Any) -> dict[str, dict[str, Any]]:
+    """The cells of an earlier summary a resumed run may keep: the ok ones."""
+    if not isinstance(summary, dict):
+        raise ValueError("expected a JSON object")
+    cells = summary.get("cells")
+    if cells is not None and not isinstance(cells, list):
+        raise ValueError("expected 'cells' to be a list")
+    return {
+        cell["cell"]: cell
+        for cell in cells or [] if isinstance(cell, dict)
+        and cell.get("status") == "ok" and cell.get("cell")
+    }
+
+
+def resume_matches(args: argparse.Namespace, cell: dict[str, Any],
+                   first_seed: int, reset: bool) -> bool:
+    """Whether an earlier run measured `cell` as this run would: the same
+    replicates, each at the seed this run would send it."""
+    want = [
+        args.seed if reset else first_seed + rep
+        for rep in range(args.replicates)
+    ]
+    return (len(cell.get("replicates") or []) == args.replicates
+            and list(cell.get("seeds") or []) == want)
+
+
 def run_cell(args: argparse.Namespace, model: dict[str, Any], isl: int,
              osl: int, concurrency: int, raw_dir: Path, first_seed: int,
              reset: bool) -> dict[str, Any]:
@@ -1960,6 +1986,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    default="",
                    help="Static filter: comma-separated isl:osl:c rules to "
                    "skip (* matches any, e.g. 8192:*:64)")
+    p.add_argument("--resume-cells",
+                   type=Path,
+                   default=None,
+                   help="A summary.json an earlier run of this plan wrote "
+                   "before its server was lost: each ok cell in it whose "
+                   "seeds this run would use is kept as measured, marked "
+                   "`resumed`, and counts toward early stopping; the rest "
+                   "run")
     p.add_argument("--stop-below-gain-pct",
                    type=float,
                    default=None,
@@ -2009,6 +2043,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             flag for flag, value in (
                 ("--isl-osl", args.isl_osl),
                 ("--avoid", args.avoid),
+                ("--resume-cells", args.resume_cells),
                 ("--stop-below-gain-pct", args.stop_below_gain_pct),
                 ("--stop-on-failure", args.stop_on_failure),
                 ("--max-concurrency-limit", args.max_concurrency_limit),
@@ -2210,6 +2245,20 @@ def main(argv: list[str] | None = None) -> int:
     }
     if agentx:
         return run_agentx(args, model, raw_dir, reset, run)
+    resumed: dict[str, dict[str, Any]] = {}
+    if args.resume_cells is not None:
+        try:
+            resumed = resumable_cells(
+                json.loads(args.resume_cells.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as e:
+            print(
+                json.dumps({
+                    "status": "error",
+                    "error": f"could not read --resume-cells: {e}"
+                }))
+            return EXIT_SETUP
+        # Not a setting: a resumed sweep measures what an unbroken one would.
+        run["resumed_cells"] = []
     sweep_plan = [(isl, osl, sorted(set(args.concurrencies)))
                   for isl, osl in args.cells]
     cells: list[dict[str, Any]] = []
@@ -2237,16 +2286,23 @@ def main(argv: list[str] | None = None) -> int:
                                  f"not run: {server_down or stop_error}"))
                 continue
             grid_idx = shape_idx * len(c_range) + c_range.index(conc)
-            cell = run_cell(
-                args,
-                model,
-                isl,
-                osl,
-                conc,
-                raw_dir,
-                args.seed + grid_idx * args.replicates,
-                reset,
-            )
+            first_seed = args.seed + grid_idx * args.replicates
+            prior = resumed.get(cell_name(isl, osl, conc))
+            if prior is not None and resume_matches(args, prior, first_seed,
+                                                    reset):
+                cell = {**prior, "resumed": True}
+                run["resumed_cells"].append(cell["cell"])
+            else:
+                cell = run_cell(
+                    args,
+                    model,
+                    isl,
+                    osl,
+                    conc,
+                    raw_dir,
+                    first_seed,
+                    reset,
+                )
             shape_cells.append(cell)
             # After a failure, tell a dead server from a bad cell, so the rest
             # of the sweep does not wait out a timeout per cell against nothing.

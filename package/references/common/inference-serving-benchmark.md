@@ -481,10 +481,13 @@ How the sweep works:
     `max_num_seqs` nor `max_running_requests`; and
     `--stop-below-gain-pct 10 --stop-on-failure`). They are read by the
     client's own parser, so they default as they would there; the sweep sets
-    `--base-url` and `--output-dir`, and each shape's `--isl-osl` and
-    `--seed`.
+    `--base-url`, `--output-dir`, and (when resuming finished cells after a
+    lost server) `--resume-cells`, plus each shape's `--isl-osl` and `--seed`.
     `--max-model-len` lets it skip a shape that cannot fit before giving it a
-    server. On a cluster that stops jobs after a fixed time (the section
+    server, and `--server-restarts N` (default 0; pass e.g. `2` on preemptible
+    clusters) caps replacement servers on a slot after transient infra loss on
+    start, or transient/unknown infra loss mid-shape, on side-by-side backends. On a cluster that stops jobs after a
+    fixed time (the section
     above), add `--server-budget-s` at about 75% of the limit; each server's
     budget counts from the start of its job's current run, as `job status`
     reports it, so a server Kueue preempted and readmitted has it again:
@@ -530,13 +533,21 @@ How the sweep works:
     ```
 
 4.  **Read** `$W/serving_bench/summary.json` as "Report" below says, beside
-    `$W/sweep_result.json`, whose `warnings` carry each shape's. A `server`
-    that `failed` or was `lost` gave its shapes to the others; a shape no
-    server was left to run is `not_run`, and the sweep is then `failed`, with
-    each such cell's reason in `error`. A shape whose server stopped serving
-    went back in the queue, once, for another server; one whose client could
-    not start (a missing tokenizer, say) failed without one, since it would
-    fail again.
+    `$W/sweep_result.json`, whose `warnings` carry each shape's, and check
+    `failure_class` (`transient`, `deterministic`, or `unknown`) when an owned
+    server failed. On side-by-side backends (`injob_sweep_client: false`), a
+    `server` that `failed` or was `lost` gives its remaining shapes to the
+    others: a shape whose server stopped serving from a transient/unknown loss
+    keeps the cells it already finished (passed via `--resume-cells` at their
+    original seeds) and goes back in the queue (and the slot replaces the
+    server up to `--server-restarts` times), whereas a deterministic failure
+    (such as an HBM OOM, VMEM OOM, or rejected flag) fails cleanly without
+    retrying unchanged. On in-job backends (`injob_sweep_client: true`), shapes
+    fail without requeuing or `--resume-cells` (failed server startup still
+    records `failure_class`). A shape no server was left to run is `not_run`,
+    and the sweep is then `failed`, with each such cell's reason in `error`; a
+    shape whose client could not start (a missing tokenizer, say) fails without
+    a retry, since it would fail again.
 
 | Exit | Meaning |
 | :--- | :--- |
