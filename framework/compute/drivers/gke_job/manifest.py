@@ -33,8 +33,8 @@ from ..kubectl import KUBECTL_READ_TIMEOUT_SEC
 from .gke_common import (CHIPLESS_TPU_ENV, COMPLETION_INDEX_KEY, DEFAULT_CHIPS,
                          MEGASCALE_ENV, MLDIAGNOSTICS_LABEL, NODEPOOL_LABEL,
                          PRIORITY_LABEL, QUEUE_LABEL, SCRIPT_MOUNT,
-                         SERVE_BACKOFF_LIMIT, SHM_LIMIT_ENV, SHM_MOUNT,
-                         WORKLOAD_IDENTITY_LABEL, StagingPlan, k8s_name)
+                         SHM_LIMIT_ENV, SHM_MOUNT, WORKLOAD_IDENTITY_LABEL,
+                         StagingPlan, k8s_name)
 
 if TYPE_CHECKING:
     from ..kubectl import Kubectl
@@ -534,7 +534,7 @@ def job_manifest(
     template: dict[str, Any] = {
         "spec": {
             "restartPolicy":
-            "OnFailure" if serve and hosts == 1 else "Never",
+            "Never",
             # Other teams' Service env vars can clash with ours (VLLM_PORT).
             "enableServiceLinks":
             False,
@@ -646,7 +646,7 @@ def job_manifest(
     if template_metadata:
         template["metadata"] = template_metadata
     job_spec: dict[str, Any] = {
-        "backoffLimit": SERVE_BACKOFF_LIMIT if serve and hosts == 1 else 0,
+        "backoffLimit": 0,
         "template": template,
     }
     if hosts > 1:

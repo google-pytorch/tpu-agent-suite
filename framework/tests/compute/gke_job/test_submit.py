@@ -520,10 +520,10 @@ class TestGkeJobSubmit(unittest.TestCase):
         self.assertIsNotNone(jobs.JobRecord.load("run-1"))
         self.assertIsNone(fake.find("delete configmap"))
         self.assertIn("no Service for run-1", err.getvalue())
-        # A service that a single crash ends is not a service.
-        self.assertEqual(fake.applied_pod_spec()["restartPolicy"], "OnFailure")
-        self.assertEqual(fake.applied_manifest()["spec"]["backoffLimit"],
-                         gke_job.gke_common.SERVE_BACKOFF_LIMIT)
+        # Single-host --serve matches multi-host: Never + backoffLimit 0 so a
+        # warmup crash fails cleanly with its traceback intact.
+        self.assertEqual(fake.applied_pod_spec()["restartPolicy"], "Never")
+        self.assertEqual(fake.applied_manifest()["spec"]["backoffLimit"], 0)
 
 
 if __name__ == "__main__":

@@ -81,6 +81,16 @@ def collect_task_environment_answers(
             "compile_cache_url":
             env_lookup.get("GKE_COMPILE_CACHE_URL", ""),
         })
+        # TPU slots the session may use side by side (tpu_slots.py): each is
+        # room for one more Job of the whole topology, so both arms of an
+        # A/B need the same number. Unset keeps the profile's one.
+        slots = env_lookup.get("GKE_SLOTS", "").strip()
+        if slots:
+            if not slots.isdigit() or int(slots) < 1:
+                raise ValueError(
+                    f"GKE_SLOTS must be a whole number of at least 1, not "
+                    f"{slots!r}")
+            answers["slots"] = int(slots)
 
     else:
         from framework.compute import drivers

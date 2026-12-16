@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from eval.staging import (compute_staging_digest, find_repo_root,
-                          stage_composite_package)
+                          get_git_commit_hash, stage_composite_package)
 from eval.utils import package_identity
 
 
@@ -214,6 +214,88 @@ class TestStaging(unittest.TestCase):
                 stage_composite_package("codex", repo_root=self.repo_root)
         check.assert_called_once_with("codex")
         run.assert_not_called()
+
+    def test_on_demand_driver_field_slots_survives_staging(self) -> None:
+        """On-demand driver fields like gke_job `slots` are not stripped by questions.json."""
+        import json
+        import shutil
+
+        compute = {
+            "backend": "gke_job",
+            "image": "img@sha256:1234",
+            "tpu_accelerator": "tpu7x",
+            "tpu_topology": "2x2x1",
+            "slots": 2,
+            "not_a_field": "drop-me",
+        }
+        res = None
+        try:
+            with patch("subprocess.run"):
+                res = stage_composite_package(
+                    "claude-code",
+                    compute_answers=compute,
+                    repo_root=self.repo_root,
+                )
+            saved = json.loads(
+                (res.staged_root / "answers.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved.get("slots"), 2)
+            self.assertNotIn("not_a_field", saved)
+        finally:
+            if res is not None:
+                shutil.rmtree(res.staged_root, ignore_errors=True)
+
+    def test_get_git_commit_hash_tracks_second_edit_to_modified_file(
+            self) -> None:
+        """Editing an already-modified tracked file changes the dirty hash."""
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["git", *args],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            git("init")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            tracked = repo / "tracked.txt"
+            tracked.write_text("v1\n", encoding="utf-8")
+            git("add", "tracked.txt")
+            git("commit", "-m", "init")
+            clean_hash = get_git_commit_hash(repo)
+            self.assertNotIn("-dirty-", clean_hash)
+
+            tracked.write_text("v2\n", encoding="utf-8")
+            dirty_1 = get_git_commit_hash(repo)
+            self.assertIn("-dirty-", dirty_1)
+
+            # Second edit to the same already-modified file keeps `git status`
+            # identical, so only hashing `git diff --binary HEAD` distinguishes it.
+            tracked.write_text("v3\n", encoding="utf-8")
+            dirty_2 = get_git_commit_hash(repo)
+            self.assertIn("-dirty-", dirty_2)
+            self.assertNotEqual(dirty_1, dirty_2)
+
+            # Second edit to an already-modified binary file also changes the
+            # hash (`git diff HEAD` without `--binary` prints only "Binary files
+            # differ" and would keep the same hash).
+            blob = repo / "weights.bin"
+            blob.write_bytes(b"\x00\x01\x02\x03")
+            git("add", "weights.bin")
+            git("commit", "-m", "add binary")
+            blob.write_bytes(b"\x00\x01\x02\x04")
+            bin_dirty_1 = get_git_commit_hash(repo)
+            blob.write_bytes(b"\x00\x01\x02\x05")
+            bin_dirty_2 = get_git_commit_hash(repo)
+            self.assertNotEqual(bin_dirty_1, bin_dirty_2)
 
 
 if __name__ == "__main__":

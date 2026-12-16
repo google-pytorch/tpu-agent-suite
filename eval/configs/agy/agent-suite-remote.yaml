@@ -82,6 +82,9 @@ agents:
     TASK_DOCKER: ${TASK_DOCKER}
     GKE_TPU_ACCELERATOR: ${GKE_TPU_ACCELERATOR:-tpu-v6e-slice}
     GKE_TPU_TOPOLOGY: ${GKE_TPU_TOPOLOGY:-2x4}
+    # TPU slots the session may hold at once per hardware key (tpu_slots.py);
+    # unset or empty keeps one.
+    GKE_SLOTS: ${GKE_SLOTS:-}
     GKE_CLUSTER: ${GKE_CLUSTER}
     GKE_LOCATION: ${GKE_LOCATION}
     GKE_PROJECT: ${GKE_PROJECT}

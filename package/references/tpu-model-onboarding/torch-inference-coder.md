@@ -720,20 +720,18 @@ once the server accepts requests:
 echo "job wait exit: $rc"
 ```
 
-Run the ready-line wait and the `job logs` as one command, as above. A serving
-engine that crashes is restarted in place within seconds, and `job logs`
-shows only the current container: fetched in a later command, the log is
-the restarted engine's start-up, and the exception that ended the wait is
-gone.
+Run the ready-line wait and the `job logs` as one command, as above, so the
+attempt's log is always captured right beside the wait exit code (including on
+exit `2`, where the container may still be tearing down after logging an
+exception).
 
 For a patched `vllm` recipe, also pass `--fail-on-log 'vllm patch does not
 apply'`: the applier exits before vLLM starts, which raises no `Traceback`.
 
 Always pass the `Traceback` pattern. The built-in patterns catch exhausted
-memory and a full disk, not a Python exception, and a serving job whose engine
-raises at startup is restarted in place with the same arguments while its
-status keeps reading `RUNNING`. Without the pattern, the wait sees nothing
-wrong until the restarts run out.
+memory and a full disk, not a Python exception; if a worker process raises at
+startup while the parent process is still tearing down (or hanging), `job wait`
+keeps reading `RUNNING` until the job exits unless the pattern matches first.
 
 | Exit | Meaning | What to do |
 | :--- | :--- | :--- |

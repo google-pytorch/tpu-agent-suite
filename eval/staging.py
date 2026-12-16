@@ -86,8 +86,16 @@ def get_git_commit_hash(repo_root: Path) -> str:
             cwd=repo_root,
         )
         if status.stdout.strip():
-            dirty_hash = hashlib.sha256(
-                status.stdout.encode("utf-8")).hexdigest()[:8]
+            diff = subprocess.run(
+                ["git", "diff", "--binary", "HEAD"],
+                capture_output=True,
+                check=True,
+                cwd=repo_root,
+            )
+            hasher = hashlib.sha256(status.stdout.encode("utf-8"))
+            hasher.update(b"\x00")
+            hasher.update(diff.stdout)
+            dirty_hash = hasher.hexdigest()[:12]
             return f"{commit[:12]}-dirty-{dirty_hash}"
         return commit[:16]
     except Exception:
@@ -286,6 +294,21 @@ def stage_composite_package(
                     if str(q.get("path") or q["name"]).startswith("compute.")
                     and backend in q.get("when", {}).get("backend", [backend])
                 }
+                # Include on-demand driver fields (e.g. gke_job `slots`), which
+                # have no interactive question in questions.json yet are valid
+                # profile params accepted by `compute setup apply`.
+                try:
+                    from framework.compute import get_driver  # noqa: PLC0415
+                    driver_cls = get_driver(backend)
+                    if driver_cls is not None:
+                        valid_q_names.update(
+                            driver_cls.SETUP_FIELDS.all_fields())
+                except Exception as exc:  # pragma: no cover - defensive fallback
+                    print(
+                        f"Warning: could not inspect SETUP_FIELDS for backend "
+                        f"{backend!r}: {exc}",
+                        file=sys.stderr,
+                    )
                 flat_answers = {
                     k: v
                     for k, v in flat_answers.items() if k in valid_q_names

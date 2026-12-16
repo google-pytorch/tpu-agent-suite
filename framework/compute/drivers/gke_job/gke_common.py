@@ -67,8 +67,6 @@ MEGASCALE_ENV = ("MEGASCALE_NUM_SLICES", "MEGASCALE_SLICE_ID",
                  "MEGASCALE_PORT", "MEGASCALE_COORDINATOR_ADDRESS")
 DEFAULT_WAIT_SEC = 900
 SUBMIT_URL_EXP_SEC = 604800
-# A serving job should outlive the session, so one crash must not end it.
-SERVE_BACKOFF_LIMIT = 6
 POLL_INTERVAL_SEC = 5
 
 # Size in GiB of the memory-backed /dev/shm. The runtime default of 64 MB is
