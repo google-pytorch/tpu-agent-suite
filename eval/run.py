@@ -75,6 +75,8 @@ REPO_ROOT = find_repo_root()
 # separate axes, so each lives in one flat directory and is selected by name.
 CONFIGS_DIR = REPO_ROOT / "eval" / "configs"
 EXTRA_CONFIGS_DIR = REPO_ROOT / "google" / "eval" / "configs"
+# Optional local storage config (absent in public exports where google/ is stripped).
+EVAL_STORAGE_CONF_PATH = REPO_ROOT / "google" / "eval" / "eval_storage.conf"
 DATASETS_DIR = REPO_ROOT / "eval" / "datasets"
 SUITES_DIR = REPO_ROOT / "eval" / "suites"
 DOT_DATASETS_DIR = REPO_ROOT / "eval" / ".datasets"
@@ -971,6 +973,19 @@ def _truncate_for_summary(report: str, limit: int) -> str:
             " for the full report._")
 
 
+def _item_gcs_stage_status(
+        item: Mapping[str, Any]) -> tuple[list[str], bool, str]:
+    """Return (succeeded_gcs_uris, any_stage_failed, failed_suffix) for a summary entry."""
+    uris = list(item.get("gcs_uris") or ())
+    if not uris and item.get("gcs_uri"):
+        uris = [item["gcs_uri"]]
+    failed_dests = item.get("stage_failed_prefixes") or []
+    failed = bool(failed_dests) or bool(item.get("stage_failed")) or (
+        not uris and bool(item.get("stage_requested", False)))
+    suffix = f": {', '.join(failed_dests)}" if failed_dests else ""
+    return uris, failed, suffix
+
+
 def publish_github_step_summary(
     results_summary: list[dict[str, Any]],
     upload_enabled: bool,
@@ -1017,11 +1032,14 @@ def publish_github_step_summary(
                 else:
                     f.write("- **Harbor Link**: *(no hub url available)*\n")
 
-                gcs_uri = item.get("gcs_uri")
-                if gcs_uri:
+                gcs_uris, stage_failed, failed_suffix = _item_gcs_stage_status(
+                    item)
+                for gcs_uri in gcs_uris:
                     f.write(f"- **GCS URI**: `{gcs_uri}`\n")
-                elif item.get("stage_requested", False):
-                    f.write("- **GCS URI**: *(⚠️ staging failed)*\n")
+                if stage_failed:
+                    f.write(
+                        f"- **GCS URI**: *(⚠️ staging failed{failed_suffix})*\n"
+                    )
                 f.write("\n")
 
                 trials = item.get("trial_summaries", [])
@@ -2330,14 +2348,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--stage-gcs",
         default=None,
         metavar="GS_URI",
-        help=("After each job finishes, stage its local job directory to "
-              "<GS_URI>/<job_name>/ with manifest-last ordering via "
-              "`gcloud storage rsync` + `cp` (e.g. "
-              "gs://csat-datasets/releases/v0.8.0), independent of Harbor Hub "
-              "upload. Falls back to HARBOR_STAGE_GCS when omitted; pass "
-              "--stage-gcs '' to disable. Off by default. A failed upload "
-              "warns and is recorded in --summary-json; it does not fail the "
-              "run."),
+        help=(
+            "After each job finishes, stage its local job directory to "
+            "<GS_URI>/<job_name>/ with manifest-last ordering via "
+            "`gcloud storage rsync` + `cp` (e.g. "
+            "gs://csat-datasets/releases/v0.8.0). Falls back to "
+            "HARBOR_STAGE_GCS when omitted (pass --stage-gcs '' to clear "
+            "HARBOR_STAGE_GCS). When --upload is enabled, jobs are also "
+            "staged to HARBOR_EVAL_BUCKET (from the environment or optional "
+            "local storage config, deduplicated if identical). A failed stage "
+            "warns without failing the run; --summary-json tracks the primary "
+            "destination."),
     )
     parser.add_argument(
         "--stage-gcs-exact",
@@ -2352,8 +2373,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--upload",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help=
-        "Upload evaluation results to Harbor (default: enabled; use --no-upload to disable).",
+        help=("Upload evaluation results to Harbor and stage to the default "
+              "GCS bucket when HARBOR_EVAL_BUCKET or local storage config is "
+              "present (default: "
+              "enabled; use --no-upload to disable both)."),
     )
     parser.add_argument(
         "--report",
@@ -2958,6 +2981,86 @@ def parse_gcs_prefix(spec: str, flag: str = "--stage-gcs") -> str:
     return prefix
 
 
+def _default_stage_gcs_prefix(
+    conf_path: Path | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> str | None:
+    """Return gs://<HARBOR_EVAL_BUCKET> from env or optional local storage conf."""
+    env = os.environ if environ is None else environ
+    bucket = env.get("HARBOR_EVAL_BUCKET", "").strip()
+    source = "HARBOR_EVAL_BUCKET"
+    if not bucket:
+        target = EVAL_STORAGE_CONF_PATH if conf_path is None else conf_path
+        if not target.is_file():
+            return None
+        source = target.name
+        for raw_line in target.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            if re.sub(r"^export\s+", "", key.strip()) != "HARBOR_EVAL_BUCKET":
+                continue
+            bucket = val.split("#", 1)[0].strip().strip("\"'").strip()
+    if not bucket:
+        return None
+    return parse_gcs_prefix(
+        bucket if bucket.startswith("gs://") else f"gs://{bucket}",
+        flag=source,
+    )
+
+
+def resolve_stage_gcs_prefixes(
+    args_stage_gcs: str | None,
+    *,
+    upload: bool,
+    is_preview: bool,
+    environ: Mapping[str, str] | None = None,
+    conf_path: Path | None = None,
+) -> list[str]:
+    """Resolve ordered, deduplicated GCS staging prefixes.
+
+    - Preview runs never stage.
+    - Explicit `--stage-gcs` (or `HARBOR_STAGE_GCS` when `--stage-gcs` is
+      omitted) adds that destination and requires `gcloud` on PATH; passing
+      `--stage-gcs ""` clears `HARBOR_STAGE_GCS` without suppressing the
+      `--upload` default.
+    - When `--upload` is enabled and `HARBOR_EVAL_BUCKET` is defined in the
+      environment or `conf_path`, also stage to `gs://<bucket>` (deduplicated
+      if already listed, and skipped with a warning when `gcloud` is missing
+      from PATH).
+    """
+    if is_preview:
+        return []
+    env = os.environ if environ is None else environ
+    prefixes: list[str] = []
+
+    raw_explicit = (args_stage_gcs if args_stage_gcs is not None else env.get(
+        "HARBOR_STAGE_GCS", "")).strip()
+    if raw_explicit:
+        flag = ("--stage-gcs"
+                if args_stage_gcs is not None else "HARBOR_STAGE_GCS")
+        prefix = parse_gcs_prefix(raw_explicit, flag=flag)
+        if not shutil.which("gcloud"):
+            raise RuntimeError(f"{flag} needs the gcloud CLI on PATH")
+        prefixes.append(prefix)
+
+    if upload:
+        default_prefix = _default_stage_gcs_prefix(conf_path, environ=env)
+        if default_prefix and default_prefix not in prefixes:
+            if not prefixes and not shutil.which("gcloud"):
+                print(
+                    "Warning: Skipping default GCS staging "
+                    f"({default_prefix}); gcloud CLI not found on PATH.",
+                    file=sys.stderr,
+                )
+            else:
+                prefixes.append(default_prefix)
+
+    return prefixes
+
+
 def fetch_gcs_dataset(spec: str) -> tuple[str, Path]:
     """Download a gs:// dataset directory; return its URI and local copy.
 
@@ -3262,23 +3365,24 @@ def main() -> None:
         tasks = task_specs(args.task)
         # Checked before any eval runs: finding out after hours of trials
         # that the results cannot be staged is too late.
-        stage_prefix = None
-        raw_stage_gcs = (args.stage_gcs if args.stage_gcs is not None else
-                         os.environ.get("HARBOR_STAGE_GCS", "")).strip()
-        if raw_stage_gcs and not is_preview:
-            stage_flag = ("--stage-gcs" if args.stage_gcs is not None else
-                          "HARBOR_STAGE_GCS")
-            stage_prefix = parse_gcs_prefix(raw_stage_gcs, flag=stage_flag)
-            if not shutil.which("gcloud"):
-                raise RuntimeError(
-                    f"{stage_flag} needs the gcloud CLI on PATH")
+        stage_prefixes = resolve_stage_gcs_prefixes(
+            args.stage_gcs,
+            upload=args.upload,
+            is_preview=is_preview,
+        )
+        has_explicit_stage = bool(
+            (args.stage_gcs if args.stage_gcs is not None else os.environ.get(
+                "HARBOR_STAGE_GCS", "")).strip())
+        explicit_stage_prefix = (stage_prefixes[0] if
+                                 (has_explicit_stage
+                                  and stage_prefixes) else None)
         if args.stage_gcs_exact and not is_preview:
-            if not stage_prefix:
+            if not explicit_stage_prefix:
                 raise RuntimeError("--stage-gcs-exact requires --stage-gcs "
                                    "(or HARBOR_STAGE_GCS)")
-            if "/" not in stage_prefix.removeprefix("gs://"):
+            if "/" not in explicit_stage_prefix.removeprefix("gs://"):
                 raise RuntimeError(
-                    f"--stage-gcs-exact refuses bare bucket '{stage_prefix}'; "
+                    f"--stage-gcs-exact refuses bare bucket '{explicit_stage_prefix}'; "
                     "expected gs://<bucket>/<path>")
             if len(config_paths) > 1:
                 raise RuntimeError(
@@ -3366,7 +3470,8 @@ def main() -> None:
                 loaded_configs.append(
                     (config_path, group_config, job_name, subset, kb_spec))
 
-        if args.stage_gcs_exact and stage_prefix and len(loaded_configs) > 1:
+        if args.stage_gcs_exact and explicit_stage_prefix and len(
+                loaded_configs) > 1:
             raise RuntimeError(f"--stage-gcs-exact requires a single job, but "
                                f"{len(loaded_configs)} jobs were configured")
 
@@ -3389,6 +3494,9 @@ def main() -> None:
             eval_passed = False
             upload_succeeded = False
             gcs_uri: str | None = None
+            gcs_uris: list[str] = []
+            stage_failed = False
+            stage_failed_prefixes: list[str] = []
             trial_summaries: list[dict[str, Any]] = []
             v_info = _resolve_and_check_run_verifier(
                 config=config,
@@ -3621,10 +3729,24 @@ def main() -> None:
                                 "preserving Harbor job results without provenance metadata.",
                                 file=sys.stderr,
                             )
-                    if stage_prefix:
-                        gcs_uri = stage_job_to_gcs(job_dir,
-                                                   stage_prefix,
-                                                   exact=args.stage_gcs_exact)
+                    if stage_prefixes:
+                        staged = [
+                            stage_job_to_gcs(
+                                job_dir,
+                                p,
+                                exact=(args.stage_gcs_exact
+                                       and p == explicit_stage_prefix),
+                            ) for p in stage_prefixes
+                        ]
+                        gcs_uris = [u for u in staged if u]
+                        # --summary-json tracks the primary destination (explicit
+                        # --stage-gcs/HARBOR_STAGE_GCS when given, else default).
+                        gcs_uri = staged[0]
+                        stage_failed_prefixes = [
+                            p for p, u in zip(stage_prefixes, staged)
+                            if u is None
+                        ]
+                        stage_failed = bool(stage_failed_prefixes)
                     if args.upload:
                         has_uploadable_results = (
                             job_dir / "result.json").is_file() or any(
@@ -3743,8 +3865,14 @@ def main() -> None:
                 trial_summaries,
                 "gcs_uri":
                 gcs_uri,
+                "gcs_uris":
+                gcs_uris,
                 "stage_requested":
-                bool(stage_prefix),
+                bool(stage_prefixes),
+                "stage_failed":
+                stage_failed,
+                "stage_failed_prefixes":
+                stage_failed_prefixes,
             })
             if interrupted:
                 break
@@ -3771,10 +3899,12 @@ def main() -> None:
                     print(f"{display_path}:\n  {url} (upload failed)")
             else:
                 print(f"{display_path}:\n  (no hub url available)")
-            if item.get("gcs_uri"):
-                print(f"  GCS: {item['gcs_uri']}")
-            elif item.get("stage_requested"):
-                print("  (GCS stage failed)")
+            item_gcs_uris, item_stage_failed, failed_suffix = (
+                _item_gcs_stage_status(item))
+            for uri in item_gcs_uris:
+                print(f"  GCS: {uri}")
+            if item_stage_failed:
+                print(f"  (GCS stage failed{failed_suffix})")
         print("=" * 60 + "\n")
 
         publish_github_step_summary(results_summary,

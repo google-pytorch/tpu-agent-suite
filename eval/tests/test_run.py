@@ -3186,6 +3186,16 @@ class TestRunSuiteOption(unittest.TestCase):
         git_ref = patch.object(_RUN_MOD, "export_git_ref")
         git_ref.start()
         self.addCleanup(git_ref.stop)
+        conf = patch.object(_RUN_MOD, "EVAL_STORAGE_CONF_PATH",
+                            self.temp_dir / "no_eval_storage.conf")
+        conf.start()
+        self.addCleanup(conf.stop)
+        stage_env = patch.dict(os.environ, {
+            "HARBOR_EVAL_BUCKET": "",
+            "HARBOR_STAGE_GCS": "",
+        })
+        stage_env.start()
+        self.addCleanup(stage_env.stop)
 
     def tearDown(self) -> None:
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -3715,7 +3725,10 @@ class TestRunSuiteOption(unittest.TestCase):
                 ],
             ), patch.dict(
                     os.environ,
-                {"GITHUB_STEP_SUMMARY": str(summary_file)},
+                {
+                    "GITHUB_STEP_SUMMARY": str(summary_file),
+                    "HARBOR_STAGE_GCS": "",
+                },
                     clear=False,
             ), patch.object(_RUN_MOD, "check_dependencies"), \
                  patch.object(_RUN_MOD, "setup_host_auth"), \
@@ -5023,6 +5036,16 @@ class TestGcsDataset(unittest.TestCase):
         git_ref = patch.object(_RUN_MOD, "export_git_ref")
         git_ref.start()
         self.addCleanup(git_ref.stop)
+        conf = patch.object(_RUN_MOD, "EVAL_STORAGE_CONF_PATH",
+                            self.temp_dir / "no_eval_storage.conf")
+        conf.start()
+        self.addCleanup(conf.stop)
+        stage_env = patch.dict(os.environ, {
+            "HARBOR_EVAL_BUCKET": "",
+            "HARBOR_STAGE_GCS": "",
+        })
+        stage_env.start()
+        self.addCleanup(stage_env.stop)
         self.cache = self.temp_dir / "gcs-cache"
         cache = patch.object(_RUN_MOD, "GCS_DATASETS_DIR", self.cache)
         cache.start()
@@ -5234,6 +5257,7 @@ class TestGcsDataset(unittest.TestCase):
         patched_env = {
             "GITHUB_STEP_SUMMARY": "",
             "HARBOR_STAGE_GCS": "",
+            "HARBOR_EVAL_BUCKET": "",
         }
         if env:
             patched_env.update(env)
@@ -5727,7 +5751,226 @@ class TestGcsDataset(unittest.TestCase):
                 if gcs_rc == 0:
                     self.assertIn(f"GCS: {want_gcs}", out.getvalue())
                 else:
-                    self.assertIn("(GCS stage failed)", out.getvalue())
+                    self.assertIn(
+                        "(GCS stage failed: gs://csat-datasets/jobs)",
+                        out.getvalue())
+
+    def test_resolve_stage_gcs_prefixes_additive_and_local_conf(self) -> None:
+        conf = self.temp_dir / "eval_storage.conf"
+        conf.write_text(
+            "# comment\nHARBOR_EVAL_BUCKET=first\n"
+            "export HARBOR_EVAL_BUCKET='my-eval-bucket' # prod\n",
+            encoding="utf-8",
+        )
+        missing = self.temp_dir / "absent.conf"
+        cases = [
+            # (args_stage_gcs, upload, is_preview, env, conf_path, want)
+            ("gs://cli/p/", False, False, {}, conf, ["gs://cli/p"]),
+            ("gs://cli/p/", True, False, {}, conf,
+             ["gs://cli/p", "gs://my-eval-bucket"]),
+            ("gs://my-eval-bucket/", True, False, {}, conf,
+             ["gs://my-eval-bucket"]),
+            ("", True, False, {
+                "HARBOR_STAGE_GCS": "gs://env/p"
+            }, conf, ["gs://my-eval-bucket"]),
+            ("", False, False, {
+                "HARBOR_STAGE_GCS": "gs://env/p"
+            }, conf, []),
+            (None, False, False, {
+                "HARBOR_STAGE_GCS": "gs://env/p/"
+            }, conf, ["gs://env/p"]),
+            (None, True, False, {
+                "HARBOR_STAGE_GCS": "gs://env/p/"
+            }, conf, ["gs://env/p", "gs://my-eval-bucket"]),
+            (None, True, False, {
+                "HARBOR_STAGE_GCS": ""
+            }, conf, ["gs://my-eval-bucket"]),
+            (None, True, False, {}, conf, ["gs://my-eval-bucket"]),
+            # HARBOR_EVAL_BUCKET env var overrides eval_storage.conf and dedups cleanly.
+            ("gs://test-bucket", True, False, {
+                "HARBOR_EVAL_BUCKET": "test-bucket"
+            }, conf, ["gs://test-bucket"]),
+            (None, True, False, {
+                "HARBOR_EVAL_BUCKET": "gs://test-bucket/sub/"
+            }, conf, ["gs://test-bucket/sub"]),
+            (None, True, False, {
+                "HARBOR_EVAL_BUCKET": "test-bucket"
+            }, missing, ["gs://test-bucket"]),
+            (None, False, False, {}, conf, []),
+            (None, True, True, {}, conf, []),
+            (None, True, False, {}, missing, []),
+        ]
+        with patch.object(_RUN_MOD.shutil, "which", side_effect=self._which):
+            for flag, upload, preview, env, path, want in cases:
+                with self.subTest(flag=flag,
+                                  upload=upload,
+                                  preview=preview,
+                                  env=env,
+                                  conf=path.name):
+                    got = _RUN_MOD.resolve_stage_gcs_prefixes(
+                        flag,
+                        upload=upload,
+                        is_preview=preview,
+                        environ=env,
+                        conf_path=path,
+                    )
+                    self.assertEqual(got, want)
+
+        # Empty or invalid eval_storage.conf / HARBOR_EVAL_BUCKET entries.
+        empty_conf = self.temp_dir / "empty.conf"
+        empty_conf.write_text("HARBOR_EVAL_BUCKET=\n", encoding="utf-8")
+        bad_conf = self.temp_dir / "bad.conf"
+        bad_conf.write_text("HARBOR_EVAL_BUCKET=${UNEXPANDED}\n",
+                            encoding="utf-8")
+        with patch.object(_RUN_MOD.shutil, "which", side_effect=self._which):
+            self.assertEqual(
+                _RUN_MOD.resolve_stage_gcs_prefixes(None,
+                                                    upload=True,
+                                                    is_preview=False,
+                                                    environ={},
+                                                    conf_path=empty_conf), [])
+            with self.assertRaisesRegex(RuntimeError, "bad.conf"):
+                _RUN_MOD.resolve_stage_gcs_prefixes(None,
+                                                    upload=True,
+                                                    is_preview=False,
+                                                    environ={},
+                                                    conf_path=bad_conf)
+            with self.assertRaisesRegex(RuntimeError, "HARBOR_EVAL_BUCKET"):
+                _RUN_MOD.resolve_stage_gcs_prefixes(
+                    None,
+                    upload=True,
+                    is_preview=False,
+                    environ={"HARBOR_EVAL_BUCKET": "${UNEXPANDED}"},
+                    conf_path=conf)
+
+        # Missing gcloud warns on conf auto-default but fails on explicit flag.
+        err = io.StringIO()
+        with patch.object(_RUN_MOD.shutil, "which", return_value=None), \
+             contextlib.redirect_stderr(err):
+            self.assertEqual(
+                _RUN_MOD.resolve_stage_gcs_prefixes(None,
+                                                    upload=True,
+                                                    is_preview=False,
+                                                    environ={},
+                                                    conf_path=conf), [])
+            self.assertIn("Skipping default GCS staging", err.getvalue())
+            with self.assertRaisesRegex(RuntimeError, "gcloud CLI"):
+                _RUN_MOD.resolve_stage_gcs_prefixes("gs://cli/p",
+                                                    upload=False,
+                                                    is_preview=False,
+                                                    environ={},
+                                                    conf_path=conf)
+
+    def test_main_additive_and_partial_failure_gcs_staging(self) -> None:
+        conf = self.temp_dir / "eval_storage.conf"
+        conf.write_text("HARBOR_EVAL_BUCKET=my-eval-bucket\n",
+                        encoding="utf-8")
+        cases = (
+            # (name, with_explicit, fail_prefix, want_primary_ok, want_printed_prefixes, want_fail_msg)
+            ("both_succeed", True, None, True, ("gs://extra/custom",
+                                                "gs://my-eval-bucket"), False),
+            ("upload_only_default", False, None, True,
+             ("gs://my-eval-bucket", ), False),
+            ("explicit_ok_default_fail", True, "gs://my-eval-bucket/", True,
+             ("gs://extra/custom", ), True),
+            ("explicit_fail_default_ok", True, "gs://extra/custom/", False,
+             ("gs://my-eval-bucket", ), True),
+        )
+        for name, with_explicit, fail_prefix, want_ok, want_printed, want_fail in cases:
+            with self.subTest(name):
+                jobs_dir = self.temp_dir / f"jobs-{name}"
+                summary = self.temp_dir / f"summary-{name}.json"
+                base_run, calls, _, _ = self._fake_subprocess(jobs_dir)
+
+                def _run(cmd, **kwargs):
+                    if (fail_prefix and Path(cmd[0]).name == "gcloud" and any(
+                            str(a).startswith(fail_prefix) for a in cmd)):
+                        calls.append(list(cmd))
+                        return subprocess.CompletedProcess(
+                            cmd, 1, "", "denied")
+                    return base_run(cmd, **kwargs)
+
+                out = io.StringIO()
+                err = io.StringIO()
+                with patch.object(_RUN_MOD, "EVAL_STORAGE_CONF_PATH", conf), \
+                     patch.object(_RUN_MOD.shutil, "which", side_effect=self._which), \
+                     contextlib.redirect_stdout(out), \
+                     contextlib.redirect_stderr(err):
+                    argv = [
+                        "--dataset", "smoke-check", "--min-score", "0",
+                        "--summary-json",
+                        str(summary), "--upload", "--no-report", "-o",
+                        str(jobs_dir)
+                    ]
+                    if with_explicit:
+                        argv.extend(["--stage-gcs", "gs://extra/custom"])
+                    code = self._run_main(argv, _run)
+                self.assertEqual(code, 0)
+                job = json.loads(
+                    summary.read_text(encoding="utf-8"))["jobs"][0]
+                primary_prefix = ("gs://extra/custom"
+                                  if with_explicit else "gs://my-eval-bucket")
+                primary_uri = f"{primary_prefix}/{job['job_name']}"
+                self.assertEqual(job["stage_succeeded"], want_ok)
+                self.assertEqual(job["gcs_uri"],
+                                 primary_uri if want_ok else "")
+                stdout = out.getvalue()
+                for prefix in want_printed:
+                    self.assertIn(f"GCS: {prefix}/{job['job_name']}", stdout)
+                if want_fail:
+                    self.assertIn(
+                        f"(GCS stage failed: {fail_prefix.rstrip('/')})",
+                        stdout)
+                else:
+                    self.assertNotIn("(GCS stage failed", stdout)
+
+        # --stage-gcs-exact applies only to the explicit destination, never to
+        # the additive default bucket (and refuses running without explicit --stage-gcs).
+        jobs_exact = self.temp_dir / "jobs-exact-upload"
+        summary_exact = self.temp_dir / "summary-exact-upload.json"
+        fake_exact, exact_calls, _, _ = self._fake_subprocess(jobs_exact)
+        with patch.object(_RUN_MOD, "EVAL_STORAGE_CONF_PATH", conf), \
+             patch.object(_RUN_MOD.shutil, "which", side_effect=self._which):
+            code = self._run_main(
+                [
+                    "--dataset", "smoke-check", "--min-score", "0",
+                    "--summary-json",
+                    str(summary_exact), "--upload", "--stage-gcs",
+                    "gs://extra/custom", "--stage-gcs-exact", "--no-report",
+                    "-o",
+                    str(jobs_exact)
+                ],
+                fake_exact,
+            )
+            self.assertEqual(code, 0)
+            fake_missing, missing_calls, _, _ = self._fake_subprocess(
+                self.temp_dir / "jobs-exact-missing")
+            err_missing = io.StringIO()
+            with contextlib.redirect_stderr(err_missing):
+                code_missing = self._run_main(
+                    [
+                        "--dataset", "smoke-check", "--upload",
+                        "--stage-gcs-exact", "--no-report"
+                    ],
+                    fake_missing,
+                )
+            self.assertEqual(code_missing, 1)
+            self.assertIn("--stage-gcs-exact requires --stage-gcs",
+                          err_missing.getvalue())
+            self.assertEqual(missing_calls, [])
+        exact_job = json.loads(
+            summary_exact.read_text(encoding="utf-8"))["jobs"][0]
+        self.assertEqual(exact_job["gcs_uri"], "gs://extra/custom")
+        gcloud_cmds = [c for c in exact_calls if Path(c[0]).name == "gcloud"]
+        self.assertTrue(
+            any("--delete-unmatched-destination-objects" in c
+                and "gs://extra/custom" in c for c in gcloud_cmds))
+        default_dest = f"gs://my-eval-bucket/{exact_job['job_name']}"
+        self.assertTrue(
+            any(any(default_dest in a for a in c) for c in gcloud_cmds))
+        self.assertFalse(
+            any("--delete-unmatched-destination-objects" in c and any(
+                "gs://my-eval-bucket" in a for a in c) for c in gcloud_cmds))
 
     def test_publish_github_step_summary_includes_gcs_uri(self) -> None:
         summary_md = self.temp_dir / "step_summary.md"
@@ -5762,14 +6005,39 @@ class TestGcsDataset(unittest.TestCase):
                     "eval_passed": True,
                     "trial_summaries": [],
                 },
+                {
+                    "config_path":
+                    cfg_p,
+                    "job_name":
+                    "job-multi-partial",
+                    "hub_url":
+                    None,
+                    "upload_succeeded":
+                    False,
+                    "eval_passed":
+                    True,
+                    "gcs_uris": [
+                        "gs://b/jobs/job-multi-partial",
+                        "gs://b2/jobs/job-multi-partial",
+                    ],
+                    "stage_failed":
+                    True,
+                    "stage_failed_prefixes": ["gs://default-b"],
+                    "trial_summaries": [],
+                },
             ],
             upload_enabled=True,
             summary_path=summary_md,
         )
         text = summary_md.read_text(encoding="utf-8")
         self.assertIn("- **GCS URI**: `gs://b/jobs/job-ok`\n", text)
+        self.assertIn("- **GCS URI**: `gs://b/jobs/job-multi-partial`\n", text)
+        self.assertIn("- **GCS URI**: `gs://b2/jobs/job-multi-partial`\n",
+                      text)
         self.assertIn("- **GCS URI**: *(⚠️ staging failed)*\n", text)
-        self.assertEqual(text.count("- **GCS URI**:"), 2)
+        self.assertIn("- **GCS URI**: *(⚠️ staging failed: gs://default-b)*\n",
+                      text)
+        self.assertEqual(text.count("- **GCS URI**:"), 5)
 
     def test_main_early_failure_writes_summary_and_runs_nothing(self) -> None:
         cfg2 = self.temp_dir / "cfg2.yaml"
