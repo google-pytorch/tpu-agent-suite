@@ -37,7 +37,10 @@ def bars(cfg: dict, snap: dict, model_dir: str) -> dict:
     """Expectations for the reference and two override variants: every value the derivation
     produces by arithmetic (feasibility, layer kinds, KV bytes, each kernel choice, each numeric
     per-rank row, the chunk count) exactly; the values resting on measured data within the
-    gates in cells.py."""
+    gates in cells.py. A source whose server check is `not_applicable` (requests modelled from
+    summary.json, prefix caching off: no hit model to test) pins that status and the modelled
+    computed-token count instead of the server ratio; a `missing` one keeps the ratio bar, which
+    fails until the counter is there."""
     from .cells import CLOSURE_GATE, REPLAY_GATE
     exact = [
         "feasibility.feasible", "facts.layer_kinds",
@@ -54,9 +57,24 @@ def bars(cfg: dict, snap: dict, model_dir: str) -> dict:
         }
         for p in exact if _get(cfg, p) is not None
     }
-    if _get(cfg, "cells.recompute.model_over_server") is not None:
+    rc = (cfg.get("cells") or {}).get("recompute") or {}
+    sc_status = (rc.get("server_check") or {}).get("status")
+    if sc_status == "not_applicable":
+        expect["cells.recompute.server_check.status"] = {
+            "eq": "not_applicable"
+        }
+        expect["cells.recompute.computed_tokens_model"] = {
+            "eq": rc["computed_tokens_model"]
+        }
+    elif _get(cfg, "cells.recompute.model_over_server") is not None:
         expect["cells.recompute.model_over_server"] = {
             "between": [1 - REPLAY_GATE, 1 + REPLAY_GATE]
+        }
+    elif sc_status == "missing":
+        # says why the bar fails, in selftest's output
+        expect["cells.recompute.model_over_server"] = {
+            "between": [1 - REPLAY_GATE, 1 + REPLAY_GATE],
+            "why": rc["server_check"]["why"],
         }
     if _get(cfg, "closure_G0.ratio") is not None:
         expect["closure_G0.ratio"] = {
@@ -145,7 +163,8 @@ def check(cfg: dict, expect: dict) -> list[str]:
         if "between" in rule and (
                 v is None
                 or not rule["between"][0] <= v <= rule["between"][1]):
-            errs.append(f"{path}: {v} not in {rule['between']}")
+            errs.append(f"{path}: {v} not in {rule['between']}" +
+                        (f" ({rule['why']})" if rule.get("why") else ""))
         if "approx" in rule and (v is None or abs(v - rule["approx"])
                                  > rule["rel"] * abs(rule["approx"])):
             errs.append(
@@ -174,6 +193,10 @@ def summary(cfg: dict) -> str:
         f"spec {d['spec_method']}x{d['spec_tokens']}",
         f"layer kinds {f['layer_kinds']}   decidable at: {cfg['decidable_at']}"
     ]
+    srcs = (cfg.get("source") or {}).get("arg_sources")
+    if srcs:  # a server read from its vLLM log
+        L.append("from the vLLM log: " + "; ".join(f"{k}: {v or 'not logged'}"
+                                                   for k, v in srcs.items()))
     fe = cfg["feasibility"]
     L.append(f"feasible: {fe['feasible']}  " +
              "; ".join(fe["problems"] + fe["notes"]))
@@ -484,10 +507,16 @@ def worked_example(cfg: dict, snap: dict, tw: dict | None = None) -> str:
     ]
     lines += [f"- `{k}`: {v}" for k, v in pr.items()]
     rc = c["recompute"]
+    sc = rc.get("server_check") or {}
     srv_tokens = rc.get("computed_tokens_server")
     ratio = rc.get("model_over_server")
-    srv_str = (f"{srv_tokens:,.0f} (ratio {ratio})" if srv_tokens is not None
-               and ratio is not None else "N/A (not recorded)")
+    if srv_tokens is not None and ratio is not None:
+        srv_str = f"{srv_tokens:,.0f} (ratio {ratio})"
+    elif sc.get("status"):
+        srv_str = (f"n/a ({sc['status']}: "
+                   f"{sc.get('why', 'no server counter')})")
+    else:
+        srv_str = "N/A (not recorded)"
     lines += [
         "",
         "## 4. Workload -> cells",

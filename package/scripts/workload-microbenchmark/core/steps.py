@@ -309,6 +309,16 @@ def top_cells(cells: list[dict],
     return [c for c in cells if c["name"] in names]
 
 
+def kind_floor(mix: dict | None) -> float:
+    """The busy share a kind needs before `top_cells` gives it a cell first. A MODELLED mix
+    (`mix.from_summary_cells`: no step measured, shares by step count) gets 0: every kind gets
+    its heaviest cell, because a step-count share under-weights prefill (an 8k/1k sweep's mixed
+    cells were 4% of its steps, ~21% of its time by one estimate, and its top 5 were all
+    decode cells)."""
+    return 0.0 if mix is not None and mix.get(
+        "measured_step_ms") is None else TOP_KIND_FLOOR
+
+
 def mix_steps(mix: dict,
               d: Deploy,
               paddings: list[int],
@@ -318,12 +328,24 @@ def mix_steps(mix: dict,
     """One plan entry per step-mix cell (real tokens). `min_share` drops cells under that
     share of busy time (their weight is reported as dropped). The `profile_per_class`
     heaviest cells of each class are profiled; every cell is timed. `top` keeps only the
-    `top_cells` and profiles every one of them."""
+    `top_cells` and profiles every one of them; for a modelled mix (`kind_floor` 0) that keeps
+    each kind's heaviest cell even under `min_share`."""
     rows = mix["rows_per_decode"]
     kept = [c for c in mix["cells"] if c["share"] >= min_share]
     heavy = set()
     if top:
-        kept = top_cells(kept, top)
+        floor = kind_floor(mix)
+        if not floor:
+            for kd in {c["kind"]
+                       for c in mix["cells"]} - {c["kind"]
+                                                 for c in kept}:
+                kept.append(
+                    max((c for c in mix["cells"] if c["kind"] == kd),
+                        key=lambda c: c["share"]))
+            kept_names = {c["name"] for c in kept}
+            kept = [c for c in mix["cells"]
+                    if c["name"] in kept_names]  # mix order
+        kept = top_cells(kept, top, floor)
         heavy = {c["name"] for c in kept}
     by_cls: dict[str, list] = {}
     for c in kept:
@@ -405,7 +427,14 @@ def plan(points: list[Point],
         | {
             s["last_chunk"]["bucket"]
             for s in steps if s.get("last_chunk", {}).get("run")
-        })
+        }
+        # the step budget's bucket (both any --budget and d.mnbt), always: vLLM 0.34
+        # refuses to start when --max-num-batched-tokens exceeds the largest compile size,
+        # and the served engine compiles d.mnbt too (a decode-only plan or --budget < mnbt
+        # otherwise compiles only smaller buckets)
+        | {paddings[-1],
+           token_paddings(d.mnbt, env, compile_sizes)[-1]})
+    floor = kind_floor(mix)
     return {
         "_what":
         "workload-microbenchmark steps: per point, the mixed and decode batches "
@@ -438,8 +467,11 @@ def plan(points: list[Point],
             "max_steps_per_shape":
             TOP_MAX_STEPS,
             "rule":
-            f"heaviest cells by share of busy time; a kind with >= "
-            f"{TOP_KIND_FLOOR:.0%} of busy gets its heaviest cell first"
+            "heaviest cells by share of busy time; " +
+            (f"a kind with >= {floor:.0%} of busy gets its heaviest cell first"
+             if floor else
+             "every kind gets its heaviest cell first (a modelled "
+             "mix: its shares are step counts, which under-weight prefill)")
         } if top else None,
         "mix":
         ({

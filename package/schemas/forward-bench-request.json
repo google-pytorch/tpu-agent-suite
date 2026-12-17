@@ -35,10 +35,15 @@
       "minLength": 1,
       "description": "The finished serving job the plan is derived from."
     },
+    "source_summary": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The source job's client summary.json (tpu-serving-bench's `summary_json`), when the source job's artifacts hold only the server log. Passed to `derive` as `--summary` and read in place, never copied."
+    },
     "model_dir": {
       "type": "string",
       "minLength": 1,
-      "description": "The model directory under scripts/workload-microbenchmark, e.g. GLM-5.2-FP8. Any other model is `blocked`."
+      "description": "The model directory under scripts/workload-microbenchmark, e.g. GLM-5.2-FP8, else one written under `<work>/models/` per the procedure's 'When no adapter fits'."
     },
     "tpu": {
       "type": "object",

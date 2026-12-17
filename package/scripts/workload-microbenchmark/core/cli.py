@@ -18,9 +18,12 @@
                                                           --work: configs, plans, new models
                                                           (default ./.work); --jobs: fetched job
                                                           directories (default <work>/jobs)
-  cli.py onboard  <MODEL_DIR> --job <id> [--name N]      reference config (reviewed, merged)
-  cli.py derive   <MODEL_DIR> --job <id> [--override k=v]... [--name N]
-                                                          working config under <work>/
+  cli.py onboard  <MODEL_DIR> --job <id> [--summary F] [--name N]
+                                                          reference config (reviewed, merged)
+  cli.py derive   <MODEL_DIR> --job <id> [--summary F] [--override k=v]... [--name N]
+                                                          working config under <work>/;
+                                                          --summary: the client's summary.json
+                                                          when the job's outputs/ lacks it
   cli.py project  <config.json> [--twin-world 8]          real workload -> twin config for a small slice
   cli.py show     <config.json>                           human-readable summary
   cli.py selftest                                         re-derive every reference, check bars
@@ -31,7 +34,7 @@
   cli.py mix-rollup --plans <dir|top.steps.json> <job-id>... [--baseline <ids>]
                                                           the cost model: T_mix, spread; with --baseline the
                                                           speedup, class deltas, guardrails -> cost_model.json
-  cli.py forward-cmd --steps <f.steps.json> [--no-profile] [--kernel-trace] [--patch P]...
+  cli.py forward-cmd --steps <f.steps.json> [--no-profile] [--kernel-trace] [--patch P]... [--tpu-topology TOPO]
                                                           recipe + `compute submit` command for a
                                                           plan (profile on by default); --patch:
                                                           vllm_torchtpu patches applied in order
@@ -52,7 +55,9 @@ import datetime
 import glob
 import hashlib
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 
@@ -135,14 +140,18 @@ def _header(cmd: str, snap_path: str) -> dict:
     }
 
 
-def _snapshot(job: str, model_dir: str, cache_dir: str) -> tuple[dict, str]:
-    """Reuse a checked-in snapshot for this job if one exists, else read the job."""
+def _snapshot(job: str,
+              model_dir: str,
+              cache_dir: str,
+              summary: str | None = None) -> tuple[dict, str]:
+    """Reuse a checked-in snapshot for this job if one exists, else read the job (`summary`:
+    the client's summary.json, when it is not under the job's outputs/)."""
     mdir = derive_mod.model_path(model_dir)
     for p in glob.glob(os.path.join(mdir, "config", "*.source.json")):
         s = json.load(open(p))
         if s.get("job_id") == job:
             return s, os.path.relpath(p, os.path.dirname(mdir))
-    snap = jobdata_agentx.snapshot(job)
+    snap = jobdata_agentx.snapshot(job, summary=summary)
     os.makedirs(cache_dir, exist_ok=True)
     p = os.path.join(cache_dir, f"{job}.source.json")
     with open(p, "w") as fh:
@@ -158,7 +167,7 @@ def cmd_onboard(a) -> int:
             f"model.py as the template), then re-run onboard.",
             file=sys.stderr)
         return 2
-    snap = jobdata_agentx.snapshot(a.job)
+    snap = jobdata_agentx.snapshot(a.job, summary=a.summary)
     cfg = derive_mod.derive(snap, a.model_dir)
     name = a.name or _name(cfg, {})
     cdir = os.path.join(mdir, "config")
@@ -168,8 +177,10 @@ def cmd_onboard(a) -> int:
         fh.write(jobdata.dumps_snapshot(snap))
     cfg = {
         "_header":
-        _header(f"cli.py onboard {a.model_dir} --job {a.job}",
-                os.path.relpath(src, os.path.dirname(mdir))),
+        _header(
+            f"cli.py onboard {a.model_dir} --job {a.job}" +
+            (f" --summary {a.summary}" if a.summary else ""),
+            os.path.relpath(src, os.path.dirname(mdir))),
         **cfg
     }
     json.dump(cfg, open(os.path.join(cdir, f"{name}.json"), "w"), indent=1)
@@ -243,10 +254,11 @@ def cmd_derive(a) -> int:
     ov = _overrides(a.override)
     wdir = os.path.join(WORK, a.model_dir, "workload-microbenchmark")
     snap, snap_path = _snapshot(a.job, a.model_dir,
-                                os.path.join(wdir, "snapshots"))
+                                os.path.join(wdir, "snapshots"), a.summary)
     cfg = derive_mod.derive(snap, a.model_dir, ov)
     name = a.name or _name(cfg, ov)
-    cmd = f"cli.py derive {a.model_dir} --job {a.job}" + "".join(
+    cmd = f"cli.py derive {a.model_dir} --job {a.job}" + (
+        f" --summary {a.summary}" if a.summary else "") + "".join(
         f" --override {k}={v}" for k, v in sorted(ov.items())) \
         + (" --mode mirror" if a.mode == "mirror" else "")
     cfg = {"_header": _header(cmd, snap_path), **cfg}
@@ -503,6 +515,45 @@ def cmd_forward_cmd(a) -> int:
             "one-host recipe and cannot run it; use a scaled plan (derive --mode scaled)",
             file=sys.stderr)
         return 2
+    tpu_topology = getattr(a, "tpu_topology", None)
+    if tpu_topology is not None and not a.interpreter:
+        tpu_topology = str(tpu_topology).strip()
+        if not re.fullmatch(r"\d+x\d+(?:x\d+)?", tpu_topology):
+            print(
+                f"! invalid --tpu-topology {tpu_topology!r}: expected AxB or AxBxC "
+                "(e.g. 2x2x1 or 2x4)",
+                file=sys.stderr)
+            return 2
+        dims = [int(d) for d in tpu_topology.split("x")]
+        if any(d <= 0 for d in dims):
+            print(
+                f"! invalid --tpu-topology {tpu_topology!r}: dimensions must be > 0",
+                file=sys.stderr)
+            return 2
+        chips = math.prod(dims)
+        # forward-cmd writes a 1-host recipe: 3D topologies (v4/v5p/tpu7x) hold
+        # at most 4 chips/host; 2D topologies (v5e/v6e, v3) hold up to 8 chips/host.
+        max_host_chips = 4 if len(dims) == 3 else 8
+        if chips > max_host_chips:
+            print(
+                f"! --tpu-topology {tpu_topology!r} ({chips} chips) exceeds 1 host "
+                f"(max {max_host_chips} chips for {len(dims)}D topologies); "
+                "forward-cmd writes a 1-host recipe",
+                file=sys.stderr)
+            return 2
+        twin_world = (pl.get("sharding") or {}).get("twin_world")
+        if twin_world is not None:
+            tw = int(twin_world)
+            # Without the profile's accelerator generation we accept both 1 and 2
+            # devices/chip: 2D has 1 core/chip on v5e/v6e and 2 cores/chip on v3;
+            # 3D has 1 device/chip on v4/v5p and 2 cores/chip on tpu7x.
+            valid_cores = {chips, 2 * chips}
+            if tw not in valid_cores:
+                print(
+                    f"! --tpu-topology {tpu_topology!r} ({chips} chips) does not match "
+                    f"this 1-host plan's twin_world={tw} cores",
+                    file=sys.stderr)
+                return 2
     args = (
         ["--steps",
          os.path.basename(a.steps), "--iters",
@@ -554,7 +605,9 @@ def cmd_forward_cmd(a) -> int:
     print(f"# recipe: {recipe}")
     arm = (f"--interpreter {a.interpreter}"
            if a.interpreter else f"--image {image}")
-    print(f"{a.compute} submit --recipe {recipe} {arm} " +
+    topo_flag = (f" --tpu-topology {tpu_topology}"
+                 if tpu_topology and not a.interpreter else "")
+    print(f"{a.compute} submit --recipe {recipe} {arm}{topo_flag} " +
           " ".join(f"--input {x}" for x in inputs) + f" --output {OUT_TGZ}")
     return 0
 
@@ -1268,9 +1321,14 @@ def main() -> int:
                    help="directory of fetched jobs, one <job-id>/ each "
                    "(default <work>/jobs)")
     sub = p.add_subparsers(dest="cmd", required=True)
+    summary_help = (
+        "the client's serving_benchmark.py summary.json, when the job's outputs/ does not "
+        "hold it (e.g. a server job fetched apart from its client job): read in place, "
+        "never copied; the snapshot records it as summary_source")
     o = sub.add_parser("onboard")
     o.add_argument("model_dir")
     o.add_argument("--job", required=True)
+    o.add_argument("--summary", help=summary_help)
     o.add_argument("--name")
     o.add_argument("--twin-world", type=int, default=8)
     o.add_argument(
@@ -1284,6 +1342,7 @@ def main() -> int:
     d = sub.add_parser("derive")
     d.add_argument("model_dir")
     d.add_argument("--job", required=True)
+    d.add_argument("--summary", help=summary_help)
     d.add_argument("--override", action="append")
     d.add_argument("--name")
     d.add_argument("--twin-world", type=int, default=8)
@@ -1314,6 +1373,12 @@ def main() -> int:
     fc.add_argument("--steps",
                     required=True,
                     help="a .steps.json from `points`")
+    fc.add_argument(
+        "--tpu-topology",
+        default=None,
+        help=("Optional gke_job topology override (e.g. 2x2x1) when running a "
+              "1-host scaled twin from a multi-host profile (e.g. 2x2x2)"),
+    )
     fc.add_argument("--iters",
                     type=int,
                     help="timed iterations per batch (default 10)")

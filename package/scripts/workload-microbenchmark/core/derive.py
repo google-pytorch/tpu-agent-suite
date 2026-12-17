@@ -22,7 +22,8 @@ from dataclasses import asdict, replace
 from typing import Any
 
 from . import cells as cells_mod
-from .deploy import Deploy, Facts, apply_overrides, deploy_from_args, per_rank
+from .deploy import (Deploy, Facts, apply_overrides, deploy_from_args,
+                     per_rank, prefix_caching_known)
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -300,9 +301,17 @@ def derive(snap: dict[str, Any],
                          "L1 per-layer delta only; verdict needs L2 "
                          "(step counts and collectives change)"),
         "source": {
-            "image": rec.get("image"),
-            "owner": rec.get("owner"),
-            "checkpoint_config": snap["checkpoint_config"].get("_source")
+            "image":
+            rec.get("image"),
+            "owner":
+            rec.get("owner"),
+            "checkpoint_config":
+            snap["checkpoint_config"].get("_source"),
+            # a server read from its vLLM log: where prefix caching and the step budget came
+            # from (a flag, a resolved-config log line, or nothing: the default is assumed)
+            **({
+                "arg_sources": rec["arg_sources"]
+            } if rec.get("arg_sources") else {}),
         },
         "deploy":
         asdict(d),
@@ -331,7 +340,9 @@ def derive(snap: dict[str, Any],
     c = cells_mod.derive(snap["requests"],
                          d,
                          snap["server"],
-                         cache_hit=getattr(mod, "cache_hit", None))
+                         cache_hit=getattr(mod, "cache_hit", None),
+                         prefix_caching_known=prefix_caching_known(
+                             rec["server_args"], overrides))
     out["cells"] = c
     if not overrides:
         out["closure_G0"] = cells_mod.closure(c, snap["server"],

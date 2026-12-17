@@ -127,7 +127,7 @@ and need a server-level run. SKILL.md "Cost model" is the full statement.
 | file | role | reads → writes |
 | --- | --- | --- |
 | `cli.py` | entry point for every mode (`onboard`, `derive`, `project`, `points`, `forward-cmd`, `collect`, …) | orchestrates the rest |
-| `jobdata.py` | fetched job dir → snapshot: the server from vLLM's log, the client from aiperf or `summary.json` | `<work>/jobs/<job>` (`cli.py --jobs`) → `*.source.json` |
+| `jobdata.py` | fetched job dir → snapshot: the server from vLLM's log (`recipe.arg_sources` says where each arg came from), the client from aiperf or `summary.json` (`--summary` → `summary_source` for one kept outside the job dir) | `<work>/jobs/<job>` (`cli.py --jobs`) → `*.source.json` |
 | `jobdata_agentx.py` | builds on `jobdata`: an AgentX job's JobSet manifest (`recipe.yaml`) → served command and env, and the checkpoint config it names; else `jobdata`'s vLLM-log readers. `cli` reads every job through its `snapshot` and `read_recipe` | `recipe.yaml` → `jobdata.snapshot` |
 | `deploy.py` | server args → `Deploy`; per-rank shapes; `Facts` type | — |
 | `cells.py` | cache-hit rule (`with_hit`), request-level cells and counts, closure check | snapshot requests |

@@ -160,6 +160,16 @@ def deploy_from_args(args: dict[str, Any],
     )
 
 
+def prefix_caching_known(args: dict[str, Any],
+                         overrides: dict[str, str] | None = None) -> bool:
+    """Whether the served prefix-caching setting was read, not defaulted: a flag either way (a
+    server read from its vLLM log gets it from the engine config line too), or an override.
+    `deploy_from_args` reads an absent flag as off; vLLM's own default is on."""
+    return (args.get("enable-prefix-caching") is not None
+            or args.get("no-enable-prefix-caching") is not None
+            or "prefix_caching" in (overrides or {}))
+
+
 def apply_overrides(d: Deploy, overrides: dict[str, str]) -> Deploy:
     """`dcp=8`, `tp=16`, `block_size=64`, `mnbt=8192`, `max_model_len=524288`, ... Unknown
     keys are an error: a typo must not silently derive the base config."""

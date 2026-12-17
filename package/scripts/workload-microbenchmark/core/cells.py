@@ -19,8 +19,8 @@ The dynamic run is summarised as two step shapes (P1 in design-notes):
 and the counts N_A (prefill chunks) and N_B (decode-only steps) that multiply them.
 
 Everything here is derived from the recorded measured-window requests and the
-deployment's cache rules, then cross-checked against a server counter, so a cell is
-the job's own mix rather than a guess.
+deployment's cache rules, then cross-checked against a server counter (`server_check` says
+when a source has none and why), so a cell is the job's own mix rather than a guess.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ import statistics
 from typing import Any
 
 from .deploy import Deploy
-from .jobdata import prefix_chain
+from .jobdata import MODELLED_KIND, prefix_chain
 
 
 def _q(v: list[float], p: float) -> float:
@@ -41,6 +41,38 @@ def _q(v: list[float], p: float) -> float:
 #: Gates the checks use (replayed computed tokens vs the server's counter; the G0 closure).
 REPLAY_GATE = 0.03
 CLOSURE_GATE = 0.10
+
+
+def server_check(reqs: list[dict], d: Deploy, computed_server,
+                 prefix_caching_known: bool) -> dict:
+    """What the replay-vs-server check can test for this source.
+
+    measured        the server counted computed prompt tokens: the hit model is checked
+    not_applicable  every request is modelled from summary.json (every prompt new) and prefix
+                    caching is known to be off: computed = isl by construction, there is no hit
+                    model to test, and a "server" value from the same summary would be a
+                    tautology
+    missing         no counter, and hits are possible (prefix caching on or unknown): the check
+                    stays a failing bar (fail-closed)
+    """
+    if computed_server:
+        return {"status": "measured"}
+    if reqs and all(r.get("kind") == MODELLED_KIND for r in reqs) \
+            and prefix_caching_known and not d.prefix_caching:
+        return {
+            "status":
+            "not_applicable",
+            "why":
+            "requests modelled from summary.json with prefix caching off: "
+            "computed = isl by construction; no hit model to test"
+        }
+    return {
+        "status":
+        "missing",
+        "why":
+        "no server prompt-token counter (aiperf server_metrics_export.json), and "
+        "prefix caching is on or unknown, so cache hits cannot be ruled out"
+    }
 
 
 def recompute(requests: list[dict], d: Deploy, cache_hit=None) -> list[dict]:
@@ -81,7 +113,10 @@ def derive(requests: list[dict],
            d: Deploy,
            server: dict[str, Any],
            n_prefill_cells: int = 3,
-           cache_hit=None) -> dict[str, Any]:
+           cache_hit=None,
+           prefix_caching_known: bool = False) -> dict[str, Any]:
+    """`prefix_caching_known`: the served prefix-caching setting was read (an explicit flag, the
+    engine config line, or an override), not defaulted; `server_check` needs it to rule out hits."""
     reqs = recompute(requests, d, cache_hit)
     if not reqs:
         raise ValueError("no measured-window requests")
@@ -196,6 +231,8 @@ def derive(requests: list[dict],
             "model_over_server":
             round(computed_model /
                   computed_server, 4) if computed_server else None,
+            "server_check":
+            server_check(reqs, d, computed_server, prefix_caching_known),
             "computed_per_request_p05_p50_p90": [
                 int(_q([r["computed"] for r in reqs], p))
                 for p in (0.05, 0.5, 0.9)

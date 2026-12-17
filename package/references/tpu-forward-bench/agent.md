@@ -79,8 +79,9 @@ Each failure returns before any job.
 - **Every job goes through `{{runtime}} compute`** (`submit`, `job wait`, `job logs`,
   `job artifacts`, `job cancel`), under a slot. Never launch a container or a TPU process any
   other way.
-- **`selftest` must pass** (`cli.py selftest`) before a derived config is used; a failure is
-  `failed` with its output.
+- **`selftest` must pass** (`cli.py selftest`) before a derived config is used. A failing row is
+  `blocked`, naming the rows; a script exception is `failed` with `failure_reason:
+  harness_incompatible: <call>`. Never hand-edit a `*.bars.json`: that breaks the replay record.
 
 ## vllm
 
@@ -94,10 +95,12 @@ this engine's procedure.
 
    ```bash
    {{runtime}} compute job artifacts --job-id <source_job> --out-dir <work>/jobs/<source_job>
-   cli.py derive <model_dir> --job <source_job> [--mode mirror]
+   cli.py derive <model_dir> --job <source_job> [--summary <source_summary>] [--mode mirror]
    cli.py points <twin.json> --top <top_k, default 5> --out <out>/plan.steps.json
    ```
 
+   With `source_summary` (the client's `summary.json` when the source job's artifacts hold only
+   the server log), pass it as `--summary`: it is read in place, never copied into the job dir.
    `plan.full` drops `--top` and writes one plan per cell under `--out <out>/plan/`. An arm with
    `overrides` gets its own plan, the same `points` with `--override <o>` per entry, at
    `<out>/<arm>.steps.json` (`<out>/<arm>/` when full). A two-host plan (`forward-cmd` exit 2) is
@@ -136,6 +139,16 @@ this engine's procedure.
 
    It prints the `{{runtime}} compute submit` command; run it with the `profile` the claim
    printed, then `set-job`. `--no-profile` only when `profile` is false.
+   **Multi-host `gke_job` profile with a 1-host scaled twin:** when the backend is `gke_job` and
+   the claimed slot's profile has a multi-host topology (e.g. `tpu7x` `2x2x2`, 2 hosts / 16 cores)
+   while the plan is a 1-host scaled twin (`--mode scaled`, `multihost: false`, `twin_world: 8`),
+   do **not** return `blocked` for lacking a separate 1-host profile — pass
+   `--tpu-topology <1-host-topology>` matching the scaled twin's single host (e.g.
+   `--tpu-topology 2x2x1` for an 8-core `tpu7x` host, or `--tpu-topology 2x4` for an 8-core
+   `v6e`/`v5e` host) to `forward-cmd` / `{{runtime}} compute submit` (using the same claimed slot
+   and profile — the slot caps session concurrency while Kubernetes/Kueue isolate each Job onto its
+   own dedicated 1-host TPU node). Return `blocked` only if `--mode mirror` produced a two-host plan (`forward-cmd`
+   exit 2) or the cluster actually lacks a node pool for that 1-host topology.
    With `kernel_trace`, the request is an unscored capture of the inside of Pallas/Mosaic kernels:
    one job per arm, `--kernel-trace` (LLO debug info and runtime custom-call tracing in
    `LIBTPU_INIT_ARGS`), `--profile-iters 1` (custom-call tracing grows traces 6–12× and can drop
@@ -239,8 +252,10 @@ the exotic pieces from the reviewed adapters:
 recurrent state, multimodal text config). Mark it unreviewed in its docstring.
 
 **Validate it before any number counts:**
-- `cli.py onboard <MODEL_DIR> --job <source_job>` writes its reference config, then `cli.py
-  selftest` passes.
+- `cli.py onboard <MODEL_DIR> --job <source_job> [--summary <source_summary>]` writes its
+  reference config, then `cli.py selftest` passes. A `summary.json` source with prefix caching
+  off has no server counter to check: its `cells.recompute.server_check` is `not_applicable`
+  and the bars pin `computed_tokens_model` instead.
 - `derive`'s projection table: every per-rank row is `match`, or a deviation the adapter names
   in `deviations`.
 - KV and state bytes against the source job's server log: the logged `GPU KV cache size` and any
@@ -298,6 +313,9 @@ share exactly the served one: `global' / degree' = global / degree`.
 - **KV page size and pool:** the served block size, with enough pages that the per-rank KV pool
   matches serving. `forward_run` has no scheduler or prefix cache; `points` applies the served
   cache rule before the run.
+- **Prefix caching:** as served, `--no-enable-prefix-caching` when off (left at vLLM's default
+  when the source does not say): on vllm-torchtpu it picks the mamba cache mode, and so the GDN
+  programs a hybrid model compiles.
 - **Layers:** one per layer kind, in the served order (GLM-5.2: 78 + MTP → 3), from the model's
   layer-kind rule.
 
@@ -344,14 +362,14 @@ Every mode takes the global options `--work <work>` and `--jobs <dir>` (fetched 
 default `<work>/jobs`) before the mode name:
 
 ```bash
-cli.py derive   <MODEL_DIR> --job <job-id> [--override k=v ...] [--mode scaled|mirror]   # working config -> <work>/
+cli.py derive   <MODEL_DIR> --job <job-id> [--summary <summary.json>] [--override k=v ...] [--mode scaled|mirror]   # working config -> <work>/
 cli.py project  <config.json> [--twin-world 8 | --mode mirror]  # real workload -> twin config (derive does it too)
 cli.py show     <config.json>
 cli.py points   <twin.json> [--override dcp=8 ...] [--no-mtp] [--min-share 0.002] \
                 [--point NAME=cached/input/output@C ... [--with-mix]] [--top K | --combined] \
                 [--sampling | --no-sampling]   # step mix -> one plan per cell (--top/--combined: one plan)
 cli.py mix-rollup --plans <dir> <job-id> ... [--baseline <ids>]   # the cost model -> cost_model.json
-cli.py forward-cmd --steps <f.steps.json> [--image <path|job>] [--patch <file>]... [--repeats N] \
+cli.py forward-cmd --steps <f.steps.json> [--image <path|job>] [--tpu-topology <topo>] [--patch <file>]... [--repeats N] \
                    [--no-profile | --kernel-trace [--profile-options <json>]] [--recipe <path>] \
                    --compute "{{runtime}} compute"
                    # writes <plan>.recipe.py, prints the compute submit command
@@ -369,6 +387,9 @@ python3 -P -m unittest discover -s {{script:workload-microbenchmark/generic/test
   The CLI never calls `{{runtime}}`. A source serving job's directory must hold its JobSet manifest
   as `recipe.yaml`, and under `outputs/` its aiperf records and metrics and its `vllm.log` (or the
   server log under `logs/`).
+- **A server read from its vLLM log:** a step budget left at the default comes from the log line
+  that resolved it; `derive`'s `source.arg_sources` says where it and prefix caching came from
+  (not logged: 8192 is assumed, and it says so).
 - **Overrides:** `tp`, `dp`, `dcp`, `pcp`, `ep`, `block_size`, `mnbt`, `mns`, `max_model_len`,
   `prefix_caching`, `spec_tokens`, …, or `env.<NAME>=<value>`. Unknown keys are an error.
 - **An infeasible override is refused** (exit 3) with alternatives.
@@ -408,9 +429,12 @@ its P50 / P90 points ran 7–8 requests per decode step, 3% of that job.
 - **Weights.** Every cell carries its step count and share of measured busy time. `--min-share`
   (default 0.002) drops small cells; the kept share is printed.
 - **Buckets come from the job:** mnbt, `TPU_TOKEN_BUCKET_EXTRA` and any `compile_sizes`
-  (`serving_token_paddings`); each step takes the first bucket that fits.
+  (`serving_token_paddings`); each step takes the first bucket that fits. The step budget's
+  bucket is always compiled: vLLM 0.34 refuses an mnbt above the largest compile size.
 - **One job: `--top K`** (K = 2–5): the heaviest cells in one plan, each profiled. The cost model
-  counts only those cells; the report states the coverage.
+  counts only those cells; the report states the coverage. A `--top K` plan of a summary source's
+  modelled mix keeps each kind's heaviest cell first: its shares are step counts, which
+  under-weight prefill.
 - **Full coverage:** `points` without `--top`, one plan and one job per cell, all sharing one
   engine config and compile cache; `mix-rollup` sums them. `--combined` puts every cell in one
   plan (the profile holds only the heaviest cell of each class).
@@ -655,7 +679,8 @@ of the job's `result.json`, which `collect` prints; the trace is the rank-0 `.xp
 - **A new config compiles once.** The torch.compile dir key differs between a boot with no cache
   and one that restored one, so run 2 rebuilds its graphs, cheaply, from the Tier-3 executable
   cache; run 3 onward loads them directly. `result.json` → `compile_key_factors` records the
-  inputs.
+  inputs; a field the image cannot read lands in its `errors`, never fails the run. `cache.warm`
+  needs only the compile dir (`warm_basis`: `cache_dir`, else `no new compile dir`).
 - **Saves stay under 2 GiB** (`_prune_for_save`), so they upload quickly as the next job's input.
 
 ### Layout
@@ -690,7 +715,8 @@ In the workspace: `<work>/jobs/<job-id>/` (fetched job files),
 - **Per-rank, not a smaller world:** `global' / degree' == global / degree` for every scaled
   tensor.
 - **Cells come from the job, with a server cross-check** (computed tokens within 3% of the
-  server's `local_compute` counter).
+  server's `local_compute` counter; `not_applicable` for a `summary.json` source with prefix
+  caching off, where computed = isl by construction).
 - **A roofline is not an input here.**
 - **A plan is not a measurement**; only `forward_run` results are. There is no A/B driver: arms
   are run as above.

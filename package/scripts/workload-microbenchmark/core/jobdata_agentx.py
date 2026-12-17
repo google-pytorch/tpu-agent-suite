@@ -387,10 +387,12 @@ def _manifest_checkpoint_config(rec: dict[str, Any]) -> dict[str, Any] | None:
 
 def snapshot(job_id: str,
              root: str | None = None,
-             scan_log: bool = True) -> dict[str, Any]:
+             scan_log: bool = True,
+             summary: str | None = None) -> dict[str, Any]:
     """`jobdata.snapshot`, reading the server from an AgentX job's manifest when it has one."""
     return jobdata.snapshot(job_id,
                             root,
                             scan_log,
                             read_recipe=read_recipe,
-                            read_checkpoint_config=read_checkpoint_config)
+                            read_checkpoint_config=read_checkpoint_config,
+                            summary=summary)

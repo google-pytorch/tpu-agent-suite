@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import functools
 import json
 import os
 import re
@@ -386,9 +387,11 @@ HARNESS_SALT = "dummy-kv-scale-sentinel-1"
 
 def engine_argv(twin: dict, model_dir: str, buckets: list[int],
                 profile_dir: str) -> list[str]:
-    # server-only flags: no scheduler, cache manager or tokenizer in this path. The drafter is
-    # built only when the plan asks for it (`points --mtp` sets twin.run_drafter).
-    skip = {"async-scheduling", "enable-prefix-caching", "skip-tokenizer-init"}
+    # server-only flags: no scheduler or tokenizer in this path. The drafter is built only when
+    # the plan asks for it (`points --mtp` sets twin.run_drafter). Prefix caching is passed as
+    # served, either way (False -> --no-enable-prefix-caching): on vllm-torchtpu it selects the
+    # mamba cache mode, and so the GDN programs hybrid models compile.
+    skip = {"async-scheduling", "skip-tokenizer-init"}
     if not twin.get("run_drafter"):
         skip.add("speculative-config")
     # HARNESS_SALT: an inert config key that changes vLLM's config hash (and so the compile-cache
@@ -403,7 +406,8 @@ def engine_argv(twin: dict, model_dir: str, buckets: list[int],
     for k, v in twin["server_args"].items():
         if k in skip:
             continue
-        argv += [f"--{k}"] if v is True else [f"--{k}", str(v)]
+        argv += [f"--{k}"] if v is True else [f"--no-{k}"] if v is False \
+            else [f"--{k}", str(v)]
     # Always pass the profiler flags with a FIXED dir: vLLM hashes the engine config into the
     # compile-cache key, so a job-specific dir (or flags present only when profiling) makes
     # every job miss the cache. Profiling happens only between start_profile/stop_profile.
@@ -703,6 +707,59 @@ def _reorders_windows(runner) -> bool:
     return (getattr(runner, "reorder_batch_threshold", None) or 1) > 1
 
 
+def _field_names(cls) -> set[str]:
+    """The fields a context class takes: a dataclass's fields, else its constructor's named
+    parameters (an empty set when neither can be read)."""
+    import dataclasses
+    import inspect
+    if dataclasses.is_dataclass(cls):
+        return {f.name for f in dataclasses.fields(cls)}
+    try:
+        return set(inspect.signature(cls).parameters)
+    except (TypeError, ValueError):
+        return set()
+
+
+def _ctx_kwargs(tr, r, num_reqs: int) -> dict:
+    """AttentionMetadataBuilderContext fields that only some images have, set the way the image's
+    own dummy run sets them. `mamba_prefill_ckpt_offsets` (GDN prefill checkpoints): the runner's
+    `_dummy_prefill_ckpt_offsets(num_reqs)` when it has checkpoint units (the image enables them
+    only with prefix caching in its "align" mamba cache mode), else None. Leaving it out made the
+    GDN program take 2 fewer arguments than the compiled one (Qwen3.6: 35 vs 37)."""
+    ctx = getattr(tr, "AttentionMetadataBuilderContext", None)
+    out: dict = {}
+    if ctx is not None and "mamba_prefill_ckpt_offsets" in _field_names(ctx):
+        out["mamba_prefill_ckpt_offsets"] = (
+            r._dummy_prefill_ckpt_offsets(num_reqs) if getattr(
+                r, "_prefill_ckpt_units", None) is not None else None)
+    return out
+
+
+def _dp_forward_context_args(r, num_tokens: int, torch_mod=None):
+    """Returns `(fc_num_tokens, num_tokens_across_dp)` for `set_forward_context`.
+
+    On `DP == 1`, returns `(0, None)` (the single-rank dummy-run convention). On
+    `DP > 1`, prefers the runner's `_dp_num_tokens_across_dp(num_tokens)` hook
+    and falls back to a CPU int32 tensor filled with `num_tokens` so DP/EP
+    collectives see matching per-rank padded counts.
+    """
+    dp_size = int(
+        getattr(getattr(r.vllm_config, "parallel_config", None),
+                "data_parallel_size", 1) or 1)
+    if dp_size <= 1:
+        return 0, None
+    nt_fn = getattr(r, "_dp_num_tokens_across_dp", None)
+    nt_across_dp = nt_fn(num_tokens) if callable(nt_fn) else None
+    if nt_across_dp is None:
+        if torch_mod is None:
+            import torch as torch_mod
+        nt_across_dp = torch_mod.full((dp_size, ),
+                                      num_tokens,
+                                      dtype=torch_mod.int32,
+                                      device="cpu")
+    return num_tokens, nt_across_dp
+
+
 def _run_batch(worker,
                rows: list,
                num_tokens: int,
@@ -851,6 +908,7 @@ def _run_batch(worker,
     plan = _layout_planner(tr, r).prepare_dummy(num_tokens=num_tokens,
                                                 num_reqs=num_reqs,
                                                 kv_cache_initialized=True)
+    ctx_kw = _ctx_kwargs(tr, r, num_reqs)
     r._attn_metadata_builder_ctx = tr.AttentionMetadataBuilderContext(
         num_reqs=len(q),
         start_index=0,
@@ -863,7 +921,8 @@ def _run_batch(worker,
         mamba_slot_read_offsets=getattr(r, "mamba_slot_read_offsets", None),
         mamba_ckpt_window=getattr(r, "_mamba_ckpt_window", 1),
         mamba_request_distribution=mamba_dist,
-        sequence_layout_descriptor=plan.descriptor)
+        sequence_layout_descriptor=plan.descriptor,
+        **ctx_kw)
     per_layer, _ = r._build_attention_metadata(
         num_tokens=real,
         num_reqs=num_reqs,
@@ -877,7 +936,9 @@ def _run_batch(worker,
     st = _prepare_sampling(r, rows, ids, verify,
                            sampling) if sampling else None
     out_ms, samp_ms = [], []
-    with set_forward_context(per_layer, r.vllm_config, num_tokens=0, num_tokens_across_dp=None), \
+    _fc_num_tokens, _nt_across_dp = _dp_forward_context_args(
+        r, num_tokens, torch)
+    with set_forward_context(per_layer, r.vllm_config, num_tokens=_fc_num_tokens, num_tokens_across_dp=_nt_across_dp), \
             tr.set_vllm_model_wrapper_context(mesh=r.mesh, vllm_config=r.vllm_config,
                                               kv_cache_bundle=r._kv_cache_bundle):
         tr.synchronize_tensors([input_ids])
@@ -945,6 +1006,12 @@ def _run_batch(worker,
         "mamba_path": ("compact slots"
                        if slots is not None else "unified: from the mamba rows"
                        if getattr(r, "_unified_kv_layout", False) else "none"),
+        # GDN prefill checkpoints (`_ctx_kwargs`): the runner's dummy offsets, none (the image
+        # set no checkpoint units), or a context without the field
+        "prefill_ckpt_offsets":
+        ("runner dummy offsets"
+         if ctx_kw.get("mamba_prefill_ckpt_offsets") is not None else
+         "none" if "mamba_prefill_ckpt_offsets" in ctx_kw else "not a field"),
         "out_finite":
         finite,
         "sampling":
@@ -1015,10 +1082,43 @@ def _fill_pages(r, pages: list[int], chunk: int = 64) -> dict:
         return {"pages": len(pages), "tensors": done, "error": repr(e)[:200]}
 
 
+#: The key a worker function wrapped by `_rpc_safe` returns its exception under.
+RPC_ERROR = "rpc_error"
+
+
+def _rpc_safe(fn):
+    """A worker-side diagnostic that returns `{RPC_ERROR: "<type>: <message>"}` instead of
+    raising. A worker exception in collective_rpc does not stay in its call: vLLM's
+    MultiprocExecutor raises on the first failed rank and leaves the other ranks' failure replies
+    queued, so the NEXT collective_rpc (`_run_batch`) re-raises it (VllmConfig.compute_hash on
+    vLLM 0.34 killed three runs this way). Only diagnostics are wrapped: `_run_batch` and
+    `_randomize_router` failing is the run failing."""
+
+    @functools.wraps(fn)
+    def safe(worker, *args, **kwargs):
+        try:
+            return fn(worker, *args, **kwargs)
+        except Exception as e:  # noqa: BLE001  never poison the executor's reply queues
+            return {RPC_ERROR: f"{type(e).__name__}: {e}"[:300]}
+
+    return safe
+
+
+def _rpc_failed(res) -> str | None:
+    """The error a `_rpc_safe` function returned, else None."""
+    return res.get(RPC_ERROR) if isinstance(res, dict) else None
+
+
 def _last_inputs(worker) -> dict:
     """Executed on every rank: what the last `_run_batch` fed the model (ids, positions, pages,
     state slots, whether its output was finite)."""
     return getattr(worker.model_runner, "_wmb_inputs", None)
+
+
+@_rpc_safe
+def _last_draft_inputs(worker) -> dict | None:
+    """Executed on every rank: what the last `_run_draft` replaced in the drafter's inputs."""
+    return getattr(worker.model_runner, "_wmb_draft_inputs", None)
 
 
 def _run_draft(worker, bucket: int, iters: int, spec: dict):
@@ -1069,6 +1169,7 @@ def _run_draft(worker, bucket: int, iters: int, spec: dict):
     return out
 
 
+@_rpc_safe
 def _diagnose(worker) -> dict:
     """Executed on every rank, after the plan: what could make the forward non-finite or wildly
     scaled. Every attention layer's compiled-in fp8 KV scales, a scan
@@ -1174,43 +1275,68 @@ class _NonZeroHidden:
         return t.zeros(*shape, dtype=dtype, device=device, **kw)
 
 
+@_rpc_safe
 def _key_factors(worker) -> dict:
     """Executed on every rank after boot: the inputs of vLLM's torch.compile cache dir
     (backends.py: sha256([env_hash, config_hash, code_hash, compiler_hash])[:10]), except
     code_hash (traced files are consumed at compile). Two boots whose dirs differ while these
-    agree differ in code_hash. `tpu_env` is the TPU compiler's env factor dict, for diffing."""
-    import hashlib
+    agree differ in code_hash. `tpu_env` is the TPU compiler's env factor dict, for diffing.
 
-    try:
+    Never raises: each field is read on its own and a failure lands in `errors` (vLLM 0.34 has
+    no `VllmConfig.compute_hash`), because a raise here poisons the next collective_rpc (see
+    `_rpc_safe`). Only `cache_dir` matters to the run (warm or cold); the hashes are diagnostic."""
+    import hashlib
+    out: dict = {}
+    errs: dict = {}
+
+    def put(key, read):
+        try:
+            out[key] = read()
+        except Exception as e:  # noqa: BLE001  version skew must not poison the executor
+            errs[key] = f"{type(e).__name__}: {e}"[:200]
+
+    def cfg():
+        return worker.model_runner.vllm_config
+
+    def env_hash():
         from vllm import envs
         from vllm.compilation.backends import hash_factors
-        from vllm_torchtpu.compilation import tpu_compiler as tc
-        cfg = worker.model_runner.vllm_config
-        env = tc._tpu_compile_env_factors()
-        compute_hash = getattr(cfg, "compute_hash", None)
-        return {
-            "env_hash":
-            hash_factors(envs.compile_factors()),
-            "config_hash":
-            compute_hash() if callable(compute_hash) else None,
-            "compiler_hash":
-            tc.compute_tpu_compilation_hash(cfg),
-            "cache_dir":
-            cfg.compilation_config.cache_dir,
-            "num_gpu_blocks":
-            cfg.cache_config.num_gpu_blocks,
-            "tpu_env_hash":
-            hashlib.sha256(repr(sorted(
-                env.items())).encode()).hexdigest()[:10],
-            "tpu_env": {
-                k: str(v)[:120]
-                for k, v in env.items()
-            },
-        }
-    except Exception as exc:
-        # Never raise from a diagnostic worker RPC: vLLM's MultiprocExecutor
-        # can retain a failed worker exception and fail the next RPC call.
-        return {"error": repr(exc)[:300]}
+        return hash_factors(envs.compile_factors())
+
+    def tc():
+        from vllm_torchtpu.compilation import tpu_compiler
+        return tpu_compiler
+
+    put("cache_dir", lambda: cfg().compilation_config.cache_dir)
+    put("num_gpu_blocks", lambda: cfg().cache_config.num_gpu_blocks)
+    put("config_hash", lambda: cfg().compute_hash())
+    put("env_hash", env_hash)
+    put("compiler_hash", lambda: tc().compute_tpu_compilation_hash(cfg()))
+    raw_env: dict = {}
+
+    def tpu_env():
+        raw_env.update(tc()._tpu_compile_env_factors())
+        return {k: str(v)[:120] for k, v in raw_env.items()}
+
+    put("tpu_env", tpu_env)
+    if "tpu_env" in out:
+        put(
+            "tpu_env_hash", lambda: hashlib.sha256(
+                repr(sorted(raw_env.items())).encode()).hexdigest()[:10])
+    if errs:
+        out["errors"] = errs
+    return out
+
+
+def _warm(used: str, restored: set, new: set,
+          cache_in: bool) -> tuple[bool, str]:
+    """Whether this boot loaded its torch.compile graphs from the restored cache, and how that
+    was decided. With the dir this boot's key names (`used`, from `_key_factors`), warm = that
+    dir came in the tarball. Without it (the read failed on this image), the version-agnostic
+    signal: a cache was restored and the boot created no torch.compile dir of its own."""
+    if used:
+        return used in restored, "cache_dir"
+    return bool(cache_in) and not new, "no new compile dir"
 
 
 def _randomize_router(worker, spec: dict, seed: int = 0):
@@ -1257,22 +1383,124 @@ DRAFT: dict | None = None  # the plan's drafter spec when it runs the drafter
 VERIFY = 1  # MTP verify-window width, 1 + k (the plan's deploy)
 SAMPLING: dict | None = None  # the plan's sampling block when its sample stage runs
 
+DEFAULT_COLLECTIVE_RPC_TIMEOUT_S = 1800.0
+
+
+def _collective_rpc(engine, method, timeout=None, args=(), kwargs=None):
+    """Dispatch `collective_rpc` concurrently to EVERY DP EngineCore when DP > 1.
+
+    vLLM's `SyncMPClient.call_utility()` sends UTILITY requests only to
+    `core.core_engine` (DP rank 0). On DP > 1 (especially DP+EP), rank 0 enters
+    cross-DP Gloo / TPU EP collectives waiting for ranks 1..DP-1 that never
+    received the RPC, deadlocking until Gloo's 30-minute TCP timeout.
+
+    When `DP > 1`, enqueue one UTILITY message per rank in `core.core_engines`
+    before awaiting any Future, then flatten per-engine worker lists so callers
+    receive one entry per rank identically to DP == 1. `timeout` (defaulting to
+    `DEFAULT_COLLECTIVE_RPC_TIMEOUT_S`) is enforced as one shared deadline
+    across all DP ranks. Only an unsent `call_id` is removed on send failure;
+    already-sent `call_id`s remain registered (and uncancelled) in
+    `utility_results` after a timeout or failed send so late replies drain
+    cleanly without crashing `EngineCoreOutputQueueThread`.
+    """
+    core = getattr(engine, "engine_core", None)
+    engines = list(getattr(core, "core_engines", ()) or ())
+    vllm_cfg = getattr(engine, "vllm_config", None) or getattr(
+        core, "vllm_config", None)
+    dp_size = int(
+        getattr(getattr(vllm_cfg, "parallel_config", None),
+                "data_parallel_size", 1) or 1)
+    if dp_size <= 1 and len(engines) <= 1:
+        call_kw: dict = {}
+        if timeout is not None:
+            call_kw["timeout"] = timeout
+        if args or kwargs is None:
+            call_kw["args"] = args
+        if kwargs is not None:
+            call_kw["kwargs"] = kwargs
+        return engine.collective_rpc(method, **call_kw)
+    expected = max(dp_size, len(engines), 2)
+    if len(engines) < expected:
+        raise RuntimeError(
+            f"DP={dp_size} forward_run requires concurrent broadcast across "
+            f"{expected} DP EngineCores, but engine_core exposes only "
+            f"{len(engines)} core_engines (refusing to deadlock on DP0-only "
+            "SyncMPClient).")
+    if not (hasattr(core, "_send_input") and hasattr(core, "utility_results")
+            and hasattr(core, "core_engine")):
+        raise RuntimeError(
+            f"DP={dp_size} forward_run requires SyncMPClient._send_input, "
+            "utility_results, and core_engine to broadcast across all DP "
+            "ranks concurrently.")
+
+    import uuid
+    from concurrent.futures import Future
+    try:
+        from vllm.v1.engine import EngineCoreRequestType
+        utility_req_type = EngineCoreRequestType.UTILITY
+    except ImportError:
+        utility_req_type = getattr(core, "_utility_request_type", "UTILITY")
+
+    eff_timeout = (DEFAULT_COLLECTIVE_RPC_TIMEOUT_S
+                   if timeout is None else timeout)
+    sent: list[tuple[int, Future]] = []
+    orig_engine = core.core_engine
+    try:
+        for eng_id in engines:
+            call_id = uuid.uuid4().int >> 64
+            while call_id in core.utility_results:
+                call_id = uuid.uuid4().int >> 64
+            fut: Future = Future()
+            core.utility_results[call_id] = fut
+            core.core_engine = eng_id
+            try:
+                core._send_input(
+                    utility_req_type,
+                    (0, call_id, "collective_rpc",
+                     (method, eff_timeout, args, kwargs)),
+                )
+            except BaseException:
+                # Only an unsent call_id cannot receive a reply. Already-sent
+                # call_ids must stay registered (and uncancelled) because
+                # vLLM's _process_utility_output calls
+                # utility_results.pop(output.call_id) without a default and
+                # catches only asyncio.InvalidStateError, so popping or
+                # cancelling them would crash EngineCoreOutputQueueThread on a
+                # late reply.
+                core.utility_results.pop(call_id, None)
+                raise
+            sent.append((call_id, fut))
+    finally:
+        core.core_engine = orig_engine
+
+    deadline = time.monotonic() + eff_timeout
+    out = []
+    for _, fut in sent:
+        remaining = max(0.0, deadline - time.monotonic())
+        res = fut.result(timeout=remaining)
+        if isinstance(res, list):
+            out.extend(res)
+        else:
+            out.append(res)
+    return out
+
 
 def _time(engine, rows: list, bucket: int, iters: int) -> dict:
     """One batch, `iters` times; a step waits for its slowest rank. A first iteration far
     slower than the rest means the bucket compiled on first use: that step's first number
     includes compile time, and a bucket is missing from the plan."""
-    ms = engine.collective_rpc(_run_batch,
-                               args=(rows, bucket, iters, VERIFY, SAMPLING))
+    ms = _collective_rpc(engine,
+                         _run_batch,
+                         args=(rows, bucket, iters, VERIFY, SAMPLING))
     step = [max(r[i] for r in ms) for i in range(iters)]
     med = _med(step)
     samp = None
     if SAMPLING:
-        sm = [x for x in engine.collective_rpc(_last_sampling, args=()) if x]
+        sm = [x for x in _collective_rpc(engine, _last_sampling, args=()) if x]
         if sm:
             samp = [max(r[i] for r in sm) for i in range(iters)]
-    inputs = engine.collective_rpc(_last_inputs,
-                                   args=())[0]  # rank 0's record of the batch
+    inputs = _collective_rpc(engine, _last_inputs,
+                             args=())[0]  # rank 0's record of the batch
     if inputs and inputs.get("out_finite") is False:
         print(
             f"! non-finite forward output ({len(rows)} reqs, bucket {bucket}): MoE routing "
@@ -1296,7 +1524,7 @@ def _time(engine, rows: list, bucket: int, iters: int) -> dict:
     if DRAFT:
         n = max(iters,
                 5)  # host-side Python in the replay: occasional 2-5x outliers
-        dm = engine.collective_rpc(_run_draft, args=(bucket, n, DRAFT))
+        dm = _collective_rpc(engine, _run_draft, args=(bucket, n, DRAFT))
         dstep = [max(r[i] for r in dm) for i in range(n)]
         out["draft_ms"] = {
             "all": [round(v, 3) for v in dstep],
@@ -1481,8 +1709,8 @@ def run_plan(engine, plan: dict, scale: float, a, prof_dir: str,
         # after one backbone batch at that bucket (the replay reads its hidden-state dtype).
         t = time.time()
         for b in plan["compile_buckets"]:
-            engine.collective_rpc(_run_batch, args=([[1, 16]], b, 1))
-            engine.collective_rpc(_run_draft, args=(b, 2, DRAFT))
+            _collective_rpc(engine, _run_batch, args=([[1, 16]], b, 1))
+            _collective_rpc(engine, _run_draft, args=(b, 2, DRAFT))
         mark(f"drafter warm-up, buckets {plan['compile_buckets']}", t)
     if SAMPLING:
         # the sample stage's programs (LM head, sampler, rejection sampler, the eager RNG / index
@@ -1492,8 +1720,9 @@ def run_plan(engine, plan: dict, scale: float, a, prof_dir: str,
         t = time.time()
         shapes = _plan_shapes(plan, scale)
         for _, rows, b in shapes:
-            engine.collective_rpc(_run_batch,
-                                  args=(rows, b, 3, VERIFY, SAMPLING, True))
+            _collective_rpc(engine,
+                            _run_batch,
+                            args=(rows, b, 3, VERIFY, SAMPLING, True))
         mark(f"sample-stage warm-up ({len(shapes)} shapes)", t)
     reps = []
     for rep in range(a.repeats):
@@ -1507,13 +1736,13 @@ def run_plan(engine, plan: dict, scale: float, a, prof_dir: str,
         if a.profile_options:
             # vLLM's start_profile accepts only a file-name prefix, so options go
             # straight to the plugin worker's profile() as TpuProfilerConfig options.
-            engine.collective_rpc("profile",
-                                  kwargs={
-                                      "is_start":
-                                      True,
-                                      "profiler_kwargs":
-                                      json.loads(a.profile_options)
-                                  })
+            _collective_rpc(engine,
+                            "profile",
+                            kwargs={
+                                "is_start": True,
+                                "profiler_kwargs":
+                                json.loads(a.profile_options)
+                            })
         else:
             engine.start_profile()
         order = []
@@ -1524,11 +1753,11 @@ def run_plan(engine, plan: dict, scale: float, a, prof_dir: str,
             for _ in range(a.profile_iters):
                 # the sample stage (when the plan runs it) follows its forward between the
                 # SAMPLING_MARKS programs, then the drafter's pass, as in serving
-                ms = engine.collective_rpc(_run_batch,
-                                           args=(rows, b, 1, VERIFY, SAMPLING,
-                                                 True))
+                ms = _collective_rpc(engine,
+                                     _run_batch,
+                                     args=(rows, b, 1, VERIFY, SAMPLING, True))
                 if DRAFT:
-                    engine.collective_rpc(_run_draft, args=(b, 1, DRAFT))
+                    _collective_rpc(engine, _run_draft, args=(b, 1, DRAFT))
                 order.append({
                     "label": label,
                     "ms": round(max(r[0] for r in ms), 3),
@@ -1539,7 +1768,7 @@ def run_plan(engine, plan: dict, scale: float, a, prof_dir: str,
                 })
                 time.sleep(0.03)  # a visible gap between steps in the trace
         if a.profile_options:
-            engine.collective_rpc("profile", kwargs={"is_start": False})
+            _collective_rpc(engine, "profile", kwargs={"is_start": False})
         else:
             engine.stop_profile()
         os.system(
@@ -1759,6 +1988,7 @@ def _compile_dirs(cache_dir: str) -> set[str]:
             if d != "torch_aot_compile"} if os.path.isdir(tcc) else set()
 
 
+@_rpc_safe
 def _used_compile_dirs(worker) -> list[str]:
     """Executed on every rank: the torch.compile dirs this process's compiled models use
     (target, and the drafter's own config when it has one)."""
@@ -1844,6 +2074,10 @@ IMAGE_SOURCE_FUNCS = [
     ("runner/tpu_runner.py", "TPUModelRunner._build_attention_metadata"),
     ("runner/tpu_runner.py", "TPUModelRunner._prepare_inputs"),
     ("runner/tpu_runner.py", "TPUModelRunner._dp_lockstep_enabled"),
+    # GDN prefill checkpoints (`_ctx_kwargs`): when the runner sets them up, and the offsets its
+    # dummy run passes
+    ("runner/tpu_runner.py", "TPUModelRunner._init_prefill_checkpoint_units"),
+    ("runner/tpu_runner.py", "TPUModelRunner._dummy_prefill_ckpt_offsets"),
     ("layers/core/sequence_layout.py",
      "AllSequenceLayoutPlanner.prepare_real"),
     # the sample stage (`_sample_stage`, `_prepare_sampling`)
@@ -1879,11 +2113,16 @@ def _image_source(out_dir: str, extra: list | None = None) -> dict:
     except Exception:
         rec["version"] = None
     repo = os.path.dirname(os.path.dirname(pkg))
-    g = subprocess.run(["git", "-C", repo, "log", "-1", "--format=%H %cI %s"],
-                       capture_output=True,
-                       text=True)
-    rec["git"] = g.stdout.strip(
-    ) or f"no git metadata ({g.stderr.strip()[:80]})"
+    try:
+        g = subprocess.run(
+            ["git", "-C", repo, "log", "-1", "--format=%H %cI %s"],
+            capture_output=True,
+            text=True,
+        )
+        rec["git"] = g.stdout.strip(
+        ) or f"no git metadata ({g.stderr.strip()[:80]})"
+    except OSError as exc:
+        rec["git"] = f"git unavailable ({exc})"
     d = os.path.join(out_dir, "image_source")
     os.makedirs(d, exist_ok=True)
     funcs = {}
@@ -2118,11 +2357,12 @@ def main() -> int:
         t)
     t = time.time()
     router = twin.get("router")
-    result["router_tensors_reset"] = (engine.collective_rpc(
-        _randomize_router, args=(router, ))[0] if router else {})
+    result["router_tensors_reset"] = (_collective_rpc(
+        engine, _randomize_router, args=(router, ))[0] if router else {})
     mark(f"randomize routers ({result['router_tensors_reset']} tensors)", t)
-    try:  # the compile-cache key's inputs, rank 0 (see _key_factors)
-        result["compile_key_factors"] = engine.collective_rpc(_key_factors)[0]
+    try:  # the compile-cache key's inputs, rank 0 (see _key_factors: never raises on a rank)
+        result["compile_key_factors"] = _collective_rpc(engine,
+                                                        _key_factors)[0]
         print("COMPILE KEY:", {
             k: v
             for k, v in result["compile_key_factors"].items() if k != "tpu_env"
@@ -2132,11 +2372,15 @@ def main() -> int:
         result["compile_key_factors"] = {"error": repr(e)[:300]}
     used = os.path.basename(
         (result["compile_key_factors"] or {}).get("cache_dir") or "")
+    warm, basis = _warm(used, restored_dirs,
+                        _compile_dirs(cache_dir) - restored_dirs, a.cache_in)
     result["cache"] = {
         "restored": bool(a.cache_in),
         "backbone_compile_dir": used,
-        # warm = the dir this boot's key names was in the restored tarball
-        "warm": bool(used) and used in restored_dirs
+        # warm = the dir this boot's key names was in the restored tarball (`warm_basis`
+        # "cache_dir"); without that dir, a restored cache and no new compile dir
+        "warm": warm,
+        "warm_basis": basis
     }
 
     global DRAFT, VERIFY, SAMPLING
@@ -2158,15 +2402,15 @@ def main() -> int:
     result[
         "drafter"] = "run: dummy-draft replay after every step" if DRAFT else "not run"
     run_plan(engine, plan, plan["context_scale"], a, prof_dir, result)
-    try:  # rank 0: why a forward could be non-finite
-        result["diagnose"] = engine.collective_rpc(_diagnose)[0]
-        result["drafter_inputs"] = engine.collective_rpc(lambda w: getattr(
-            w.model_runner, "_wmb_draft_inputs", None))[0] if DRAFT else None
+    try:  # rank 0: why a forward could be non-finite (both never raise on a rank)
+        result["diagnose"] = _collective_rpc(engine, _diagnose)[0]
+        result["drafter_inputs"] = _collective_rpc(
+            engine, _last_draft_inputs)[0] if DRAFT else None
         print("DIAGNOSE:",
               json.dumps({
                   k: result["diagnose"].get(k)
                   for k in ("attention_scales", "params_nonfinite",
-                            "kv_pages_written")
+                            "kv_pages_written", RPC_ERROR)
               })[:3000],
               flush=True)
     except Exception as e:  # noqa: BLE001
@@ -2175,11 +2419,11 @@ def main() -> int:
     if a.save_cache:
         t = time.time()
         try:
-            used = {
-                d
-                for r_ in engine.collective_rpc(_used_compile_dirs)
-                for d in r_
-            }
+            dirs_per_rank = _collective_rpc(engine, _used_compile_dirs)
+            bad = [_rpc_failed(r_) for r_ in dirs_per_rank if _rpc_failed(r_)]
+            if bad:
+                raise RuntimeError(bad[0])
+            used = {d for r_ in dirs_per_rank for d in r_}
         except Exception as e:
             used = None  # unknown: prune nothing rather than guess
             result["compile_dirs_used_error"] = repr(e)[:200]

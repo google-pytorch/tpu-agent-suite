@@ -464,6 +464,88 @@ class SummaryCellsMix(unittest.TestCase):
         kept = [s for s in pl["points"] if s.get("cell")]
         self.assertEqual(len(kept), 2)
         self.assertGreater(pl["mix"]["share_kept"], 0)
+        self.assertEqual(pl["mix"]["share_basis"], "step_count")
+
+    def _sweep(self):
+        """An 8k/1k concurrency sweep c1..c256 on TP2 x DP4, mns 128, mnbt 8192: by step
+        count its mixed cells are a few percent of the mix (they are ~5x more by time)."""
+        from core.deploy import Deploy
+        d = Deploy(tp=2, dp=4, block_size=64, mnbt=8192, mns=128)
+        cells = [{
+            "cell": f"isl8192_osl1024_c{c}",
+            "isl": 8192,
+            "osl": 1024,
+            "concurrency": c,
+            "requests": 8 * c,
+            "duration_s": 120.0 + 2.0 * c
+        } for c in (1, 2, 4, 8, 16, 32, 64, 128, 256)]
+        return d, cells
+
+    def test_top_plan_keeps_a_mixed_cell_and_the_budget_bucket(self):
+        from core import mix, steps
+        d, cells = self._sweep()
+        m = mix.from_summary_cells(cells, d, None)
+        mixed_share = sum(c["share"] for c in m["cells"]
+                          if c["kind"] == "mixed")
+        self.assertLess(mixed_share, steps.TOP_KIND_FLOOR)
+        # the 10% floor alone picks five decode cells: the plan that could not boot
+        self.assertEqual({c["kind"]
+                          for c in steps.top_cells(m["cells"], 5)}, {"decode"})
+        pl = steps.plan([], d, 1.0, "test", mix=m, top=5)
+        kinds = [s["cell"]["kind"] for s in pl["points"] if s.get("cell")]
+        self.assertEqual(len(kinds), 5)
+        self.assertIn("mixed", kinds)
+        self.assertEqual(pl["compile_buckets"][-1], d.mnbt)
+        self.assertIn("every kind", pl["top"]["rule"])
+
+    def test_measured_mix_keeps_the_floor(self):
+        from core import steps
+        self.assertEqual(
+            steps.kind_floor({"measured_step_ms": {
+                "mixed": 1.0
+            }}), steps.TOP_KIND_FLOOR)
+        self.assertEqual(steps.kind_floor({"measured_step_ms": None}), 0.0)
+
+    def test_min_share_never_drops_the_only_mixed_cells_of_a_modelled_mix(
+            self):
+        from core import mix, steps
+        d, cells = self._sweep()
+        m = mix.from_summary_cells(cells[:1], d,
+                                   None)  # c1: prefill is 0.1% of its steps
+        self.assertLess(m["cells"][0]["share"], 0.002)
+        pl = steps.plan([], d, 1.0, "test", mix=m, min_share=0.002, top=2)
+        self.assertEqual({s["cell"]["kind"]
+                          for s in pl["points"]}, {"mixed", "decode"})
+        # without --top, --min-share still drops it (and reports the kept share)
+        pl = steps.plan([], d, 1.0, "test", mix=m, min_share=0.002)
+        self.assertEqual({s["cell"]["kind"] for s in pl["points"]}, {"decode"})
+
+    def test_decode_only_points_still_compile_mnbt(self):
+        from core import steps
+        d, _ = self._sweep()
+        # 100 new tokens < one chunk: no full mixed step, only the decode batch is run
+        pl = steps.plan([steps.parse_point("x=0/100/1000@4")], d, 1.0, "test")
+        self.assertEqual(pl["points"][0]["mixed"]["batches"], [])
+        self.assertEqual(pl["compile_buckets"], [16, d.mnbt])
+        # explicit served compile sizes: their largest, which covers mnbt
+        pl = steps.plan([steps.parse_point("x=0/100/1000@4")],
+                        d,
+                        1.0,
+                        "test",
+                        compile_sizes=[1, 2, 4, 8, 16, 32, 64, 128, 8192])
+        self.assertEqual(pl["compile_buckets"], [4, 8192])
+
+    def test_points_budget_below_mnbt_still_compiles_mnbt(self):
+        from core import steps
+        d, _ = self._sweep()
+        self.assertGreater(d.mnbt, 1024)
+        pl = steps.plan([steps.parse_point("x=0/100/1000@4")],
+                        d,
+                        1.0,
+                        "test",
+                        budget=1024)
+        self.assertIn(1024, pl["compile_buckets"])
+        self.assertEqual(pl["compile_buckets"][-1], d.mnbt)
 
 
 if __name__ == "__main__":

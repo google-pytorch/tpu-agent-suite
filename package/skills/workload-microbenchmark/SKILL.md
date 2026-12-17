@@ -181,8 +181,8 @@ Every mode takes the global options `--work <work>` and `--jobs <dir>` (fetched 
 default `<work>/jobs`) before the mode name:
 
 ```bash
-cli.py onboard  <MODEL_DIR> --job <job-id> [--name N]    # reference config; reviewed before use
-cli.py derive   <MODEL_DIR> --job <job-id> [--override k=v ...] [--mode scaled|mirror]   # working config -> <work>/
+cli.py onboard  <MODEL_DIR> --job <job-id> [--summary F] [--name N]    # reference config; reviewed before use
+cli.py derive   <MODEL_DIR> --job <job-id> [--summary F] [--override k=v ...] [--mode scaled|mirror]   # working config -> <work>/
 cli.py project  <config.json> [--twin-world 8 | --mode mirror]  # real workload -> twin config (onboard/derive do it too)
 cli.py show     <config.json>
 cli.py points   <twin.json> [--override dcp=8 ...] [--no-mtp] [--min-share 0.002] \
@@ -212,6 +212,9 @@ cli.py run ...                   # L1 A/B driver: NOT BUILT YET
   - **Args:** the API server's `non-default args: {...}` line, as `vllm serve` flags.
   - **Prefix caching:** the engine config line (`enable_prefix_caching=`), when the flag was left
     at vLLM's default.
+  - **Step budget:** when `--max-num-batched-tokens` was left at the default, the engine config
+    line or the scheduler's `max_num_batched_tokens=N` line; `derive`'s `source.arg_sources` says
+    which (not logged: 8192 assumed).
   - **Page size:** vllm_torchtpu's `Using KV cache block size: N` line.
   - **Checkpoint config:** `config.json` from the model path in those args, or this host's Hugging
     Face cache.
@@ -225,8 +228,10 @@ cli.py run ...                   # L1 A/B driver: NOT BUILT YET
   - **the package's own client** ({{script:common/serving_benchmark.py}}, `summary.json`, no
     per-request records): each cell is fixed lengths at a fixed concurrency with every prompt new,
     so there is no step mix to recover. The snapshot keeps the cells (`summary_cells`) and models
-    the requests from them (a closed loop, labelled), and `points` makes one point per cell
-    (`<cell>=0/<isl>/<osl>@<concurrency>`). The server counters need the aiperf window, so MTP
+    the requests from them (a closed loop, labelled), and `points` models a per-engine step mix from them.
+    `derive|onboard --summary <summary.json>` reads a client summary kept outside the job dir; with
+    prefix caching off the server check is `not_applicable` and `bars.json` pins
+    `computed_tokens_model`, and a `--top K` plan of such a mix keeps each kind's heaviest cell first. The server counters need the aiperf window, so MTP
     acceptance falls back to the ceiling (1 + spec tokens). The pod cannot see its image, so
   `forward-cmd` needs `--image` (container backends) or `--interpreter` (host backends). ITL
   percentiles are not logged, so the G0 closure is skipped.
@@ -731,7 +736,8 @@ only this section to go on; `<work>` is not tracked, and a separate `JOBS.md` ge
     padded to the smallest compiled bucket that fits. The served list is derived from the job
     (`serving_token_paddings` in the plan): sizes doubling from 16 up to the step budget mnbt,
     which is always the largest bucket, plus `TPU_TOKEN_BUCKET_EXTRA`, or the job's explicit
-    `compile_sizes`. Mixed steps fill mnbt; decode lands in the smallest bucket ≥ B × (1 + k). Say
+    `compile_sizes`; the step budget's bucket is always compiled (vLLM 0.34 refuses mnbt above the
+    largest compile size). Mixed steps fill mnbt; decode lands in the smallest bucket ≥ B × (1 + k). Say
     whether any rule pads decode higher (EP-DP lockstep, only with DP > 1), and what the plan
     skips because its bucket is not compiled;
   - cache warm or cold;
@@ -829,7 +835,8 @@ prints; the trace is the rank-0 `.xplane.pb` it names:
     from Tier-3; its save keeps its own dir and drops the now-duplicate large Tier-3 binaries;
   - run 3 onward loads the graphs directly.
 
-  `forward_run` writes the key inputs to `result.json` (`compile_key_factors`). With `--mtp` the
+  `forward_run` writes the key inputs to `result.json` (`compile_key_factors`). A field the image
+  cannot read lands in `errors`; `cache.warm` needs only the compile dir (`warm_basis`). With `--mtp` the
   drafter compiles into a torch.compile dir of its own, which follows the same rule.
 - **Tier-3 settings:** `TORCH_TPU_TIER3_COMPILATION_CACHE_ROOT` (inside the saved dir) with
   `TORCH_TPU_INTERNAL_TIER3_COMPILATION_CACHE_LOCAL_BACKUP_TASK=0`. Without the second, a Tier-3
@@ -934,7 +941,7 @@ In the workspace:
 - **Per-rank, not a smaller world.** Twin rule: `global' / degree' == global / degree` for every
   scaled tensor. The deviations table lists what cannot match and the component that covers it.
 - **Cells come from the job, with a server cross-check** (computed tokens within 3% of the server's
-  `local_compute` counter). A weight with no data behind it is a bug.
+  `local_compute` counter; `not_applicable` for a summary.json source with prefix caching off). A weight with no data behind it is a bug.
 - **A roofline is not needed and not run.** It is an optional side-by-side, never an input.
 - **`selftest` must pass** before a derived config is used. Its bars catch drift when recipes,
   job formats or vllm-torchtpu defaults change.

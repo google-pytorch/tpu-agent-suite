@@ -66,17 +66,20 @@ def _find(job_dir: str, pattern: str) -> str | None:
     return hits[0] if hits else None
 
 
-def read_requests(job_dir: str) -> list[dict[str, Any]]:
+def read_requests(job_dir: str,
+                  summary: str | None = None) -> list[dict[str, Any]]:
     """The client's per-request records: aiperf's `profile_export.jsonl`, else requests modelled
-    from the cells of a `serving_benchmark.py` run (`summary.json`)."""
+    from the cells of a `serving_benchmark.py` run (`summary.json` under `outputs/`, or the file
+    `summary` names: `cli.py derive|onboard --summary`)."""
     path = _find(job_dir, "profile_export.jsonl")
     if not path:
-        cells = read_summary_cells(job_dir)
+        cells = read_summary_cells(job_dir, summary)
         if cells:
             return _summary_requests(cells)
         raise ValueError(
             f"{job_dir}: no profile_export.jsonl (aiperf) and no serving_benchmark.py "
-            "summary.json under outputs/")
+            "summary.json under outputs/ (pass the client's summary.json with --summary)"
+        )
     rows = []
     for line in open(path):
         d = json.loads(line)
@@ -109,15 +112,33 @@ def read_requests(job_dir: str) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------- serving_benchmark.py summary
 
 
-def read_summary_cells(job_dir: str) -> list[dict[str, Any]] | None:
+def summary_path(job_dir: str, summary: str | None = None) -> str | None:
+    """The serving_benchmark.py `summary.json` a job is read from: `summary` when given (a file
+    anywhere, e.g. the client job's output the caller already has), else the first one under the
+    job's `outputs/`."""
+    if summary:
+        if not os.path.isfile(summary):
+            raise FileNotFoundError(f"--summary {summary}: no such file")
+        return summary
+    return _find(job_dir, "summary.json")
+
+
+def read_summary_cells(
+        job_dir: str,
+        summary: str | None = None) -> list[dict[str, Any]] | None:
     """The cells of a run of the package's own client (scripts/common/serving_benchmark.py,
     `summary.json`): fixed input / output lengths at a fixed concurrency, every prompt new. It keeps
-    no per-request records, only each replicate's totals."""
-    path = _find(job_dir, "summary.json")
+    no per-request records, only each replicate's totals. `summary`: read that file instead of
+    searching `outputs/`; a file that is not such a summary is an error, never skipped."""
+    path = summary_path(job_dir, summary)
     if not path:
         return None
     d = json.load(open(path))
     if not isinstance(d, dict) or "cells" not in d or "settings" not in d:
+        if summary:
+            raise ValueError(
+                f"--summary {summary}: not a serving_benchmark.py summary.json "
+                "(needs `settings` and `cells`)")
         return None
     out = []
     for c in d["cells"]:
@@ -143,6 +164,10 @@ def read_summary_cells(job_dir: str) -> list[dict[str, Any]] | None:
     return out or None
 
 
+#: The `kind` of a request modelled from a summary.json cell (cells.server_check reads it).
+MODELLED_KIND = "modelled from summary.json"
+
+
 def _summary_requests(cells: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Requests MODELLED from a summary's cells: each cell's prompts back to back on
     `concurrency` slots, each lasting the cell's duration x concurrency / completed (a closed
@@ -159,7 +184,7 @@ def _summary_requests(cells: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "turn":
                 0,
                 "kind":
-                "modelled from summary.json",
+                MODELLED_KIND,
                 "phase":
                 "profiling",
                 "t0":
@@ -621,36 +646,90 @@ def _engine_flag(line: str, name: str) -> str | None:
     return m.group(1) if m else None
 
 
+#: The step budget the scheduler resolved, when `--max-num-batched-tokens` was left at the
+#: platform default (vllm/config/scheduler.py logs "Chunked prefill is enabled with
+#: max_num_batched_tokens=N."). Scoped to the scheduler log line, taking the latest
+#: resolved value seen up to the engine config line (or within `_MNBT_AFTER_ENGINE` lines
+#: after it if no engine-config value was logged).
+_MNBT_RX = re.compile(
+    r"(?:scheduler\.py|Chunked prefill is enabled with)\b.*?\bmax_num_batched_tokens=(\d+)"
+)
+#: lines read past the engine config line for that budget before giving up on it
+_MNBT_AFTER_ENGINE = 200_000
+
+
 def _recipe_from_vllm_log(job_dir: str, log: str) -> dict[str, Any]:
     """`read_recipe` for a server with no recipe.yaml: the args from vLLM's `non-default args`
-    line, as `vllm serve` flags (`tensor_parallel_size` -> `tensor-parallel-size`), and prefix
-    caching from the engine config line when the flag was left at vLLM's default. vLLM does not
-    log the environment, so `env` is empty: env the model needs comes from its model.py
-    `TWIN_ENV`, or `--override env.NAME=...`. The pod cannot see its image: `image` is None, and
-    `forward-cmd` then needs `--image` (container backends) or `--interpreter` (host backends)."""
+    line, as `vllm serve` flags (`tensor_parallel_size` -> `tensor-parallel-size`); prefix
+    caching from the engine config line, and the step budget from the engine config line or
+    the scheduler's `max_num_batched_tokens=N` line, when the flag was left at vLLM's default
+    (the platform resolves it: a server left at it ran 2048, not the 8192 `deploy_from_args`
+    assumes). `arg_sources` says where each of those two came from; a value no line carries
+    stays out of `server_args`. vLLM does not log the environment, so `env` is empty: env the
+    model needs comes from its model.py `TWIN_ENV`, or `--override env.NAME=...`. The pod
+    cannot see its image: `image` is None, and `forward-cmd` then needs `--image` (container
+    backends) or `--interpreter` (host backends)."""
     raw: dict[str, Any] = {}
     prefix = None
+    mnbt_engine = mnbt_log = None
+    engine_at = None
     with _open_log(log) as f:
-        for line in f:
+        for i, line in enumerate(f):
             if not raw and ARGS_MARK in line:
                 raw = parse_args_line(line) or {}
-            elif prefix is None and ENGINE_MARK in line and "LLM engine" in line:
-                prefix = _engine_flag(line, "enable_prefix_caching")
-            if raw and prefix is not None:
+            elif ENGINE_MARK in line and "LLM engine" in line:
+                engine_at = i if engine_at is None else engine_at
+                if prefix is None:
+                    prefix = _engine_flag(line, "enable_prefix_caching")
+                if mnbt_engine is None:
+                    v = _engine_flag(line, "max_num_batched_tokens")
+                    mnbt_engine = int(v) if v and v.isdigit() else None
+            elif "max_num_batched_tokens=" in line:
+                m = _MNBT_RX.search(line)
+                if m:
+                    mnbt_log = (int(m.group(1)), line.strip()[-120:])
+            mnbt_done = mnbt_engine is not None or (
+                engine_at is not None and
+                (mnbt_log is not None or i - engine_at > _MNBT_AFTER_ENGINE))
+            if raw and prefix is not None and mnbt_done:
                 break
     model = raw.get("model") or raw.get("model_tag")
     args = {
         k.replace("_", "-"): v
         for k, v in raw.items() if k not in _ARGS_SKIP
     }
-    if "enable-prefix-caching" not in args and prefix in ("True", "False"):
+    sources: dict[str, Any] = {}
+    if "enable-prefix-caching" in args:
+        sources["enable-prefix-caching"] = "non-default args"
+    elif prefix in ("True", "False"):
         args["enable-prefix-caching"] = prefix == "True"
+        sources["enable-prefix-caching"] = "engine config line"
+    else:
+        sources[
+            "enable-prefix-caching"] = None  # not logged: vLLM's default, unknown here
+    logged = (mnbt_engine, "engine config line") if mnbt_engine is not None \
+        else (mnbt_log[0], f"log line: {mnbt_log[1]}") if mnbt_log else None
+    if "max-num-batched-tokens" in args:
+        try:
+            differs = logged and logged[0] != int(
+                args["max-num-batched-tokens"])
+        except (TypeError, ValueError):
+            differs = bool(logged)
+        sources["max-num-batched-tokens"] = "non-default args" + (
+            f" (the log says {logged[0]}: {logged[1]})" if differs else "")
+    elif logged:
+        args["max-num-batched-tokens"] = logged[0]
+        sources["max-num-batched-tokens"] = logged[1]
+    else:
+        sources["max-num-batched-tokens"] = (
+            "not logged: derive assumes the default 8192")
     return {
         "job_id": os.path.basename(os.path.normpath(job_dir)),
         "owner": None,
         "image": None,
         "model_path": model,
         "server_args": args,
+        "arg_sources": sources,
         "env": {},
         "env_container": {},
         "env_from_script": {},
@@ -742,10 +821,13 @@ def snapshot(job_id: str,
              root: str | None = None,
              scan_log: bool = True,
              read_recipe=read_recipe,
-             read_checkpoint_config=read_checkpoint_config) -> dict[str, Any]:
+             read_checkpoint_config=read_checkpoint_config,
+             summary: str | None = None) -> dict[str, Any]:
     """The job's snapshot. `read_recipe` and `read_checkpoint_config` read the server's side;
     the defaults read a server this package started, and `jobdata_agentx.snapshot` passes the
-    ones that also read an AgentX job's manifest."""
+    ones that also read an AgentX job's manifest. `summary`: the client's serving_benchmark.py
+    `summary.json` when it is not under the job's `outputs/` (`cli.py derive|onboard --summary`);
+    aiperf records, when the job has them, still come first."""
     job_dir = os.path.join(root or DEFAULT_ROOT, job_id)
     if not os.path.isdir(job_dir):
         raise FileNotFoundError(
@@ -755,17 +837,32 @@ def snapshot(job_id: str,
     ckpt = read_checkpoint_config(rec)
     # a serving_benchmark.py run: its cells, and the note that `requests` are modelled
     aiperf = _find(job_dir, "profile_export.jsonl")
-    cells = None if aiperf else read_summary_cells(job_dir)
+    cells = None if aiperf else read_summary_cells(job_dir, summary)
+    src = None if aiperf or not cells else summary_path(job_dir, summary)
     return {
         "_what":
         "workload-microbenchmark job snapshot: the inputs a derivation reads",
-        "job_id": job_id,
-        "recipe": rec,
-        "checkpoint_config": ckpt,
-        "requests": read_requests(job_dir),
-        "summary_cells": cells,
-        "server": read_server_metrics(job_dir),
-        "step_slices": read_step_slices(job_dir),
-        "log": read_log(job_dir, scan_log),
-        "sampling_defaults": read_sampling_defaults(job_dir),
+        "job_id":
+        job_id,
+        "recipe":
+        rec,
+        "checkpoint_config":
+        ckpt,
+        "requests":
+        read_requests(job_dir, summary),
+        "summary_cells":
+        cells,
+        # where the summary was read: relative to the job dir when inside it, else as given
+        "summary_source":
+        (os.path.relpath(src, job_dir) if src and
+         os.path.abspath(src).startswith(os.path.abspath(job_dir) + os.sep)
+         else src),
+        "server":
+        read_server_metrics(job_dir),
+        "step_slices":
+        read_step_slices(job_dir),
+        "log":
+        read_log(job_dir, scan_log),
+        "sampling_defaults":
+        read_sampling_defaults(job_dir),
     }

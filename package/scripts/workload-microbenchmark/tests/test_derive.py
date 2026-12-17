@@ -26,9 +26,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
 sys.path.insert(0, SCRIPTS)
 
+from core import cells  # noqa: E402
+from core import derive  # noqa: E402
+from core import jobdata  # noqa: E402
+from core import jobdata_agentx  # noqa: E402
+from core import project  # noqa: E402
 from core import report  # noqa: E402
-from core import cells, derive, jobdata, jobdata_agentx, project  # noqa: E402
-from core.deploy import Deploy, apply_overrides  # noqa: E402
+from core.deploy import prefix_caching_known  # noqa: E402
+from core.deploy import Deploy, apply_overrides, deploy_from_args  # noqa: E402
 
 
 class ServeArgs(unittest.TestCase):
@@ -324,7 +329,7 @@ class GlmReference(unittest.TestCase):
                              "eq": False
                          }})
 
-    def test_missing_server_metrics_skips_replay_bar_and_formats_worked_example(
+    def test_missing_server_metrics_keeps_replay_bar_fail_closed_and_formats_worked_example(
             self):
         cases = (
             ({}, False),
@@ -349,13 +354,26 @@ class GlmReference(unittest.TestCase):
                 self.assertIsNone((cfg.get("closure_G0") or {}).get("ratio"))
                 bars = report.bars(cfg, snap_no_srv, "GLM-5.2-FP8")
                 expect0 = bars["cases"][0]["expect"]
-                self.assertNotIn("cells.recompute.model_over_server", expect0)
+                # Multi-turn jobs with prefix caching on/unknown keep the
+                # replay bar fail-closed (`server_check.status == "missing"`)
+                # with a `why` explanation; `SummarySourceServerCheck` covers
+                # the `not_applicable` skip for summary.json + prefix caching off.
+                self.assertEqual(
+                    cfg["cells"]["recompute"]["server_check"]["status"],
+                    "missing")
+                self.assertIn("why",
+                              expect0["cells.recompute.model_over_server"])
                 self.assertNotIn("closure_G0.ratio", expect0)
                 self.assertFalse(
                     any(
                         c.get("overrides") == {"dcp": "1"}
                         for c in bars["cases"]))
-                for case in bars["cases"]:
+                c0 = derive.derive(snap_no_srv, "GLM-5.2-FP8",
+                                   bars["cases"][0].get("overrides", {}))
+                errs0 = report.check(c0, expect0)
+                self.assertEqual(len(errs0), 1)
+                self.assertIn("model_over_server: None not in", errs0[0])
+                for case in bars["cases"][1:]:
                     c_case = derive.derive(snap_no_srv, "GLM-5.2-FP8",
                                            case.get("overrides", {}))
                     self.assertEqual(report.check(c_case, case["expect"]), [])
@@ -761,6 +779,480 @@ class ServingBenchmarkSummary(unittest.TestCase):
         self.assertTrue(
             all(r["isl"] == 100 and r["osl"] == 10 and r["ttft_ms"] == 200.0
                 for r in reqs))
+
+
+#: A dense checkpoint the generic adapter takes (no model.py of its own needed).
+QWEN3_32B = os.path.join(SCRIPTS, "generic", "tests", "fixtures",
+                         "qwen3-32b.config.json")
+
+
+def _summary_job(tmp,
+                 args_prefix=None,
+                 engine_prefix=None,
+                 summary_in_outputs=True,
+                 extra_lines=()):
+    """A server this package started (vLLM log, no recipe.yaml) whose client was
+    serving_benchmark.py: 8 requests of 100 / 10 tokens at concurrency 4. `args_prefix` /
+    `engine_prefix`: prefix caching in the `non-default args` / engine config line (None: not
+    logged). Returns (job id, summary.json path)."""
+    import shutil
+    model = os.path.join(tmp, "ckpt")
+    os.makedirs(model)
+    shutil.copy(QWEN3_32B, os.path.join(model, "config.json"))
+    job = os.path.join(tmp, "j-srv")
+    os.makedirs(os.path.join(job, "logs"))
+    args = {
+        "model": model,
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 4,
+        "max_num_seqs": 64,
+        "max_model_len": 4096
+    }
+    if args_prefix is not None:
+        args["enable_prefix_caching"] = args_prefix
+    lines = [f"(APIServer pid=1) INFO [utils.py:1] non-default args: {args!r}"]
+    lines += list(extra_lines)
+    if engine_prefix is not None:
+        lines.append(
+            "(EngineCore pid=2) INFO [core.py:1] Initializing a V1 LLM engine (v0.34.0) "
+            f"with config: model='{model}', enable_prefix_caching={engine_prefix}, "
+            "enable_chunked_prefill=True")
+    lines.append(
+        "(EngineCore pid=2) INFO [kv_cache_utils.py:1] GPU KV cache size: 100,000 tokens"
+    )
+    with open(os.path.join(job, "logs", "server.log"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    out = os.path.join(job, "outputs", "serving_bench") if summary_in_outputs \
+        else os.path.join(tmp, "client-job", "serving_bench")
+    os.makedirs(out)
+    path = os.path.join(out, "summary.json")
+    with open(path, "w") as f:
+        json.dump(
+            {
+                "settings": {},
+                "cells": [{
+                    "cell":
+                    "isl100_osl10_c4",
+                    "isl":
+                    100,
+                    "osl":
+                    10,
+                    "concurrency":
+                    4,
+                    "status":
+                    "ok",
+                    "replicates": [{
+                        "completed": 8,
+                        "duration_s": 10.0,
+                        "ttft_mean_ms": 200.0
+                    }]
+                }]
+            }, f)
+    return "j-srv", path
+
+
+class SummarySourceServerCheck(unittest.TestCase):
+    """A serving_benchmark.py source has no server counters: with prefix caching off every
+    modelled request computes its whole prompt, so the server cross-check has nothing to test
+    (`not_applicable`) and the bars pin the modelled count instead. Hits that cannot be ruled
+    out (prefix caching on, or not logged) keep the ratio bar, which then fails."""
+
+    MODEL = "Qwen3-32B-summary-test"  # no model.py: the generic adapter
+
+    HEADER = {
+        "generated_by": "test",
+        "generated_at": "now",
+        "harness_commit": None,
+        "snapshot": "j-srv.source.json"
+    }
+
+    def _derive(self, **kw):
+        """(snapshot, config with a header, as `onboard` writes it)."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            job, _ = _summary_job(tmp, **kw)
+            snap = jobdata.snapshot(job, root=tmp)
+        return snap, {
+            "_header": self.HEADER,
+            **derive.derive(snap, self.MODEL)
+        }
+
+    def test_summary_source_server_check_not_applicable(self):
+        snap, cfg = self._derive(args_prefix=False)
+        rc = cfg["cells"]["recompute"]
+        self.assertEqual(rc["server_check"]["status"], "not_applicable")
+        self.assertEqual(rc["computed_tokens_model"], 8 * 100)
+        self.assertIsNone(rc["model_over_server"])
+        bars = report.bars(cfg, snap, self.MODEL)
+        expect = bars["cases"][0]["expect"]
+        self.assertNotIn("cells.recompute.model_over_server", expect)
+        self.assertEqual(expect["cells.recompute.computed_tokens_model"],
+                         {"eq": 800})
+        self.assertEqual(expect["cells.recompute.server_check.status"],
+                         {"eq": "not_applicable"})
+        for case in bars["cases"]:
+            self.assertEqual(
+                report.check(
+                    derive.derive(snap, self.MODEL, case["overrides"]),
+                    case["expect"]), [])
+        # the exact bar still catches a change to the modelled count
+        self.assertTrue(
+            report.check(
+                cfg, {"cells.recompute.computed_tokens_model": {
+                    "eq": 801
+                }}))
+
+    def test_prefix_caching_off_from_the_engine_line_counts_as_known(self):
+        _, cfg = self._derive(engine_prefix="False")
+        self.assertEqual(cfg["cells"]["recompute"]["server_check"]["status"],
+                         "not_applicable")
+
+    def test_prefix_caching_known_no_flag_and_overrides(self):
+        # Direct checks for every branch of prefix_caching_known.
+        self.assertFalse(prefix_caching_known({}))
+        self.assertFalse(prefix_caching_known({"enable-prefix-caching": None}))
+        self.assertFalse(prefix_caching_known({}, {"tp": "8"}))
+        self.assertTrue(prefix_caching_known({"enable-prefix-caching": False}))
+        self.assertTrue(prefix_caching_known({"enable-prefix-caching": True}))
+        self.assertTrue(
+            prefix_caching_known({"no-enable-prefix-caching": True}))
+        self.assertTrue(prefix_caching_known({}, {"prefix_caching": "false"}))
+        self.assertTrue(prefix_caching_known({}, {"prefix_caching": "true"}))
+
+        # AgentX manifests passing --no-enable-prefix-caching (no
+        # enable-prefix-caching key in server_args): derive marks server_check
+        # not_applicable and project emits enable-prefix-caching=False.
+        snap_base, _ = self._derive()
+        snap_no_flag = json.loads(json.dumps(snap_base))
+        snap_no_flag["recipe"]["server_args"][
+            "no-enable-prefix-caching"] = True
+        cfg_no_flag = derive.derive(snap_no_flag, self.MODEL)
+        self.assertEqual(
+            cfg_no_flag["cells"]["recompute"]["server_check"]["status"],
+            "not_applicable")
+        tw_no_flag = project.project(
+            cfg_no_flag, snap_no_flag,
+            derive.load_model(self.MODEL, snap_no_flag["checkpoint_config"]),
+            8)
+        self.assertIs(
+            tw_no_flag["twin"]["server_args"]["enable-prefix-caching"], False)
+
+        # Unlogged prefix caching + explicit override: false -> not_applicable
+        # and twin carries False; true -> keeps missing gate and twin carries True.
+        for val, want_status, want_flag in (("false", "not_applicable", False),
+                                            ("true", "missing", True)):
+            with self.subTest(prefix_caching=val):
+                cfg_ov = derive.derive(snap_base, self.MODEL,
+                                       {"prefix_caching": val})
+                self.assertEqual(
+                    cfg_ov["cells"]["recompute"]["server_check"]["status"],
+                    want_status)
+                tw_ov = project.project(
+                    cfg_ov, snap_base,
+                    derive.load_model(self.MODEL,
+                                      snap_base["checkpoint_config"]), 8)
+                self.assertIs(
+                    tw_ov["twin"]["server_args"]["enable-prefix-caching"],
+                    want_flag)
+
+    def test_summary_source_with_prefix_caching_keeps_the_gate(self):
+        for kw in ({"args_prefix": True}, {}):  # on; not logged (vLLM default)
+            with self.subTest(**kw):
+                snap, cfg = self._derive(**kw)
+                rc = cfg["cells"]["recompute"]
+                self.assertEqual(rc["server_check"]["status"], "missing")
+                expect = report.bars(cfg, snap,
+                                     self.MODEL)["cases"][0]["expect"]
+                self.assertIn("between",
+                              expect["cells.recompute.model_over_server"])
+                errs = report.check(cfg, expect)
+                self.assertEqual(len(errs), 1)
+                self.assertIn("model_over_server: None not in", errs[0])
+                self.assertIn("cannot be ruled out", errs[0])
+
+    def test_worked_example_without_server_counter(self):
+        snap, cfg = self._derive(args_prefix=False)
+        text = report.worked_example(cfg, snap, None)
+        self.assertIn("vs server n/a (not_applicable: ", text)
+
+    def test_twin_carries_prefix_caching_only_when_known(self):
+        for kw, want in (({
+                "args_prefix": False
+        }, False), ({
+                "engine_prefix": "True"
+        }, True), ({}, None)):
+            with self.subTest(**kw):
+                snap, cfg = self._derive(**kw)
+                tw = project.project(
+                    cfg, snap,
+                    derive.load_model(self.MODEL, snap["checkpoint_config"]),
+                    8)
+                self.assertEqual(
+                    tw["twin"]["server_args"].get("enable-prefix-caching"),
+                    want)
+
+    def test_bars_unchanged_for_measured_sources(self):
+        snap = _reference()
+        if snap is None:
+            self.skipTest("no GLM-5.2-FP8 reference snapshot")
+        cfg = {"_header": self.HEADER, **derive.derive(snap, "GLM-5.2-FP8")}
+        self.assertEqual(cfg["cells"]["recompute"]["server_check"],
+                         {"status": "measured"})
+        bars = glob.glob(
+            os.path.join(SCRIPTS, "GLM-5.2-FP8", "config", "*.bars.json"))
+        checked = json.load(open(bars[0]))["cases"][0]["expect"]
+        got = report.bars(cfg, snap, "GLM-5.2-FP8")["cases"][0]["expect"]
+        row = "cells.recompute.model_over_server"
+        self.assertEqual(got[row], checked[row])
+        self.assertNotIn("cells.recompute.server_check.status", got)
+
+
+class SummaryOutsideOutputs(unittest.TestCase):
+    """The client's summary.json is read where it is (`--summary`), not copied into the job's
+    outputs/ by hand; the snapshot names where it came from."""
+
+    def test_summary_outside_outputs_is_read_and_named(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            job, path = _summary_job(tmp,
+                                     args_prefix=False,
+                                     summary_in_outputs=False)
+            with self.assertRaisesRegex(ValueError, "--summary"):
+                jobdata.snapshot(job, root=tmp)  # nothing under outputs/
+            snap = jobdata.snapshot(job, root=tmp, summary=path)
+            self.assertEqual(snap["summary_source"], path)
+            self.assertEqual([c["cell"] for c in snap["summary_cells"]],
+                             ["isl100_osl10_c4"])
+            self.assertEqual(len(snap["requests"]), 8)
+            with self.assertRaises(FileNotFoundError):
+                jobdata.snapshot(job,
+                                 root=tmp,
+                                 summary=os.path.join(tmp, "missing.json"))
+            bad = os.path.join(tmp, "bad.json")
+            with open(bad, "w") as f:
+                json.dump({"cells": []}, f)
+            with self.assertRaisesRegex(ValueError, "not a serving_benchmark"):
+                jobdata.snapshot(job, root=tmp, summary=bad)
+
+    def test_summary_under_outputs_is_named_relative_to_the_job(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            job, _ = _summary_job(tmp, args_prefix=False)
+            snap = jobdata.snapshot(job, root=tmp)
+        self.assertEqual(
+            snap["summary_source"],
+            os.path.join("outputs", "serving_bench", "summary.json"))
+
+    def test_onboard_with_summary_then_selftest(self):
+        """The eval's path end to end: onboard a summary-only source (the worked example used to
+        crash on the missing server count), then selftest passes with no bar hand-edited."""
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            job, path = _summary_job(tmp,
+                                     args_prefix=False,
+                                     summary_in_outputs=False)
+            mdir = os.path.join(tmp, "work", "models", "Qwen3-32B-x")
+            os.makedirs(mdir)
+            with open(os.path.join(mdir, "model.py"), "w") as f:
+                f.write(  # an adapter that is the generic one
+                    "import importlib.util\n"
+                    "_s = importlib.util.spec_from_file_location('g', %r)\n"
+                    "_g = importlib.util.module_from_spec(_s)\n"
+                    "_s.loader.exec_module(_g)\n"
+                    "globals().update({k: v for k, v in vars(_g).items() "
+                    "if not k.startswith('__')})\n" %
+                    os.path.join(SCRIPTS, "generic", "model.py"))
+            cli = [
+                sys.executable,
+                os.path.join(SCRIPTS, "core", "cli.py"), "--work",
+                os.path.join(tmp, "work"), "--jobs", tmp
+            ]
+            p = subprocess.run(
+                cli +
+                ["onboard", "Qwen3-32B-x", "--job", job, "--summary", path],
+                capture_output=True,
+                text=True,
+                cwd=tmp)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            ex = glob.glob(os.path.join(mdir, "examples", "*.md"))
+            self.assertEqual(len(ex), 1)
+            self.assertIn("n/a (not_applicable", open(ex[0]).read())
+            src = glob.glob(os.path.join(mdir, "config", "*.source.json"))
+            self.assertEqual(json.load(open(src[0]))["summary_source"], path)
+            p = subprocess.run(cli + ["selftest"],
+                               capture_output=True,
+                               text=True,
+                               cwd=tmp)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("passed:", p.stdout)
+            # the plan boots and measures prefill; the twin keeps prefix caching off
+            twin = glob.glob(os.path.join(mdir, "config", "*.twin8.json"))[0]
+            out = os.path.join(tmp, "plan.steps.json")
+            p = subprocess.run(cli +
+                               ["points", twin, "--top", "5", "--out", out],
+                               capture_output=True,
+                               text=True,
+                               cwd=tmp)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            pl = json.load(open(out))
+        from core import forward_run
+        kinds = {s["cell"]["kind"] for s in pl["points"]}
+        self.assertEqual(kinds, {"mixed", "decode"})
+        self.assertEqual(pl["compile_buckets"][-1], pl["deploy"]["mnbt"])
+        argv = forward_run.engine_argv(pl["twin"], "/m", pl["compile_buckets"],
+                                       "/p")
+        self.assertIn("--no-enable-prefix-caching", argv)
+        sizes = json.loads(argv[argv.index("--compilation-config") +
+                                1])["compile_sizes"]
+        mnbt = int(argv[argv.index("--max-num-batched-tokens") + 1])
+        self.assertGreaterEqual(max(sizes), mnbt)
+
+    def test_derive_with_summary_records_summary_source(self):
+        """`cli.py derive --summary` passes the external summary path through `_snapshot`."""
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            job, path = _summary_job(tmp,
+                                     args_prefix=False,
+                                     summary_in_outputs=False)
+            mdir = os.path.join(tmp, "work", "models", "Qwen3-32B-x")
+            os.makedirs(mdir)
+            with open(os.path.join(mdir, "model.py"), "w") as f:
+                f.write(
+                    "import importlib.util\n"
+                    "_s = importlib.util.spec_from_file_location('g', %r)\n"
+                    "_g = importlib.util.module_from_spec(_s)\n"
+                    "_s.loader.exec_module(_g)\n"
+                    "globals().update({k: v for k, v in vars(_g).items() "
+                    "if not k.startswith('__')})\n" %
+                    os.path.join(SCRIPTS, "generic", "model.py"))
+            cli = [
+                sys.executable,
+                os.path.join(SCRIPTS, "core", "cli.py"), "--work",
+                os.path.join(tmp, "work"), "--jobs", tmp
+            ]
+            p = subprocess.run(
+                cli +
+                ["derive", "Qwen3-32B-x", "--job", job, "--summary", path],
+                capture_output=True,
+                text=True,
+                cwd=tmp)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            snaps = glob.glob(
+                os.path.join(tmp, "work", "Qwen3-32B-x",
+                             "workload-microbenchmark", "snapshots", "*.json"))
+            self.assertEqual(len(snaps), 1)
+            self.assertEqual(json.load(open(snaps[0]))["summary_source"], path)
+
+
+class ResolvedStepBudget(unittest.TestCase):
+    """A server left at the default `--max-num-batched-tokens` ran the budget its platform
+    resolved (2048 on one), not the 8192 `deploy_from_args` assumes: the log's resolved value
+    is read, and where it came from is recorded."""
+
+    ENGINE = VllmServerLog.ENGINE
+
+    def _recipe(self, lines):
+        return VllmServerLog._recipe(self, lines)
+
+    def test_scheduler_line_fills_an_absent_flag(self):
+        rec = self._recipe([
+            "INFO non-default args: {'model': '/m'}",
+            "INFO [scheduler.py:1] Chunked prefill is enabled with "
+            "max_num_batched_tokens=2048.", self.ENGINE % "False"
+        ])
+        self.assertEqual(rec["server_args"]["max-num-batched-tokens"], 2048)
+        self.assertTrue(rec["arg_sources"]
+                        ["max-num-batched-tokens"].startswith("log line: "))
+        self.assertEqual(rec["arg_sources"]["enable-prefix-caching"],
+                         "engine config line")
+        self.assertEqual(deploy_from_args(rec["server_args"]).mnbt, 2048)
+
+    def test_engine_line_value_wins_over_the_scheduler_line(self):
+        rec = self._recipe([
+            "INFO non-default args: {'model': '/m'}",
+            "INFO Chunked prefill is enabled with max_num_batched_tokens=8192.",
+            "INFO Initializing a V1 LLM engine (v0.34.0) with config: model='/m', "
+            "max_num_batched_tokens=2048, enable_prefix_caching=False"
+        ])
+        self.assertEqual(rec["server_args"]["max-num-batched-tokens"], 2048)
+        self.assertEqual(rec["arg_sources"]["max-num-batched-tokens"],
+                         "engine config line")
+
+    def test_explicit_flag_wins_and_a_disagreeing_log_is_recorded(self):
+        rec = self._recipe([
+            "INFO non-default args: {'model': '/m', 'max_num_batched_tokens': 4096}",
+            "INFO Chunked prefill is enabled with max_num_batched_tokens=2048.",
+            self.ENGINE % "True"
+        ])
+        self.assertEqual(rec["server_args"]["max-num-batched-tokens"], 4096)
+        self.assertIn("the log says 2048",
+                      rec["arg_sources"]["max-num-batched-tokens"])
+
+    def test_not_logged_stays_absent_and_says_so(self):
+        rec = self._recipe(["INFO non-default args: {'model': '/m'}"])
+        self.assertNotIn("max-num-batched-tokens", rec["server_args"])
+        self.assertIn("not logged",
+                      rec["arg_sources"]["max-num-batched-tokens"])
+        self.assertIsNone(rec["arg_sources"]["enable-prefix-caching"])
+
+    def test_derive_uses_the_logged_budget(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            job, _ = _summary_job(
+                tmp,
+                args_prefix=False,
+                extra_lines=[
+                    "(APIServer pid=1) INFO [scheduler.py:1] Chunked prefill is "
+                    "enabled with max_num_batched_tokens=2048."
+                ])
+            snap = jobdata.snapshot(job, root=tmp)
+        cfg = derive.derive(snap, SummarySourceServerCheck.MODEL)
+        self.assertEqual(cfg["deploy"]["mnbt"], 2048)
+        self.assertTrue(cfg["source"]["arg_sources"]
+                        ["max-num-batched-tokens"].startswith("log line: "))
+
+    def test_unrelated_mnbt_ignored_and_last_scheduler_line_wins(self):
+        rec = self._recipe([
+            "INFO non-default args: {'model': '/m'}",
+            "DEBUG unrelated config dump: max_num_batched_tokens=16384",
+            "INFO [scheduler.py:100] Chunked prefill is enabled with "
+            "max_num_batched_tokens=8192.",
+            "INFO [scheduler.py:310] Chunked prefill is enabled with "
+            "max_num_batched_tokens=2048.",
+            self.ENGINE % "False",
+        ])
+        self.assertEqual(rec["server_args"]["max-num-batched-tokens"], 2048)
+        self.assertIn("2048", rec["arg_sources"]["max-num-batched-tokens"])
+        rec_unrelated_only = self._recipe([
+            "INFO non-default args: {'model': '/m'}",
+            "DEBUG unrelated config dump: max_num_batched_tokens=16384",
+            self.ENGINE % "False",
+        ])
+        self.assertNotIn("max-num-batched-tokens",
+                         rec_unrelated_only["server_args"])
+
+    def test_mnbt_regex_each_alternation_branch_independently(self):
+        rec_sched = self._recipe([
+            "INFO non-default args: {'model': '/m'}",
+            "INFO [scheduler.py:42] resolved max_num_batched_tokens=4096",
+            self.ENGINE % "False",
+        ])
+        self.assertEqual(rec_sched["server_args"]["max-num-batched-tokens"],
+                         4096)
+        self.assertTrue(rec_sched["arg_sources"]
+                        ["max-num-batched-tokens"].startswith("log line: "))
+
+        rec_chunked = self._recipe([
+            "INFO non-default args: {'model': '/m'}",
+            "INFO Chunked prefill is enabled with max_num_batched_tokens=3072.",
+            self.ENGINE % "False",
+        ])
+        self.assertEqual(rec_chunked["server_args"]["max-num-batched-tokens"],
+                         3072)
+        self.assertTrue(rec_chunked["arg_sources"]
+                        ["max-num-batched-tokens"].startswith("log line: "))
 
 
 class SnapshotFormat(unittest.TestCase):

@@ -85,6 +85,17 @@ class TestForwardBenchSchemas(unittest.TestCase):
         request = dict(schema["examples"][0], image="inferencex/vllm:latest")
         self.assertNotEqual(utils.validate_instance(request, schema), [])
 
+    def test_source_summary_is_an_optional_path(self):
+        """A summary-only source names its client summary.json instead of a hand copy."""
+        schema = _load(REQUEST)
+        request = dict(schema["examples"][0])
+        self.assertNotIn("source_summary", request)  # optional
+        ok = dict(request, source_summary="./.work/serving/summary.json")
+        self.assertEqual(utils.validate_instance(ok, schema), [])
+        self.assertNotEqual(
+            utils.validate_instance(dict(request, source_summary=""), schema),
+            [])
+
     def test_an_arm_takes_a_plugin_ref_or_registry_patches_not_both(self):
         """`plugin`, `patches`, or `candidate_id` — never any two together."""
         schema = _load(REQUEST)

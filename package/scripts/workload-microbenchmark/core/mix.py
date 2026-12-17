@@ -394,7 +394,9 @@ def from_summary_cells(cells: list[dict[str, Any]], d: Deploy,
     engine's admitted concurrency (`admitted_concurrency`). Step counts follow a closed loop:
     a prompt of `isl` tokens takes ceil(isl / chunk) mixed steps and its `osl` tokens are
     produced by decode steps shared by the admitted requests. A cell's share of busy time is its
-    share of the sweep's duration, split between its mixed and decode cells by step count.
+    share of the sweep's duration, split between its mixed and decode cells by STEP COUNT
+    (`share_basis`), not by time: a mixed step costs several decode steps, so these shares
+    under-weight prefill (`steps.kind_floor` keeps a mixed cell in a `--top` plan for that).
     No step was measured: `measured_step_ms` is None."""
     rows = 1 + (d.spec_tokens if d.spec_method else 0)
     total_s = sum(c["duration_s"] for c in cells) or 1.0
@@ -456,6 +458,9 @@ def from_summary_cells(cells: list[dict[str, Any]], d: Deploy,
         None,
         "method":
         "closed loop per benchmark cell; shares from cell durations",
+        # each cell's duration share is split between its mixed and decode cells by step count
+        "share_basis":
+        "step_count",
         "admission":
         notes,
         "cells":

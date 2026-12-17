@@ -77,7 +77,7 @@ and the replay record.
 `run_id`, `label`, `engine`, `source_job`, `model_dir`, `tpu`, `image` and
 `arms` are required, and exactly one arm has `baseline: true`. You cannot ask
 anyone. A request missing one, with no or two baseline arms, naming a
-`plugin.patch`, `patches` or plan path that does not exist, or naming an engine the procedure has no
+`plugin.patch`, `patches`, `source_summary` or plan path that does not exist, or naming an engine the procedure has no
 section for, returns `invalid_input` with one `missing` entry per gap.
 
 ## Delegates
@@ -99,8 +99,12 @@ An arm whose patch does not apply (applier exit 4) is in `arms` with verdict
 `base_mismatch`, never `loss`: the patch does not fit this image. The request
 is still `measured`, unless that arm is the baseline: then it is `failed`.
 
-Return `blocked` for an adapter you wrote that fails validation (naming the
-failing rows), an unsupported backend, a two-host plan, or no slot with that
-hardware key in the session; `failed` when the baseline arm fails past the
+Return `blocked` for a failing `selftest` row or an adapter you wrote that fails
+validation (naming the failing rows), an unsupported backend, a two-host plan
+(note: on `gke_job`, a 1-host scaled twin derived from a multi-host profile such
+as `2x2x2` is NOT a two-host plan — claim a slot on the profile and pass
+`--tpu-topology 2x2x1` for an 8-core `tpu7x` host to `compute submit`), or no
+slot with that hardware key in the session; `failed` when the baseline arm fails
+past the
 relaunch limit or a script fails. Both carry `failure_reason`. Release every
 slot before returning, whatever the status.

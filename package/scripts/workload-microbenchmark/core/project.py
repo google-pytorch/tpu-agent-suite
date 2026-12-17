@@ -33,7 +33,7 @@ import math
 from dataclasses import asdict, replace
 from typing import Any
 
-from .deploy import Deploy, kv_per_token_rank, per_rank
+from .deploy import Deploy, kv_per_token_rank, per_rank, prefix_caching_known
 
 GiB = 1 << 30
 
@@ -187,6 +187,7 @@ def project(cfg: dict, snap: dict, mod, twin_world: int = 8) -> dict[str, Any]:
         "and whatever the drafter replay leaves out (see the model's DRAFTER)",
     } if d.spec_method else None
 
+    served = (snap.get("recipe") or {}).get("server_args") or {}
     server_args = {
         **sv,
         "max-num-seqs":
@@ -202,8 +203,12 @@ def project(cfg: dict, snap: dict, mod, twin_world: int = 8) -> dict[str, Any]:
         "no-dcp-q-replicate": (dt.dcp > 1 and not d.dcp_q_replicate) or None,
         "enable-expert-parallel":
         d.ep or None,
+        # as served, either way, when known: on vllm-torchtpu it picks the mamba cache mode and so
+        # which GDN programs compile (prefix caching on: "align", with prefill checkpoints). Not
+        # known: left out, so the twin runs vLLM's default as the server did
         "enable-prefix-caching":
-        d.prefix_caching or None,
+        bool(d.prefix_caching)
+        if prefix_caching_known(served, cfg.get("overrides")) else None,
         "speculative-config":
         json.dumps({
             "method": d.spec_method,
@@ -218,7 +223,6 @@ def project(cfg: dict, snap: dict, mod, twin_world: int = 8) -> dict[str, Any]:
         int(math.ceil(kv_twin * 1.25 / (1 << 20))) << 20 if kv_twin else None,
     }
     # served flags the model needs carried verbatim (attention backend, cache mode, ...)
-    served = (snap.get("recipe") or {}).get("server_args") or {}
     carried = {
         k: served[k]
         for k in (*CORE_CARRY_ARGS, *getattr(mod, "TWIN_CARRY_ARGS", []))

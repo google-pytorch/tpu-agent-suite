@@ -172,7 +172,12 @@ test-scripts:
 	@fail=0; for f in $$(find package -name '*_test.py' | sort); do \
 		printf '=== %s\n' "$$f"; \
 		( cd "$$(dirname $$f)" && $(PYTHON) "$$(basename $$f)" ) || fail=1; \
-	done; exit $$fail
+	done; \
+	printf '=== package/scripts/workload-microbenchmark/tests\n'; \
+	$(PYTHON) -m unittest discover -s package/scripts/workload-microbenchmark/tests -p 'test_*.py' || fail=1; \
+	printf '=== package/scripts/workload-microbenchmark/generic/tests\n'; \
+	$(PYTHON) -m unittest discover -s package/scripts/workload-microbenchmark/generic/tests -p 'test_*.py' || fail=1; \
+	exit $$fail
 
 test: test-framework test-package test-knowledge-base test-troubleshoot
 

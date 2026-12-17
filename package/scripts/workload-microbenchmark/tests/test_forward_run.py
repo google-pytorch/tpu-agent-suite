@@ -651,6 +651,171 @@ class HarnessSalt(unittest.TestCase):
             fr.HARNESS_SALT = old
 
 
+class PrefixCachingArg(unittest.TestCase):
+    """The twin starts with the served prefix-caching setting, either way: on vllm-torchtpu it
+    picks the mamba cache mode, so a twin that dropped `--no-enable-prefix-caching` compiled a
+    different GDN program from the served one."""
+
+    def _argv(self, **sv):
+        from core import forward_run as fr
+        return fr.engine_argv(
+            {
+                "hf_overrides": {},
+                "server_args": sv,
+                "env": {}
+            }, "/m", [16, 8192], "/p")
+
+    def test_engine_argv_renders_prefix_caching_false(self):
+        argv = self._argv(**{"enable-prefix-caching": False})
+        self.assertIn("--no-enable-prefix-caching", argv)
+        self.assertNotIn("--enable-prefix-caching", argv)
+        self.assertNotIn("False", argv)
+
+    def test_true_and_absent(self):
+        self.assertIn("--enable-prefix-caching",
+                      self._argv(**{"enable-prefix-caching": True}))
+        argv = self._argv(**{"max-num-seqs": 64})
+        self.assertFalse(any("prefix-caching" in t for t in argv))
+
+
+class GdnPrefillCheckpoints(unittest.TestCase):
+    """`_run_batch` passes `mamba_prefill_ckpt_offsets` as the image's dummy run does: without it
+    the Qwen3.6 GDN program got 35 arguments where the compiled one expected 37."""
+
+    class Runner:
+        _prefill_ckpt_units = 4
+
+        def _dummy_prefill_ckpt_offsets(self, n):
+            return ("offsets", n)
+
+    def _tr(self, with_field: bool, dataclass: bool = True):
+        import dataclasses
+        import types
+        if dataclass:
+            fields = [
+                ("num_reqs", int)
+            ] + ([("mamba_prefill_ckpt_offsets", object,
+                   dataclasses.field(default=None))] if with_field else [])
+            ctx = dataclasses.make_dataclass("AttentionMetadataBuilderContext",
+                                             fields)
+        elif with_field:
+
+            class ctx:  # noqa: N801  a plain class: read from its signature
+
+                def __init__(self, num_reqs, mamba_prefill_ckpt_offsets=None):
+                    pass
+        else:
+
+            class ctx:  # noqa: N801
+
+                def __init__(self, num_reqs):
+                    pass
+
+        return types.SimpleNamespace(AttentionMetadataBuilderContext=ctx)
+
+    def test_ctx_kwargs_ckpt_offsets(self):
+        from core.forward_run import _ctx_kwargs
+        r = self.Runner()
+        for dc in (True, False):
+            with self.subTest(dataclass=dc):
+                self.assertEqual(
+                    _ctx_kwargs(self._tr(True, dc), r, 256),
+                    {"mamba_prefill_ckpt_offsets": ("offsets", 256)})
+                self.assertEqual(_ctx_kwargs(self._tr(False, dc), r, 256), {})
+        r._prefill_ckpt_units = None  # checkpoints off (no prefix caching): field, no offsets
+        self.assertEqual(_ctx_kwargs(self._tr(True), r, 256),
+                         {"mamba_prefill_ckpt_offsets": None})
+        self.assertEqual(_ctx_kwargs(object(), r, 256),
+                         {})  # no context class at all
+
+    def test_the_runner_functions_are_recorded(self):
+        from core.forward_run import IMAGE_SOURCE_FUNCS
+        quals = {q for _, q in IMAGE_SOURCE_FUNCS}
+        self.assertIn("TPUModelRunner._init_prefill_checkpoint_units", quals)
+        self.assertIn("TPUModelRunner._dummy_prefill_ckpt_offsets", quals)
+
+
+class NeverRaiseOnAWorker(unittest.TestCase):
+    """A worker exception in collective_rpc poisons the NEXT call (the other ranks' failure
+    replies stay queued): `VllmConfig.compute_hash`, absent on vLLM 0.34, killed three runs at
+    their first `_run_batch`. Diagnostic RPCs return their errors instead."""
+
+    def _worker(self):
+        import types
+        cfg = types.SimpleNamespace(  # a VllmConfig with no compute_hash
+            compilation_config=types.SimpleNamespace(
+                cache_dir="/c/torch_compile_cache/abc"),
+            cache_config=types.SimpleNamespace(num_gpu_blocks=7))
+        return types.SimpleNamespace(model_runner=types.SimpleNamespace(
+            vllm_config=cfg))
+
+    def _modules(self):
+        import types
+        tc = types.ModuleType("tpu_compiler")
+        tc.compute_tpu_compilation_hash = lambda cfg: "c0ffee"
+        tc._tpu_compile_env_factors = lambda: {"TPU_X": 1}
+        comp = types.ModuleType("vllm_torchtpu.compilation")
+        comp.tpu_compiler = tc
+        return {
+            "vllm":
+            None,  # import fails: not installed / moved in this version
+            "vllm.compilation": None,
+            "vllm.compilation.backends": None,
+            "vllm_torchtpu": types.ModuleType("vllm_torchtpu"),
+            "vllm_torchtpu.compilation": comp,
+            "vllm_torchtpu.compilation.tpu_compiler": tc,
+        }
+
+    def test_key_factors_never_raises(self):
+        from unittest import mock
+
+        from core import forward_run as fr
+        with mock.patch.dict(sys.modules, self._modules()):
+            out = fr._key_factors(self._worker())
+        self.assertEqual(out["cache_dir"], "/c/torch_compile_cache/abc")
+        self.assertEqual(out["num_gpu_blocks"], 7)
+        self.assertEqual(out["compiler_hash"], "c0ffee")
+        self.assertEqual(out["tpu_env"], {"TPU_X": "1"})
+        self.assertEqual(len(out["tpu_env_hash"]), 10)
+        self.assertEqual(sorted(out["errors"]), ["config_hash", "env_hash"])
+        self.assertIn("compute_hash", out["errors"]["config_hash"])
+        # nothing readable at all: every field is an error, still no raise
+        import types
+        out = fr._key_factors(types.SimpleNamespace())
+        self.assertNotIn("cache_dir", out)
+        self.assertIn("cache_dir", out["errors"])
+
+    def test_diagnostics_return_their_errors(self):
+        import types
+
+        from core import forward_run as fr
+        w = types.SimpleNamespace(
+        )  # no model_runner (and maybe no torch here)
+        for fn in (fr._diagnose, fr._used_compile_dirs, fr._last_draft_inputs):
+            with self.subTest(fn=fn.__name__):
+                res = fn(w)
+                self.assertRegex(
+                    fr._rpc_failed(res) or "",
+                    r"^(AttributeError|ModuleNotFoundError): ")
+        self.assertIsNone(fr._rpc_failed(["abc"]))
+        self.assertIsNone(fr._rpc_failed({"attention_scales": []}))
+
+    def test_warm_falls_back_to_new_dir_diff(self):
+        from core.forward_run import _warm
+        self.assertEqual(_warm("abc", {"abc"}, set(), True),
+                         (True, "cache_dir"))
+        self.assertEqual(_warm("abc", {"old"}, {"abc"}, True),
+                         (False, "cache_dir"))
+        # no dir name from the worker: restored and no dir of its own = warm
+        self.assertEqual(_warm("", {"old"}, set(), True),
+                         (True, "no new compile dir"))
+        self.assertEqual(_warm("", {"old"}, {"new"}, True),
+                         (False, "no new compile dir"))
+        self.assertEqual(
+            _warm("", set(), set(), False),
+            (False, "no new compile dir"))  # nothing restored: cold
+
+
 IMG = "r/img@sha256:" + "0" * 64
 
 
@@ -684,17 +849,19 @@ class PatchStack(unittest.TestCase):
         from core import cachelocal
         cachelocal.ROOT = self._root
 
-    def _cmd(self, **kw):
+    def _run_cmd(self, steps=None, **kw):
         import argparse
         import contextlib
         import io
 
         from core import cli
+        kw.setdefault("patch", None)
         kw.setdefault("kernel_trace", False)
         kw.setdefault("profile_options", "")
         kw.setdefault("interpreter", None)
         kw.setdefault("engine_start_timeout", None)
-        a = argparse.Namespace(steps=self.plan,
+        kw.setdefault("tpu_topology", None)
+        a = argparse.Namespace(steps=steps or self.plan,
                                iters=None,
                                repeats=None,
                                profile_iters=None,
@@ -704,10 +871,15 @@ class PatchStack(unittest.TestCase):
                                recipe=None,
                                image="job",
                                **kw)
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            self.assertEqual(cli.cmd_forward_cmd(a), 0)
-        out = buf.getvalue().splitlines()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.cmd_forward_cmd(a)
+        return rc, out.getvalue(), err.getvalue()
+
+    def _cmd(self, **kw):
+        rc, stdout, stderr = self._run_cmd(**kw)
+        self.assertEqual(rc, 0, stderr)
+        out = stdout.splitlines()
         return out[-1], open(os.path.join(self.d, "p.recipe.py")).read(), out
 
     def test_patches_ship_in_order_with_the_applier(self):
@@ -746,6 +918,76 @@ class PatchStack(unittest.TestCase):
             f"{IMG} --input {cli.HERE}/forward_run.py --input {self.plan} "
             "--output wmb_out.tgz")
         self.assertNotIn("apply_vllm_patch", recipe)
+
+    def test_tpu_topology_flag_for_image_and_omitted_for_interpreter(self):
+        cmd_img, _, _ = self._cmd(patch=None, tpu_topology="2x2x1")
+        self.assertIn(f"--image {IMG} --tpu-topology 2x2x1 ", cmd_img)
+        cmd_interp, _, _ = self._cmd(patch=None,
+                                     tpu_topology="2x2x1",
+                                     interpreter="/usr/bin/python3")
+        self.assertIn("--interpreter /usr/bin/python3 ", cmd_interp)
+        self.assertNotIn("--tpu-topology", cmd_interp)
+        # Host backend drops --tpu-topology, so validation is skipped too.
+        cmd_interp_bad, _, _ = self._cmd(patch=None,
+                                         tpu_topology="not-a-topo",
+                                         interpreter="/usr/bin/python3")
+        self.assertNotIn("--tpu-topology", cmd_interp_bad)
+
+    def test_tpu_topology_validation_rejects_free_text_and_mismatched_world(
+            self):
+
+        def _plan(twin_world):
+            p = os.path.join(self.d, f"p{twin_world}.steps.json")
+            json.dump(
+                {
+                    "source_image": IMG,
+                    "compile_buckets": [16],
+                    "sharding": {
+                        "twin_world": twin_world,
+                        "twin": f"tp1-dp{twin_world}-ep"
+                    },
+                    "twin": {
+                        "hf_overrides": {},
+                        "server_args": {},
+                        "env": {}
+                    }
+                }, open(p, "w"))
+            return p
+
+        plan4, plan8, plan16 = _plan(4), _plan(8), _plan(16)
+
+        def _rc(topo, steps=plan8):
+            rc, _, err = self._run_cmd(steps=steps, tpu_topology=topo)
+            return rc, err
+
+        # Valid 1-host topologies: 3D (tpu7x 2 cores/chip & v4/v5p 1 device/chip)
+        # and 2D (v5e/v6e 1 core/chip & v3 2 cores/chip).
+        for topo, plan in (("2x2x1", plan8), ("2x2x1", plan4), ("2x4", plan8),
+                           ("2x2", plan4), ("2x2", plan8)):
+            with self.subTest(valid=(topo, os.path.basename(plan))):
+                rc, err = _rc(topo, steps=plan)
+                self.assertEqual(rc, 0, err)
+
+        rc_bad_fmt, err_fmt = _rc("2x2x1; rm -rf /")
+        self.assertEqual(rc_bad_fmt, 2)
+        self.assertIn("invalid --tpu-topology", err_fmt)
+        rc_zero, err_zero = _rc("2x0x1")
+        self.assertEqual(rc_zero, 2)
+        self.assertIn("dimensions must be > 0", err_zero)
+        # Multi-host topologies exceed 1 host (4 chips for 3D, 8 chips for 2D).
+        rc_mh3d, err_mh3d = _rc("2x2x2")
+        self.assertEqual(rc_mh3d, 2)
+        self.assertIn("exceeds 1 host", err_mh3d)
+        rc_mh2d, err_mh2d = _rc("4x4")
+        self.assertEqual(rc_mh2d, 2)
+        self.assertIn("exceeds 1 host", err_mh2d)
+        # 3D and 2D core-count mismatches against twin_world.
+        for topo, plan, tw in (("1x1x1", plan8, 8), ("2x1", plan8, 8),
+                               ("2x4", plan4, 4), ("2x2", plan16, 16)):
+            with self.subTest(mismatch=(topo, tw)):
+                rc_mis, err_mis = _rc(topo, steps=plan)
+                self.assertEqual(rc_mis, 2)
+                self.assertIn(f"twin_world={tw}", err_mis)
 
     def _run_recipe(self, applier_rc: int):
         import subprocess
@@ -1033,19 +1275,285 @@ class KeyFactors(unittest.TestCase):
                     **extra,
                 )
                 out = self._run_with_cfg(cfg)
-                self.assertEqual(out["config_hash"], expected)
+                if expected is not None:
+                    self.assertEqual(out["config_hash"], expected)
+                else:
+                    self.assertNotIn("config_hash", out)
+                    self.assertIn("config_hash", out["errors"])
                 self.assertEqual(out["env_hash"], "envhash")
                 self.assertEqual(out["compiler_hash"], "comphash")
                 self.assertEqual(out["cache_dir"], "/tmp/cache")
                 self.assertEqual(out["num_gpu_blocks"], 128)
 
-    def test_internal_error_returns_error_dict_instead_of_raising(self):
+    def test_internal_error_records_per_field_errors_instead_of_raising(self):
 
         def _boom():
             raise RuntimeError("api drift")
 
         out = self._run_with_cfg(types.SimpleNamespace(), env_fn=_boom)
-        self.assertIn("api drift", out["error"])
+        self.assertIn("api drift", out["errors"]["tpu_env"])
+
+
+class DpCollectiveRpc(unittest.TestCase):
+    """Concurrent DP > 1 broadcast avoids SyncMPClient DP0-only Gloo deadlock."""
+
+    def test_dp1_delegates_directly_to_engine_collective_rpc(self):
+        from core import forward_run
+
+        called = []
+
+        class FakeEngine:
+
+            def collective_rpc(self,
+                               method,
+                               timeout=None,
+                               args=(),
+                               kwargs=None):
+                called.append((method, timeout, args, kwargs))
+                return [["ok"]]
+
+        res = forward_run._collective_rpc(FakeEngine(), "m", args=(1, 2))
+        self.assertEqual(res, [["ok"]])
+        self.assertEqual(called, [("m", None, (1, 2), None)])
+
+    def test_dp8_enqueues_all_ranks_before_blocking_and_flattens_results(self):
+        from core import forward_run
+
+        # Barrier-style fake SyncMPClient: ONLY resolves Futures once ALL 8 DP
+        # ranks have received _send_input (serial or DP0-only calls would hang/fail).
+        engines = [i.to_bytes(2, "little") for i in range(8)]
+        sent_to = []
+        pending = []
+
+        class FakeCore:
+            core_engines = engines
+            core_engine = engines[0]
+            utility_results = {}
+            _utility_request_type = "UTILITY"
+            vllm_config = types.SimpleNamespace(
+                parallel_config=types.SimpleNamespace(data_parallel_size=8))
+
+            def _send_input(self, req_type, payload):
+                _, call_id, method, args = payload
+                sent_to.append(self.core_engine)
+                pending.append(
+                    (self.core_engine, call_id, req_type, method, args))
+                if len(pending) == 8:
+                    # Only resolve once every DP rank has entered concurrently.
+                    for eng_id, cid, _, _, _ in pending:
+                        rank = int.from_bytes(eng_id, "little")
+                        self.utility_results.pop(cid).set_result(
+                            [[float(rank)]])
+
+        class FakeEngine:
+            engine_core = FakeCore()
+            vllm_config = engine_core.vllm_config
+
+            def collective_rpc(self, *a, **kw):
+                raise AssertionError(
+                    "Must not call DP0-only SyncMPClient.collective_rpc")
+
+        eng = FakeEngine()
+        res = forward_run._collective_rpc(eng, "run_batch", args=("rows", ))
+        self.assertEqual(sent_to, engines)
+        self.assertEqual(eng.engine_core.core_engine, engines[0])
+        self.assertEqual(len(pending), 8)
+        for _, _, req_type, method, rpc_args in pending:
+            self.assertEqual(req_type, "UTILITY")
+            self.assertEqual(method, "collective_rpc")
+            self.assertEqual(
+                rpc_args,
+                ("run_batch", forward_run.DEFAULT_COLLECTIVE_RPC_TIMEOUT_S,
+                 ("rows", ), None),
+            )
+        self.assertEqual(res, [[float(i)] for i in range(8)])
+
+    def test_dp_send_input_failure_pops_unsent_and_restores_engine(self):
+        from core import forward_run
+
+        engines = [i.to_bytes(2, "little") for i in range(4)]
+        sent_cids = []
+
+        class FailingSendCore:
+            core_engines = engines
+            core_engine = engines[0]
+            utility_results = {}
+            _utility_request_type = "UTILITY"
+            vllm_config = types.SimpleNamespace(
+                parallel_config=types.SimpleNamespace(data_parallel_size=4))
+            calls = 0
+
+            def _send_input(self, req_type, payload):
+                _, call_id, _, _ = payload
+                self.calls += 1
+                if self.calls == 3:
+                    raise OSError("zmq socket broken")
+                sent_cids.append(call_id)
+
+        class FakeEngine:
+            engine_core = FailingSendCore()
+            vllm_config = engine_core.vllm_config
+
+        eng = FakeEngine()
+        with self.assertRaisesRegex(OSError, "zmq socket broken"):
+            forward_run._collective_rpc(eng, "run_batch", args=("rows", ))
+        self.assertEqual(eng.engine_core.core_engine, engines[0])
+        # Unsent 3rd call_id was popped; already-sent 1st & 2nd remain
+        # registered so vLLM's _process_utility_output can pop late replies
+        # without KeyError.
+        self.assertEqual(set(eng.engine_core.utility_results.keys()),
+                         set(sent_cids))
+        for cid in sent_cids:
+            eng.engine_core.utility_results.pop(cid).set_result([[0.0]])
+        self.assertEqual(eng.engine_core.utility_results, {})
+
+    def test_dp_timeout_shares_deadline_and_allows_late_replies(self):
+        import concurrent.futures
+        import unittest.mock
+
+        from core import forward_run
+
+        engines = [i.to_bytes(2, "little") for i in range(4)]
+        unresolved_cids = []
+
+        class HangingCore:
+            core_engines = engines
+            core_engine = engines[0]
+            utility_results = {}
+            _utility_request_type = "UTILITY"
+            vllm_config = types.SimpleNamespace(
+                parallel_config=types.SimpleNamespace(data_parallel_size=4))
+
+            def _send_input(self, req_type, payload):
+                _, call_id, _, _ = payload
+                if self.core_engine in (engines[0], engines[1]):
+                    self.utility_results.pop(call_id).set_result([[0.0]])
+                else:
+                    unresolved_cids.append(call_id)
+
+        class FakeEngine:
+            engine_core = HangingCore()
+            vllm_config = engine_core.vllm_config
+
+        eng = FakeEngine()
+        # Monotonic ticks: deadline=100+10=110; rank0 rem=10; rank1 rem=4;
+        # rank2 rem=max(0, 110-110.5)=0.0 -> immediate TimeoutError.
+        ticks = iter([100.0, 100.0, 106.0, 110.5])
+        seen_timeouts = []
+        orig_result = concurrent.futures.Future.result
+
+        def _spy_result(fut, timeout=None):
+            seen_timeouts.append(timeout)
+            return orig_result(fut, timeout=timeout)
+
+        with (
+                unittest.mock.patch.object(
+                    forward_run, "time",
+                    types.SimpleNamespace(monotonic=lambda: next(ticks))),
+                unittest.mock.patch.object(concurrent.futures.Future, "result",
+                                           _spy_result),
+        ):
+            with self.assertRaises(TimeoutError):
+                forward_run._collective_rpc(eng, "run_batch", timeout=10.0)
+        self.assertEqual(seen_timeouts, [10.0, 4.0, 0.0])
+        self.assertEqual(eng.engine_core.core_engine, engines[0])
+        # Already-sent call_ids remain registered (uncancelled) so late replies
+        # calling utility_results.pop(cid) succeed without KeyError.
+        self.assertEqual(set(eng.engine_core.utility_results.keys()),
+                         set(unresolved_cids))
+        for cid in unresolved_cids:
+            eng.engine_core.utility_results.pop(cid).set_result([[1.0]])
+        self.assertEqual(eng.engine_core.utility_results, {})
+
+    def test_dp8_fails_fast_when_core_engines_missing(self):
+        from core import forward_run
+
+        class BadCore:
+            core_engines = [b"\x00\x00"]
+            vllm_config = types.SimpleNamespace(
+                parallel_config=types.SimpleNamespace(data_parallel_size=8))
+
+        class FakeEngine:
+            engine_core = BadCore()
+            vllm_config = engine_core.vllm_config
+
+        with self.assertRaisesRegex(RuntimeError, "refusing to deadlock"):
+            forward_run._collective_rpc(FakeEngine(), "run_batch")
+
+    def test_dp_forward_context_args(self):
+        from core import forward_run
+
+        # DP == 1 -> (0, None)
+        r_dp1 = types.SimpleNamespace(vllm_config=types.SimpleNamespace(
+            parallel_config=types.SimpleNamespace(data_parallel_size=1)))
+        self.assertEqual(forward_run._dp_forward_context_args(r_dp1, 512),
+                         (0, None))
+
+        # DP > 1 with runner hook -> uses hook result and passes num_tokens
+        hook_calls = []
+        sentinel = ("dp_tokens", 512)
+        r_hook = types.SimpleNamespace(
+            vllm_config=types.SimpleNamespace(
+                parallel_config=types.SimpleNamespace(data_parallel_size=8)),
+            _dp_num_tokens_across_dp=lambda n:
+            (hook_calls.append(n) or sentinel),
+        )
+        self.assertEqual(forward_run._dp_forward_context_args(r_hook, 512),
+                         (512, sentinel))
+        self.assertEqual(hook_calls, [512])
+
+        # DP > 1 without hook (or hook returning None) -> torch.full fallback
+        full_calls = []
+        fake_torch = types.SimpleNamespace(
+            int32="int32",
+            full=lambda shape, fill, dtype=None, device=None:
+            (full_calls.append(
+                (shape, fill, dtype, device)) or f"tensor:{shape}:{fill}"),
+        )
+        r_fallback = types.SimpleNamespace(
+            vllm_config=types.SimpleNamespace(
+                parallel_config=types.SimpleNamespace(data_parallel_size=8)),
+            _dp_num_tokens_across_dp=lambda n: None,
+        )
+        fc_nt, across = forward_run._dp_forward_context_args(
+            r_fallback, 256, torch_mod=fake_torch)
+        self.assertEqual(fc_nt, 256)
+        self.assertEqual(across, "tensor:(8,):256")
+        self.assertEqual(full_calls, [((8, ), 256, "int32", "cpu")])
+
+
+class ImageSourceGitGuard(unittest.TestCase):
+    """`_image_source` degrades cleanly when `git` is absent in slim containers."""
+
+    def test_image_source_handles_missing_git_binary(self):
+        import importlib.util
+        import subprocess
+        import tempfile
+        import unittest.mock
+
+        from core import forward_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg_dir = os.path.join(tmp, "repo", "src", "vllm_torchtpu")
+            os.makedirs(pkg_dir)
+            out_dir = os.path.join(tmp, "out")
+            os.makedirs(out_dir)
+            fake_spec = types.SimpleNamespace(
+                submodule_search_locations=[pkg_dir])
+            with (
+                    unittest.mock.patch.object(importlib.util,
+                                               "find_spec",
+                                               return_value=fake_spec),
+                    unittest.mock.patch.object(subprocess,
+                                               "run",
+                                               side_effect=FileNotFoundError(
+                                                   2,
+                                                   "No such file or directory",
+                                                   "git")),
+            ):
+                rec = forward_run._image_source(out_dir)
+        self.assertEqual(rec["package_dir"], pkg_dir)
+        self.assertTrue(rec["git"].startswith("git unavailable ("))
 
 
 if __name__ == "__main__":
