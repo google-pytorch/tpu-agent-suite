@@ -41,7 +41,7 @@
 #   EVAL_LIMIT             default 100; "full" runs the whole task (no --limit)
 #   SERVER_PORT            default 8000; must match --port in the server command
 #   SERVER_WAIT_TIMEOUT_S  default 3600; seconds to wait for /health
-#   LM_EVAL_VERSION        default 0.5.0.dev1; installed only if lm_eval is absent
+#   LM_EVAL_VERSION        default 0.5.0.dev1; installed if lm_eval is absent (fails fast when offline)
 #   EVAL_COORD_PORT        default 8791; leader done-beacon port on multi-host
 #
 # Optional environment variables (for tuning and unit tests):
@@ -87,6 +87,17 @@ SIGNALLED=0
 
 is_worker() {
   (( NUM_HOSTS > 1 )) && [[ "${WORKER_ID}" != "0" ]]
+}
+
+is_truthy() {
+  case "${1:-}" in
+    1|true|TRUE|True|yes|YES|Yes|on|ON|On) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_offline() {
+  is_truthy "${HF_HUB_OFFLINE:-}" || is_truthy "${HF_DATASETS_OFFLINE:-}" || is_truthy "${TRANSFORMERS_OFFLINE:-}"
 }
 
 pack_outputs() {
@@ -340,7 +351,10 @@ echo "effective VLLM_SERVER_CMD: ${VLLM_SERVER_CMD}"
 echo "effective EVAL_CMD: ${EVAL_CMD}"
 
 # Harness version. Install the pinned fallback only when the image lacks it.
-if ! python3 -c "import lm_eval" 2>/dev/null; then
+if ! TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 -c "import lm_eval" 2>/dev/null; then
+  if is_offline; then
+    fail "lm_eval is not installed in this image and offline mode is active (HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-0}, HF_DATASETS_OFFLINE=${HF_DATASETS_OFFLINE:-0}, TRANSFORMERS_OFFLINE=${TRANSFORMERS_OFFLINE:-0}); cannot install lm-eval[api]==${LM_EVAL_VERSION}. Use an image with lm-eval[api]==${LM_EVAL_VERSION} pre-installed."
+  fi
   echo "lm_eval not present; installing lm-eval[api]==${LM_EVAL_VERSION}"
   if command -v uv >/dev/null 2>&1; then
     uv pip install --system --no-config "lm-eval[api]==${LM_EVAL_VERSION}" || fail "lm_eval install failed"
@@ -348,7 +362,7 @@ if ! python3 -c "import lm_eval" 2>/dev/null; then
     python3 -m pip install "lm-eval[api]==${LM_EVAL_VERSION}" || fail "lm_eval install failed"
   fi
 fi
-echo "lm_eval version: $(python3 -c 'import importlib.metadata as m; print(m.version("lm_eval"))' 2>/dev/null || echo unknown)"
+echo "lm_eval version: $(TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 -c 'import importlib.metadata as m; print(m.version("lm_eval"))' 2>/dev/null || echo unknown)"
 echo "vllm version: $(python3 -c 'import vllm; print(vllm.__version__)' 2>/dev/null || echo unknown)"
 echo "vllm-torchtpu commit: ${VLLM_TORCHTPU_COMMIT:-unknown}"
 
@@ -415,6 +429,9 @@ PY
 # that genuinely need an override can prefix it inside `eval_cmd.txt`.
 export TORCH_DEVICE_BACKEND_AUTOLOAD=0
 echo "effective TORCH_DEVICE_BACKEND_AUTOLOAD: ${TORCH_DEVICE_BACKEND_AUTOLOAD}"
+if is_offline; then
+  export HF_DATASETS_OFFLINE="${HF_DATASETS_OFFLINE:-1}"
+fi
 
 # The eval command runs verbatim. Nothing is appended to it.
 eval "${EVAL_CMD}"

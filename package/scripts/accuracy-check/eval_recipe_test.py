@@ -108,6 +108,9 @@ FAKE_EVAL_PY = textwrap.dedent("""\
             fh.write(
                 f"TORCH_DEVICE_BACKEND_AUTOLOAD={os.environ.get('TORCH_DEVICE_BACKEND_AUTOLOAD', '')}\\n"
             )
+            fh.write(
+                f"HF_DATASETS_OFFLINE={os.environ.get('HF_DATASETS_OFFLINE', '')}\\n"
+            )
     os.makedirs(out_dir, exist_ok=True)
     if exit_code == 0:
         results = {
@@ -181,8 +184,9 @@ class EvalRecipeTest(unittest.TestCase):
     def _base_env(self, extra=None):
         env = os.environ.copy()
         for key in (*TIMEOUT_ENVS, "TORCH_DEVICE_BACKEND_AUTOLOAD",
-                    "TPU_NUM_HOSTS", "TPU_WORKER_ID", "TPU_HEAD_HOST",
-                    "JOB_COMPLETION_INDEX", "EVAL_COORD_PORT",
+                    "HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE",
+                    "TRANSFORMERS_OFFLINE", "TPU_NUM_HOSTS", "TPU_WORKER_ID",
+                    "TPU_HEAD_HOST", "JOB_COMPLETION_INDEX", "EVAL_COORD_PORT",
                     "EVAL_COORD_GRACE_S", "EVAL_COORD_POLL_S",
                     "EVAL_COORD_EXIT_RETRIES"):
             env.pop(key, None)
@@ -251,6 +255,7 @@ class EvalRecipeTest(unittest.TestCase):
                          "1800")
         self.assertEqual(recorded["TORCH_DEVICE_BACKEND_AUTOLOAD"], "")
         self.assertEqual(eval_env["TORCH_DEVICE_BACKEND_AUTOLOAD"], "0")
+        self.assertEqual(eval_env["HF_DATASETS_OFFLINE"], "")
         with tarfile.open(os.path.join(work, "eval_out.tar.gz")) as tar:
             names = tar.getnames()
         self.assertTrue(any("results_2026-01-01.json" in n for n in names),
@@ -639,6 +644,91 @@ class EvalRecipeTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("unknown key 'BOGUS'", proc.stderr)
+
+    def test_offline_missing_lm_eval_fails_fast_without_pip_or_server(self):
+        server_marker = os.path.join(self.root, "offline_server_ran.txt")
+        uv_marker = os.path.join(self.root, "offline_uv_ran.txt")
+        fake_bin = os.path.join(self.root, "offline_bin")
+        os.makedirs(fake_bin)
+        fake_uv = os.path.join(fake_bin, "uv")
+        with open(fake_uv, "w", encoding="utf-8") as fh:
+            fh.write(f"#!/bin/sh\necho ran > {uv_marker}\nexit 0\n")
+        os.chmod(fake_uv, 0o755)
+
+        # Shadow `lm_eval` with a broken module so `import lm_eval` fails even
+        # if the host Python happens to have `lm_eval` installed.
+        broken_py = os.path.join(self.root, "broken_pylib")
+        os.makedirs(broken_py)
+        with open(os.path.join(broken_py, "lm_eval.py"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("raise ImportError('no lm_eval in image')\n")
+
+        work = self._make_workdir(
+            "offline_no_lmeval",
+            f"echo started > {server_marker}",
+            "echo base_url",
+        )
+        for offline_var, offline_val in (
+            ("HF_HUB_OFFLINE", "1"),
+            ("HF_HUB_OFFLINE", "true"),
+            ("HF_DATASETS_OFFLINE", "1"),
+            ("TRANSFORMERS_OFFLINE", "1"),
+        ):
+            with self.subTest(offline_var=offline_var,
+                              offline_val=offline_val):
+                env = self._base_env({
+                    offline_var:
+                    offline_val,
+                    "PYTHONPATH":
+                    broken_py,
+                    "PATH":
+                    f"{fake_bin}:{os.environ.get('PATH', '')}",
+                })
+                proc = subprocess.run(
+                    ["bash", SCRIPT, "SERVED_MODEL_NAME=test/model"],
+                    cwd=work,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("lm_eval is not installed", proc.stderr)
+                self.assertIn("offline mode is active", proc.stderr)
+                self.assertIn("lm-eval[api]==0.5.0.dev1", proc.stderr)
+                self.assertFalse(os.path.exists(uv_marker))
+                self.assertFalse(os.path.exists(server_marker))
+
+    def test_offline_exports_hf_datasets_offline_to_eval(self):
+        port = _free_port()
+        env_out = os.path.join(self.root, "offline_srv_env.txt")
+        eval_env_out = os.path.join(self.root, "offline_eval_env.txt")
+        eval_marker = os.path.join(self.root, "offline_eval_ran.txt")
+        work = self._make_workdir(
+            "offline_happy",
+            f"python3 {self.fake_server} {port} {env_out}",
+            f"python3 {self.fake_eval} {eval_marker} 0 {eval_env_out} # base_url=${{EVAL_BASE_URL}}",
+        )
+        proc = subprocess.run(
+            [
+                "bash",
+                SCRIPT,
+                "SERVED_MODEL_NAME=test/model",
+                f"SERVER_PORT={port}",
+            ],
+            cwd=work,
+            env=self._base_env({"HF_HUB_OFFLINE": "1"}),
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        with open(eval_env_out, encoding="utf-8") as fh:
+            eval_env = dict(line.strip().split("=", 1) for line in fh
+                            if "=" in line)
+        self.assertEqual(eval_env["HF_DATASETS_OFFLINE"], "1")
 
 
 if __name__ == "__main__":

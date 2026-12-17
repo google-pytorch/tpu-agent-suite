@@ -55,15 +55,34 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY requirements-tpu.txt /tmp/tpu-agent-suite/requirements-tpu.txt
 
+ARG LM_EVAL_VERSION=0.5.0.dev1
+
 # We first record packages already included in the vLLM-TorchTPU base image in
 # base-constraints.txt, and we pass these as "constraints" to `pip install`, so
 # that `pip install` would only install packages that are *missing* in the base
-# image. If requirements-tpu.txt needs an incompatible version of something already
-# installed (torch, jax, libtpu, ...), pip fails the build instead of replacing it.
+# image. If requirements-tpu.txt or lm-eval needs an incompatible version of
+# something already installed (torch, jax, libtpu, ...), pip fails the build
+# instead of replacing it.
 RUN python3 -m pip list --format=freeze > /tmp/tpu-agent-suite/base-constraints.txt \
  && grep -i '^setuptools==' /tmp/tpu-agent-suite/base-constraints.txt > /tmp/tpu-agent-suite/overrides.txt \
  && (command -v uv || python3 -m pip install --no-cache-dir uv) \
  && uv pip install --system --no-cache \
       -c /tmp/tpu-agent-suite/base-constraints.txt \
       --override /tmp/tpu-agent-suite/overrides.txt \
-      -r /tmp/tpu-agent-suite/requirements-tpu.txt
+      -r /tmp/tpu-agent-suite/requirements-tpu.txt \
+      "lm-eval[api]==${LM_EVAL_VERSION}"
+
+# Pre-populate Hugging Face datasets with a pinned revision of
+# TIGER-Lab/MMLU-Pro so offline accuracy evaluations (`eval_recipe.sh`) load
+# `mmlu_pro` reproducibly with zero network access. Keep HF_HOME and
+# HF_HUB_CACHE unset so runtime drivers continue to place large model
+# checkpoints on /dev/shm or a shared PVC.
+ARG MMLU_PRO_REVISION=b189ec765aa7ed75c8acfea42df31fdae71f97be
+ENV HF_DATASETS_CACHE=/opt/tpu-agent-suite/hf-datasets
+RUN mkdir -p "${HF_DATASETS_CACHE}" \
+ && HF_HOME=/tmp/tpu-agent-suite/hf-home \
+      MMLU_PRO_REVISION="${MMLU_PRO_REVISION}" \
+      TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
+      python3 -c "import os, datasets; ds = datasets.load_dataset('TIGER-Lab/MMLU-Pro', revision=os.environ['MMLU_PRO_REVISION']); assert len(ds['test']) > 0 and len(ds['validation']) > 0" \
+ && rm -rf /tmp/tpu-agent-suite/hf-home \
+ && chmod -R a+rwX "${HF_DATASETS_CACHE}"
