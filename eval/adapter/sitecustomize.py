@@ -20,6 +20,7 @@ methods with secure permissions (chmod 600 for credentials).
 
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
 import json
@@ -52,9 +53,63 @@ except ImportError:
 # harbor imports without its `gke` extra; kubernetes then is not installed, and
 # no GKE trial can run, so there is nothing to patch.
 try:
+    import kubernetes.stream as _k8s_stream_pkg
     from kubernetes.stream import stream
+    from kubernetes.stream import ws_client as _k8s_ws_client
 except ImportError:
+    _k8s_stream_pkg = None
+    _k8s_ws_client = None
     stream = None
+
+# ------------------------------------------------------------------------------
+# Thread-Safe Kubernetes Stream Patch
+# ------------------------------------------------------------------------------
+# Upstream kubernetes.stream._websocket_request() mutates `api_client.request`
+# in place (`prev = api_client.request; api_client.request = ws_call; ...;
+# finally: api_client.request = prev`). If two threads call `stream()` on the
+# same CoreV1Api concurrently — or a thread is left running after an
+# `asyncio.wait_for` timeout cancels the awaiting coroutine — the second thread
+# saves `prev = ws_call` and restores it permanently. Every subsequent REST call
+# on that CoreV1Api (`read_namespaced_pod`, `delete_namespaced_pod`) then hits
+# `ws_client.websocket_call`, receives HTTP 200 OK instead of 101 Switching
+# Protocols, and crashes in `api_client.py` with:
+#   AttributeError: 'NoneType' object has no attribute 'decode'.
+#
+# Shallow-copying ApiClient and its API wrapper per call avoids mutating the
+# shared `api_client.request` altogether while keeping the same Configuration
+# and RESTClientObject (and auth token refresh state).
+if (_k8s_stream_pkg is not None and _k8s_ws_client is not None
+        and not getattr(_k8s_stream_pkg, "_eval_safe_stream_patched", False)):
+
+    def _safe_stream(api_method, *args, **kwargs):
+        api_obj = api_method.__self__
+        api_client = api_obj.api_client
+        try:
+            configuration = api_client.configuration
+        except AttributeError:
+            configuration = api_client.config
+        binary = kwargs.pop("binary", False)
+        ws_client_copy = copy.copy(api_client)
+        ws_client_copy.request = functools.partial(
+            _k8s_ws_client.websocket_call, configuration, binary=binary)
+        ws_api = copy.copy(api_obj)
+        ws_api.api_client = ws_client_copy
+        out = getattr(ws_api, api_method.__name__)(*args, **kwargs)
+        if binary and kwargs.get("_preload_content", True):
+            out = (out[2:-1].encode("latin1").decode("unicode_escape").encode(
+                "latin1"))
+        return out
+
+    _k8s_stream_submod = sys.modules.get("kubernetes.stream.stream")
+    if _k8s_stream_submod is not None:
+        _k8s_stream_submod.stream = _safe_stream
+    _k8s_stream_pkg.stream = _safe_stream
+    _k8s_stream_pkg._eval_safe_stream_patched = True
+
+    _gke_mod = sys.modules.get("harbor.environments.gke")
+    if _gke_mod is not None and hasattr(_gke_mod, "stream"):
+        _gke_mod.stream = _safe_stream
+    stream = _safe_stream
 
 HOST_REQUIREMENTS = "requirements-client.txt"
 # tpu-diagnostics accepts only the xprof release. Drop a system xprof-nightly,
@@ -692,7 +747,8 @@ if GKEEnvironment is not None and not getattr(
                         f" }} 2>/dev/null; for _ in $(seq 1 30); do"
                         f" kill -0 -- -$p 2>/dev/null || kill -0 $p"
                         f" 2>/dev/null || break; sleep 0.5; done; }}; true",
-                        user=user), 30)
+                        user=user,
+                        timeout_sec=30), 45)
             except Exception as e:
                 self.logger.warning(
                     f"[GKE-Exec-Adapter] Could not stop {run_dir} in pod"
@@ -738,7 +794,8 @@ if GKEEnvironment is not None and not getattr(
                                 _orig_gke_exec(
                                     self,
                                     f"rm -rf {shlex.quote(run_dir)}",
-                                    user=user), 30)
+                                    user=user,
+                                    timeout_sec=30), 45)
                         except Exception:
                             pass
                         return ExecResult(stdout=stdout,

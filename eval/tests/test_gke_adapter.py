@@ -23,8 +23,10 @@ import os
 import shutil
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -509,6 +511,7 @@ class _LocalPodExec:
     def __init__(self, cut: dict[int, object] | None = None):
         self.cut = cut or {}
         self.scripts: list[str] = []
+        self.calls: list[tuple[str, dict]] = []
 
     async def __call__(self,
                        environment,
@@ -518,6 +521,7 @@ class _LocalPodExec:
                        **kwargs) -> ExecResult:
         call = len(self.scripts)
         self.scripts.append(command)
+        self.calls.append((command, kwargs))
         if call in self.cut:
             outcome = self.cut[call]
             if isinstance(outcome, Exception):
@@ -554,11 +558,17 @@ class TestGkeDurableExecAdapter(unittest.TestCase):
             return asyncio.run(GKEEnvironment.exec(env, command, **kwargs))
 
     def test_output_and_status_pass_through(self) -> None:
-        result = self._exec(_LocalPodExec(), "echo out; echo err >&2; exit 3")
+        fake = _LocalPodExec()
+        result = self._exec(fake, "echo out; echo err >&2; exit 3")
         self.assertEqual(result.stdout, "out\n")
         self.assertEqual(result.stderr, "err\n")
         self.assertEqual(result.return_code, 3)
         self.assertEqual(list((self.temp_dir / "exec").iterdir()), [])
+        cleanup_timeouts = [
+            kw.get("timeout_sec") for cmd, kw in fake.calls
+            if cmd.startswith("rm -rf ")
+        ]
+        self.assertEqual(cleanup_timeouts, [30])
 
     def test_cut_stream_reported_as_success_is_reattached(self) -> None:
         # The CI failure: the agent's exec closed after 18 minutes with
@@ -597,10 +607,14 @@ class TestGkeDurableExecAdapter(unittest.TestCase):
 
     def test_timeout_stops_the_command(self) -> None:
         marker = self.temp_dir / "marker"
-        result = self._exec(_LocalPodExec(),
-                            f"sleep 3; touch {marker}",
-                            timeout_sec=1)
+        fake = _LocalPodExec()
+        result = self._exec(fake, f"sleep 3; touch {marker}", timeout_sec=1)
         self.assertEqual(result.return_code, 124)
+        kill_timeouts = [
+            kw.get("timeout_sec") for cmd, kw in fake.calls
+            if "kill -TERM" in cmd
+        ]
+        self.assertEqual(kill_timeouts, [30])
         time.sleep(3)
         self.assertFalse(marker.exists())
 
@@ -660,6 +674,112 @@ class TestGkeDurableExecAdapter(unittest.TestCase):
                 "CUSTOM": "1",
             },
         )
+
+
+class TestThreadSafeKubernetesStream(unittest.TestCase):
+    """Concurrent stream() calls must never mutate ApiClient.request."""
+
+    def test_concurrent_stream_preserves_api_client_request(self) -> None:
+        import harbor.environments.gke as gke_mod
+        import kubernetes.client as k8s_client
+        import kubernetes.stream as k8s_stream
+        from kubernetes.stream import ws_client
+
+        # Harbor's imported `stream` and `kubernetes.stream.stream` both point
+        # at the non-mutating wrapper installed by sitecustomize.
+        self.assertIs(gke_mod.stream, k8s_stream.stream)
+        self.assertIs(_ADAPTER.stream, k8s_stream.stream)
+
+        api = k8s_client.CoreV1Api(k8s_client.ApiClient())
+        orig_request = api.api_client.request
+        barrier = threading.Barrier(2)
+        seen_requests: list[object] = []
+
+        def fake_ws_call(configuration, method, url, **kwargs):
+            # Snapshot api.api_client.request while BOTH threads are inside
+            # stream() on the same CoreV1Api; upstream kubernetes would have
+            # overwritten api.api_client.request here and corrupted prev_request.
+            seen_requests.append(api.api_client.request)
+            barrier.wait(timeout=5)
+            return "ws-ok"
+
+        def worker() -> object:
+            return k8s_stream.stream(
+                api.connect_get_namespaced_pod_exec,
+                "demo-pod",
+                "default",
+                command=["true"],
+                stderr=True,
+                stdin=False,
+                stdout=True,
+                tty=False,
+                _preload_content=False,
+            )
+
+        with patch.object(ws_client,
+                          "websocket_call",
+                          side_effect=fake_ws_call):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(worker), pool.submit(worker)]
+                results = [f.result(timeout=10) for f in futures]
+
+        self.assertEqual(results, ["ws-ok", "ws-ok"])
+        self.assertEqual(len(seen_requests), 2)
+        for req_fn in seen_requests:
+            self.assertEqual(req_fn, orig_request)
+        self.assertEqual(api.api_client.request, orig_request)
+        self.assertNotIn("request", api.api_client.__dict__)
+
+    def test_binary_stream_passes_flag_and_decodes_preloaded_bytes(
+            self) -> None:
+        import kubernetes.client as k8s_client
+        import kubernetes.stream as k8s_stream
+        from kubernetes.stream import ws_client
+
+        api = k8s_client.CoreV1Api(k8s_client.ApiClient())
+        orig_request = api.api_client.request
+        raw_client = object()
+        payload = b"\x00\xfftar\nbytes"
+        seen_binary: list[object] = []
+
+        def fake_ws_call(configuration, method, url, **kwargs):
+            seen_binary.append(kwargs.get("binary"))
+            if not kwargs.get("_preload_content", True):
+                return raw_client
+            return ws_client.WSResponse(data=payload, status=200)
+
+        with patch.object(ws_client,
+                          "websocket_call",
+                          side_effect=fake_ws_call):
+            unpreloaded = k8s_stream.stream(
+                api.connect_get_namespaced_pod_exec,
+                "demo-pod",
+                "default",
+                command=["tar"],
+                stderr=True,
+                stdin=False,
+                stdout=True,
+                tty=False,
+                binary=True,
+                _preload_content=False,
+            )
+            preloaded = k8s_stream.stream(
+                api.connect_get_namespaced_pod_exec,
+                "demo-pod",
+                "default",
+                command=["tar"],
+                stderr=True,
+                stdin=False,
+                stdout=True,
+                tty=False,
+                binary=True,
+            )
+
+        self.assertIs(unpreloaded, raw_client)
+        self.assertEqual(preloaded, payload)
+        self.assertEqual(seen_binary, [True, True])
+        self.assertEqual(api.api_client.request, orig_request)
+        self.assertNotIn("request", api.api_client.__dict__)
 
 
 class TestHostRequirementsInstall(unittest.TestCase):
