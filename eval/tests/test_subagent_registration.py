@@ -65,13 +65,29 @@ class TestSubagentRegistration(unittest.TestCase):
                 encoding="utf-8",
             )
 
+    def _write_codex_agents(self, directory: pathlib.Path,
+                            names: list[str]) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (directory / f"{name}.toml").write_text(
+                f'name = "{name}"\ndescription = "Agent {name}"\n',
+                encoding="utf-8",
+            )
+
+    def _write_codex_log(self, path: pathlib.Path, extra: str = "") -> None:
+        event = json.dumps({"type": "thread.started", "thread_id": "t1"})
+        path.write_text(f"{event}\n{extra}", encoding="utf-8")
+
     def _run_check(self, **overrides) -> tuple[bool, list[str]]:
         missing = self.tmp / "missing"
         missing_dir = self.tmp / "missing_dir"
         patches = {
             "_BUILD_MANIFESTS": str(self.manifest),
+            "_AGENT_LOG_DIR": missing_dir,
             "_CLAUDE_LOG": missing,
             "_CLAUDE_AGENT_DIRS": (missing_dir, ),
+            "_CODEX_LOG": missing,
+            "_CODEX_AGENT_DIRS": (missing_dir, ),
             "_AGY_STREAM": missing,
             "_AGY_ERR": missing,
             "_AGY_AGENT_DIRS": (missing_dir, ),
@@ -192,6 +208,169 @@ class TestSubagentRegistration(unittest.TestCase):
         )
         self.assertFalse(ok)
         self.assertTrue(any("unreachable" in i for i in issues), issues)
+
+    def test_codex_full_roster_passes(self) -> None:
+        agents_dir = self.tmp / "codex_agents"
+        self._write_codex_agents(agents_dir, self.agents)
+        codex_log = self.tmp / "codex.txt"
+        self._write_codex_log(codex_log)
+        ok, issues = self._run_check(
+            _CODEX_LOG=codex_log,
+            _CODEX_AGENT_DIRS=(agents_dir, ),
+        )
+        self.assertTrue(ok, issues)
+
+    def test_codex_missing_runtime_log_fails(self) -> None:
+        agents_dir = self.tmp / "codex_agents"
+        self._write_codex_agents(agents_dir, self.agents)
+        ok, issues = self._run_check(_CODEX_AGENT_DIRS=(agents_dir, ))
+        self.assertFalse(ok)
+        self.assertTrue(
+            any("no Codex JSON runtime event" in i for i in issues),
+            issues,
+        )
+
+    def test_codex_runtime_log_without_valid_json_event_fails(self) -> None:
+        agents_dir = self.tmp / "codex_agents"
+        self._write_codex_agents(agents_dir, self.agents)
+        codex_log = self.tmp / "codex.txt"
+        codex_log.write_text(
+            'plain text error\n{"status": "missing-type"}\n{"type": ""}\n',
+            encoding="utf-8",
+        )
+        ok, issues = self._run_check(
+            _CODEX_LOG=codex_log,
+            _CODEX_AGENT_DIRS=(agents_dir, ),
+        )
+        self.assertFalse(ok)
+        self.assertTrue(
+            any("no Codex JSON runtime event" in i for i in issues),
+            issues,
+        )
+
+    def test_codex_missing_agent_dir_fails(self) -> None:
+        codex_log = self.tmp / "codex.txt"
+        self._write_codex_log(codex_log)
+        ok, issues = self._run_check(_CODEX_LOG=codex_log)
+        self.assertFalse(ok)
+        self.assertTrue(
+            any("Codex agent directory not found" in i for i in issues),
+            issues,
+        )
+
+    def test_codex_missing_agent_toml_fails(self) -> None:
+        agents_dir = self.tmp / "codex_agents"
+        self._write_codex_agents(agents_dir, self.agents[:-1])
+        codex_log = self.tmp / "codex.txt"
+        self._write_codex_log(codex_log)
+        ok, issues = self._run_check(
+            _CODEX_LOG=codex_log,
+            _CODEX_AGENT_DIRS=(agents_dir, ),
+        )
+        self.assertFalse(ok)
+        self.assertTrue(
+            any("missing" in i and "tpu-model-onboarding.toml" in i
+                for i in issues),
+            issues,
+        )
+
+    def test_codex_mismatched_name_and_empty_description_fail(self) -> None:
+        agents_dir = self.tmp / "codex_agents"
+        self._write_codex_agents(agents_dir, self.agents)
+        (agents_dir / "tpu-model-onboarding.toml").write_text(
+            'name = "wrong-name"\ndescription = "   "\n',
+            encoding="utf-8",
+        )
+        codex_log = self.tmp / "codex.txt"
+        self._write_codex_log(codex_log)
+        ok, issues = self._run_check(
+            _CODEX_LOG=codex_log,
+            _CODEX_AGENT_DIRS=(agents_dir, ),
+        )
+        self.assertFalse(ok)
+        self.assertTrue(any("wrong-name" in i for i in issues), issues)
+        self.assertTrue(any("empty description" in i for i in issues), issues)
+
+    def test_codex_bad_toml_fails(self) -> None:
+        agents_dir = self.tmp / "codex_agents"
+        self._write_codex_agents(agents_dir, self.agents)
+        (agents_dir / "tpu-model-onboarding.toml").write_text(
+            'name = "tpu-model-onboarding\ndescription = broken\n',
+            encoding="utf-8",
+        )
+        codex_log = self.tmp / "codex.txt"
+        self._write_codex_log(codex_log)
+        ok, issues = self._run_check(
+            _CODEX_LOG=codex_log,
+            _CODEX_AGENT_DIRS=(agents_dir, ),
+        )
+        self.assertFalse(ok)
+        self.assertTrue(
+            any("tpu-model-onboarding.toml" in i and "invalid TOML" in i
+                for i in issues),
+            issues,
+        )
+
+    def test_codex_unreachable_error_in_log_fails(self) -> None:
+        agents_dir = self.tmp / "codex_agents"
+        self._write_codex_agents(agents_dir, self.agents)
+        codex_log = self.tmp / "codex.txt"
+        self._write_codex_log(
+            codex_log,
+            "Error: agent type 'tpu-model-onboarding' not found\n",
+        )
+        ok, issues = self._run_check(
+            _CODEX_LOG=codex_log,
+            _CODEX_AGENT_DIRS=(agents_dir, ),
+        )
+        self.assertFalse(ok)
+        self.assertTrue(any("unreachable" in i for i in issues), issues)
+
+    def test_codex_command_log_parse_error_fails(self) -> None:
+        agents_dir = self.tmp / "codex_agents"
+        self._write_codex_agents(agents_dir, self.agents)
+        for fname in ("stderr.txt", "stdout.txt"):
+            log_dir = self.tmp / f"agent_logs_{fname}"
+            cmd_dir = log_dir / "command-0"
+            cmd_dir.mkdir(parents=True, exist_ok=True)
+            (cmd_dir / fname).write_text(
+                "failed to load agent tpu-model-onboarding\n",
+                encoding="utf-8",
+            )
+            codex_log = log_dir / "codex.txt"
+            self._write_codex_log(codex_log)
+            ok, issues = self._run_check(
+                _AGENT_LOG_DIR=log_dir,
+                _CODEX_LOG=codex_log,
+                _CODEX_AGENT_DIRS=(agents_dir, ),
+            )
+            self.assertFalse(ok, fname)
+            self.assertTrue(
+                any(fname in i and "parse-error" in i for i in issues),
+                issues,
+            )
+
+    def test_codex_supervisor_log_error_fails(self) -> None:
+        agents_dir = self.tmp / "codex_agents"
+        self._write_codex_agents(agents_dir, self.agents)
+        codex_log = self.tmp / "codex.txt"
+        self._write_codex_log(codex_log)
+        sup_log = self.tmp / "session_supervisor.log"
+        sup_log.write_text(
+            "agent type 'tpu-model-onboarding' not found\n",
+            encoding="utf-8",
+        )
+        ok, issues = self._run_check(
+            _CODEX_LOG=codex_log,
+            _CODEX_AGENT_DIRS=(agents_dir, ),
+            _SUPERVISOR_LOG=sup_log,
+        )
+        self.assertFalse(ok)
+        self.assertTrue(
+            any("session_supervisor.log" in i and "unreachable" in i
+                for i in issues),
+            issues,
+        )
 
 
 if __name__ == "__main__":

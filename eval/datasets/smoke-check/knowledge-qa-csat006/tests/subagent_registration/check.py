@@ -20,15 +20,22 @@ due to malformed YAML frontmatter or an incompatible discovery layout.
 This criterion verifies the entire compiled roster (`tpu-agent-suite-build.json`
 `contracts`) in the live trial container:
 
-1. Every expected suite agent has a staged `<agent>.md` file in the active
-   harness's discovery directory with a matching `name` (and on Antigravity,
-   strictly valid YAML frontmatter with a non-empty `description`).
+1. Every expected suite agent has a staged `<agent>.md` (Claude Code,
+   Antigravity) or `<agent>.toml` (Codex) file in the active harness's
+   discovery directory with a matching `name` (and on Antigravity/Codex,
+   strictly valid YAML frontmatter or TOML with a non-empty `description`).
 2. On Claude Code, the live `system/init` event in `/logs/agent/claude-code.txt`
    registers 100% of the expected suite agents.
 3. On Antigravity, the live `init` event in `/logs/agent/antigravity-stream.jsonl`
    shows the harness booted with `invoke_subagent` available, and stderr/logs
    contain no agent parse/load failures.
-4. No `"not found or not allowed to be invoked"` or `"agent type ... not found"`
+4. On Codex, every `<agent>.toml` staged under `/workspace/.codex/agents` (or
+   `/root/.codex/agents`; Harbor deletes `$CODEX_HOME=/tmp/codex-home` in its
+   `finally` cleanup before verification runs) is valid TOML with matching
+   `name` and non-empty `description`, `/logs/agent/codex.txt` contains a live
+   `codex exec --json` event, and Codex/Harbor command logs contain no agent
+   parse/load failures.
+5. No `"not found or not allowed to be invoked"` or `"agent type ... not found"`
    errors appear in the trial's agent logs.
 """
 
@@ -37,6 +44,7 @@ from __future__ import annotations
 import glob
 import json
 import re
+import tomllib
 from pathlib import Path
 
 import yaml
@@ -47,13 +55,23 @@ except ImportError:  # unit tests without rewardkit installed
     _criterion = None
 
 _BUILD_MANIFESTS = "/root/.tpu-agent-suite/packages/*/tpu-agent-suite-build.json"
-_CLAUDE_LOG = Path("/logs/agent/claude-code.txt")
-_AGY_STREAM = Path("/logs/agent/antigravity-stream.jsonl")
-_AGY_ERR = Path("/logs/agent/antigravity-cli.err")
-_SUPERVISOR_LOG = Path("/logs/agent/session_supervisor.log")
+_AGENT_LOG_DIR = Path("/logs/agent")
+_CLAUDE_LOG = _AGENT_LOG_DIR / "claude-code.txt"
+_CODEX_LOG = _AGENT_LOG_DIR / "codex.txt"
+_AGY_STREAM = _AGENT_LOG_DIR / "antigravity-stream.jsonl"
+_AGY_ERR = _AGENT_LOG_DIR / "antigravity-cli.err"
+_SUPERVISOR_LOG = _AGENT_LOG_DIR / "session_supervisor.log"
 _CLAUDE_AGENT_DIRS = (
     Path("/workspace/.claude/agents"),
     Path("/root/.claude/agents"),
+)
+# Harbor's Codex.run() removes $CODEX_HOME (/tmp/codex-home) in its finally
+# block before the verifier runs; /workspace/.codex/agents (project scope,
+# bridged into $CODEX_HOME by eval/adapter/sitecustomize.py) and
+# /root/.codex/agents (user scope) are the staged directories that persist.
+_CODEX_AGENT_DIRS = (
+    Path("/workspace/.codex/agents"),
+    Path("/root/.codex/agents"),
 )
 _AGY_AGENT_DIRS = (
     Path("/workspace/.agents/agents"),
@@ -101,11 +119,35 @@ def _parse_frontmatter(md_path: Path) -> tuple[dict | None, str]:
     return parsed, ""
 
 
-def _find_agent_dir(candidates: tuple[Path, ...]) -> Path | None:
+def _find_agent_dir(candidates: tuple[Path, ...],
+                    pattern: str = "*.md") -> Path | None:
     for directory in candidates:
-        if directory.is_dir() and any(directory.glob("*.md")):
+        if directory.is_dir() and any(directory.glob(pattern)):
             return directory
     return None
+
+
+def _check_staged_toml_files(agent_dir: Path, expected: set[str]) -> list[str]:
+    errors: list[str] = []
+    for name in sorted(expected):
+        toml_path = agent_dir / f"{name}.toml"
+        if not toml_path.is_file():
+            errors.append(f"missing {toml_path}")
+            continue
+        try:
+            parsed = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            errors.append(f"{toml_path.name}: invalid TOML: {exc}")
+            continue
+        raw_name = parsed.get("name")
+        toml_name = raw_name.strip() if isinstance(raw_name, str) else ""
+        if toml_name != name:
+            errors.append(f"{toml_path.name}: name {raw_name!r} != {name!r}")
+        raw_desc = parsed.get("description")
+        desc = raw_desc.strip() if isinstance(raw_desc, str) else ""
+        if not desc:
+            errors.append(f"{toml_path.name}: empty description")
+    return errors
 
 
 def _check_staged_files(agent_dir: Path, expected: set[str], *,
@@ -197,6 +239,35 @@ def _check_logs_for_errors(paths: list[Path]) -> list[str]:
     return findings
 
 
+def _codex_has_runtime_event(log_path: Path) -> bool:
+    """Whether `codex exec --json` emitted at least one JSON event object."""
+    if not log_path.is_file():
+        return False
+    for line in log_path.read_text(encoding="utf-8",
+                                   errors="replace").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            ev_type = ev.get("type")
+            if isinstance(ev_type, str) and ev_type:
+                return True
+    return False
+
+
+def _codex_command_logs(log_dir: Path) -> list[Path]:
+    if not log_dir.is_dir():
+        return []
+    return [
+        *sorted(log_dir.glob("command-*/stdout.txt")),
+        *sorted(log_dir.glob("command-*/stderr.txt")),
+    ]
+
+
 def check_registration() -> tuple[bool, list[str]]:
     expected = expected_roster()
     if not expected:
@@ -204,6 +275,8 @@ def check_registration() -> tuple[bool, list[str]]:
 
     issues: list[str] = []
     is_claude = _CLAUDE_LOG.is_file() or _find_agent_dir(_CLAUDE_AGENT_DIRS)
+    is_codex = (_CODEX_LOG.is_file()
+                or _find_agent_dir(_CODEX_AGENT_DIRS, "*.toml"))
     is_agy = (_AGY_STREAM.is_file() or _AGY_ERR.is_file()
               or _find_agent_dir(_AGY_AGENT_DIRS))
 
@@ -224,6 +297,20 @@ def check_registration() -> tuple[bool, list[str]]:
                     f"Claude Code init registered {len(expected) - len(missing)}/"
                     f"{len(expected)} suite agents; missing: {missing}")
         issues.extend(_check_logs_for_errors([_CLAUDE_LOG, _SUPERVISOR_LOG]))
+    elif is_codex:
+        agent_dir = _find_agent_dir(_CODEX_AGENT_DIRS, "*.toml")
+        if agent_dir is None:
+            issues.append("Codex agent directory not found")
+        else:
+            issues.extend(_check_staged_toml_files(agent_dir, expected))
+        if not _codex_has_runtime_event(_CODEX_LOG):
+            issues.append(f"no Codex JSON runtime event found in {_CODEX_LOG}")
+        issues.extend(
+            _check_logs_for_errors([
+                _CODEX_LOG,
+                *_codex_command_logs(_AGENT_LOG_DIR),
+                _SUPERVISOR_LOG,
+            ]))
     elif is_agy:
         agent_dir = _find_agent_dir(_AGY_AGENT_DIRS)
         if agent_dir is None:
@@ -243,7 +330,8 @@ def check_registration() -> tuple[bool, list[str]]:
             _check_logs_for_errors([_AGY_ERR, _AGY_STREAM, _SUPERVISOR_LOG]))
     else:
         issues.append(
-            "could not identify active harness (Claude Code or Antigravity)")
+            "could not identify active harness (Claude Code, Codex, or Antigravity)"
+        )
 
     print(f"subagent_registration: expected {len(expected)} suite agents")
     if issues:
