@@ -35,7 +35,6 @@ from framework import agent_contracts
 REPO = pathlib.Path(__file__).resolve().parents[2]
 SOURCE = REPO / "eval" / "verifiers" / "common" / "schema_compliance.py"
 TPU_INFERENCE_VLLM = REPO / "eval" / "datasets" / "tpu-inference-vllm"
-NIGHTLY_FUNCTIONAL = REPO / "eval" / "datasets" / "nightly-functional"
 SMOKE_CHECK = REPO / "eval" / "datasets" / "smoke-check"
 ONBOARD_DIR = REPO / "eval" / "verifiers" / "onboard"
 HILLCLIMB_DIR = REPO / "eval" / "verifiers" / "onboard_hillclimb"
@@ -283,7 +282,6 @@ class CopiesTest(unittest.TestCase):
             *(TPU_INFERENCE_VLLM / task / "tests"
               for task in INFERENCE_CARRIERS),
             SMOKE_CHECK / "knowledge-qa-csat006" / "tests",
-            NIGHTLY_FUNCTIONAL / "tpu-diagnostics" / "tests",
         ]
         for tests in all_tests:
             copy = tests / "schema_compliance" / "check.py"

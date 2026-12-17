@@ -25,21 +25,27 @@ import unittest
 from unittest import mock
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-NIGHTLY = REPO / "eval" / "datasets" / "nightly-functional"
+FUNCTIONAL_VERIFIERS = REPO / "eval" / "verifiers" / "functional"
 SMOKE = REPO / "eval" / "datasets" / "smoke-check"
 TRIAGE_VERIFIERS = REPO / "eval" / "verifiers" / "workload_triage"
 
-UNIT_TASKS = (
-    NIGHTLY / "torch-inference-coder",
-    NIGHTLY / "torch-benchmark-coder",
-    NIGHTLY / "engine-compatibility",
-    NIGHTLY / "remote-tpu-runner",
-    NIGHTLY / "smart-hf-search",
-    SMOKE / "preflight-check",
+UNIT_CHECK_PATHS = (
+    ("torch-inference-coder",
+     FUNCTIONAL_VERIFIERS / "torch_inference_coder.py"),
+    ("torch-benchmark-coder",
+     FUNCTIONAL_VERIFIERS / "torch_benchmark_coder.py"),
+    ("engine-compatibility", FUNCTIONAL_VERIFIERS / "engine_compatibility.py"),
+    ("remote-tpu-runner", FUNCTIONAL_VERIFIERS / "remote_tpu_runner.py"),
+    ("smart-hf-search", FUNCTIONAL_VERIFIERS / "smart_hf_search.py"),
+    ("preflight-check",
+     SMOKE / "preflight-check" / "tests" / "command_executed" / "check.py"),
 )
 
 
-def _load_check(path: pathlib.Path, steps: list[dict]):
+def _load_check(path: pathlib.Path, steps: list[dict], logs_dir: pathlib.Path):
+    trajectory = logs_dir / "agent" / "trajectory.json"
+    trajectory.parent.mkdir(parents=True, exist_ok=True)
+    trajectory.write_text(json.dumps({"steps": steps}), encoding="utf-8")
     rk = types.ModuleType("rewardkit")
     rk.criterion = lambda **_: (lambda fn: fn)
     rk_crit = types.ModuleType("rewardkit.criteria")
@@ -65,13 +71,20 @@ def _load_check(path: pathlib.Path, steps: list[dict]):
 class UnitEvalChecksTest(unittest.TestCase):
 
     def setUp(self):
-        self.workspace = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.workspace, ignore_errors=True)
+        self.tmpdir = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.workspace = self.tmpdir / "workspace"
+        self.logs_dir = self.tmpdir / "logs"
+        self.workspace.mkdir()
+        self.logs_dir.mkdir()
         p = mock.patch.object(pathlib.Path,
                               "home",
                               return_value=self.workspace)
         p.start()
         self.addCleanup(p.stop)
+        env = mock.patch.dict(os.environ, {"LOGS_DIR": str(self.logs_dir)})
+        env.start()
+        self.addCleanup(env.stop)
 
     def test_delegation_prompt_alone_never_passes_command_executed(self):
         prompt_only = [{
@@ -88,50 +101,51 @@ class UnitEvalChecksTest(unittest.TestCase):
                 },
             }]
         }]
-        for task_dir in UNIT_TASKS:
-            path = task_dir / "tests" / "command_executed" / "check.py"
-            with self.subTest(task=task_dir.name):
+        for task_name, path in UNIT_CHECK_PATHS:
+            with self.subTest(task=task_name):
                 self.assertFalse(
-                    _load_check(path, prompt_only).check_command_executed(
-                        self.workspace))
+                    _load_check(path, prompt_only,
+                                self.logs_dir).check_command_executed(
+                                    self.workspace))
 
     def test_command_executed_task_specific_validation(self):
         # 1. torch-inference-coder
-        inf_path = (NIGHTLY / "torch-inference-coder" / "tests" /
-                    "command_executed" / "check.py")
+        inf_path = FUNCTIONAL_VERIFIERS / "torch_inference_coder.py"
         server_file = self.workspace / "fastapi_server.py"
         server_file.write_text("raise NotImplementedError()", encoding="utf-8")
         self.assertFalse(
-            _load_check(inf_path, []).check_command_executed(self.workspace))
+            _load_check(inf_path, [],
+                        self.logs_dir).check_command_executed(self.workspace))
         server_file.write_text(
             "from transformers import AutoModelForCausalLM, AutoTokenizer\n"
             "device = get_device('tpu')\n",
             encoding="utf-8",
         )
         self.assertTrue(
-            _load_check(inf_path, []).check_command_executed(self.workspace))
+            _load_check(inf_path, [],
+                        self.logs_dir).check_command_executed(self.workspace))
 
         # 2. torch-benchmark-coder
-        bench_path = (NIGHTLY / "torch-benchmark-coder" / "tests" /
-                      "command_executed" / "check.py")
+        bench_path = FUNCTIONAL_VERIFIERS / "torch_benchmark_coder.py"
         bench_file = self.workspace / "benchmark_tpu.py"
         bench_file.write_text(
             "raise NotImplementedError('Bespoke loader not implemented.')",
             encoding="utf-8",
         )
         self.assertFalse(
-            _load_check(bench_path, []).check_command_executed(self.workspace))
+            _load_check(bench_path, [],
+                        self.logs_dir).check_command_executed(self.workspace))
         bench_file.write_text(
             "from transformers import AutoModelForCausalLM, AutoTokenizer\n"
             "device = get_device('tpu')\nrun_benchmark_pass()\n",
             encoding="utf-8",
         )
         self.assertTrue(
-            _load_check(bench_path, []).check_command_executed(self.workspace))
+            _load_check(bench_path, [],
+                        self.logs_dir).check_command_executed(self.workspace))
 
         # 3. engine-compatibility
-        ec_path = (NIGHTLY / "engine-compatibility" / "tests" /
-                   "command_executed" / "check.py")
+        ec_path = FUNCTIONAL_VERIFIERS / "engine_compatibility.py"
         self.assertTrue(
             _load_check(
                 ec_path,
@@ -145,6 +159,7 @@ class UnitEvalChecksTest(unittest.TestCase):
                         },
                     }]
                 }],
+                self.logs_dir,
             ).check_command_executed(self.workspace))
         self.assertFalse(
             _load_check(
@@ -168,11 +183,11 @@ class UnitEvalChecksTest(unittest.TestCase):
                         },
                     ]
                 }],
+                self.logs_dir,
             ).check_command_executed(self.workspace))
 
         # 4. remote-tpu-runner
-        rtr_path = (NIGHTLY / "remote-tpu-runner" / "tests" /
-                    "command_executed" / "check.py")
+        rtr_path = FUNCTIONAL_VERIFIERS / "remote_tpu_runner.py"
         self.assertTrue(
             _load_check(
                 rtr_path,
@@ -190,6 +205,7 @@ class UnitEvalChecksTest(unittest.TestCase):
                         }]
                     },
                 }],
+                self.logs_dir,
             ).check_command_executed(self.workspace))
         self.assertFalse(
             _load_check(
@@ -208,6 +224,7 @@ class UnitEvalChecksTest(unittest.TestCase):
                         }]
                     },
                 }],
+                self.logs_dir,
             ).check_command_executed(self.workspace))
 
 

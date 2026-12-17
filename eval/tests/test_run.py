@@ -1854,15 +1854,15 @@ class TestResolveTaskArg(unittest.TestCase):
     def test_apply_tasks_selects_all_as_one_job(self) -> None:
         config = {"job_name": "x", "datasets": [{"path": "old"}]}
         apply_tasks(config, [
-            "nightly-functional/smart-hf-search",
-            "nightly-functional/remote-tpu-runner",
+            "smoke-check/preflight-check",
+            "smoke-check/knowledge-qa-csat006",
         ])
         self.assertEqual(config["tasks"], [
             {
-                "path": "eval/datasets/nightly-functional/smart-hf-search"
+                "path": "eval/datasets/smoke-check/preflight-check"
             },
             {
-                "path": "eval/datasets/nightly-functional/remote-tpu-runner"
+                "path": "eval/datasets/smoke-check/knowledge-qa-csat006"
             },
         ])
         self.assertNotIn("datasets", config)
@@ -1870,20 +1870,20 @@ class TestResolveTaskArg(unittest.TestCase):
     def test_apply_tasks_collapses_duplicates(self) -> None:
         config = {"job_name": "x"}
         apply_tasks(config, [
-            "nightly-functional/remote-tpu-runner",
-            "eval/datasets/nightly-functional/remote-tpu-runner",
+            "smoke-check/preflight-check",
+            "eval/datasets/smoke-check/preflight-check",
         ])
         self.assertEqual(
             config["tasks"],
             [{
-                "path": "eval/datasets/nightly-functional/remote-tpu-runner"
+                "path": "eval/datasets/smoke-check/preflight-check"
             }])
 
     def test_apply_tasks_unknown_task_raises(self) -> None:
         with self.assertRaises(RuntimeError):
             apply_tasks({}, [
-                "nightly-functional/remote-tpu-runner",
-                "nightly-functional/nope",
+                "smoke-check/preflight-check",
+                "smoke-check/nope",
             ])
 
     def test_parser_accepts_several_tasks(self) -> None:

@@ -11,27 +11,28 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Tests for nightly-functional/numerical-parity checks (tests/checks/checks.py)."""
+"""Tests for eval/verifiers/functional/numerical_parity.py."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Stub rewardkit before importing checks
 _rk = types.ModuleType("rewardkit")
 _rk.criterion = lambda **_: (lambda fn: fn)
 sys.modules.setdefault("rewardkit", _rk)
 
-_CHECKS_PATH = (Path(__file__).resolve().parents[1] / "datasets" /
-                "nightly-functional" / "numerical-parity" / "tests" /
-                "checks" / "checks.py")
+_CHECKS_PATH = (Path(__file__).resolve().parents[1] / "verifiers" /
+                "functional" / "numerical_parity.py")
 _spec = importlib.util.spec_from_file_location("numerical_parity_checks",
                                                _CHECKS_PATH)
 checks = importlib.util.module_from_spec(_spec)
@@ -41,8 +42,15 @@ _spec.loader.exec_module(checks)
 class NumericalParityChecksTest(unittest.TestCase):
 
     def setUp(self) -> None:
-        self.workspace = Path(tempfile.mkdtemp(prefix="test_num_parity_"))
-        self.addCleanup(shutil.rmtree, self.workspace, ignore_errors=True)
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="test_num_parity_"))
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.workspace = self.tmpdir / "workspace"
+        self.logs_dir = self.tmpdir / "logs"
+        self.workspace.mkdir()
+        self.logs_dir.mkdir()
+        env = mock.patch.dict(os.environ, {"LOGS_DIR": str(self.logs_dir)})
+        env.start()
+        self.addCleanup(env.stop)
 
     def _write_trajectory(self, commands: list[str]) -> None:
         steps = []
@@ -55,9 +63,9 @@ class NumericalParityChecksTest(unittest.TestCase):
                     },
                 }]
             })
-        (self.workspace / "trajectory.json").write_text(json.dumps(
-            {"steps": steps}),
-                                                        encoding="utf-8")
+        trajectory = self.logs_dir / "agent" / "trajectory.json"
+        trajectory.parent.mkdir(parents=True, exist_ok=True)
+        trajectory.write_text(json.dumps({"steps": steps}), encoding="utf-8")
 
     def test_ran_on_tpu_accepts_compute_run_and_kubectl(self) -> None:
         for cmd in (
