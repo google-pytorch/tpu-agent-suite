@@ -76,8 +76,8 @@ clarify which workload you meant before planning.
 
 | You want to... | Routed to | Example |
 | :--- | :--- | :--- |
-| Run a HuggingFace PyTorch model for inference on TPU, benchmark it, or serve it | `tpu-model-onboarding` | *"Onboard Qwen/Qwen3.8-27B to run as a vLLM inference server on Cloud TPU using the torch_tpu backend. Send it a test completion request, then benchmark it and report TTFT, ITL and throughput in a table."* |
-| Serve, sweep-benchmark, accuracy-gate, or stop multi-arm vLLM servers on container-job backends such as `gke_job` | `tpu-serving-bench` | *"Benchmark this patched vLLM image against the baseline image on Qwen/Qwen3-32B across concurrency levels and check the MMLU-Pro accuracy gate."* |
+| Run a HuggingFace PyTorch model for inference on TPU, benchmark it, or serve it | `tpu-model-onboarding`, then `tpu-serving-bench` for vLLM serving and benchmarking | *"Onboard Qwen/Qwen3.8-27B to run as a vLLM inference server on Cloud TPU using the torch_tpu backend. Send it a test completion request, then benchmark it and report TTFT, ITL and throughput in a table."* |
+| Serve, benchmark, accuracy-gate, or stop vLLM servers; accuracy checks (MMLU-Pro), multi-arm patched requests, and any arm that specifies a container image, a `vllm_torchtpu` git ref or a hill-climb candidate need a container-job backend such as `gke_job` | `tpu-serving-bench` | *"Benchmark this patched vLLM image against the baseline image on Qwen/Qwen3-32B across concurrency levels and check the MMLU-Pro accuracy gate."* |
 | Optimize a forward-only custom Pallas TPU kernel | `tpu-kernel-development` | *"Optimize this custom Pallas flash-attention kernel for TPU v5e and run a self-refinement benchmark loop."* |
 | Analyze an existing XProf profile (inference or training), or capture one on a served model | `tpu-diagnostics` | *"Analyze the XProf profile at /path/to/profile and identify memory bottlenecks and TPU compute utilization."* |
 | Get a cited fact about TPU hardware, runtimes, or frameworks | `tpu-knowledge-base` | *"How much HBM does a TPU v6e chip have? Cite the source."* |

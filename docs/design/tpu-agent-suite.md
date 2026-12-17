@@ -45,9 +45,9 @@ questions with a citation.
 
 | Specialist | What it does | How it works |
 | --- | --- | --- |
-| tpu-model-onboarding | The onboarding workflow: check the hardware, find candidate models, run preflight checks, benchmark or deploy, and report. | Follows a fixed checklist. Each step's details live in a reference. |
+| tpu-model-onboarding | The onboarding workflow: check the hardware, find candidate models, run preflight checks, benchmark or deploy, and report. | Follows a fixed checklist. Each step's details live in a reference. For vLLM, it prepares the deployment and `tpu-agent` sends the serving and benchmarking to `tpu-serving-bench`. |
 | tpu-unwiring | Replaces CUDA-only code in a model with native PyTorch, and proves the patch works by running it. | Patches, runs and fixes until the model runs. |
-| tpu-serving-bench | Serves, sweep-benchmarks, accuracy-checks (MMLU-Pro), and stops multi-arm vLLM servers on `isolated_container_jobs` backends. | Runs deterministic arm sweeps and delegates server trace capture to `tpu-diagnostics`. |
+| tpu-serving-bench | Serves, benchmarks, accuracy-checks, and stops vLLM servers across compute backends. Accuracy checks(MMLU-Pro), multi-arm patched requests, and any arm that specifies a container image, a `vllm_torchtpu` git ref or a hill-climb candidate need an `isolated_container_jobs` backend such as `gke_job`. | Runs deterministic arm sweeps and delegates server trace capture to `tpu-diagnostics`. |
 | tpu-kernel-development | Converts one computation into a fast Pallas kernel. | Coordinates `analyze-cuda-reference` and `kernel-worker` over a fixed iteration budget, keeping state on disk. |
 | tpu-diagnostics | Captures and reads XProf traces. | Returns exactly the metrics requested. |
 | tpu-knowledge-base | Answers a factual question with a citation. | Looks the question up in an index of public sources, fetches one page, and returns its URL. |
