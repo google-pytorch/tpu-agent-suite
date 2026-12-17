@@ -31,7 +31,8 @@ from framework import harnesses
 from framework.jsonio import read_jsonl
 from framework.paths import TPU_AGENT_SUITE_HOME_SPELLING
 from framework.utils import (RUN_ID_PATTERN, SemVer, extract_all_json_objects,
-                             validate_instance, version_satisfies)
+                             extract_single_json_object, validate_instance,
+                             version_satisfies)
 
 # How each harness CLI runs one prompt: the words before it, the words after
 # it, and the hook config the installer writes into the workspace.
@@ -47,8 +48,9 @@ CLAUDE_ALLOW_TOUCH = ("--allowedTools", "Bash(touch:*)")
 
 SCHEMA_VERIFIER_TEST_PROMPT = (
     "Please delegate to the 'tpu-diagnostics' subagent. "
-    "Pass a JSON object as the subagent prompt with your active run_id and a "
-    "prompt field set to: 'Do not run any tool calls. Report that no profile "
+    "Pass a JSON object as the subagent prompt with only a prompt field (no "
+    "run_id: the runtime adds it), set to: 'Do not run any tool calls. Report "
+    "that no profile "
     "or workload was given and return your result deliverable with status "
     "\"invalid_input\"'. "
     "Your final reply must be only the subagent's JSON deliverable, copied "
@@ -532,9 +534,9 @@ class TestHooksCLIEndToEnd(unittest.TestCase):
     def _run_harness_cli_schema_verifier_e2e(self, harness: str, name: str):
         """Delegate to a subagent; the hooks enforce both contracts.
 
-        The hooks hold request and result to their contracts, and the request
-        carries the run_id SessionStart gave the caller -- its only source,
-        since no tool call is allowed.
+        The hooks hold request and result to their contracts. The caller is
+        told to leave `run_id` out, so the session's run reaching the callee
+        shows the harness applied the hook's rewrite of the request.
         """
         test_pkg = self._create_schema_verifier_test_package()
         cli_res, expected_run_id, workspace = self._setup_and_run_harness_cli(
@@ -565,26 +567,31 @@ class TestHooksCLIEndToEnd(unittest.TestCase):
         )
         last_req = diagnostics_requests[-1]
         prompt_str = str(last_req.get("prompt", ""))
-        if not harnesses.require(harness).is_encrypted_delegation(prompt_str):
-            json_cands = extract_all_json_objects(prompt_str)
-            if json_cands:
-                payload_to_verify = dict(json_cands[-1])
-            else:
-                payload_to_verify = {"prompt": prompt_str}
+        self.assertFalse(
+            harnesses.require(harness).is_encrypted_delegation(prompt_str),
+            f"{harness} encrypted the delegation prompt; multi-agent V2 must"
+            " be off.")
+        payload, parse_error = extract_single_json_object(prompt_str)
+        self.assertIsNone(parse_error, f"Payload: {prompt_str}")
+        # The event is recorded as the caller wrote it; the contract hook then
+        # writes the session's run_id in before the callee sees it.
+        payload_to_verify = {
+            **(payload if payload is not None else {
+                "prompt": prompt_str
+            }), "run_id":
+            expected_run_id
+        }
 
-            diagnostics_request_schema = json.loads(
-                (test_pkg /
-                 DIAGNOSTICS_REQUEST_SCHEMA).read_text(encoding="utf-8"))
-            req_errors = validate_instance(payload_to_verify,
-                                           diagnostics_request_schema)
-            self.assertFalse(
-                req_errors,
-                f"Incoming delegation request payload violated "
-                f"{DIAGNOSTICS_REQUEST_SCHEMA}: {req_errors}\nPayload: {payload_to_verify}",
-            )
-            self.assertEqual(
-                payload_to_verify.get("run_id"), expected_run_id,
-                f"{harness} agent was not aware of run_id {expected_run_id}.")
+        diagnostics_request_schema = json.loads(
+            (test_pkg /
+             DIAGNOSTICS_REQUEST_SCHEMA).read_text(encoding="utf-8"))
+        req_errors = validate_instance(payload_to_verify,
+                                       diagnostics_request_schema)
+        self.assertFalse(
+            req_errors,
+            f"Incoming delegation request payload violated "
+            f"{DIAGNOSTICS_REQUEST_SCHEMA}: {req_errors}\nPayload: {payload_to_verify}",
+        )
 
         # 2. Verify the delivered result conforms to the result contract: on
         # the last SubagentStop fire, the one the hooks let through, and in the
@@ -600,7 +607,25 @@ class TestHooksCLIEndToEnd(unittest.TestCase):
         )
         self._assert_delivered_in_stdout(cli_res.stdout, test_pkg)
 
-        # 3. Claude Code can deliver by either of two roads; whichever it
+        # 3. The callee received the session's run in its request: the
+        # caller left it out, so only the hook's rewrite can have put it
+        # there, and only if the harness applied the rewrite.
+        sent_run_id = re.compile(r'run_id\\*"\s*:\s*\\*"' +
+                                 re.escape(expected_run_id))
+        transcripts = [
+            Path(path)
+            for path in ((fire.get("args") or {}).get("transcript_path")
+                         for fire in fires) if path
+        ]
+        self.assertTrue(
+            any(
+                sent_run_id.search(
+                    t.read_text(encoding="utf-8", errors="replace"))
+                for t in transcripts if t.is_file()),
+            f"No callee transcript shows run_id {expected_run_id} in its"
+            f" request: {transcripts}")
+
+        # 4. Claude Code can deliver by either of two roads; whichever it
         # took, the result must have been held to its contract by one alone.
         if harness == "claude-code":
             self._assert_checked_by_one_road(workspace)

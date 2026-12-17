@@ -102,13 +102,14 @@ expect back, so the runtime sits in between:
 - It converts the hook's decision (`allow` or `deny`, with a reason) back into
   the format the harness expects.
 
-The runtime also provides six built-in hooks that a package can enable in its
+The runtime also provides seven built-in hooks that a package can enable in its
 `package.release.json`:
 
 | Built-in | What it does |
 | --- | --- |
 | `start-run` | Creates the session's run and its `run_id`. |
-| `validate-schema` | Checks each delegation request against the callee's `accepts` schema, and each agent result against its `produces` schema. |
+| `share-run` | Gives a starting subagent the session's `run_id` as context, on harnesses with a subagent start event (Codex). |
+| `validate-schema` | Checks that each delegation follows the package's delegation graph and that its request matches the callee's `accepts` schema, and checks each agent result against its `produces` schema. |
 | `reap-jobs` | When a session ends, cancels compute jobs that it left running. |
 | `skill-tools` | Keeps the main conversation to the active skill's `tools` list. |
 | `track-background` | Records each background agent or command an agent launches, refuses a background delegation from an agent with no shell to wait with, and clears the record when the session ends. The stop gate reads the record to tell a pause from a finished subagent. |
@@ -128,8 +129,8 @@ when a session starts, under `~/.tpu-agent-suite/runs/<run_id>/`, and every
 durable output an agent writes goes under that run's `artifacts/` directory.
 
 A session here means the user's top-level conversation. The agents it starts
-do not get runs of their own: they work under the session's run, and the
-`run_id` is passed to them in each request. If the hook fires again in the
+do not get runs of their own: they work under the session's run, which the
+contract hook writes into each request. If `start-run` fires again in the
 same session, it reuses the run it already created.
 
 - A run id is a UTC timestamp followed by 12 random hex digits, for example
@@ -160,11 +161,51 @@ not match is sent back to the agent that produced it. The same check is
 available as a command, `validate --schema <schema> <file>`, for an agent or a
 developer who wants to check a file directly.
 
+A request or result must be exactly one JSON object: the whole message, or a
+single fenced block with any prose around it. A message with more than one
+JSON object, or with an object mixed into prose outside a fence, is refused
+rather than guessed at. A request with no JSON object at all is taken as the
+callee's `prompt`, and is refused if its schema has no `prompt` property.
+
+Before checking the request, the hook checks that the caller may delegate to
+the callee, using the delegation graph the build publishes. The caller is the
+agent the harness names on the tool call (`agent_type` on Claude Code and
+Codex, `agentName` on Antigravity). On Antigravity, when the event names no
+caller, the hook looks the session up in Antigravity's subagent records.
+
+- A package agent may call only its declared delegates. That includes the
+  harness's own agents, so it can't reach other package agents through them.
+- A skill, like the main session, may also call the harness's own agents.
+- A caller outside the graph is allowed and logged.
+- No caller means the main session only where the harness reliably names the
+  caller inside subagents (Claude Code, for events without an `agent_id`).
+  The main session may call its active skill's delegates, or the graph's
+  roots if no skill is active. Elsewhere an empty caller isn't checked.
+
 Two rules apply to every result. Its `status` must come from the list the
 schema allows, and each status names the fields that must accompany it. A
-`completed` result must point to at least one artifact file under its run.
-For both requests and results, any schema that declares `run_id` also requires
-a provided `run_id` string to match the active session's run.
+`completed` result must list at least one artifact.
+
+A result schema can mark a string field with `x-evidence`, and the hook then
+checks the value against the session's run. An `"artifact"` path must exist
+inside the run's artifacts directory; the directory itself doesn't count. A
+`"job_id"` must be a compute job of this run. Marks are checked wherever the
+schema puts them, including list items, `additionalProperties` maps and
+`oneOf` alternatives. An empty marked field counts as absent. `compiler.py
+verify` rejects any other `x-evidence` value.
+
+The hook writes the session's `run_id` into every request whose schema
+declares one, replacing whatever the caller sent, so the callee always gets the
+session's run. A result whose schema declares `run_id` must carry the session's
+run.
+
+Codex multi-agent V2 encrypts the delegation prompt, so no hook can read it.
+The installer turns V2 off, but some models use it regardless. For an
+encrypted prompt the hook checks only the delegation graph, since the callee
+is still readable, and lets the delegation through. On Codex that covers only
+delegations from a named subagent, since an empty caller isn't checked there.
+The subagent gets the run from `share-run` when it starts, and its result is
+checked as usual.
 
 ### Compute
 

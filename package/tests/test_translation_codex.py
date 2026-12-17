@@ -131,11 +131,16 @@ class TestCodexTranslationParity(TranslationParityBase, unittest.TestCase):
         self.assertIn(("agents", "max_depth"), by_key)
         self.assertIn(("features", "hooks"), by_key)
         self.assertIn(("sandbox_workspace_write", "writable_roots"), by_key)
+        # Multi-agent V2 encrypts delegation prompts, which the contract hook
+        # can neither check nor write the session's run into.
+        self.assertIs(by_key[("features.multi_agent_v2", "enabled")]["value"],
+                      False)
         for entry in plan["toml_sets"]:
             self.assertEqual(entry["path"], ".codex/config.toml")
             self.assertIn(
                 entry["section"],
-                ("agents", "features", "sandbox_workspace_write"),
+                ("agents", "features", "features.multi_agent_v2",
+                 "sandbox_workspace_write"),
             )
         self.assertIs(by_key[("agents", "enabled")]["value"], True)
         # A nested chain holds one thread per level.

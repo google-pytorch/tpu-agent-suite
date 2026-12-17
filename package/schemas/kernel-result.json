@@ -86,12 +86,14 @@
       "type": "array",
       "description": "Durable artifact paths produced under the run's artifacts directory.",
       "items": {
-        "type": "string"
+        "type": "string",
+        "x-evidence": "artifact"
       }
     },
     "best_kernel_artifact": {
       "type": "string",
-      "description": "Path to the fastest kernel the loop kept. Owed by an 'optimized' result. On a 'no_speedup' result, the fastest attempt, which did not beat the baseline and is not to be integrated."
+      "description": "Path to the fastest kernel the loop kept. Owed by an 'optimized' result. On a 'no_speedup' result, the fastest attempt, which did not beat the baseline and is not to be integrated.",
+      "x-evidence": "artifact"
     },
     "baseline_latency_ms": {
       "type": "number",

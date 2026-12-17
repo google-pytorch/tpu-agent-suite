@@ -693,18 +693,17 @@ def _builtin_skill_tools(
         if name not in table:
             # Skills from other packages don't change anything.
             return {"decision": "allow"}
-        if table[name] is None:
-            # A package skill with no tool limit (e.g. trajectory export) lifts
-            # it.
-            active_file.unlink(missing_ok=True)
-        else:
-            jsonio.write_json(
-                active_file, {
-                    "skill": name,
-                    "allowed": list(table[name]),
-                    "package": package,
-                    "recorded_at": utils.utc_now_iso(),
-                })
+        # A skill with no tool limit (e.g. trajectory export) is recorded
+        # with `allowed: null`, which lifts the limit. It stays recorded so
+        # the delegation graph check knows which skill the session is in.
+        allowed = table[name]
+        jsonio.write_json(
+            active_file, {
+                "skill": name,
+                "allowed": None if allowed is None else list(allowed),
+                "package": package,
+                "recorded_at": utils.utc_now_iso(),
+            })
         return {"decision": "allow"}
 
     if payload.get("event") != "PreToolUse" or not tool:
@@ -797,8 +796,30 @@ def _builtin_track_background(
     return {"decision": "allow"}
 
 
+def _builtin_share_run(
+    package: str,
+    workspace: Path,
+    event_payload: dict[str, Any] | None = None,
+    **_kwargs: Any,
+) -> dict[str, Any]:
+    """Give a starting subagent the session's run, as context.
+
+    On Codex the delegation prompt may be encrypted, so the run can't be
+    written into the request; the subagent gets it here instead.
+    """
+    del package, workspace
+    run_id = ((event_payload or {}).get("context") or {}).get("run_id")
+    return {
+        "decision": "allow",
+        "run_id": run_id
+    } if run_id else {
+        "decision": "allow"
+    }
+
+
 BUILTIN_HOOK_ACTIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "start-run": _builtin_start_run,
+    "share-run": _builtin_share_run,
     "validate-schema": agent_contracts.builtin_validate_schema,
     "reap-jobs": _builtin_reap_jobs,
     "skill-tools": _builtin_skill_tools,

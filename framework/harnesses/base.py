@@ -219,6 +219,10 @@ class Harness:
     # root-session turns share the same native Stop event and fire routinely.
     report_nameless_stop: bool = True
 
+    # Whether an empty `caller` always means the main session. If not, the
+    # graph check can't treat an empty caller as the main session.
+    caller_field_verified: bool = False
+
     def parent_session_id(self, session_id: str) -> str | None:
         """The parent session ID of a subagent session, if the harness links them."""
         return None
@@ -274,6 +278,35 @@ class Harness:
         del prompt
         return False
 
+    def rewrite_delegate_prompt(self, raw_args: dict[str, Any],
+                                prompt: str) -> dict[str, Any] | None:
+        """`raw_args` of a `delegate` call with its prompt set to `prompt`.
+
+        The prompt is the first non-empty field `tool-mappings.json` names for
+        it. None if the call carries no prompt this can rewrite.
+        """
+        spec = self.mapping_block(utils.get_tool_mappings().get(
+            "delegate", {}).get("harnesses", {})).get("args",
+                                                      {}).get("prompt", [])
+        for path in [spec] if isinstance(spec, str) else spec:
+            value = utils.extract_by_path(raw_args, path)
+            if not isinstance(value, str) or not value.strip():
+                continue
+            head, _, leaf = path.rpartition(".")
+            if not head:
+                return {**raw_args, leaf: prompt}
+            container = raw_args.get(head)
+            if (isinstance(container, list) and container
+                    and isinstance(container[0], dict)):
+                return {
+                    **raw_args, head: [{
+                        **container[0], leaf: prompt
+                    }, *container[1:]]
+                }
+            if isinstance(container, dict):
+                return {**raw_args, head: {**container, leaf: prompt}}
+        return None
+
     def normalize_tool_args(
         self,
         canonical_tool: str,
@@ -317,6 +350,8 @@ class Harness:
             return self.reply_post_tool_use(reply)
         if reply.event == "SubagentStop":
             return self.reply_subagent_stop(reply)
+        if reply.event == "SubagentStart":
+            return self.reply_subagent_start(reply)
         if reply.event == "SessionStart":
             return self.reply_session_start(reply)
         if reply.event == "Stop":
@@ -340,6 +375,11 @@ class Harness:
     def reply_subagent_stop(self, reply: HookReply) -> dict[str, Any]:
         """The reply as a subagent finishes: let it stop or send it back."""
         raise NotImplementedError(f"{self.name}: SubagentStop")
+
+    def reply_subagent_start(self, reply: HookReply) -> dict[str, Any]:
+        """The reply as a subagent starts. Empty unless the harness has it."""
+        del reply
+        return {}
 
     def reply_session_start(self, reply: HookReply) -> dict[str, Any]:
         """The reply as a session starts: inject `context` or refuse it."""

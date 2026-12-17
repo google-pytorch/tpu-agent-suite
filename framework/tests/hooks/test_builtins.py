@@ -114,6 +114,20 @@ class TestBuiltinValidateSchema(unittest.TestCase):
             encoding="utf-8",
         )
 
+    def _add_contract(self, agent: str, accepts=None, produces=None) -> None:
+        """Give `agent` the given request and result schemas in the build."""
+        build_file = self.pkg_root / "tpu-agent-suite-build.json"
+        build = json.loads(build_file.read_text(encoding="utf-8"))
+        contract = {"accepts": "", "produces": ""}
+        for kind, schema in (("accepts", accepts), ("produces", produces)):
+            if schema is not None:
+                name = f"{agent}-{kind}.json"
+                (self.pkg_root / "schemas" / name).write_text(
+                    json.dumps(schema), encoding="utf-8")
+                contract[kind] = f"schemas/{name}"
+        build["contracts"][agent] = contract
+        build_file.write_text(json.dumps(build), encoding="utf-8")
+
     def _validate(self, event_payload: dict) -> dict:
         """`builtin_validate_schema` on the test package and workspace."""
         return agent_contracts.builtin_validate_schema(
@@ -185,71 +199,215 @@ class TestBuiltinValidateSchema(unittest.TestCase):
         self.assertIn("Subagents", event["args"])
         self.assertEqual(self._validate(event)["decision"], "allow")
 
-    def test_missing_required_run_id_is_denied_at_the_caller(self):
-        """A run_id the subagent cannot see must be refused while it can be fixed.
+    def test_session_run_id_is_written_into_the_request(self):
+        """The hook writes the session's run into the request the callee gets.
 
-        Supplying the context run_id to the validator alone would let the
-        delegation through while the subagent still receives a prompt without
-        one. It cannot recover it either: subagents bypass SessionStart, so the
-        prompt is their only source for placing artifacts under the active run.
-        The denial has to land on the caller, which holds the run_id and can
-        resend.
+        A missing or wrong `run_id` is replaced, and only with no session run
+        is a request without one denied. How a fenced request's surrounding
+        prose is kept is tested in `test_utils`.
         """
         run_id = "20260913T120000Z-abcdef123456"
+
+        def delegate(prompt, ctx_run_id=run_id):
+            return self._validate({
+                "event": "PreToolUse",
+                "tool": "delegate",
+                "subagent": "strict-worker",
+                "args": {
+                    "subagent": "strict-worker",
+                    "prompt": prompt
+                },
+                "context": {
+                    "run_id": ctx_run_id
+                } if ctx_run_id else {},
+            })
+
+        stamped = {"prompt": "Optimize TPU kernel", "run_id": run_id}
+        for label, sent in (
+            ("missing", {
+                "prompt": "Optimize TPU kernel"
+            }),
+            ("example placeholder", {
+                "prompt": "Optimize TPU kernel",
+                "run_id": "20260914T120000Z-000000000000"
+            }),
+        ):
+            with self.subTest(run_id=label):
+                res = delegate(json.dumps(sent))
+                self.assertEqual(res["decision"], "allow")
+                self.assertEqual(json.loads(res["updated_args"]["prompt"]),
+                                 stamped)
+
+        with self.subTest(run_id="already the session's"):
+            self.assertEqual(delegate(json.dumps(stamped)),
+                             {"decision": "allow"})
+
+        with self.subTest(run_id="no session run"):
+            res = delegate(json.dumps({"prompt": "Optimize TPU kernel"}),
+                           ctx_run_id=None)
+            self.assertEqual(res["decision"], "deny")
+            self.assertIn("run_id", res["reason"])
+
+        with self.subTest(run_id="request passed as a dict"):
+            res = delegate({"prompt": "Optimize TPU kernel"})
+            self.assertEqual(json.loads(res["updated_args"]["prompt"]),
+                             stamped)
+
+    def test_schema_ledger_records_the_final_outcome(self):
+        """The ledger gets each request's real outcome, once.
+
+        A rewritten request isn't recorded by the hook: dispatch records it
+        once it knows whether the new prompt reached the harness's arguments.
+        An encrypted Codex prompt isn't recorded, since it wasn't checked.
+        """
+        run_id = "20260913T120000Z-abcdef123456"
+        ledger = (paths.get_runs_root() / run_id / "artifacts" /
+                  agent_contracts.SCHEMA_CHECKS_FILENAME)
+
+        def delegate(prompt, harness="claude-code"):
+            return self._validate({
+                "event": "PreToolUse",
+                "tool": "delegate",
+                "subagent": "strict-worker",
+                "args": {
+                    "prompt": prompt
+                },
+                "context": {
+                    "run_id": run_id,
+                    "harness": harness
+                },
+            })
+
+        self.assertIn("updated_args", delegate(json.dumps({"prompt": "work"})))
+        self.assertFalse(ledger.exists())
+
+        fernet = "gAAAAAB" + ("A" * 91) + "=="
+        self.assertEqual(delegate(fernet, harness="codex"),
+                         {"decision": "allow"})
+        self.assertFalse(ledger.exists())
+
+    def test_dispatch_writes_the_run_id_into_the_harness_arguments(self):
+        """End to end through `dispatch_hook`, as the harness calls it.
+
+        Claude Code's `updatedInput` replaces the whole tool input, so it must
+        keep `subagent_type` and only change the prompt. An Antigravity call
+        with two subagents takes the batch path, and each entry gets its own
+        rewritten prompt.
+
+        Dispatch, not the hook, writes the `accepts` entry for a rewritten
+        request, one per prompt it placed.
+        """
+        from framework import run_state
+        run_id = "20260913T120000Z-abcdef123456"
+        run_state.record_session_run("sess-stamp", run_id, "test-pkg@1.0.0")
+        stamped = {"prompt": "work", "run_id": run_id}
+        ledger = (paths.get_runs_root() / run_id / "artifacts" /
+                  agent_contracts.SCHEMA_CHECKS_FILENAME)
+
+        def ledger_records():
+            return [
+                (r["direction"], r["subagent"], r["compliant"])
+                for r in map(json.loads,
+                             ledger.read_text(encoding="utf-8").splitlines())
+            ]
+
+        def dispatch_raw(harness, raw):
+            response, code = dispatch.dispatch_hook(
+                harness=harness,
+                package="test-pkg@1.0.0",
+                hook_name="validate-delegate-request",
+                event="PreToolUse",
+                workspace=self.workspace_dir,
+                raw_input_text=json.dumps(raw),
+                builtin="validate-schema",
+            )
+            self.assertEqual(code, 0)
+            return response
+
+        with self.subTest(harness="claude-code"):
+            response = dispatch_raw(
+                "claude-code", {
+                    "hook_event_name": "PreToolUse",
+                    "session_id": "sess-stamp",
+                    "tool_name": "Agent",
+                    "tool_input": {
+                        "subagent_type": "strict-worker",
+                        "description": "label",
+                        "prompt": json.dumps({"prompt": "work"}),
+                    },
+                })
+            updated = response["hookSpecificOutput"]["updatedInput"]
+            self.assertEqual(updated["subagent_type"], "strict-worker")
+            self.assertEqual(updated["description"], "label")
+            self.assertEqual(json.loads(updated["prompt"]), stamped)
+            self.assertEqual(ledger_records(),
+                             [("accepts", "strict-worker", True)])
+
+        with self.subTest(harness="antigravity, two subagents"):
+            response = dispatch_raw(
+                "antigravity", {
+                    "conversationId": "sess-stamp",
+                    "toolCall": {
+                        "name": "invoke_subagent",
+                        "args": {
+                            "Subagents":
+                            [{
+                                "TypeName": "strict-worker",
+                                "Prompt": json.dumps({"prompt": "work"}),
+                            }] * 2
+                        },
+                    },
+                })
+            entries = response["overwrite"]["Subagents"]
+            self.assertEqual([json.loads(e["Prompt"]) for e in entries],
+                             [stamped, stamped])
+            self.assertEqual(ledger_records(),
+                             [("accepts", "strict-worker", True)] * 3)
+
+    def test_quoted_example_cannot_satisfy_the_contract(self):
+        """The hook refuses a message with two objects, request and result.
+
+        The parsing cases are in `test_utils`; this checks the wiring.
+        """
+        two = '```json\n{"a": 1}\n```\n```json\n{"b": 2}\n```'
+        for event in ({
+                "event": "PreToolUse",
+                "tool": "delegate",
+                "subagent": "strict-worker",
+                "args": {
+                    "prompt": two
+                },
+        }, {
+                "event": "SubagentStop",
+                "subagent": "helper",
+                "output": two,
+        }):
+            with self.subTest(event=event["event"]):
+                res = self._validate(event)
+                self.assertEqual(res["decision"], "deny")
+                self.assertIn("2 JSON objects", res["reason"])
+
+    def test_plain_text_request_without_prompt_property_is_denied(self):
+        """Prose used to validate as `{}` and pass schemas requiring nothing."""
+        self._add_contract("open-worker",
+                           accepts={
+                               "type": "object",
+                               "properties": {
+                                   "query": {
+                                       "type": "string"
+                                   }
+                               },
+                           })
         res = self._validate({
             "event": "PreToolUse",
             "tool": "delegate",
-            "subagent": "strict-worker",
+            "subagent": "open-worker",
             "args": {
-                "subagent": "strict-worker",
-                "prompt": json.dumps({"prompt": "Optimize TPU kernel"}),
-            },
-            "context": {
-                "run_id": run_id
+                "prompt": "Optimize TPU kernel"
             },
         })
         self.assertEqual(res["decision"], "deny")
-        # The example carries a placeholder run_id, and it is the most
-        # copyable thing in the message, so the real one has to be stated.
-        self.assertIn(run_id, res["reason"])
-        self.assertLess(res["reason"].index(run_id),
-                        res["reason"].index("20260914T120000Z-000000000000"))
-
-        # A top-level `run_id` on the tool call outside `prompt` never reaches
-        # the subagent, so it must not satisfy the schema.
-        outside_prompt = self._validate({
-            "event": "PreToolUse",
-            "tool": "delegate",
-            "subagent": "strict-worker",
-            "args": {
-                "subagent": "strict-worker",
-                "prompt": "Optimize TPU kernel",
-                "run_id": run_id,
-            },
-            "context": {
-                "run_id": run_id
-            },
-        })
-        self.assertEqual(outside_prompt["decision"], "deny")
-
-        supplied = self._validate({
-            "event": "PreToolUse",
-            "tool": "delegate",
-            "subagent": "strict-worker",
-            "args": {
-                "subagent":
-                "strict-worker",
-                "prompt":
-                json.dumps({
-                    "prompt": "Optimize TPU kernel",
-                    "run_id": run_id,
-                }),
-            },
-            "context": {
-                "run_id": run_id
-            },
-        })
-        self.assertEqual(supplied["decision"], "allow")
+        self.assertIn("no JSON object", res["reason"])
 
     def test_skipped_subagent_stop_says_why_on_stderr(self):
         """A stop the gate filters must not vanish silently.
@@ -355,8 +513,12 @@ class TestBuiltinValidateSchema(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.assertEqual(self._validate(ev)["decision"], expected)
 
-    def test_codex_encrypted_delegation_fallback(self):
-        """Fernet prompts bypass `validate-schema` only on Codex if V2 is enabled manually."""
+    def test_codex_encrypted_delegation_is_allowed_unchecked(self):
+        """A Codex V2 encrypted prompt can't be read, so it is let through.
+
+        Only a whole-prompt Fernet token on Codex counts as encrypted; the
+        request is not rewritten.
+        """
         fernet = "gAAAAAB" + ("A" * 91) + "=="
         for harness, tool, field, msg, expected in (
             ("codex", "collaborationspawn_agent", "message", fernet, "allow"),
@@ -374,51 +536,354 @@ class TestBuiltinValidateSchema(unittest.TestCase):
                     },
                 }, harness, "PreToolUse", "test-pkg@1.0.0", self.workspace_dir)
             with self.subTest(harness=harness, msg=msg[:12]):
-                self.assertEqual(self._validate(ev)["decision"], expected)
+                res = self._validate(ev)
+                self.assertEqual(res["decision"], expected)
+                self.assertNotIn("updated_args", res)
 
-    def test_rejects_mismatched_session_run_id_on_request_and_result(self):
-        """`validate-schema` and `contract_problems` reject wrong/empty `run_id`s."""
+    def test_codex_encrypted_delegation_still_follows_the_graph(self):
+        """The callee is readable even when the prompt isn't."""
+        self._publish_graph()
+        fernet = "gAAAAAB" + ("A" * 91) + "=="
+        for caller, callee, want in (("helper", "strict-worker", "allow"),
+                                     ("strict-worker", "helper", "deny")):
+            with self.subTest(caller=caller, callee=callee):
+                res = self._validate({
+                    "event": "PreToolUse",
+                    "tool": "delegate",
+                    "subagent": callee,
+                    "caller": caller,
+                    "args": {
+                        "prompt": fernet
+                    },
+                    "context": {
+                        "harness": "codex"
+                    },
+                })
+                self.assertEqual(res["decision"], want)
+
+    def test_rejects_mismatched_session_run_id_on_result(self):
+        """A result must carry the session's run; `contract_problems` agrees.
+
+        Requests are not refused for this: the hook overwrites their
+        `run_id` (see `test_session_run_id_is_written_into_the_request`).
+        """
         real_run_id = "20261203T180000Z-abcdef012345"
         bad_run_ids = (
             "20260914T120000Z-000000000000",  # schema-example placeholder
             "20261101T090000Z-112233445566",  # stale non-placeholder run_id
             "",  # explicit empty string
         )
-        for event in ("PreToolUse", "SubagentStop"):
-            for run_id, want in (*((bad, "deny") for bad in bad_run_ids),
-                                 (real_run_id, "allow")):
-                body = ({
-                    "prompt": "work",
-                    "run_id": run_id
-                } if event == "PreToolUse" else {
-                    "status": "in_progress",
-                    "run_id": run_id
-                })
-                payload: dict[str, Any] = {
-                    "event": event,
+        for run_id, want in (*((bad, "deny") for bad in bad_run_ids),
+                             (real_run_id, "allow")):
+            body = {"status": "in_progress", "run_id": run_id}
+            with self.subTest(run_id=run_id):
+                res = self._validate({
+                    "event": "SubagentStop",
                     "subagent": "helper",
+                    "output": json.dumps(body),
                     "context": {
                         "run_id": real_run_id
                     },
+                })
+                self.assertEqual(res["decision"], want)
+                if want == "deny":
+                    self.assertIn(real_run_id, res["reason"])
+                problems = agent_contracts.contract_problems(
+                    "test-pkg@1.0.0",
+                    "helper",
+                    body,
+                    result=True,
+                    run_id=real_run_id,
+                )
+                self.assertEqual(bool(problems), want == "deny")
+
+    def _publish_graph(self):
+        """Add a delegation graph to the test package's build."""
+        build_file = self.pkg_root / "tpu-agent-suite-build.json"
+        build = json.loads(build_file.read_text(encoding="utf-8"))
+        build["delegation"] = {
+            "graph": {
+                "entry": ["strict-worker"],
+                "helper": ["strict-worker"],
+                "strict-worker": [],
+            },
+            "roots": ["helper"],
+            "max_depth": 3,
+        }
+        build["skill_allowed_tools"] = {"entry": None}
+        build_file.write_text(json.dumps(build), encoding="utf-8")
+
+    def _delegate_from(self,
+                       caller,
+                       callee,
+                       harness="claude-code",
+                       raw_input=None):
+        """Validate a delegation from `caller` to `callee` on `harness`."""
+        return self._validate({
+            "raw_input": raw_input or {},
+            "event": "PreToolUse",
+            "tool": "delegate",
+            "subagent": callee,
+            "caller": caller,
+            "args": {
+                "prompt":
+                json.dumps({
+                    "prompt": "work",
+                    "run_id": "20260913T120000Z-abcdef123456"
+                })
+            },
+            "context": {
+                "harness": harness,
+                "session_id": "sess-graph"
+            },
+        })
+
+    def test_delegation_graph(self):
+        """Each caller may call only its published delegates.
+
+        An empty caller is the main session only on Claude Code without an
+        `agent_id`: it may call its active skill's delegates, or the graph's
+        roots. Callers the check can't place are allowed. A package agent may
+        not call a harness agent such as `general-purpose`, or it could reach
+        any package agent through it.
+        """
+        self._publish_graph()
+        cc = "claude-code"
+        cases = (
+            # Named callers, enforced on every harness.
+            ("helper", "strict-worker", cc, None, "allow"),
+            ("strict-worker", "helper", cc, None, "deny"),
+            ("strict-worker", "helper", "codex", None, "deny"),
+            # The main session, with no active skill: the graph's roots.
+            ("", "helper", cc, None, "allow"),
+            ("", "strict-worker", cc, None, "deny"),
+            # Callers the check can't place.
+            ("general-purpose", "strict-worker", cc, None, "allow"),
+            ("", "strict-worker", "codex", None, "allow"),
+            ("", "strict-worker", "antigravity", None, "allow"),
+            ("", "strict-worker", cc, {
+                "agent_id": "a1"
+            }, "allow"),
+            # Harness agents: only skills and the main session.
+            ("strict-worker", "general-purpose", cc, None, "deny"),
+            ("helper", "general-purpose", cc, None, "deny"),
+            ("entry", "general-purpose", cc, None, "allow"),
+            ("", "general-purpose", cc, None, "allow"),
+        )
+        for caller, callee, harness, raw, want in cases:
+            with self.subTest(caller=caller or "main session",
+                              callee=callee,
+                              harness=harness,
+                              raw=raw):
+                res = self._delegate_from(caller, callee, harness, raw)
+                self.assertEqual(res["decision"], want)
+                if want == "deny":
+                    self.assertIn("Allowed targets", res["reason"])
+
+        # The entry skill's delegates differ from the roots, so these only
+        # pass if the active skill is read.
+        with self.subTest(caller="main session in the entry skill"):
+            from framework import run_state
+            paths.get_sessions_root().mkdir(parents=True, exist_ok=True)
+            run_state.get_active_skill_file("sess-graph").write_text(
+                json.dumps({"skill": "entry"}), encoding="utf-8")
+            self.assertEqual(
+                self._delegate_from("", "strict-worker")["decision"], "allow")
+            self.assertEqual(
+                self._delegate_from("", "helper")["decision"], "deny")
+
+    def test_caller_comes_from_each_harness_field(self):
+        """`agent_type` on Claude Code and Codex, `agentName` on Antigravity."""
+        cases = (
+            ("claude-code", {
+                "tool_name": "Agent",
+                "agent_type": "test-pkg:helper",
+                "tool_input": {
+                    "subagent_type": "strict-worker",
+                    "prompt": "x"
                 }
-                if event == "PreToolUse":
-                    payload["tool"] = "delegate"
-                    payload["args"] = {"prompt": json.dumps(body)}
-                else:
-                    payload["output"] = json.dumps(body)
-                with self.subTest(event=event, run_id=run_id):
-                    res = self._validate(payload)
-                    self.assertEqual(res["decision"], want)
-                    if want == "deny":
-                        self.assertIn(real_run_id, res["reason"])
-                    problems = agent_contracts.contract_problems(
-                        "test-pkg@1.0.0",
-                        "helper",
-                        body,
-                        result=(event == "SubagentStop"),
-                        run_id=real_run_id,
-                    )
-                    self.assertEqual(bool(problems), want == "deny")
+            }),
+            ("codex", {
+                "tool_name": "spawn_agent",
+                "agent_type": "helper",
+                "tool_input": {
+                    "agent_type": "strict-worker",
+                    "message": "x"
+                }
+            }),
+            ("antigravity", {
+                "agentName": "helper",
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": "strict-worker",
+                        "Prompt": "x"
+                    }
+                }
+            }),
+        )
+        for harness, raw in cases:
+            with self.subTest(harness=harness):
+                event = events.normalize_inbound_event(raw, harness,
+                                                       "PreToolUse",
+                                                       "test-pkg@1.0.0",
+                                                       self.workspace_dir)
+                self.assertEqual(event["caller"], "helper")
+
+        # With no `agentName`, Antigravity's subagent records name the caller.
+        from framework import harnesses
+        adaptor = harnesses.require("antigravity")
+        with mock.patch.object(type(adaptor),
+                               "resolve_subagent",
+                               return_value="helper"):
+            event = events.normalize_inbound_event(
+                {
+                    "conversationId": "c1",
+                    "toolCall": {
+                        "name": "invoke_subagent",
+                        "args": {
+                            "TypeName": "strict-worker",
+                            "Prompt": "x"
+                        }
+                    }
+                }, "antigravity", "PreToolUse", "test-pkg@1.0.0",
+                self.workspace_dir)
+        self.assertEqual(event["caller"], "helper")
+
+    def test_result_evidence_is_checked_against_the_run(self):
+        """Marked artifacts must exist in the run, marked jobs belong to it.
+
+        The cases call `evidence_problems` directly; one check at the end
+        confirms the hook refuses a result for it.
+        """
+        from framework.compute.drivers import jobs
+
+        artifact = {"type": "string", "x-evidence": "artifact"}
+        job = {"type": "string", "x-evidence": "job_id"}
+
+        def branch(kind, path_schema):
+            return {
+                "type": "object",
+                "required": ["kind", "path"],
+                "properties": {
+                    "kind": {
+                        "const": kind
+                    },
+                    "path": path_schema
+                },
+            }
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "artifacts": {
+                    "type": "array",
+                    "items": artifact
+                },
+                "job_id": job,
+                "outputs": {
+                    "type": "object",
+                    "additionalProperties": artifact
+                },
+                "server": {
+                    "oneOf": [job, {
+                        "type": "integer"
+                    }]
+                },
+                # Only the branch the value matches is checked.
+                "source": {
+                    "oneOf": [
+                        branch("file", artifact),
+                        branch("note", {"type": "string"})
+                    ]
+                },
+            },
+        }
+        run_id = "20260913T120000Z-abcdef123456"
+        artifacts = paths.get_runs_root() / run_id / "artifacts"
+        artifacts.mkdir(parents=True)
+        (artifacts / "out.txt").write_text("x", encoding="utf-8")
+        outside = self.temp_dir / "outside.txt"
+        outside.write_text("x", encoding="utf-8")
+        (artifacts / "escape.txt").symlink_to(outside)
+        ours = jobs.JobRecord.create(run_id=run_id).job_id
+        theirs = jobs.JobRecord.create(
+            run_id="20260913T120000Z-000000000001").job_id
+
+        def problems(**result):
+            return agent_contracts.evidence_problems(schema, result, run_id)
+
+        self.assertEqual(
+            problems(artifacts=[
+                str(artifacts / "out.txt"), "out.txt", "artifacts/out.txt"
+            ],
+                     job_id=ours,
+                     outputs={"report": "out.txt"},
+                     server=ours,
+                     source={
+                         "kind": "note",
+                         "path": "free text"
+                     }), [])
+        # An empty optional field is absent, not a claim to check.
+        self.assertEqual(problems(job_id=""), [])
+        cases = (
+            ("empty entry in a list", {
+                "artifacts": [""]
+            }, "empty"),
+            ("the artifacts directory", {
+                "artifacts": ["."]
+            }, "not inside"),
+            ("the artifacts directory by name", {
+                "artifacts": ["artifacts"]
+            }, "not inside"),
+            ("missing artifact in a map", {
+                "outputs": {
+                    "report": "missing.txt"
+                }
+            }, "$.outputs.report"),
+            ("artifact outside the run", {
+                "artifacts": [str(outside)]
+            }, "not inside"),
+            ("symlink out of the run", {
+                "artifacts": ["escape.txt"]
+            }, "not inside"),
+            ("unknown job in a oneOf", {
+                "server": "j-nope"
+            }, "$.server"),
+            ("another run's job", {
+                "job_id": theirs
+            }, "not this run"),
+            ("artifact in the matching oneOf branch", {
+                "source": {
+                    "kind": "file",
+                    "path": "missing.txt"
+                }
+            }, "$.source.path"),
+        )
+        for label, result, why in cases:
+            with self.subTest(case=label):
+                found = problems(**result)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(why, found[0])
+
+        # Wiring: the hook refuses a result with a bad artifact, and checks
+        # nothing without a session run.
+        self._add_contract("evidence-worker", produces=schema)
+
+        def stop(ctx):
+            return self._validate({
+                "event":
+                "SubagentStop",
+                "subagent":
+                "evidence-worker",
+                "output":
+                json.dumps({"artifacts": ["missing.txt"]}),
+                "context":
+                ctx,
+            })["decision"]
+
+        self.assertEqual(stop({"run_id": run_id}), "deny")
+        self.assertEqual(stop({}), "allow")
 
 
 class TestBuiltinSkillTools(unittest.TestCase):
@@ -509,6 +974,12 @@ class TestBuiltinSkillTools(unittest.TestCase):
         self.assertEqual(self._shell()["decision"], "deny")
         self._invoke_skill("/exporter")
         self.assertEqual(self._shell()["decision"], "allow")
+        # Still recorded, so the delegation graph check knows the skill.
+        from framework import run_state
+        self.assertEqual(
+            json.loads(
+                run_state.get_active_skill_file("s1").read_text(
+                    encoding="utf-8"))["allowed"], None)
 
 
 if __name__ == "__main__":

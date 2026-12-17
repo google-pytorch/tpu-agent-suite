@@ -95,6 +95,12 @@
          ]
       },
       {
+         "key" : "enabled",
+         "path" : ".codex/config.toml",
+         "section" : "features.multi_agent_v2",
+         "value" : false
+      },
+      {
          "key" : "hooks",
          "path" : ".codex/config.toml",
          "section" : "features",

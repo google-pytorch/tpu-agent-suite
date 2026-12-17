@@ -163,13 +163,16 @@ class TestContractHooks(unittest.TestCase):
         cls._tmp.cleanup()
 
     def _request(self, agent: str, payload: dict | str) -> str:
+        return self._request_reply(agent, payload).get("decision", "allow")
+
+    def _request_reply(self, agent: str, payload: dict | str) -> dict:
         # A dict is encoded as the JSON payload a precise caller would send; a
         # str is passed through as the prose the kernel-worker actually
         # dispatches. Encoding the prose would wrap it in a JSON string
         # literal, which the hook reads as "no JSON object here" -- the
         # opposite of the test.
         prompt = payload if isinstance(payload, str) else json.dumps(payload)
-        decision = self.runtime.agent_contracts.builtin_validate_schema(
+        return self.runtime.agent_contracts.builtin_validate_schema(
             "tpu-agent-suite", self.workspace, {
                 "event": "PreToolUse",
                 "tool": "delegate",
@@ -181,7 +184,6 @@ class TestContractHooks(unittest.TestCase):
                     "run_id": RUN_ID
                 },
             })
-        return decision.get("decision", "allow")
 
     def _result(self, agent: str, payload: dict) -> str:
         decision = self.runtime.agent_contracts.builtin_validate_schema(
@@ -220,11 +222,6 @@ class TestContractHooks(unittest.TestCase):
                 **kernel, "time_budget_minutes": 30
             }),
             ("tpu-kernel-development", "no prompt", no_prompt),
-            # A value that is present and malformed resolves to the wrong
-            # artifact root, so it fails here rather than silently.
-            ("tpu-kernel-development", "malformed run_id", {
-                **kernel, "run_id": "not-a-run-id"
-            }),
         ]
         for agent, label, payload in cases:
             with self.subTest(agent=agent, case=label):
@@ -289,9 +286,8 @@ class TestContractHooks(unittest.TestCase):
     # Every handoff in the tpu-kernel-development workflow.
 
     # What each caller says. Every dispatch goes out as a JSON object carrying
-    # `prompt` and `run_id` -- prose alone is denied, because a subagent never
-    # sees SessionStart and the delegation is its only source for the run it
-    # must write under. `DISPATCH_EXTRAS` adds whatever else a callee requires.
+    # `prompt` and `run_id`; the hook writes `run_id` in if the caller left it
+    # out. `DISPATCH_EXTRAS` adds whatever else a callee requires.
     WORKFLOW = [
         ("tpu-agent", "tpu-kernel-development",
          "Make the paged-attention Pallas kernel faster on v6e."),
@@ -337,30 +333,30 @@ class TestContractHooks(unittest.TestCase):
                     self._request(callee, self._dispatch(callee, prompt)),
                     "allow")
 
-    def test_a_dispatch_without_run_id_is_denied(self):
-        """The regression this pass fixes.
+    def test_a_dispatch_gets_the_session_run_id(self):
+        """Each real dispatch reaches its callee with the session's run.
 
         A subagent never sees SessionStart, so the delegation is its only
-        source for `run_id`: dispatched without one it cannot write an artifact
-        under the active run. The denial has to land on the caller, which holds
-        the run_id and can resend, rather than on the subagent that can no
-        longer recover it.
+        source for `run_id`; the hook writes it in when the caller leaves it
+        out, and turns prose into a JSON request carrying it.
         """
         for caller, callee, prompt in self.WORKFLOW:
             payload = self._dispatch(callee, prompt)
             payload.pop("run_id")
-            accepts = self.contract_of(callee).get("accepts") or ""
-            if not accepts.endswith(".json"):
-                continue  # no request schema -- nothing to enforce
             with self.subTest(edge=f"{caller} -> {callee}"):
-                self.assertEqual(self._request(callee, payload), "deny")
-        # Bare prose is validated as `{prompt}` and denied the same way --
-        # with no `accepts` the hook used to allow it.
+                reply = self._request_reply(callee, payload)
+                self.assertEqual(reply["decision"], "allow")
+                self.assertEqual(json.loads(reply["updated_args"]["prompt"]), {
+                    **payload, "run_id": RUN_ID
+                })
         with self.subTest(edge="prose -> tpu-diagnostics"):
-            self.assertEqual(
-                self._request("tpu-diagnostics",
-                              "Analyse the XProf trace at /w/iter1/trace."),
-                "deny")
+            prose = "Analyse the XProf trace at /w/iter1/trace."
+            reply = self._request_reply("tpu-diagnostics", prose)
+            self.assertEqual(reply["decision"], "allow")
+            self.assertEqual(json.loads(reply["updated_args"]["prompt"]), {
+                "prompt": prose,
+                "run_id": RUN_ID
+            })
 
     def contract_of(self, agent: str) -> dict:
         """The built contract for an agent, as the harness resolves it."""

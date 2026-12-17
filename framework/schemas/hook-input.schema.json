@@ -14,6 +14,7 @@
         "PreToolUse",
         "PostToolUse",
         "SubagentStop",
+        "SubagentStart",
         "SessionStart",
         "Stop",
         "SessionEnd"
@@ -27,6 +28,10 @@
     "subagent": {
       "type": "string",
       "description": "Subagent type or name identifier (e.g. for SubagentStop or delegation events)."
+    },
+    "caller": {
+      "type": "string",
+      "description": "Agent making the tool call. Empty in the main session."
     },
     "args": {
       "type": "object",

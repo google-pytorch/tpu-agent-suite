@@ -13,6 +13,7 @@
 # limitations under the License.
 """Unit tests for shared utils module."""
 
+import json
 import pathlib
 import shutil
 import tempfile
@@ -119,16 +120,21 @@ class TestUtils(unittest.TestCase):
         """Every supported event maps, on every harness, to a named event.
 
         Each has a session_id source (else its run namespace cannot resolve).
+        SubagentStart is the exception: only Codex has it.
         """
         events = utils.get_event_mappings()
         required = {
             "SubagentStop": ("subagent", "output"),
             "SessionStart": ("cwd", "source")
         }
+        only_on = {"SubagentStart": {"codex"}}
         for event in utils.get_supported_hook_events():
             self.assertEqual(events[event]["canonical_name"], event)
             for h in harnesses.HARNESSES:
                 with self.subTest(event=event, harness=h):
+                    if h not in only_on.get(event, {h}):
+                        self.assertNotIn(h, events[event]["harnesses"])
+                        continue
                     block = events[event]["harnesses"][h]
                     self.assertTrue(block["event_name"])
                     fields = block.get("fields", {})
@@ -219,6 +225,174 @@ class TestExtractJsonObjects(unittest.TestCase):
         for raw in ("Just prose text", "", None):
             self.assertEqual(utils.extract_all_json_objects(raw), [])
 
+    def test_extract_single_json_object_accepts_one_object(self):
+        """The whole text, or one fenced block with prose around it."""
+        body = {"step": 1, "nested": {"val": [1, 2]}}
+        text = json.dumps(body)
+        for label, raw in (
+            ("whole message", text),
+            ("fenced with prose",
+             f"Here it is:\n\n```json\n{text}\n```\nDone."),
+            ("4-backtick fence", f"````json\n{text}\n````"),
+            ("untagged fence", f"```\n{text}\n```"),
+            ("CRLF line endings",
+             f"Here it is:\r\n```json\r\n{text}\r\n```\r\nDone.\r\n"),
+                # A `{` before the fence and a `}` after it are prose, not one
+                # object stitched across the fence.
+            ("braces on both sides of the fence",
+             f"Fill in {{ these\n```json\n{text}\n```\nand }} those"),
+            ("empty braces and inline code in prose",
+             f"Unlike `{{\"tp\": 8}}` or {{}}:\n```json\n{text}\n```"),
+            ("a python block beside the json one",
+             f"```python\nx = {{\"k\": \"v\"}}\n```\n```json\n{text}\n```"),
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(utils.extract_single_json_object(raw),
+                                 (body, None))
+
+    def test_extract_single_json_object_without_any_object(self):
+        """Text with no JSON object gives no object and no error.
+
+        Empty braces, inline code and non-json fences are prose.
+        """
+        for raw in ("Just prose text", None, "```python\nprint('hi')\n```",
+                    "Use {placeholder} here", "Debug why model_args={} fails",
+                    "Pass `{\"tp\": 8}` to the server",
+                    "```yaml\n{\"k\": \"v\"}\n```"):
+            with self.subTest(raw=raw):
+                self.assertEqual(utils.extract_single_json_object(raw),
+                                 (None, None))
+
+    def test_replace_single_json_object(self):
+        """The object is replaced where it is; the rest of the text stays."""
+        new = {"a": 1, "run_id": "r"}
+        cases = (
+            ("whole message", '{"a": 1}', json.dumps(new)),
+            ("fenced with prose", 'Do:\n```json\n{"a": 1}\n```\nThanks.',
+             f"Do:\n```json\n{json.dumps(new, indent=2)}\n```\nThanks."),
+            ("CRLF line endings", 'Do:\r\n```json\r\n{"a": 1}\r\n```\r\n',
+             f"Do:\r\n```json\r\n{json.dumps(new, indent=2)}\r\n```\r\n"),
+            ("python block left alone",
+             'x:\n```python\n{"k": 1}\n```\n```json\n{"a": 1}\n```',
+             f'x:\n```python\n{{"k": 1}}\n```\n```json\n'
+             f"{json.dumps(new, indent=2)}\n```"),
+        )
+        for label, raw, want in cases:
+            with self.subTest(case=label):
+                self.assertEqual(utils.replace_single_json_object(raw, new),
+                                 want)
+        with self.assertRaises(ValueError):
+            utils.replace_single_json_object("no object here", new)
+
+    def test_extract_single_json_object_refuses_ambiguity(self):
+        """Several objects, a loose object or a malformed fence is an error."""
+        one = '{"a": 1}'
+        two = '{"b": 2}'
+        cases = (
+            ("two fenced blocks",
+             f"```json\n{one}\n```\n\n```json\n{two}\n```", "2 JSON objects"),
+            ("fence plus loose object",
+             f"Example: {two}\n\n```json\n{one}\n```", "2 JSON objects"),
+            ("loose object in prose", f"Please run this: {one} thanks",
+             "mixed into prose"),
+            ("broken fenced json", "```json\n{\"a\": \n```", "not valid JSON"),
+            ("whole message is a list", "[1, 2]", "not an object"),
+        )
+        for label, raw, why in cases:
+            with self.subTest(case=label):
+                obj, error = utils.extract_single_json_object(raw)
+                self.assertIsNone(obj)
+                self.assertIn(why, error)
+
+
+class TestTomlConfigManager(unittest.TestCase):
+    """`[a.b] enabled` and its flat spelling `b = ...` under `[a]`."""
+
+    SECTION, KEY = "features.multi_agent_v2", "enabled"
+
+    def _config(self, text: str) -> pathlib.Path:
+        path = pathlib.Path(tempfile.mkdtemp()) / "config.toml"
+        self.addCleanup(shutil.rmtree, path.parent)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    # Every way to spell `[features.multi_agent_v2] enabled`. Writing the
+    # table next to any of the others would make the file invalid TOML.
+    SPELLINGS = (
+        "[features]\nhooks = true\nmulti_agent_v2 = {}\n",
+        "[features.multi_agent_v2]\nenabled = {}\n",
+        "[features]\nmulti_agent_v2.enabled = {}\n",
+        "features . multi_agent_v2 . enabled = {}\n",
+    )
+
+    def test_every_spelling_counts_as_the_setting(self):
+        """A `false` is left alone, and a user's `true` is never overwritten.
+
+        `tomllib` is imported here, not at the top: the runtime still
+        supports Python 3.9 and 3.10, which don't have it.
+        """
+        import tomllib
+        for spelling in self.SPELLINGS:
+            for value, refused in (("false", False), ("true", True)):
+                with self.subTest(spelling=spelling, value=value):
+                    text = spelling.format(value)
+                    path = self._config(text)
+                    if refused:
+                        with self.assertRaises(utils.TpuAgentSuiteError):
+                            utils.TomlConfigManager.apply_set(
+                                path, self.SECTION, self.KEY, False)
+                    else:
+                        self.assertIsNone(
+                            utils.TomlConfigManager.apply_set(
+                                path, self.SECTION, self.KEY, False))
+                    self.assertEqual(path.read_text(encoding="utf-8"), text)
+                    tomllib.loads(text)
+
+    def test_read_setting_reads_every_spelling(self):
+        """The one reader `find_key` and `plugin_env` both rely on."""
+        for spelling in self.SPELLINGS:
+            with self.subTest(spelling=spelling):
+                self.assertIs(
+                    utils.TomlConfigManager.read_setting(
+                        spelling.format("true"), self.SECTION, self.KEY), True)
+        self.assertIsNone(
+            utils.TomlConfigManager.read_setting("[features]\nhooks = true\n",
+                                                 self.SECTION, self.KEY))
+
+    def test_table_is_written_when_neither_spelling_is_there(self):
+        """With no setting at all, the table form is added."""
+        import tomllib
+        path = self._config("[features]\nhooks = true\n")
+        utils.TomlConfigManager.apply_set(path, self.SECTION, self.KEY, False)
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(data["features"]["multi_agent_v2"],
+                         {"enabled": False})
+
+    def test_replace_writes_values_as_they_are(self):
+        """Non-ASCII and backslashes survive a replace, and the key stays."""
+        import tomllib
+        roots = ["/home/josé/data", "C:\\data", "~/.tpu-agent-suite"]
+        path = self._config(
+            '[sandbox_workspace_write]\nwritable_roots = ["/home/josé/data"]\n'
+        )
+        utils.TomlConfigManager.apply_set(path,
+                                          "sandbox_workspace_write",
+                                          "writable_roots",
+                                          roots,
+                                          replace=True)
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(data["sandbox_workspace_write"]["writable_roots"],
+                         roots)
+
+        path = self._config("[features]\nmulti_agent_v2 = true\n")
+        utils.TomlConfigManager.apply_set(path,
+                                          self.SECTION,
+                                          self.KEY,
+                                          False,
+                                          replace=True)
+        self.assertEqual(path.read_text(encoding="utf-8"),
+                         "[features]\nmulti_agent_v2 = false\n")
+
 
 class TestJsonSchemaDefinitionErrors(unittest.TestCase):
     """Malformed schema definitions are reported, not silently accepted."""
@@ -243,6 +417,14 @@ class TestJsonSchemaDefinitionErrors(unittest.TestCase):
             ({
                 "oneOf": []
             }, "$/oneOf: expected a non-empty array of schemas"),
+            ({
+                "type": "string",
+                "x-evidence": "file"
+            }, "$/x-evidence: expected one of artifact, job_id"),
+            ({
+                "type": "array",
+                "x-evidence": "artifact"
+            }, "$/x-evidence: only applies to a string"),
             ({
                 "oneOf": [{
                     "bogus": 1

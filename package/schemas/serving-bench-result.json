@@ -158,7 +158,8 @@
           "server_job_ids": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "x-evidence": "job_id"
             },
             "description": "Every server that took a shape."
           },
@@ -305,7 +306,8 @@
           "job_ids": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "x-evidence": "job_id"
             },
             "description": "eval: the eval jobs this request ran for the arm; empty when the baseline was read from a record."
           },
@@ -338,7 +340,8 @@
         "properties": {
           "job_id": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "x-evidence": "job_id"
           },
           "profile": {
             "type": "string",

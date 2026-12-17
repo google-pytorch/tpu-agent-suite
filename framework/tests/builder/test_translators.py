@@ -380,6 +380,22 @@ class TestHookFailurePolicy(helpers.CompilerTestCase):
                 self.assertEqual(res.returncode, code, res.stderr)
                 self.assertIn(message, res.stderr)
 
+    def test_events_a_harness_lacks_are_skipped(self):
+        """A SubagentStart hook is installed on Codex only."""
+        manifest = self._read_manifest(self._create_valid_package())
+        manifest["hooks"] = [{
+            "name": "share-run-with-subagent",
+            "event": "SubagentStart",
+            "action": "builtin:share-run",
+        }]
+        for harness, want in (("codex", ["SubagentStart"]),
+                              ("claude-code", []), ("antigravity", [])):
+            with self.subTest(harness=harness):
+                hooks = hook_config.build_harness_hooks_config(
+                    "valid-pkg", manifest, harness)
+                self.assertEqual(
+                    list(hooks.get("share-run-with-subagent", {})), want)
+
 
 class TestContractSchemaTemplates(unittest.TestCase):
     """Test schema examples and contract prompt generation."""

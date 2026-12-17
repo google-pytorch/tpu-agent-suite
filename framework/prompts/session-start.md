@@ -1,7 +1,7 @@
 <!-- always -->
 TPU agent suite run namespace: {{run_id}}
 Artifacts: {{artifacts_dir}}/
-Use this exact run_id for all subagent delegations and artifact creation.
+Use this exact run_id for artifact creation. The runtime writes it into subagent delegations it can read.
 <!-- requires: guardrails -->
 Active guardrails: {{guardrails}}
 <!-- requires: memory-missing -->

@@ -372,6 +372,15 @@ def _normalize_tool_event(
 
     subagent_val = normalized_args.get(
         "subagent") if normalized_tool == "delegate" else None
+    caller_val = str(
+        extract_canonical_field(raw_payload, fields.get("caller", [])) or "")
+    if not caller_val and normalized_tool == "delegate" and session_id_val:
+        # Harnesses that don't name the caller on the event may still know
+        # which subagent a session is (Antigravity's brain descriptors).
+        resolver = harnesses.get(harness)
+        caller_val = (resolver.resolve_subagent(session_id_val) or ""
+                      if resolver is not None else "")
+    caller_val = strip_package_prefix(caller_val, package)
 
     context = _build_event_context(workspace,
                                    package,
@@ -381,6 +390,7 @@ def _normalize_tool_event(
         "event": canonical_event,
         "tool": normalized_tool,
         "subagent": subagent_val,
+        "caller": caller_val,
         "args": normalized_args,
         "output": raw_output if canonical_event == "PostToolUse" else None,
         "context": context,
@@ -523,6 +533,44 @@ def _normalize_session_start_event(
     }
 
 
+def _normalize_subagent_start_event(
+    raw_payload: dict[str, Any],
+    harness: str,
+    package: str,
+    workspace: Path,
+) -> dict[str, Any]:
+    """Normalize a harness subagent start payload into a SubagentStart event."""
+    fields = harnesses.event_mapping("SubagentStart",
+                                     harness).get("fields", {})
+    session_id = str(
+        extract_canonical_field(raw_payload, fields.get("session_id", []))
+        or "")
+    subagent = strip_package_prefix(
+        str(
+            extract_canonical_field(raw_payload, fields.get("subagent", []))
+            or ""), package)
+    agent_id = str(
+        extract_canonical_field(raw_payload, fields.get("agent_id", [])) or "")
+    return {
+        "event":
+        "SubagentStart",
+        "tool":
+        None,
+        "subagent":
+        subagent or None,
+        "args": {
+            "session_id": session_id,
+            "agent_id": agent_id
+        },
+        "output":
+        None,
+        "context":
+        _build_event_context(workspace, package, session_id, harness=harness),
+        "raw_input":
+        raw_payload,
+    }
+
+
 def normalize_inbound_event(
     raw_payload: dict[str, Any],
     harness: str,
@@ -556,6 +604,9 @@ def normalize_inbound_event(
     if canonical_event == "SessionStart":
         return _normalize_session_start_event(raw_payload, harness, package,
                                               workspace)
+    if canonical_event == "SubagentStart":
+        return _normalize_subagent_start_event(raw_payload, harness, package,
+                                               workspace)
     if canonical_event in ("PreToolUse", "PostToolUse"):
         return _normalize_tool_event(raw_payload, harness, canonical_event,
                                      package, workspace)

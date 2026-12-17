@@ -314,6 +314,7 @@ def build_runtime_parser() -> argparse.ArgumentParser:
             "PreToolUse",
             "PostToolUse",
             "SubagentStop",
+            "SubagentStart",
             "Stop",
             "SessionStart",
             "PreInvocation",

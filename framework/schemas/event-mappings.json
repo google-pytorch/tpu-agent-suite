@@ -11,7 +11,8 @@
           "fields": {
             "tool": ["tool_name"],
             "args": ["tool_input"],
-            "session_id": ["session_id"]
+            "session_id": ["session_id"],
+            "caller": ["agent_type"]
           }
         },
         "antigravity": {
@@ -19,7 +20,8 @@
           "fields": {
             "tool": ["toolCall.name", "name"],
             "args": ["toolCall.args", "args"],
-            "session_id": ["conversationId"]
+            "session_id": ["conversationId"],
+            "caller": ["agentName"]
           }
         },
         "codex": {
@@ -27,7 +29,8 @@
           "fields": {
             "tool": ["tool_name"],
             "args": ["tool_input"],
-            "session_id": ["session_id"]
+            "session_id": ["session_id"],
+            "caller": ["agent_type"]
           }
         }
       }
@@ -138,6 +141,19 @@
             "session_id": ["session_id"],
             "transcript_path": ["agent_transcript_path"],
             "container": []
+          }
+        }
+      }
+    },
+    "SubagentStart": {
+      "canonical_name": "SubagentStart",
+      "harnesses": {
+        "codex": {
+          "event_name": "SubagentStart",
+          "fields": {
+            "subagent": ["agent_type"],
+            "agent_id": ["agent_id"],
+            "session_id": ["session_id"]
           }
         }
       }

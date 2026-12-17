@@ -164,6 +164,10 @@ def build_harness_hooks_config(
 
         hook_name = hook["name"]
         event = hook["event"]
+        # Skip events the harness doesn't have, such as SubagentStart outside
+        # Codex.
+        if not harnesses.event_mapping(event, harness):
+            continue
         action = hook.get("action", "")
         timeout = hook.get("timeout", utils.DEFAULT_HOOK_TIMEOUT)
 

@@ -108,8 +108,8 @@ SCHEMAS_DIRNAME = "schemas"
 # package-manifest.schema.json, which is authoritative at build time; this
 # exists because the runtime ships without that schema and still has to know.
 SUPPORTED_HOOK_EVENTS: tuple[str, ...] = ("PreToolUse", "PostToolUse",
-                                          "SubagentStop", "SessionStart",
-                                          "Stop", "SessionEnd")
+                                          "SubagentStop", "SubagentStart",
+                                          "SessionStart", "Stop", "SessionEnd")
 
 JSON_SCHEMA_KEYWORDS: frozenset[str] = frozenset({
     "$id",
@@ -142,7 +142,13 @@ JSON_SCHEMA_KEYWORDS: frozenset[str] = frozenset({
     "status_requires",
     "title",
     "type",
+    # Marks a string a result uses as evidence, for the contract hook to
+    # check against the run: an "artifact" path or a compute "job_id".
+    "x-evidence",
 })
+
+# The values `x-evidence` may take.
+EVIDENCE_KINDS: frozenset[str] = frozenset({"artifact", "job_id"})
 
 SCHEMA_TYPES: frozenset[str] = frozenset({
     "object",
@@ -384,27 +390,144 @@ def extract_all_json_objects(raw: Any) -> list[dict[str, Any]]:
     except Exception:
         pass
 
-    candidates: list[dict[str, Any]] = []
+    return _top_level_json_objects(clean)
+
+
+# A fenced code block: three or more backticks, an optional language tag, the
+# body, then a closing fence of the same length on its own line. `\r?` lets
+# CRLF line endings match too.
+_FENCED_BLOCK_RE = re.compile(
+    r"^[ \t]*(?P<fence>`{3,})[ \t]*(?P<lang>[^\s`]*)[^\n]*\n"
+    r"(?P<body>.*?)\r?\n[ \t]*(?P=fence)[ \t]*\r?$", re.MULTILINE | re.DOTALL)
+
+# Inline code in prose, such as `{"tp": 8}`: an example, not a payload.
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+
+# Fence languages that can hold the payload. Other blocks, such as a
+# `python` snippet, are prose to the contract check.
+_JSON_FENCE_LANGS = ("", "json")
+
+
+def _top_level_json_objects(text: str) -> list[dict[str, Any]]:
+    """Every top-level JSON object embedded in `text`, in order."""
+    found: list[dict[str, Any]] = []
     decoder = json.JSONDecoder()
     idx = 0
-    clean_len = len(clean)
-
-    while idx < clean_len:
-        start = clean.find("{", idx)
-        if start == -1:
-            break
-
+    while (start := text.find("{", idx)) != -1:
         try:
-            obj, end = decoder.raw_decode(clean, start)
-            if isinstance(obj, dict):
-                candidates.append(obj)
-                idx = end
-            else:
-                idx = start + 1
-        except Exception:
+            obj, end = decoder.raw_decode(text, start)
+        except ValueError:
             idx = start + 1
+            continue
+        if isinstance(obj, dict):
+            found.append(obj)
+            idx = end
+        else:
+            idx = start + 1
+    return found
 
-    return candidates
+
+def _fences(text: str) -> list[tuple[re.Match[str], bool, Any]]:
+    """Every fenced block in `text`: `(match, holds_json, parsed_body)`.
+
+    Only `json` and untagged blocks can hold the payload; the parsed body is
+    None for other blocks and for a body that isn't valid JSON.
+    """
+    fences = []
+    for match in _FENCED_BLOCK_RE.finditer(text):
+        holds_json = match.group("lang").lower() in _JSON_FENCE_LANGS
+        value = None
+        if holds_json:
+            try:
+                value = json.loads(match.group("body").strip())
+            except ValueError:
+                pass
+        fences.append((match, holds_json, value))
+    return fences
+
+
+def _loose_json_objects(chunk: str) -> list[dict[str, Any]]:
+    """JSON objects written into prose, ignoring `{}` and inline code."""
+    return [
+        obj for obj in _top_level_json_objects(_INLINE_CODE_RE.sub(" ", chunk))
+        if obj
+    ]
+
+
+def extract_single_json_object(
+        raw: Any) -> tuple[dict[str, Any] | None, str | None]:
+    """Return the JSON object in `raw` as `(object, None)` or `(None, why)`.
+
+    The object must be the whole text or a single fenced block (prose around
+    the fence is fine). Text with no object returns `(None, None)`; several
+    objects, an object loose in prose, or a malformed `json` fence is an error.
+    """
+    if isinstance(raw, dict):
+        return raw, None
+    if not isinstance(raw, str) or not raw.strip():
+        return None, None
+    text = raw.strip()
+    try:
+        whole = json.loads(text)
+    except ValueError:
+        pass
+    else:
+        if isinstance(whole, dict):
+            return whole, None
+        return None, ("the message is JSON but not an object; send one JSON"
+                      " object")
+
+    fenced: list[dict[str, Any]] = []
+    loose: list[dict[str, Any]] = []
+    last = 0
+    for match, holds_json, value in _fences(text):
+        # Each stretch of prose is scanned on its own, so a `{` before a
+        # fence and a `}` after it never join into one object.
+        loose += _loose_json_objects(text[last:match.start()])
+        last = match.end()
+        if not holds_json:
+            continue
+        is_json = match.group("lang").lower() == "json"
+        if isinstance(value, dict):
+            fenced.append(value)
+        elif is_json and value is None:
+            return None, ("the fenced json block is not valid JSON; send"
+                          " one JSON object")
+        elif is_json:
+            return None, ("the fenced json block is not a JSON object; send"
+                          " one JSON object")
+    loose += _loose_json_objects(text[last:])
+
+    count = len(fenced) + len(loose)
+    if count == 0:
+        return None, None
+    if count > 1:
+        return None, (f"the message holds {count} JSON objects; send exactly"
+                      " one, either as the whole message or as a single"
+                      " fenced json block")
+    if loose:
+        return None, ("the JSON object is mixed into prose; send it as the"
+                      " whole message or as a single fenced json block")
+    return fenced[0], None
+
+
+def replace_single_json_object(raw: str, obj: dict[str, Any]) -> str:
+    """Return `raw` with its JSON object replaced by `obj`.
+
+    `raw` must contain exactly one JSON object. If the whole text is the
+    object, the whole text is replaced; otherwise the fenced block is.
+    """
+    text = raw.strip()
+    try:
+        if isinstance(json.loads(text), dict):
+            return json.dumps(obj)
+    except ValueError:
+        pass
+    for match, _, value in _fences(raw):
+        if isinstance(value, dict):
+            start, end = match.span("body")
+            return raw[:start] + json.dumps(obj, indent=2) + raw[end:]
+    raise ValueError("no single JSON object to replace")
 
 
 # Framework Schemas & Definitions.
@@ -808,6 +931,13 @@ class JsonSchemaValidator:
         if "required" in schema and not isinstance(schema["required"], list):
             errors.append(f"{path}/required: expected an array")
 
+        if "x-evidence" in schema:
+            if schema["x-evidence"] not in EVIDENCE_KINDS:
+                errors.append(f"{path}/x-evidence: expected one of"
+                              f" {', '.join(sorted(EVIDENCE_KINDS))}")
+            if schema.get("type") != "string":
+                errors.append(f"{path}/x-evidence: only applies to a string")
+
         for bound_kw in ("minLength", "maxLength", "minItems"):
             if bound_kw in schema:
                 bound_val = schema[bound_kw]
@@ -1179,6 +1309,11 @@ class JsonConfigManager:
                 )
 
 
+# A `key = value` line, where the key may be dotted (`a.b = ...`).
+_TOML_KEY_LINE_RE = re.compile(
+    r"^\s*([\w-]+(?:\s*\.\s*[\w-]+)*)\s*=\s*(.*?)\s*$")
+
+
 class TomlConfigManager:
     """Lightweight comment-preserving TOML section and value manipulator."""
 
@@ -1192,19 +1327,62 @@ class TomlConfigManager:
         return json.dumps(value)
 
     @classmethod
+    def read_setting(cls, text: str, section: str, key: str) -> Any:
+        """Read `[section] key` from TOML `text`, in any spelling, or None.
+
+        Like `find_key`, `[a.b] enabled` also reads the short form `b = ...`
+        under `[a]`. Uses `tomllib` where Python has it (3.11+), else
+        `find_key`.
+        """
+        try:
+            import tomllib  # noqa: PLC0415
+        except ImportError:
+            _, raw = cls.find_key(text.splitlines(), section, key)
+            if raw is None:
+                return None
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return raw
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            return None
+        value: Any = data
+        for part in section.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        if key == "enabled" and isinstance(value, bool):
+            return value
+        return value.get(key) if isinstance(value, dict) else None
+
+    @classmethod
     def find_key(cls, lines: list[str], section: str,
                  key: str) -> tuple[int | None, str | None]:
-        """Locate key within a section. Returns (line_index, raw_value_str)."""
+        """Find `key` in `section`. Returns (line_index, raw_value_str).
+
+        Dotted keys count too: `b.key = ...` under `[a]`, or `a.b.key = ...`
+        at the top, set `[a.b] key`. For `[a.b] enabled`, also checks for the
+        short form `b = ...` under `[a]`, since both set the same value. This
+        stops the table from being added next to another spelling, which
+        would make the file invalid TOML.
+        """
+        target = f"{section}.{key}"
         active_section = ""
         for index, line in enumerate(lines):
             section_match = re.match(r"^\s*\[([^]]+)]\s*$", line)
             if section_match:
-                active_section = section_match.group(1)
+                active_section = re.sub(r"\s*\.\s*", ".",
+                                        section_match.group(1).strip())
                 continue
-            key_match = re.match(rf"^\s*{re.escape(key)}\s*=\s*(.*?)\s*$",
-                                 line)
-            if active_section == section and key_match:
-                return index, key_match.group(1)
+            key_match = _TOML_KEY_LINE_RE.match(line)
+            if not key_match:
+                continue
+            line_key = re.sub(r"\s*\.\s*", ".", key_match.group(1))
+            if ".".join(filter(None, (active_section, line_key))) == target:
+                return index, key_match.group(2)
+        parent, _, child = section.rpartition(".")
+        if key == "enabled" and parent:
+            return cls.find_key(lines, parent, child)
         return None, None
 
     @classmethod
@@ -1235,7 +1413,9 @@ class TomlConfigManager:
                 raise TpuAgentSuiteError(
                     f"refusing to replace existing TOML setting: [{section}] {key}"
                 )
-            lines[index] = f"{key} = {rendered}"
+            # Keep the line's own key: it may be the flat spelling.
+            key_part = lines[index].split("=", 1)[0].rstrip()
+            lines[index] = f"{key_part} = {rendered}"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("\n".join(lines) + "\n", encoding="utf-8")
             return {

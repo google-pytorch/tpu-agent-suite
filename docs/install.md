@@ -38,7 +38,7 @@ make install-plugin
 
 *(Or run `python3 framework/installer.py install-plugin` directly inside a repository clone to compile and install for the active harness; Antigravity loads the plugin on the next turn, while Claude Code and Codex load it in a new session.)*
 
-*(Or directly via your harness's native plugin CLI: `agy plugin install <plugin-dir>`, `claude plugin marketplace add <plugin-dir> && claude plugin install tpu-agent-suite@tpu-agent-suite-marketplace`, or `codex plugin marketplace add <plugin-dir> && codex plugin add tpu-agent-suite@tpu-agent-suite-marketplace` — for direct `codex plugin add`, also set `[features] hooks = true`, `[agents] enabled = true`, and `[sandbox_workspace_write] writable_roots = ["~/.tpu-agent-suite"]` in `~/.codex/config.toml`, which `install-plugin` configures automatically.)*
+*(Or directly via your harness's native plugin CLI: `agy plugin install <plugin-dir>`, `claude plugin marketplace add <plugin-dir> && claude plugin install tpu-agent-suite@tpu-agent-suite-marketplace`, or `codex plugin marketplace add <plugin-dir> && codex plugin add tpu-agent-suite@tpu-agent-suite-marketplace` — for direct `codex plugin add`, also set `[features] hooks = true`, `[agents] enabled = true`, `[features.multi_agent_v2] enabled = false`, and `[sandbox_workspace_write] writable_roots = ["~/.tpu-agent-suite"]` in `~/.codex/config.toml`, which `install-plugin` configures automatically.)*
 
 Open a new session in your harness — it will detect that compute is not configured yet, ask which TPU target to use (pre-filling defaults from `gcloud` / `kubectl`), and run a quick TPU verification check. On Antigravity or native Claude Code plugins, grant permanent read access to `~/.tpu-agent-suite` once if prompted. For direct marketplace installs on Claude Code or Codex, you can also run `compute setup harness-config --apply` once to merge the recommended global timeouts, subagent limits, and `~/.tpu-agent-suite` access into `~/.claude/settings.json` or `~/.codex/config.toml`.
 
@@ -381,7 +381,12 @@ block out of `~/AGENTS.md` and leaves the rest of that file alone. Pass
 > rules blocking agent reads/writes under `~/.tpu-agent-suite/campaigns/**` and
 > writes under `~/.tpu-agent-suite/packages/**` (merging by union with any
 > existing `permissions.deny` entries). Codex pre-authorizes
-> `~/.tpu-agent-suite` in `[sandbox_workspace_write] writable_roots`.
+> `~/.tpu-agent-suite` in `[sandbox_workspace_write] writable_roots`, and sets
+> `[features.multi_agent_v2] enabled = false`: V2 encrypts delegation prompts,
+> so the runtime can't check a request or write the session's run into it.
+> Some models use V2 anyway. For those, only delegations from a named subagent
+> are checked against the delegation graph; the subagent gets the run when it
+> starts, and its result is checked as usual.
 >
 > **Antigravity:** installs skills, agents, `hooks.json`, and `plugin.json`
 > under `.agents/` (project scope) or `~/.gemini/config/` (user scope), but has

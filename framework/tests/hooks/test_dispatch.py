@@ -672,6 +672,61 @@ class TestHookFanOut(_FailureLogTestCase):
             "Prompt": "go"
         } for name in self.SUBAGENTS[1:]])
 
+    def test_a_rewrite_with_nowhere_to_go_drops_that_subagent(self):
+        """An entry with no prompt field can't take the rewritten prompt.
+
+        It is filtered out with a reason rather than run without the run_id;
+        the entry that has a prompt field gets the new prompt. The ledger
+        records one compliant entry and one refusal.
+        """
+        from framework import agent_contracts, run_state
+        run_id = "20260913T120000Z-abcdef123456"
+        run_state.record_session_run("sess-fanout", run_id, "test-pkg@1.0.0")
+
+        def rewrite(**_kwargs):
+            return {"decision": "allow", "updated_args": {"prompt": "NEW"}}
+
+        raw = {
+            "conversationId": "sess-fanout",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "Subagents": [{
+                        "TypeName": "with-prompt",
+                        "Prompt": "go"
+                    }, {
+                        "TypeName": "no-prompt"
+                    }]
+                },
+            }
+        }
+        with mock.patch.dict(actions.BUILTIN_HOOK_ACTIONS,
+                             {"validate-schema": rewrite}):
+            response, code = dispatch.dispatch_hook(
+                harness="antigravity",
+                package="test-pkg@1.0.0",
+                hook_name="h",
+                event="PreToolUse",
+                workspace=self.workspace,
+                raw_input_text=json.dumps(raw),
+                builtin="validate-schema",
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(response["decision"], "allow")
+        self.assertEqual(response["overwrite"]["Subagents"], [{
+            "TypeName": "with-prompt",
+            "Prompt": "NEW"
+        }])
+        ledger = (paths.get_runs_root() / run_id / "artifacts" /
+                  agent_contracts.SCHEMA_CHECKS_FILENAME)
+        records = [
+            (r["subagent"], r["compliant"])
+            for r in map(json.loads,
+                         ledger.read_text(encoding="utf-8").splitlines())
+        ]
+        self.assertEqual(sorted(records), [("no-prompt", False),
+                                           ("with-prompt", True)])
+
 
 class TestNormalizeInbound(helpers.RuntimeTestCase):
     """Normalizing inbound harness payloads into hook events."""
@@ -788,6 +843,128 @@ class TestSubagentDispatch(helpers.RuntimeTestCase):
                     raw_input_text=json.dumps(payload),
                 )
                 self.assertEqual((code, res.get(key)), (0, expected))
+
+    def test_codex_subagent_start_gets_the_session_run(self):
+        """The session's run reaches a starting Codex subagent as context.
+
+        With no run for the session there is nothing to add.
+        """
+        from framework import run_state
+        run_id = "20260913T120000Z-abcdef123456"
+        run_state.record_session_run("sess-start", run_id, "test-pkg@1.0.0")
+        for session_id, want_run in (("sess-start", True), ("sess-none",
+                                                            False)):
+            with self.subTest(session_id=session_id):
+                res, code = self._dispatch(
+                    harness="codex",
+                    hook_name="share-run-with-subagent",
+                    event="SubagentStart",
+                    builtin="share-run",
+                    raw_input_text=json.dumps({
+                        "hook_event_name": "SubagentStart",
+                        "session_id": session_id,
+                        "agent_id": "agent-1",
+                        "agent_type": "strict-worker",
+                    }),
+                )
+                self.assertEqual(code, 0)
+                specific = res.get("hookSpecificOutput", {})
+                if want_run:
+                    self.assertEqual(specific["hookEventName"],
+                                     "SubagentStart")
+                    self.assertIn(run_id, specific["additionalContext"])
+                else:
+                    self.assertEqual(specific, {})
+
+
+class TestNativeDelegateUpdate(unittest.TestCase):
+    """A hook's rewritten `delegate` prompt, put back in each harness's args."""
+
+    def _update(self, harness: str, raw_payload: dict) -> dict:
+        event = {"event": "PreToolUse", "tool": "delegate"}
+        result = {"decision": "allow", "updated_args": {"prompt": "NEW"}}
+        return dispatch._native_delegate_update(result, event, raw_payload,
+                                                harness)
+
+    def test_prompt_lands_in_the_field_the_harness_sent_it_in(self):
+        """Every other argument is kept, so the call runs as sent but for it."""
+        mention = {"type": "mention", "path": "app://doc"}
+        cases = (
+            ("claude-code", {
+                "tool_name": "Agent",
+                "tool_input": {
+                    "subagent_type": "w",
+                    "prompt": "old"
+                }
+            }, {
+                "subagent_type": "w",
+                "prompt": "NEW"
+            }),
+            ("antigravity", {
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "Subagents": [{
+                            "TypeName": "w",
+                            "Prompt": "old"
+                        }]
+                    }
+                }
+            }, {
+                "Subagents": [{
+                    "TypeName": "w",
+                    "Prompt": "NEW"
+                }]
+            }),
+            # MultiAgentV1 `items`: the text blocks become one, where the
+            # first was; the mention stays.
+            ("codex", {
+                "tool_name": "spawn_agent",
+                "tool_input": {
+                    "agent_type":
+                    "w",
+                    "items": [{
+                        "type": "text",
+                        "text": "a"
+                    }, mention, {
+                        "type": "text",
+                        "text": "b"
+                    }]
+                }
+            }, {
+                "agent_type": "w",
+                "items": [{
+                    "type": "text",
+                    "text": "NEW"
+                }, mention]
+            }),
+        )
+        for harness, raw, native in cases:
+            with self.subTest(harness=harness, args=sorted(native)):
+                self.assertEqual(self._update(harness, raw), {
+                    "decision": "allow",
+                    "updated_args": native
+                })
+
+    def test_a_prompt_that_cannot_be_placed_is_denied(self):
+        """The hook allowed only the rewritten call, so nothing else runs.
+
+        On Claude Code that includes an empty `prompt` with a `description`:
+        the description is a UI label, so the request is never written there.
+        """
+        for label, tool_input in (("no prompt", {
+                "subagent_type": "w"
+        }), ("empty prompt, description set", {
+                "subagent_type": "w",
+                "prompt": " ",
+                "description": "label"
+        })):
+            with self.subTest(case=label):
+                res = self._update("claude-code", {
+                    "tool_name": "Agent",
+                    "tool_input": tool_input
+                })
+                self.assertEqual(res["decision"], "deny")
 
 
 if __name__ == "__main__":

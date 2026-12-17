@@ -61,6 +61,8 @@ HARNESS_TOOL_ALIASES: dict[str, str] = get_harness_tool_aliases()
 VALID_BUILTIN_HOOK_ACTIONS: dict[str, frozenset[str]] = {
     "start-run":
     frozenset({"SessionStart"}),
+    "share-run":
+    frozenset({"SubagentStart"}),
     "validate-schema":
     frozenset({"PreToolUse", "SubagentStop"}),
     "reap-jobs":

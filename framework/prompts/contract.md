@@ -2,7 +2,7 @@
 ## Generated execution contract
 
 <!-- requires: agent, accepts -->
-- Require the request's `run_id`.
+- Take the `run_id` from the request, or, if it has none, from the run namespace line in your context.
 <!-- requires: agent, statuses -->
 - Return a result whose `status` is one of {{statuses}}.
 <!-- requires: agent -->
@@ -25,7 +25,7 @@
 <!-- requires: skill, reaches-compute | note: where the work runs is the delegates' question as much as the skill's -->
 - Read `.tpu-agent-suite/{{environment_file}}` (workspace installs) or `{{home}}/{{environment_file}}` (user-scope installs) before delegating — whichever exists; never any other location. It records which machine the work runs on and which interpreter to use for what; guessing either wastes the run. Never create, copy, move, or edit an environment.json by hand: change it only through `{{runtime}} compute setup` and `{{runtime}} config`, following `{{setup_guide}}`. If the configured location is missing, report that as the blocker.
 <!-- requires: skill -->
-- Retain the active `run_id` assigned at session start, include it in every delegation request, and use only that run's artifact references.
+- Retain the active `run_id` assigned at session start and use only that run's artifact references. The runtime writes it into delegation requests it can read, replacing any `run_id` you send.
 <!-- requires: delegates -->
 - Delegate by calling the `{{delegate_tool}}` tool. Reading an agent's definition and following it yourself is not delegation: it discards the isolation delegating exists to provide, and is never the fallback when the call seems unavailable.
 <!-- requires: delegates, antigravity -->
@@ -60,7 +60,7 @@
 
 ### Delegation request payloads
 
-When delegating, format the request as a structured JSON object in the delegation prompt/message parameter matching the target contract.
+When delegating, format the request as exactly one JSON object matching the target contract, in the delegation prompt/message parameter: either the whole parameter, or a single fenced `json` block. Runtime validation refuses a request that holds more than one JSON object, or a JSON object mixed into prose outside a fence.
 Provide task inputs only; do NOT specify output format templates, response schemas, or examples in the delegation prompt.
 
 {{delegation_payloads}}
@@ -68,7 +68,7 @@ Provide task inputs only; do NOT specify output format templates, response schem
 
 ### Response deliverable format
 
-When completing your task, your final response MUST be a JSON codeblock conforming to `{{produces}}`. Runtime validation rejects a response without it.
+When completing your task, your final response MUST hold exactly one JSON object conforming to `{{produces}}`, as a single JSON codeblock. Runtime validation rejects a response without one, or with more than one JSON object in it.
 <!-- requires: agent, produces, result-example -->
 
 ```json

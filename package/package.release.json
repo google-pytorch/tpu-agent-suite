@@ -119,6 +119,15 @@
       "description": "Validates a subagent result against its produces schema."
     },
     {
+      "name": "share-run-with-subagent",
+      "event": "SubagentStart",
+      "action": "builtin:share-run",
+      "timeout": 10,
+      "on_failure": "allow",
+      "visibility": "external",
+      "description": "Gives a starting subagent the session's run_id. On Codex the delegation prompt can be encrypted, so the run can't be written into the request."
+    },
+    {
       "name": "require-foreground-launch",
       "event": "PreToolUse",
       "matchers": [

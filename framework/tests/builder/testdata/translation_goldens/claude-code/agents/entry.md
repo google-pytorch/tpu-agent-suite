@@ -26,7 +26,7 @@ Ask via AskUserQuestion on claude-code.
 
 ### Delegation request payloads
 
-When delegating, format the request as a structured JSON object in the delegation prompt/message parameter matching the target contract.
+When delegating, format the request as exactly one JSON object matching the target contract, in the delegation prompt/message parameter: either the whole parameter, or a single fenced `json` block. Runtime validation refuses a request that holds more than one JSON object, or a JSON object mixed into prose outside a fence.
 Provide task inputs only; do NOT specify output format templates, response schemas, or examples in the delegation prompt.
 
 - Targets: `valid-pkg:worker` (`schemas/in.json`):

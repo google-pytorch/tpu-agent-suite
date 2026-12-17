@@ -28,7 +28,8 @@ import re
 import sys
 from typing import Any
 
-from framework import bg_ledger, harnesses, plugin_env, run_state, utils
+from framework import (agent_contracts, bg_ledger, harnesses, plugin_env,
+                       run_state, utils)
 from framework.hooks import actions, events
 
 Path = pathlib.Path
@@ -71,6 +72,51 @@ def translate_canonical_output(
             context=context_text,
             updated_args=canonical_result.get("updated_args"),
         ))
+
+
+_UNPLACED_PROMPT_REASON = (
+    "The runtime could not write the session's run_id into this delegation's"
+    " prompt; send the request as the delegation prompt.")
+
+
+def _record_rewrite(event: dict[str, Any], error: str | None) -> None:
+    """Record whether a rewritten request reached the harness's arguments."""
+    agent_contracts.record_schema_check("accepts",
+                                        str(event.get("subagent") or ""),
+                                        [error] if error else [],
+                                        run_id=(event.get("context")
+                                                or {}).get("run_id"))
+
+
+def _native_delegate_update(
+    canonical_result: dict[str, Any],
+    normalized_event: dict[str, Any],
+    raw_payload: dict[str, Any],
+    harness: str,
+) -> dict[str, Any]:
+    """Convert a hook's rewritten `delegate` prompt to the harness's arguments.
+
+    Hooks return only `updated_args: {"prompt": ...}`, but the harness needs
+    the full argument object. If the prompt can't be placed, the call is
+    denied, since the hook only allowed the rewritten version.
+    """
+    updated = canonical_result.get("updated_args")
+    if (normalized_event.get("event") != "PreToolUse"
+            or normalized_event.get("tool") != "delegate"
+            or not isinstance(updated, dict) or set(updated) != {"prompt"}):
+        return canonical_result
+    adaptor = harnesses.get(harness)
+    raw_args = events.extract_canonical_field(
+        raw_payload,
+        harnesses.event_mapping("PreToolUse", harness).get("fields",
+                                                           {}).get("args", []))
+    native = (adaptor.rewrite_delegate_prompt(raw_args, updated["prompt"])
+              if adaptor is not None and isinstance(raw_args, dict) else None)
+    if native is None:
+        _record_rewrite(normalized_event, _UNPLACED_PROMPT_REASON)
+        return {"decision": "deny", "reason": _UNPLACED_PROMPT_REASON}
+    _record_rewrite(normalized_event, None)
+    return {**canonical_result, "updated_args": native}
 
 
 def _translate_hook_reply(
@@ -480,12 +526,20 @@ def _dispatch_hook_body(
                 # If hook returned updated_args, reflect updates back to the
                 # subagent entry
                 up_args = sub_res.get("updated_args")
-                if isinstance(up_args, dict):
+                if (isinstance(up_args, dict) and "prompt" in up_args
+                        and not matched_prompt_k):
+                    # The hook allowed only the rewritten prompt, and this
+                    # entry has no prompt field to put it in.
+                    label = sub_event["args"].get("subagent") or "subagent"
+                    deny_reasons.append(f"{label}: {_UNPLACED_PROMPT_REASON}")
+                    _record_rewrite(sub_event, _UNPLACED_PROMPT_REASON)
+                elif isinstance(up_args, dict):
                     updated_entry = dict(sub_entry)
                     if matched_sub_k and "subagent" in up_args:
                         updated_entry[matched_sub_k] = up_args["subagent"]
                     if matched_prompt_k and "prompt" in up_args:
                         updated_entry[matched_prompt_k] = up_args["prompt"]
+                        _record_rewrite(sub_event, None)
                     allowed_subs.append(updated_entry)
                 else:
                     allowed_subs.append(sub_entry)
@@ -547,6 +601,11 @@ def _dispatch_hook_body(
             "context":
             run_state.session_context(canonical_result["run_id"]),
         }
+
+    if not (subs_list and event == "PreToolUse" and subagents_key):
+        canonical_result = _native_delegate_update(canonical_result,
+                                                   normalized_event,
+                                                   raw_payload, harness)
 
     if adaptor is not None and dispatch_ctx is not None:
         adaptor.after_dispatch(dispatch_ctx, canonical_result)

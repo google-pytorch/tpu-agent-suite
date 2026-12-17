@@ -14,8 +14,9 @@
 """Codex: where an install puts a build, and the settings it writes.
 
 Skills go to `.agents/skills`, agents and hooks under `.codex/`, and
-`.codex/config.toml` gets the agent, sandbox and hook settings. A user-scope
-install follows $CODEX_HOME. Ships with the runtime.
+`.codex/config.toml` gets the agent, sandbox and hook settings, and turns
+multi-agent V2 off. A user-scope install follows $CODEX_HOME. Ships with the
+runtime.
 """
 
 from __future__ import annotations
@@ -108,6 +109,18 @@ class CodexInstall(base.HarnessInstall):
                     "section": "sandbox_workspace_write",
                     "key": "writable_roots",
                     "value": [paths.TPU_AGENT_SUITE_HOME_SPELLING],
+                },
+                # Turn off Codex multi-agent V2. V2 encrypts delegation
+                # prompts, so the contract hook can't check a request or
+                # write the run into it.
+                # This writes `enabled = false` under a
+                # [features.multi_agent_v2] section, the same place a user
+                # would configure V2 themselves.
+                {
+                    "path": CONFIG_PATH,
+                    "section": "features.multi_agent_v2",
+                    "key": "enabled",
+                    "value": False,
                 },
             ],
         }

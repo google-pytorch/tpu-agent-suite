@@ -112,7 +112,8 @@
             "type": "array",
             "description": "Every job of the arm in order, relaunches included.",
             "items": {
-              "type": "string"
+              "type": "string",
+              "x-evidence": "job_id"
             }
           },
           "plugin": {

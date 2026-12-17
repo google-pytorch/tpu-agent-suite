@@ -218,11 +218,12 @@
               "PreToolUse",
               "PostToolUse",
               "SubagentStop",
+              "SubagentStart",
               "SessionStart",
               "Stop",
               "SessionEnd"
             ],
-            "description": "Lifecycle event. PreToolUse/PostToolUse wrap a tool call. Stop fires when the execution loop terminates and can resume it, which is the only place a run killed by a transient backend failure can be picked up without losing its conversation. SessionEnd fires once the session is over and cannot resume it; it is where a run's leftovers are cleaned up."
+            "description": "Lifecycle event. PreToolUse/PostToolUse wrap a tool call. Stop fires when the execution loop terminates and can resume it, which is the only place a run killed by a transient backend failure can be picked up without losing its conversation. SessionEnd fires once the session is over and cannot resume it; it is where a run's leftovers are cleaned up. SubagentStart fires as a subagent starts, on harnesses that have it (Codex); the hook is skipped elsewhere."
           },
           "matchers": {
             "type": "array",

@@ -33,7 +33,8 @@
     },
     "job_id": {
       "type": "string",
-      "description": "Compute job ID of the inference server; live only in serving mode."
+      "description": "Compute job ID of the inference server; live only in serving mode.",
+      "x-evidence": "job_id"
     },
     "compute_profile": {
       "type": "string",
@@ -65,58 +66,71 @@
     "output_files": {
       "type": "object",
       "description": "Named hand-off files produced by the workflow, as fully resolved run-scoped paths.",
-      "additionalProperties": {"type": "string"},
+      "additionalProperties": {"type": "string", "x-evidence": "artifact"},
       "properties": {
         "benchmark_report": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "Path to generated benchmark report markdown."
         },
         "cuda_report": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "Path to the cuda_kernels_report.<model_slug>.json artifact."
         },
         "deployments_json": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "Path to the deployments.json service manifest the server was launched from: model, engine, max_model_len, parallelism and every other serving flag. tpu-agent hands it to tpu-kernel-development as `serving_config`, so a kernel harness is built from the configuration the server actually runs."
         },
         "launch_recipe": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "Path to the recipe the server was launched with (e.g. launch_vllm.sh): the exact serve command and environment, including flags the manifest does not hold, such as --attention-backend. Handed to tpu-kernel-development with `deployments_json`."
         },
         "serving_requests": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "serve_pending: path to the JSON list of tpu-serving-bench requests onboarding lined up, in the order to send them: a bench when numbers were asked for, then a serve that verifies the deployment. Onboarding holds no slot; each request claims its own."
         },
         "bench_request": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "Path to bench_request.json (schemas/bench-request.json): the serving benchmark's route, the client's exact arguments and the server it measured. Run again against a changed server, it measures the change on the same points."
         },
         "results_json": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "Path to benchmark results: for a served model, the serving benchmark client's summary.json for `bench_request` (a sweep's merged one)."
         },
         "patches": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "Path to the model_patches.py unwiring module."
         },
         "parity_report": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "Path to parity_report.json."
         },
         "sweep_plan": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "Path to the sweep_plan.json a benchmark of several shapes ran from, when it ran on several servers at once. Its merged summary.json is the measurement."
         },
         "candidate_report": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "report.json comparing a measured serving candidate with the baseline per point (report.py)."
         },
         "accuracy_gate_report": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "Path to accuracy_gate_report.json emitted by accuracy_gate.py verdict."
         },
         "needle_report": {
           "type": "string",
+          "x-evidence": "artifact",
           "description": "Path to needle_report.json emitted by accuracy_gate.py needle when long-context retrieval ran."
         }
       }
@@ -125,7 +139,8 @@
       "type": "array",
       "description": "Durable artifact paths produced under the run's artifacts directory.",
       "items": {
-        "type": "string"
+        "type": "string",
+        "x-evidence": "artifact"
       }
     },
     "error": {

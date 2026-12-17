@@ -23,6 +23,7 @@ import pathlib
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -780,6 +781,23 @@ class TestPluginEnv(helpers.CompilerTestCase):
         self.assertIsNone(
             setup_fields.validate_field_format("python_interpreter",
                                                "~/env5/bin/python3"))
+
+
+class TestReadTomlSetting(unittest.TestCase):
+    """Reading the settings `check_harness_settings` compares against."""
+
+    def test_flat_spelling_of_an_enabled_table_is_read(self):
+        """`b = false` under `[a]` reads as `[a.b] enabled = false`.
+
+        Otherwise the check would report the setting missing forever.
+        """
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg = tmp / "config.toml"
+        cfg.write_text("[features]\nmulti_agent_v2 = false\n",
+                       encoding="utf-8")
+        self.assertIs(
+            plugin_env._read_toml_setting(cfg, "features.multi_agent_v2",
+                                          "enabled"), False)
 
 
 if __name__ == "__main__":

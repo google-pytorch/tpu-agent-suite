@@ -157,7 +157,8 @@
       "type": "array",
       "description": "Paths of the files written: the report, the config, the raw output and the CSV, and for Path B and rows-only runs the roofline_data.json that roofline_data.py builds from the CSV.",
       "items": {
-        "type": "string"
+        "type": "string",
+        "x-evidence": "artifact"
       }
     },
     "failure_reason": {

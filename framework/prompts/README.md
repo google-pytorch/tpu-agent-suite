@@ -25,7 +25,7 @@ A document is a sequence of blocks. Each block starts with a label, an HTML comm
 ## Generated execution contract
 
 <!-- requires: agent, accepts -->
-- Require the request's `run_id`.
+- Take the `run_id` from the request, or, if it has none, from the run namespace line in your context.
 <!-- requires: delegates, antigravity | note: reading the transcript instead is a context-filling busy-wait -->
 - Then end your turn and wait idle: never read the subagent's transcript, ...
 ```

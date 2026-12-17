@@ -140,6 +140,22 @@ class ClaudeCodeHooks(base.Harness):
 
     # Runtime: inbound.
 
+    # Claude Code sets `agent_type` on every event raised inside a subagent,
+    # and leaves it out in the main session.
+    caller_field_verified = True
+
+    def rewrite_delegate_prompt(self, raw_args: dict[str, Any],
+                                prompt: str) -> dict[str, Any] | None:
+        """Rewrite `prompt` only: `description` is a UI label, not the prompt.
+
+        Returns None when `prompt` is empty, so the call is refused rather than
+        writing the request into `description`.
+        """
+        current = raw_args.get("prompt")
+        if not isinstance(current, str) or not current.strip():
+            return None
+        return {**raw_args, "prompt": prompt}
+
     def handback_skip_reason(self, event_payload: dict[str,
                                                        Any]) -> str | None:
         """Skip native `SubagentStop` events whose delivery goes through `SubagentHandback`."""

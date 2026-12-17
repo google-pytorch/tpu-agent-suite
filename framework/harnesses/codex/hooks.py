@@ -25,6 +25,13 @@ from framework.harnesses import base
 _ENCRYPTED_DELEGATION_PROMPT_RE = re.compile(r"gAAAAA[A-Za-z0-9_-]{80,}={0,2}")
 
 
+def _is_text_item(item: Any) -> bool:
+    """Whether a `spawn_agent` `items` entry is a non-empty text block."""
+    return (isinstance(item, dict) and item.get("type", "text") == "text"
+            and isinstance(item.get("text"), str)
+            and bool(item["text"].strip()))
+
+
 class CodexHooks(base.Harness):
     """Codex's inbound and outbound hook behaviour."""
 
@@ -32,8 +39,11 @@ class CodexHooks(base.Harness):
     #
     # MultiAgentV1 `spawn_agent` accepts either `message` or structured `items`
     # (`[{"type": "text", "text": "..."}]`). Under MultiAgentV2, the Responses
-    # API server-encrypts `message` as a Fernet token (`gAAAAA...`), so
-    # `validate-schema` skips `PreToolUse` and checks plaintext at `SubagentStop`.
+    # API server-encrypts `message` as a Fernet token (`gAAAAA...`), which no
+    # hook can read. `validate-schema` then checks only the delegation graph
+    # and lets it through, and the SubagentStart hook gives the subagent the
+    # run. The installer turns MultiAgentV2 off, though some models use it
+    # regardless.
 
     def normalize_tool_args(
         self,
@@ -47,11 +57,7 @@ class CodexHooks(base.Harness):
         items = raw_args.get("items")
         if not isinstance(items, list):
             return
-        texts = [
-            item["text"] for item in items
-            if isinstance(item, dict) and item.get("type", "text") == "text"
-            and isinstance(item.get("text"), str) and item["text"].strip()
-        ]
+        texts = [item["text"] for item in items if _is_text_item(item)]
         if texts:
             normalized_args["prompt"] = "\n".join(texts)
 
@@ -59,6 +65,25 @@ class CodexHooks(base.Harness):
         """Whether `prompt` is a `MultiAgentV2` Fernet-encrypted token."""
         return isinstance(prompt, str) and bool(
             _ENCRYPTED_DELEGATION_PROMPT_RE.fullmatch(prompt))
+
+    def rewrite_delegate_prompt(self, raw_args: dict[str, Any],
+                                prompt: str) -> dict[str, Any] | None:
+        """Also handle `MultiAgentV1` `items`, whose text blocks are the prompt.
+
+        Replaces the text blocks with a single one holding `prompt` and keeps
+        other items, such as mentions and images.
+        """
+        rewritten = super().rewrite_delegate_prompt(raw_args, prompt)
+        items = raw_args.get("items")
+        if rewritten is not None or not isinstance(items, list):
+            return rewritten
+        is_text = [_is_text_item(item) for item in items]
+        if not any(is_text):
+            return None
+        first = is_text.index(True)
+        kept = [item for item, text in zip(items, is_text) if not text]
+        kept.insert(first, {**items[first], "text": prompt})
+        return {**raw_args, "items": kept}
 
     # Runtime: outbound.
     #
@@ -103,6 +128,14 @@ class CodexHooks(base.Harness):
     def reply_subagent_stop(self, reply: base.HookReply) -> dict[str, Any]:
         """Block with `reason` on deny; omit `hookSpecificOutput`."""
         return self._stop_reply(reply, reply.is_deny)
+
+    def reply_subagent_start(self, reply: base.HookReply) -> dict[str, Any]:
+        """Attach `additionalContext`, which Codex adds to the subagent."""
+        response = self._reply(reply)
+        if reply.context:
+            response["hookSpecificOutput"] = self._specific(
+                "SubagentStart", reply.context)
+        return response
 
     def reply_stop(self, reply: base.HookReply) -> dict[str, Any]:
         """Block with `reason` on retry or deny; omit `hookSpecificOutput`."""

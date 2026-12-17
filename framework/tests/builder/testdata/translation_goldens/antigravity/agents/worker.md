@@ -14,7 +14,7 @@ Run ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/scripts/custom.py via python3 ~/
 
 ## Generated execution contract
 
-- Require the request's `run_id`.
+- Take the `run_id` from the request, or, if it has none, from the run namespace line in your context.
 - Keep every output under `~/.tpu-agent-suite/runs/<run_id>/artifacts/`.
 - Read only your own run's directory under `~/.tpu-agent-suite/runs/`, or a run the user specifies. Other runs hold other sessions' work, possibly other people's, so don't search or read them.
 - Never overwrite an existing artifact.
@@ -27,7 +27,7 @@ Run ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/scripts/custom.py via python3 ~/
 
 ### Response deliverable format
 
-When completing your task, your final response MUST be a JSON codeblock conforming to `schemas/out.json`. Runtime validation rejects a response without it.
+When completing your task, your final response MUST hold exactly one JSON object conforming to `schemas/out.json`, as a single JSON codeblock. Runtime validation rejects a response without one, or with more than one JSON object in it.
 
 ## Session journal
 <JOURNAL_CONTRACT>

@@ -80,9 +80,9 @@ def translate(
         for name, a in agents_by_name.items()
     }
 
-    # The graph the build walked, published so `items queue` can admit a
-    # request against it at runtime; `roots` is what a parentless request
-    # may go to.
+    # The graph the build walked, published so the delegate hook can check
+    # each delegation against it at runtime; `roots` is what the main session
+    # may call when no skill is active.
     delegation = {
         "graph": {
             name: list(node.get("delegates", []))

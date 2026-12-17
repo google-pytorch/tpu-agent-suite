@@ -208,7 +208,7 @@ Packages declare all tools at the top level of `package.release.json`. Tool name
 1. **`native_tools`**: Standard portable harness primitives (`read`, `write`, `edit`, `search`, `shell`). **Optional** — when a package omits this key entirely, the compiler injects the standard catalog from `definitions/native_tools.json`. Most packages rely on that default and never declare it.
 2. **`script_tools`**: Executables shipped in the package, specifying `visibility` (`internal` | `external`) and paired `action_level` (`effect` + `scope`).
 3. **`mcp_servers`**: Model Context Protocol servers with `visibility` and `action_level`.
-4. **`hooks`**: Declarative lifecycle hooks (`PreToolUse`, `PostToolUse`, `SubagentStop`, `SessionStart`, `Stop`, `SessionEnd`) executing runtime actions or custom guard scripts.
+4. **`hooks`**: Declarative lifecycle hooks (`PreToolUse`, `PostToolUse`, `SubagentStop`, `SubagentStart` (Codex only), `SessionStart`, `Stop`, `SessionEnd`) executing runtime actions or custom guard scripts.
 
 An agent's `tools` list must be a subset of the names declared this way;
 `verify` rejects any agent referencing an undeclared tool.
@@ -305,9 +305,9 @@ Command hooks allow running arbitrary CLI commands with standard Unix exit code 
 
 #### Normalized Inbound Schema (`sys.stdin`)
 Every hook receives this unified JSON payload defined by `schemas/hook-input.schema.json`:
-- **`event`**: `"PreToolUse"` | `"PostToolUse"` | `"SubagentStop"` | `"SessionStart"` | `"Stop"` | `"SessionEnd"`.
+- **`event`**: `"PreToolUse"` | `"PostToolUse"` | `"SubagentStop"` | `"SubagentStart"` | `"SessionStart"` | `"Stop"` | `"SessionEnd"`.
 - **`tool`**: Canonical tool name (`"shell"`, `"read"`, `"write"`, `"edit"`, `"search"`, `"web_search"`, `"web_fetch"`, `"delegate"`).
-- **`subagent`**: Subagent identifier (populated for `SubagentStop` or delegation events).
+- **`subagent`**: Subagent identifier (populated for `SubagentStop`, `SubagentStart` or delegation events).
 - **`args`**: Normalized parameter dictionary (e.g. `{"command": "..."}`, `{"path": "..."}`, or `{"subagent": "...", "prompt": "..."}` when tool is `"delegate"`).
 - **`output`**: Execution output or deliverable (`null` for `PreToolUse`, populated for `PostToolUse` and `SubagentStop`).
 - **`context`**: Dictionary containing `"workspace"` and `"package"`.

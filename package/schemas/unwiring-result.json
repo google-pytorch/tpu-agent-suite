@@ -17,7 +17,8 @@
     },
     "patches_path": {
       "type": "string",
-      "description": "Path to the generated model_patches.py module."
+      "description": "Path to the generated model_patches.py module.",
+      "x-evidence": "artifact"
     },
     "patched_modules": {
       "type": "array",
@@ -42,11 +43,13 @@
     },
     "probe_path": {
       "type": "string",
-      "description": "Path to the parity probe.json, reusable by the parity check."
+      "description": "Path to the parity probe.json, reusable by the parity check.",
+      "x-evidence": "artifact"
     },
     "candidate_capture": {
       "type": "string",
-      "description": "Path to the candidate.json capture, reusable by the parity check."
+      "description": "Path to the candidate.json capture, reusable by the parity check.",
+      "x-evidence": "artifact"
     },
     "attempts": {
       "type": "integer",

@@ -363,7 +363,10 @@ Adding one agent to a domain that already exists:
    enforces non-empty values for `status_requires` fields and, when `artifacts`
    is a property, non-empty `artifacts` on `"status": "completed"`; leave
    `"failed"` out of `status_requires` so `test_runtime.py` confirms at least
-   one failure status can always be returned):
+   one failure status can always be returned). Mark string fields that hold
+   artifact paths with `"x-evidence": "artifact"` and fields that hold compute
+   job ids with `"x-evidence": "job_id"`, so the contract hook checks them
+   against the session's run:
 
    ```json
    {

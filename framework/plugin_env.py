@@ -459,24 +459,7 @@ def _read_toml_setting(cfg_path: Path, section: str, key: str) -> Any:
         text = cfg_path.read_text(encoding="utf-8")
     except OSError:
         return None
-    try:
-        import tomllib  # noqa: PLC0415
-    except ImportError:
-        _, raw = utils.TomlConfigManager.find_key(text.splitlines(), section,
-                                                  key)
-        if raw is None:
-            return None
-        try:
-            import json  # noqa: PLC0415
-            return json.loads(raw)
-        except ValueError:
-            return raw
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        return None
-    cur_sec = data.get(section)
-    return cur_sec.get(key) if isinstance(cur_sec, dict) else None
+    return utils.TomlConfigManager.read_setting(text, section, key)
 
 
 def check_harness_settings(harness: str | None = None,

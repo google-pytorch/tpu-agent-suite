@@ -216,9 +216,10 @@ def _hook_decision(schema: dict[str, Any], payload: Any) -> str:
         if k != agent_contracts.DISABLE_SCHEMA_VERIFIERS_ENV_VAR
     }
     with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
-            agent_contracts,
-            "_resolve_agent_contract",
-            return_value=(schema, None)):
+            agent_contracts, "_load_build_info",
+            return_value={}), mock.patch.object(agent_contracts,
+                                                "_contract_schemas",
+                                                return_value=(schema, None)):
         return agent_contracts.builtin_validate_schema(
             package="tpu-agent-suite",
             workspace=_REPO_ROOT,

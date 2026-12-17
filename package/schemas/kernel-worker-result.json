@@ -37,7 +37,8 @@
       },
       "optimized_kernel_artifact": {
          "description": "Path to the optimized kernel artifact. Owed by an 'optimized' result; absent otherwise.",
-         "type": "string"
+         "type": "string",
+         "x-evidence": "artifact"
       },
       "speedup_factor": {
          "minimum": 0,
