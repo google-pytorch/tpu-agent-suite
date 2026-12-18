@@ -883,3 +883,110 @@ def make_comm_ops_from_terms(
                 comm_axis=ct.axis,
             ))
     return out
+
+
+@dataclass(frozen=True)
+class AttentionProjConfig:
+    """Head/projection dimension symbols and multipliers for GQA/SWA."""
+
+    h_kv: str
+    d_h: str
+    gated_q: bool
+    q_mult_int: int
+    q_mult: str
+    q_out_mult: str
+    kv_mult_int: int
+    kv_mult: str
+
+
+@dataclass(frozen=True)
+class AttentionTrainingHbmPlan:
+    """Shared training remat, stash, and transient HBM expressions for GQA/SWA."""
+
+    qkv_remat: int
+    out_remat: int
+    qkv_mult: int
+    out_mult: int
+    q_head_expr: str
+    param_elems: str
+    stash_elems_expr: str
+    stash_bytes_formula: str
+    stash_hbm_formula: str
+    transient_bytes_formula: str
+
+
+def build_attention_training_hbm_plan(
+    ctx: ComponentContext,
+    *,
+    h_kv: str,
+    d_h: str,
+    q_mult_int: int,
+    kv_mult_int: int,
+    dp_batch_div: str,
+    sp_batch_div: str,
+) -> AttentionTrainingHbmPlan:
+    """Builds shared GQA/SWA training stash and per-GEMM transient HBM formulas."""
+    qkv_remat = 1 if ctx.is_recomputed("qkv_proj",
+                                       default_recompute=False) else 0
+    out_remat = 1 if ctx.is_recomputed("out_proj",
+                                       default_recompute=False) else 0
+    qkv_mult = 3 + qkv_remat
+    out_mult = 3 + out_remat
+
+    q_mult = str(q_mult_int)
+    q_out_mult = str(q_mult_int + 1)
+    kv_mult = str(kv_mult_int)
+    q_head_expr = f"{q_mult} * H_q" if q_mult_int > 1 else "H_q"
+    param_elems = f"D * ({q_out_mult} * H_q + {kv_mult} * {h_kv}) * {d_h} / TP"
+
+    stash_parts: list[str] = []
+    stash_d = 0
+    stash_qkv = 0
+    stash_ctx = 0
+    if "layer_inputs" not in ctx.conventions.recompute_offloaded_to_host:
+        stash_parts.append(f"(B / {sp_batch_div}) * S * D")
+        stash_d += 2
+    if ctx.conventions.recompute_policy != "full":
+        if ctx.is_stashed_on_device("qkv_proj", default_recompute=False):
+            stash_parts.append(
+                f"(B / {dp_batch_div}) * S * ({q_head_expr} + {kv_mult} *"
+                f" {h_kv}) * {d_h} / TP")
+            stash_qkv = 2
+        if ctx.is_stashed_on_device("context", default_recompute=False):
+            stash_parts.append(f"(B / {dp_batch_div}) * S * H_q * {d_h} / TP")
+            stash_ctx = 2
+        if ctx.is_stashed_on_device("out_proj", default_recompute=False):
+            stash_parts.append(f"(B / {sp_batch_div}) * S * D")
+            stash_d += 2
+    stash_elems_expr = " + ".join(stash_parts) if stash_parts else "0"
+    stash_bytes_formula = (f"({stash_elems_expr}) * bytes_act"
+                           if stash_parts else "0")
+    stash_hbm_formula = (f"2 * ({stash_elems_expr}) * bytes_act"
+                         if stash_parts else "0")
+
+    # Per-GEMM + FlashAttention transient activation traffic across Fwd + Bwd +
+    # optional Remat (QKV proj + attention Q/K/V/context + out proj), minus 2x
+    # stashed terms already counted under activation_stash.
+    d_trans = max(0, (qkv_mult + out_mult) - stash_d)
+    hq_trans = max(
+        0,
+        qkv_mult * (q_mult_int + 2) + out_mult - stash_qkv * q_mult_int -
+        stash_ctx,
+    )
+    hkv_trans = max(0, (2 * qkv_mult - stash_qkv) * kv_mult_int)
+    transient_bytes_formula = (
+        f"({d_trans} * (B / {sp_batch_div}) * S * D + (B /"
+        f" {dp_batch_div}) * S * ({hq_trans} * H_q + {hkv_trans} *"
+        f" {h_kv}) * {d_h} / TP) * bytes_act")
+    return AttentionTrainingHbmPlan(
+        qkv_remat=qkv_remat,
+        out_remat=out_remat,
+        qkv_mult=qkv_mult,
+        out_mult=out_mult,
+        q_head_expr=q_head_expr,
+        param_elems=param_elems,
+        stash_elems_expr=stash_elems_expr,
+        stash_bytes_formula=stash_bytes_formula,
+        stash_hbm_formula=stash_hbm_formula,
+        transient_bytes_formula=transient_bytes_formula,
+    )

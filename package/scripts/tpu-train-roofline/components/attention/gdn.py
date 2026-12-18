@@ -335,14 +335,21 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
     ag_calls = ctx.fsdp_ag_calls()
 
     stash_parts: list[str] = []
+    stash_d = 0
+    stash_proj = 0
     if "layer_inputs" not in ctx.conventions.recompute_offloaded_to_host:
         stash_parts.append(f"(B / {sp_batch_div}) * S * D")
+        stash_d = 2
     if ctx.conventions.recompute_policy != "full" and ctx.is_stashed_on_device(
             "gdn_proj", default_recompute=False):
         stash_parts.append(f"(B / {dp_batch_div}) * S * {proj_dim} / TP")
+        stash_proj = 2
     stash_elems_expr = " + ".join(stash_parts) if stash_parts else "0"
     stash_bytes_formula = (f"({stash_elems_expr}) * bytes_act"
                            if stash_parts else "0")
+
+    d_trans = max(0, 2 * gdn_mult - stash_d)
+    proj_trans = max(0, gdn_mult - stash_proj)
 
     comm_terms: list[CommTerm] = [
         CommTerm(
@@ -431,9 +438,10 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
             ),
             MemoryTerm(
                 name="GDN Intermediate Activations Read/Write",
-                formula=
-                (f"4 * ((B / {sp_batch_div}) * S * D + (B / {dp_batch_div}) *"
-                 f" S * {proj_dim} / TP) * bytes_act"),
+                formula=(
+                    f"({d_trans} * (B / {sp_batch_div}) * S * D + {proj_trans}"
+                    f" * (B / {dp_batch_div}) * S * {proj_dim} / TP) *"
+                    " bytes_act"),
                 dtype=ctx.act_dtype,
                 tensor_class="activation",
                 op_kind="matmul",

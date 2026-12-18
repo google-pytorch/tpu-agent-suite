@@ -238,6 +238,7 @@ def compute_prefill(ctx: ComponentContext) -> ComponentOutput:
         comm_terms=comm_terms,
         weight_bytes_formula=weight_res_formula,
     )
+    # Extra unfused launch overhead on top of baseline per-GEMM traffic.
     if ctx.conventions.activation_hbm_granularity == "per_gemm_launch":
         out.memory_terms.append(
             MemoryTerm(
@@ -390,6 +391,7 @@ def compute_decode(ctx: ComponentContext) -> ComponentOutput:
         comm_terms=comm_terms,
         weight_bytes_formula=weight_res_formula,
     )
+    # Extra unfused launch overhead on top of baseline per-GEMM traffic.
     if ctx.conventions.activation_hbm_granularity == "per_gemm_launch":
         out.memory_terms.append(
             MemoryTerm(
@@ -755,16 +757,28 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
         ctx.dp_grad_allreduce("MoE Weight Gradients DP AllReduce",
                               f"({param_elems}) / FSDP"))
 
+    stash_mlpwo = ctx.is_stashed_on_device("moe_mlpwo",
+                                           default_recompute=False)
+    stash_mlpwi = ctx.is_stashed_on_device("moe_mlpwi",
+                                           default_recompute=False)
     stash_terms: list[str] = []
-    if ctx.is_stashed_on_device("moe_mlpwo", default_recompute=False):
+    if stash_mlpwo:
         stash_terms.append(f"(B / {sp_batch_div}) * S * D")
         stash_terms.append(f"(B / {routed_batch_div}) * S * K * D / (EP * TP)")
-    if ctx.is_stashed_on_device("moe_mlpwi", default_recompute=False):
+    if stash_mlpwi:
         stash_terms.append(
             f"3 * S * ((B / {routed_batch_div}) * K * F_expert / (EP * TP) +"
             f" (B / {dp_batch_div}) * E_shared * F_shared / TP)")
     stash_elems = " + ".join(stash_terms) if stash_terms else "0"
     stash_bytes_formula = f"({stash_elems}) * bytes_act" if stash_terms else "0"
+
+    # Per-GEMM transient activation & gradient HBM traffic (X, Y, dY, dX) across
+    # Fwd + Bwd + optional Remat, minus 2 * stash already counted in
+    # activation_stash so total HBM has zero double-counting while
+    # activation_stash remains unavoidable for the megakernel roofline.
+    d_unrouted_trans = max(0, (2 * down_mult) - (2 if stash_mlpwo else 0))
+    d_routed_trans = max(0, up_mult - (2 if stash_mlpwo else 0))
+    f_trans = max(0, (2 * up_mult + down_mult) - (6 if stash_mlpwi else 0))
 
     if (ctx.conventions.moe_gmm_tile_m is not None
             and int(ctx.conventions.moe_gmm_tile_m) > 1):
@@ -839,6 +853,23 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
                 op_kind="matmul",
             ),
             MemoryTerm(
+                name=
+                "MoE Per-GEMM Transient Activations & Gradients Read/Write",
+                formula=(
+                    f"({d_unrouted_trans} * (B / {sp_batch_div}) * S * D"
+                    f" + {down_mult} * (B / {dp_batch_div}) * S * E / TP"
+                    f" + {d_routed_trans} * (B / {routed_batch_div}) * S * K *"
+                    " D / (EP * TP)"
+                    f" + {up_mult + down_mult} * (B / {dp_batch_div}) * S *"
+                    " E_shared * D"
+                    f" + {f_trans} * S * ((B / {routed_batch_div}) * K *"
+                    f" F_expert / (EP * TP) + (B / {dp_batch_div}) * E_shared *"
+                    " F_shared / TP)) * bytes_act"),
+                dtype=ctx.act_dtype,
+                tensor_class="activation",
+                op_kind="matmul",
+            ),
+            MemoryTerm(
                 name="MoE Token Permute / Unpermute HBM Traffic",
                 formula=(
                     f"4 * (B / {routed_batch_div}) * S * K * D * bytes_act / EP"
@@ -864,6 +895,7 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
         weight_bytes_formula=f"({param_elems}) * bytes_weight / FSDP",
         activation_stash_bytes_formula=stash_bytes_formula,
     )
+    # Extra unfused launch overhead on top of baseline per-GEMM traffic.
     if ctx.conventions.activation_hbm_granularity == "per_gemm_launch":
         out.memory_terms.append(
             MemoryTerm(

@@ -17,8 +17,9 @@ from __future__ import annotations
 
 from core.types import (CommTerm, ComponentContext, ComponentOutput,
                         ComputeTerm, MemoryTerm, OpDescriptor, TensorRef,
-                        chain_comm_ops, make_comm_ops_from_terms,
-                        make_fused_op, make_mxu_op, make_vpu_op)
+                        build_attention_training_hbm_plan, chain_comm_ops,
+                        make_comm_ops_from_terms, make_fused_op, make_mxu_op,
+                        make_vpu_op)
 
 COMPONENT_ID = "attention/swa"
 DEFAULT_CATEGORY = "Attention"
@@ -571,7 +572,8 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
     """Training: SWA Forward + Backward + Remat + FSDP collectives."""
     h_kv = str(ctx.param("h_kv_sym", "H_kv"))
     d_h = str(ctx.param("d_h_sym", "D_h"))
-    kv_mult = "1" if bool(ctx.param("attention_k_eq_v", False)) else "2"
+    kv_mult_int = 1 if bool(ctx.param("attention_k_eq_v", False)) else 2
+    kv_mult = str(kv_mult_int)
     sp = ctx.conventions.tp_activation_sharding == "sequence_parallel"
     dp_batch_div = "(DP * EP * FSDP * CP)"
     sp_batch_div = "(DP * EP * FSDP * CP * TP)" if sp else dp_batch_div
@@ -580,31 +582,21 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
     bwd_matmuls = ctx.conventions.flash_attention_bwd_matmuls
     total_attn_matmuls = 2 + bwd_matmuls
 
-    qkv_remat = 1 if ctx.is_recomputed("qkv_proj",
-                                       default_recompute=False) else 0
-    out_remat = 1 if ctx.is_recomputed("out_proj",
-                                       default_recompute=False) else 0
-    qkv_mult = 3 + qkv_remat
-    out_mult = 3 + out_remat
-
     ag_calls = ctx.fsdp_ag_calls()
-    param_elems = f"D * (2 * H_q + {kv_mult} * {h_kv}) * {d_h} / TP"
-
-    stash_parts: list[str] = []
-    if "layer_inputs" not in ctx.conventions.recompute_offloaded_to_host:
-        stash_parts.append(f"(B / {sp_batch_div}) * S * D")
-    if ctx.conventions.recompute_policy != "full":
-        if ctx.is_stashed_on_device("qkv_proj", default_recompute=False):
-            stash_parts.append(
-                f"(B / {dp_batch_div}) * S * (H_q + {kv_mult} * {h_kv}) * {d_h} / TP"
-            )
-        if ctx.is_stashed_on_device("context", default_recompute=False):
-            stash_parts.append(f"(B / {dp_batch_div}) * S * H_q * {d_h} / TP")
-        if ctx.is_stashed_on_device("out_proj", default_recompute=False):
-            stash_parts.append(f"(B / {sp_batch_div}) * S * D")
-    stash_elems_expr = " + ".join(stash_parts) if stash_parts else "0"
-    stash_bytes_formula = (f"({stash_elems_expr}) * bytes_act"
-                           if stash_parts else "0")
+    plan = build_attention_training_hbm_plan(
+        ctx,
+        h_kv=h_kv,
+        d_h=d_h,
+        q_mult_int=1,
+        kv_mult_int=kv_mult_int,
+        dp_batch_div=dp_batch_div,
+        sp_batch_div=sp_batch_div,
+    )
+    qkv_remat = plan.qkv_remat
+    out_remat = plan.out_remat
+    qkv_mult = plan.qkv_mult
+    out_mult = plan.out_mult
+    param_elems = plan.param_elems
 
     comm_terms: list[CommTerm] = [
         CommTerm(
@@ -693,17 +685,14 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
             ),
             MemoryTerm(
                 name="SWA Saved Activations Stash (Fwd Write + Bwd Read)",
-                formula=(f"2 * ({stash_elems_expr}) * bytes_act"
-                         if stash_parts else "0"),
+                formula=plan.stash_hbm_formula,
                 dtype=ctx.act_dtype,
                 tensor_class="activation_stash",
                 op_kind="attention",
             ),
             MemoryTerm(
                 name="SWA Intermediate Activations Read/Write",
-                formula=
-                (f"4 * ((B / {sp_batch_div}) * S * D + (B / {dp_batch_div}) *"
-                 f" S * (H_q + {kv_mult} * {h_kv}) * {d_h} / TP) * bytes_act"),
+                formula=plan.transient_bytes_formula,
                 dtype=ctx.act_dtype,
                 tensor_class="activation",
                 op_kind="matmul",
@@ -711,7 +700,7 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
         ],
         comm_terms=comm_terms,
         weight_bytes_formula=f"({param_elems}) * bytes_weight / FSDP",
-        activation_stash_bytes_formula=stash_bytes_formula,
+        activation_stash_bytes_formula=plan.stash_bytes_formula,
     )
     if ctx.conventions.activation_hbm_granularity == "per_gemm_launch":
         out.memory_terms.append(

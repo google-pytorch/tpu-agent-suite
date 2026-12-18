@@ -991,21 +991,42 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
     ag_calls = ctx.fsdp_ag_calls()
 
     stash_parts: list[str] = []
+    stash_d = 0
+    stash_mla_kv = 0
+    stash_q = 0
+    stash_kv_wa = 0
+    stash_ctx = 0
     if "layer_inputs" not in ctx.conventions.recompute_offloaded_to_host:
         stash_parts.append(f"(B / {sp_batch_div}) * S * D")
+        stash_d = 2
     if ctx.conventions.recompute_policy != "full":
         if ctx.is_stashed_on_device("mla_kv", default_recompute=False):
             stash_parts.append(f"(B / {sp_batch_div}) * S * (D_c + D_rope)")
+            stash_mla_kv = 2
         if ctx.is_stashed_on_device("kv_wa_proj", default_recompute=False):
             stash_parts.append(
                 f"(B / {dp_batch_div}) * S * H_q * (D_nope + D_v) / TP")
+            stash_kv_wa = 2
         if ctx.is_stashed_on_device("q_proj", default_recompute=True):
             stash_parts.append(q_stash_expr)
+            stash_q = 2
         if ctx.is_stashed_on_device("context", default_recompute=False):
             stash_parts.append(f"(B / {dp_batch_div}) * S * H_q * D_v / TP")
+            stash_ctx = 2
     stash_elems_expr = " + ".join(stash_parts) if stash_parts else "0"
     stash_bytes_formula = (f"({stash_elems_expr}) * bytes_act"
                            if stash_parts else "0")
+
+    d_trans = max(0, (q_mult + out_mult) - stash_d)
+    # KV latent (D_c + D_rope) is written by W_DKV/W_KR and read by
+    # W_UK/W_UV + FlashAttention (2 accesses per pass, matching q_latent_trans).
+    kv_latent_trans = max(0, 2 * kv_down_mult - stash_mla_kv)
+    q_latent_trans = max(0, 2 * q_mult - stash_q) if has_q_lora else 0
+    d_nope_trans = max(0, 2 * q_mult + 2 * kv_up_mult - stash_q - stash_kv_wa)
+    d_rope_trans = max(0, 2 * q_mult + 2 * kv_up_mult - stash_q)
+    d_v_trans = max(0, 3 * kv_up_mult + out_mult - stash_kv_wa - stash_ctx)
+    q_latent_term = (f" + {q_latent_trans} * (B / {sp_batch_div}) * S * D_cq"
+                     if has_q_lora else "")
 
     tp_ar_mult = "1.5" if sp else "2"
     comm_terms: list[CommTerm] = [
@@ -1113,9 +1134,13 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
             ),
             MemoryTerm(
                 name="MLA Per-Kernel Intermediate Activations Read/Write",
-                formula=
-                (f"4 * ((B / {sp_batch_div}) * S * D + (B / {dp_batch_div}) *"
-                 " S * H_q * (D_nope + D_rope + D_v) / TP) * bytes_act"),
+                formula=(
+                    f"({d_trans} * (B / {sp_batch_div}) * S * D"
+                    f" + {kv_latent_trans} * (B / {sp_batch_div}) * S *"
+                    f" (D_c + D_rope){q_latent_term}"
+                    f" + (B / {dp_batch_div}) * S * H_q * ({d_nope_trans} *"
+                    f" D_nope + {d_rope_trans} * D_rope + {d_v_trans} * D_v) /"
+                    " TP) * bytes_act"),
                 dtype=ctx.act_dtype,
                 tensor_class="activation",
                 op_kind="matmul",

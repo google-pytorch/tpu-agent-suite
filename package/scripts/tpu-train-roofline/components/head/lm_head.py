@@ -263,11 +263,19 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
             ),
             MemoryTerm(
                 name="Hidden States & Logits Read/Write",
-                formula=
-                (f"2 * ((B / {sp_batch_div}) * S * D + (B / {dp_batch_div}) *"
-                 " S * V / TP) * bytes_act"),
+                formula=(f"2 * ((B / {sp_batch_div}) * S * D + (B /"
+                         f" {dp_batch_div}) * S * V / TP) * bytes_act"),
                 dtype=ctx.act_dtype,
                 tensor_class="io",
+                op_kind="matmul",
+            ),
+            MemoryTerm(
+                name=
+                "LM Head Per-GEMM Transient Activations & Gradients Read/Write",
+                formula=(f"{mult - 2} * ((B / {sp_batch_div}) * S * D + (B /"
+                         f" {dp_batch_div}) * S * V / TP) * bytes_act"),
+                dtype=ctx.act_dtype,
+                tensor_class="activation",
                 op_kind="matmul",
             ),
         ],

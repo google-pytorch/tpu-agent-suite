@@ -92,6 +92,7 @@ def compute_prefill(ctx: ComponentContext) -> ComponentOutput:
                                       f"(B / Attn_DP) * {tok_expr} * D"),
         weight_bytes_formula=f"{param_elems} * bytes_weight / FSDP",
     )
+    # Extra unfused launch overhead on top of baseline per-GEMM traffic.
     if ctx.conventions.activation_hbm_granularity == "per_gemm_launch":
         out.memory_terms.append(
             MemoryTerm(
@@ -174,6 +175,7 @@ def compute_decode(ctx: ComponentContext) -> ComponentOutput:
                                       f"(B / Attn_DP) * {tok_expr} * D"),
         weight_bytes_formula=f"{param_elems} * bytes_weight / FSDP",
     )
+    # Extra unfused launch overhead on top of baseline per-GEMM traffic.
     if ctx.conventions.activation_hbm_granularity == "per_gemm_launch":
         out.memory_terms.append(
             MemoryTerm(
@@ -312,13 +314,24 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
         f"((2 + {up_remat}) * ({up_cols}) + (2 + {down_remat}) * F) * D / TP")
     ag_calls = ctx.fsdp_ag_calls()
 
+    stash_mlpwo = ctx.is_stashed_on_device("mlpwo", default_recompute=False)
+    stash_mlpwi = ctx.is_stashed_on_device("mlpwi", default_recompute=False)
     stash_terms: list[str] = []
-    if ctx.is_stashed_on_device("mlpwo", default_recompute=False):
+    if stash_mlpwo:
         stash_terms.append(f"2 * (B / {sp_batch_div}) * S * D")
-    if ctx.is_stashed_on_device("mlpwi", default_recompute=False):
+    if stash_mlpwi:
         stash_terms.append(f"(B / {dp_batch_div}) * S * ({up_cols} + F) / TP")
     stash_elems = " + ".join(stash_terms) if stash_terms else "0"
     stash_bytes_formula = f"({stash_elems}) * bytes_act" if stash_terms else "0"
+
+    # Per-GEMM transient activation & gradient HBM traffic (X, Y, dY, dX) across
+    # Fwd + Bwd + optional Remat: Gate+Up runs up_mult passes of (D + up_cols/TP)
+    # and Down runs down_mult passes of (F/TP + D). Subtract 2 * stash already
+    # accounted for in activation_stash so total HBM has zero double-counting
+    # while activation_stash remains unavoidable for the megakernel roofline.
+    d_trans = max(0, (up_mult + down_mult) - (4 if stash_mlpwo else 0))
+    up_trans = max(0, up_mult - (2 if stash_mlpwi else 0))
+    down_trans = max(0, down_mult - (2 if stash_mlpwi else 0))
 
     comm_terms: list[CommTerm] = [
         CommTerm(
@@ -409,6 +422,16 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
                 op_kind="matmul",
             ),
             MemoryTerm(
+                name=
+                "FFN Per-GEMM Transient Activations & Gradients Read/Write",
+                formula=(f"({d_trans} * (B / {sp_batch_div}) * S * D + (B /"
+                         f" {dp_batch_div}) * S * ({up_trans} * ({up_cols}) +"
+                         f" {down_trans} * F) / TP) * bytes_act"),
+                dtype=ctx.act_dtype,
+                tensor_class="activation",
+                op_kind="matmul",
+            ),
+            MemoryTerm(
                 name="SwiGLU Intermediate Activation HBM Round-Trip",
                 formula=
                 (f"2 * (B / {dp_batch_div}) * S * ({up_cols} + F) * bytes_act"
@@ -423,6 +446,7 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
         weight_bytes_formula=f"({param_elems}) * bytes_weight / FSDP",
         activation_stash_bytes_formula=stash_bytes_formula,
     )
+    # Extra unfused launch overhead on top of baseline per-GEMM traffic.
     if ctx.conventions.activation_hbm_granularity == "per_gemm_launch":
         out.memory_terms.append(
             MemoryTerm(
