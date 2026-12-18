@@ -334,6 +334,10 @@ def translate_to_roofline_data(
             "evidence_files": [str(f) for f in evidence_files],
         },
     }
+    applied_conventions = (native.get("metadata")
+                           or {}).get("applied_conventions")
+    if isinstance(applied_conventions, dict) and applied_conventions:
+        metadata["applied_conventions"] = dict(applied_conventions)
 
     # Flatten engine parameters dict (which has lists under 'model', 'execution', 'hardware')
     raw_params_sec = dict(native.get("parameters") or {})

@@ -256,9 +256,10 @@ def compute_prefill(ctx: ComponentContext) -> ComponentOutput:
 
 
 def compute_decode(ctx: ComponentContext) -> ComponentOutput:
-    """Decode (S_q = 1): Active routed experts min(E, (B/DP)*S_q*K) read from HBM."""
+    """Decode (S_q = 1): Active routed experts min(E, max(K, (B/DP)*S_q*K)) read from HBM (or all E when moe_read_all_experts_in_decode=True)."""
     tok_expr = ctx.active_tok_expr()
-    active_e = f"min(E, max(K, (B / DP) * {tok_expr} * K))"
+    active_e = ("E" if ctx.conventions.moe_read_all_experts_in_decode else
+                f"min(E, max(K, (B / DP) * {tok_expr} * K))")
     active_routed_params = f"(3 * {active_e} * D * F_expert / (EP * Expert_TP))"
     all_routed_params = "(3 * E * D * F_expert / (EP * Expert_TP))"
     shared_params = "(3 * E_shared * D * F_shared / TP)"
@@ -449,7 +450,10 @@ def _build_moe_op_descriptors(
     b_rtr_res = float(ctx.sym("bytes_router_weight", b_w_base)) / fsdp
 
     if evaluated.regime == "decode":
-        active_e = min(e_num, max(k_top, (b_global / dp) * s_act * k_top))
+        if ctx.conventions.moe_read_all_experts_in_decode:
+            active_e = e_num
+        else:
+            active_e = min(e_num, max(k_top, (b_global / dp) * s_act * k_top))
     else:
         active_e = e_num
 

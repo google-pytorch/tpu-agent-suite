@@ -65,6 +65,10 @@
               }
             }
           }
+        },
+        "applied_conventions": {
+          "type": "object",
+          "description": "Explicitly applied analytic_roofline modeling conventions."
         }
       }
     },

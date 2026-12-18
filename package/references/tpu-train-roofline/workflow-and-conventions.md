@@ -278,6 +278,7 @@ or as natural-language prose in a Markdown document:
 | `indexer_fused_scores` | bool | `serving_config.indexer_fused_scores` |
 | `moe_unfused_routing_passes` | bool | `serving_config.moe_unfused_routing_passes` |
 | `moe_router_allgather` | bool | `serving_config.moe_router_allgather` |
+| `moe_read_all_experts_in_decode` | bool | `serving_config.moe_read_all_experts_in_decode` (also accepted via `model_overrides` / `parallelism`; default `false`; set `true` to charge all `E / EP` local routed experts, i.e. `active_e = E`, in decode weight reads instead of `min(E, max(K, (B/DP)*S_q*K))`) |
 | `router_dtype` | dtype | `serving_config.router_dtype` (defaults to `"bf16"` MXU pipe) |
 
 ## 5. Declarative `fusion_groups`, `fusion_policy` & MIP Op-DAG Export

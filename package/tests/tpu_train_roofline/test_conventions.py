@@ -810,8 +810,201 @@ class ConventionsTest(unittest.TestCase):
         kv_read_total = sum(op.kv_read_bytes for op in gqa_out.op_descriptors)
         self.assertGreater(kv_read_total, 0.0)
 
-    def test_retired_and_moved_conventions_rejected_and_count_52(self) -> None:
-        """Rejects retired/moved convention keys and verifies 52 keys remain."""
+    def test_moe_read_all_experts_in_decode_end_to_end(self) -> None:
+        """Verifies moe_read_all_experts_in_decode across prose, schema, CLI, rollup, op-table, and provenance."""
+        import json
+        import pathlib
+        import tempfile
+
+        import api as roofline_api
+        import call_spec as call_spec_mod
+        import cli as cli_mod
+        import jsonschema
+        import op_table as op_table_mod
+        from core.conventions import parse_modeling_conventions
+
+        # 1. Prose / reference doc check
+        ref_path = (pathlib.Path(__file__).resolve().parents[2] /
+                    "references" / "tpu-train-roofline" /
+                    "workflow-and-conventions.md")
+        self.assertIn(
+            "moe_read_all_experts_in_decode",
+            ref_path.read_text(encoding="utf-8"),
+        )
+
+        def _make_moe_decode_spec(
+            read_all: bool | None = None,
+            *,
+            via_conventions: bool = False,
+            regime: str = "decode",
+        ) -> dict:
+            srv: dict = {
+                "batch_size": 1,
+                "context_len": 1024,
+                "weight_dtype": "bf16",
+                "kv_dtype": "bf16",
+            }
+            if regime == "prefill":
+                srv["prompt_len"] = 128
+            conv: dict = {
+                "include_lm_head": False,
+                "count_norm_ops": False,
+            }
+            if read_all is not None:
+                if via_conventions:
+                    conv["moe_read_all_experts_in_decode"] = read_all
+                else:
+                    srv["moe_read_all_experts_in_decode"] = read_all
+            return {
+                "model":
+                "custom",
+                "hardware":
+                "v7x_8",
+                "regime":
+                regime,
+                "model_overrides": {
+                    "name": "tiny_moe",
+                    "L": 1,
+                    "L_moe": 1,
+                    "D": 1024,
+                    "E": 64,
+                    "K": 2,
+                    "F_expert": 512,
+                    "E_shared": 0,
+                    "F_shared": 0,
+                },
+                "components": [{
+                    "id": "moe",
+                    "component": "ffn/moe",
+                    "layer_count": "1",
+                }],
+                "parallelism": {
+                    "tp": 1,
+                    "ep": 4,
+                    "dp": 1,
+                    "attn_dp": 1,
+                },
+                "serving_config":
+                srv,
+                "backend_options": {
+                    "analytic_roofline": {
+                        "conventions": conv,
+                    }
+                },
+            }
+
+        # 2. Schema validation (positive + rejection)
+        spec_default = _make_moe_decode_spec(None)
+        spec_all_srv = _make_moe_decode_spec(True, via_conventions=False)
+        spec_all_conv = _make_moe_decode_spec(True, via_conventions=True)
+        call_spec_mod.validate_call_spec(spec_default)
+        call_spec_mod.validate_call_spec(spec_all_srv)
+        call_spec_mod.validate_call_spec(spec_all_conv)
+
+        bad_schema_spec = _make_moe_decode_spec(None)
+        bad_schema_spec["serving_config"][
+            "moe_read_all_experts_in_decode"] = "false"
+        with self.assertRaises(jsonschema.ValidationError):
+            call_spec_mod.validate_call_spec(bad_schema_spec)
+
+        with self.assertRaises(ValueError):
+            parse_modeling_conventions(
+                {"moe_read_all_experts_in_decode": "false"})
+        with self.assertRaises(ValueError):
+            parse_modeling_conventions({"moe_read_all_experts_in_decode": 1})
+
+        # 3. Exact weight-read math in rollup AND op-table (E=64, K=2, EP=4, B=1 -> 32x routed weights)
+        spec_false_srv = _make_moe_decode_spec(False, via_conventions=False)
+        call_spec_mod.validate_call_spec(spec_false_srv)
+        ir_default = roofline_api.evaluate_to_roofline_ir(spec_default)
+        ir_false_srv = roofline_api.evaluate_to_roofline_ir(spec_false_srv)
+        ir_all_srv = roofline_api.evaluate_to_roofline_ir(spec_all_srv)
+        ir_all_conv = roofline_api.evaluate_to_roofline_ir(spec_all_conv)
+
+        # Explicit False matches default (verifies boolean value is checked, not key presence)
+        self._assert_close(
+            ir_false_srv["modules"][0]["metrics"]["total_bytes"],
+            ir_default["modules"][0]["metrics"]["total_bytes"],
+        )
+        self.assertFalse(ir_false_srv["metadata"]["applied_conventions"]
+                         ["moe_read_all_experts_in_decode"])
+
+        # Both plumbing paths produce identical results and report provenance in metadata
+        self._assert_close(
+            ir_all_srv["summary"]["total_memory_time_ms"],
+            ir_all_conv["summary"]["total_memory_time_ms"],
+        )
+        self.assertTrue(ir_all_srv["metadata"]["applied_conventions"]
+                        ["moe_read_all_experts_in_decode"])
+        self.assertTrue(ir_all_conv["metadata"]["applied_conventions"]
+                        ["moe_read_all_experts_in_decode"])
+
+        # Exact routed weight bytes: 3 * active_e * D * F_expert / EP * bytes_weight_read (2)
+        # Default: active_e = min(64, max(2, 1*1*2)) = 2 -> 3 * 2 * 1024 * 512 / 4 * 2 = 1,572,864 B
+        # All-experts: active_e = 64 -> 3 * 64 * 1024 * 512 / 4 * 2 = 50,331,648 B (32x)
+        # Router weights and activations cancel out of the delta.
+        expected_delta_bytes = 3 * (64 - 2) * 1024 * 512 / 4 * 2
+        actual_delta_bytes = (
+            ir_all_srv["modules"][0]["metrics"]["total_bytes"] -
+            ir_default["modules"][0]["metrics"]["total_bytes"])
+        self._assert_close(actual_delta_bytes, expected_delta_bytes)
+
+        # Rollup vs op-table consistency (op_table memory_ms delta matches exact routed weight delta)
+        bw_hbm_gbs = next(p["value"]
+                          for p in ir_default["parameters"]["hardware"]
+                          if p["symbol"] == "BW_HBM")
+        expected_delta_ms = expected_delta_bytes / (bw_hbm_gbs * 1e6)
+        self._assert_close(
+            ir_all_srv["summary"]["total_memory_time_ms"] -
+            ir_default["summary"]["total_memory_time_ms"],
+            expected_delta_ms,
+        )
+        tbl_default = op_table_mod.build_op_table(spec_default)
+        tbl_all = op_table_mod.build_op_table(spec_all_srv)
+        routed_hbm_ms_default = sum(
+            r["memory_ms"] for r in tbl_default["rows"]
+            if r["role"] == "op" and "Routed" in r["operator"])
+        routed_hbm_ms_all = sum(
+            r["memory_ms"] for r in tbl_all["rows"]
+            if r["role"] == "op" and "Routed" in r["operator"])
+        self._assert_close(
+            routed_hbm_ms_all - routed_hbm_ms_default,
+            expected_delta_ms,
+            rel_tol=1e-3,
+        )
+
+        # 4. Prefill is unaffected (already reads all E experts)
+        ir_prefill_default = roofline_api.evaluate_to_roofline_ir(
+            _make_moe_decode_spec(False, regime="prefill"))
+        ir_prefill_all = roofline_api.evaluate_to_roofline_ir(
+            _make_moe_decode_spec(True, regime="prefill"))
+        self._assert_close(
+            ir_prefill_default["modules"][0]["metrics"]["total_bytes"],
+            ir_prefill_all["modules"][0]["metrics"]["total_bytes"],
+        )
+
+        # 5. CLI end-to-end provenance output check
+        with tempfile.TemporaryDirectory() as td:
+            spec_path = pathlib.Path(td) / "spec.json"
+            out_path = pathlib.Path(td) / "roofline_data.json"
+            spec_path.write_text(json.dumps(spec_all_srv), encoding="utf-8")
+            cli_mod.main([
+                "--spec",
+                str(spec_path),
+                "--output",
+                str(out_path),
+            ])
+            self.assertTrue(out_path.exists())
+            emitted = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertTrue(emitted["metadata"]["applied_conventions"]
+                            ["moe_read_all_experts_in_decode"])
+            self._assert_close(
+                emitted["modules"][0]["metrics"]["total_bytes"],
+                ir_all_srv["modules"][0]["metrics"]["total_bytes"],
+            )
+
+    def test_retired_and_moved_conventions_rejected_and_count_53(self) -> None:
+        """Rejects retired/moved convention keys and verifies 53 keys remain."""
         mc = conventions_mod.ModelingConventions
         logical_keys = {
             f.name
@@ -823,7 +1016,7 @@ class ConventionsTest(unittest.TestCase):
                 "recompute_offloaded_to_host",
             )
         } | {"recompute"}
-        self.assertEqual(len(logical_keys), 52)
+        self.assertEqual(len(logical_keys), 53)
 
         moved_expectations = {
             "peak_bf16_tflops_per_chip": (

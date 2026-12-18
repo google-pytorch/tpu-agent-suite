@@ -27,6 +27,7 @@ from package.tests.tpu_train_roofline import RooflineImportGuard, fixtures
 
 _IMPORT_GUARD = RooflineImportGuard()
 run_roofline_spec: Any = None
+evaluate_to_roofline_ir: Any = None
 load_preset_file: Any = None
 normalize_to_engine_spec: Any = None
 parse_tpu_target: Any = None
@@ -36,11 +37,13 @@ RooflineCallSpec: Any = None
 
 
 def setUpModule() -> None:
-    global run_roofline_spec, load_preset_file, normalize_to_engine_spec
-    global parse_tpu_target, validate_call_spec, run_cli, RooflineCallSpec
+    global run_roofline_spec, evaluate_to_roofline_ir, load_preset_file
+    global normalize_to_engine_spec, parse_tpu_target, validate_call_spec
+    global run_cli, RooflineCallSpec
     api_mod, res_mod, presets_mod, cs_mod, cli_mod = _IMPORT_GUARD.enter(
         "api", "core.resolver", "presets", "call_spec", "cli")
     run_roofline_spec = api_mod.evaluate_roofline_spec
+    evaluate_to_roofline_ir = api_mod.evaluate_to_roofline_ir
     load_preset_file = res_mod.load_preset_file
     normalize_to_engine_spec = presets_mod.normalize_to_engine_spec
     parse_tpu_target = presets_mod.parse_tpu_target
@@ -880,6 +883,307 @@ class HardwareAndChunkedPrefillTest(unittest.TestCase):
             res_multi_slice.engine_spec["parameters"].get("dp_comm_pipe"),
             "BW_DCN",
         )
+
+    def test_2d_4x4_vs_3d_2x2x4_slice_ici_axes(self) -> None:
+        """Preserves explicit 2D 4x4 topology (ICI_AXES=2) while keeping 2x2x4 as 3D (ICI_AXES=3)."""
+        # Explicit 2D 4x4 specifications via catalog-style key, GCP key, or topology arg
+        for accel, topo in (
+            ("v7x_4x4", None),
+            ("tpu7x-4x4", None),
+            ("v7x_16", "4x4"),
+            ("tpu7x-32", "4x4"),
+            ("v7x_16", [4, 4]),
+        ):
+            with self.subTest(accel=accel, topo=topo):
+                parsed = parse_tpu_target(accel, topology=topo)
+                self.assertEqual(parsed["hw_preset_id"], "tpu_v7x")
+                self.assertEqual(parsed["slice_shape"], (4, 4))
+                self.assertEqual(parsed["slice_chips"], 16)
+                self.assertEqual(parsed["hw_params"]["ICI_AXES"], 2.0)
+                self.assertEqual(
+                    parsed["hw_params"]["ICI_DIRECTIONS_PER_AXIS"], 2.0)
+
+        # Degenerate 3D 4x4x1 also has 2 active wraparound axes
+        parsed_4x4x1 = parse_tpu_target("v7x_4x4x1")
+        self.assertEqual(parsed_4x4x1["slice_shape"], (4, 4, 1))
+        self.assertEqual(parsed_4x4x1["hw_params"]["ICI_AXES"], 2.0)
+        self.assertEqual(parsed_4x4x1["hw_params"]["ICI_DIRECTIONS_PER_AXIS"],
+                         2.0)
+
+        # Explicit or default 3D 2x2x4 keeps ICI_AXES=3 and sub-torus dirs=4/3
+        for accel, topo in (
+            ("v7x_2x2x4", None),
+            ("v7x_16", None),
+            ("tpu7x-32", "2x2x4"),
+            ("v7x_16", "2x2x4"),
+        ):
+            with self.subTest(accel=accel, topo=topo):
+                parsed = parse_tpu_target(accel, topology=topo)
+                self.assertEqual(parsed["hw_preset_id"], "tpu_v7x")
+                self.assertEqual(parsed["slice_shape"], (2, 2, 4))
+                self.assertEqual(parsed["slice_chips"], 16)
+                self.assertEqual(parsed["hw_params"]["ICI_AXES"], 3.0)
+                self.assertAlmostEqual(
+                    parsed["hw_params"]["ICI_DIRECTIONS_PER_AXIS"],
+                    4.0 / 3.0,
+                    places=6,
+                )
+
+        # Multi-slice 4-tuple (2 x 8x16x64) keeps intra-slice ICI_AXES=3 (not 4)
+        parsed_2pods = parse_tpu_target("v7x_2pods_16K")
+        self.assertEqual(parsed_2pods["hw_params"]["ICI_AXES"], 3.0)
+        self.assertEqual(parsed_2pods["hw_params"]["ICI_DIRECTIONS_PER_AXIS"],
+                         2.0)
+
+        # End-to-end evaluator reflects ICI_AXES=2 for 4x4, 3 for 2x2x4, and
+        # intra-slice ICI_AXES=3 (dirs=2.0) for multi-slice 4-tuples (not 4 / 1.75).
+        def _eval_hw_params(hardware: str,
+                            hw_overrides: dict | None = None) -> dict:
+            spec = {
+                "model":
+                "custom",
+                "hardware":
+                hardware,
+                "hw_overrides":
+                hw_overrides or {},
+                "regime":
+                "decode",
+                "model_overrides": {
+                    "L": 1,
+                    "D": 2048,
+                    "F": 4096,
+                },
+                "components": [{
+                    "id": "ffn",
+                    "component": "ffn/dense_ffn",
+                    "layer_count": "1",
+                }],
+                "parallelism": {
+                    "tp": 4,
+                    "dp": 1,
+                },
+                "serving_config": {
+                    "batch_size": 16,
+                    "context_len": 1024,
+                },
+            }
+            ir = evaluate_to_roofline_ir(spec)
+            return {
+                p["symbol"]: p["value"]
+                for p in ir["parameters"]["hardware"]
+            }
+
+        hw_4x4 = _eval_hw_params("v7x_4x4")
+        hw_override_4x4 = _eval_hw_params("v7x_16", {"slice_shape": [4, 4]})
+        hw_2x2x4 = _eval_hw_params("v7x_2x2x4")
+        hw_2pods = _eval_hw_params("v7x_2pods_16K")
+        hw_4pods = _eval_hw_params("v7x_4pods_32K")
+
+        self.assertEqual(hw_4x4["ICI_AXES"], 2.0)
+        self.assertEqual(hw_4x4["ICI_DIRECTIONS_PER_AXIS"], 2.0)
+        self.assertEqual(hw_override_4x4["ICI_AXES"], 2.0)
+        self.assertEqual(hw_override_4x4["ICI_DIRECTIONS_PER_AXIS"], 2.0)
+        self.assertEqual(hw_2x2x4["ICI_AXES"], 3.0)
+        self.assertAlmostEqual(hw_2x2x4["ICI_DIRECTIONS_PER_AXIS"],
+                               4.0 / 3.0,
+                               places=6)
+        # Multi-slice 4-tuple regression guards: old inline code computed
+        # ICI_AXES=4.0 and ICI_DIRECTIONS_PER_AXIS=1.75 on v7x_2pods_16K.
+        self.assertEqual(hw_2pods["ICI_AXES"], 3.0)
+        self.assertEqual(hw_2pods["ICI_DIRECTIONS_PER_AXIS"], 2.0)
+        self.assertEqual(hw_4pods["ICI_AXES"], 3.0)
+        self.assertEqual(hw_4pods["ICI_DIRECTIONS_PER_AXIS"], 2.0)
+
+        # Reduced-axis v7x_4 (2x2x1 -> ICI_AXES=2, dirs=1.0) combined with
+        # explicit hw_overrides: user overrides must take precedence over
+        # topology-derived ICI parameters while keeping non-overridden defaults.
+        hw_v7x4_default = _eval_hw_params("v7x_4")
+        self.assertEqual(hw_v7x4_default["ICI_AXES"], 2.0)
+        self.assertEqual(hw_v7x4_default["ICI_DIRECTIONS_PER_AXIS"], 1.0)
+
+        hw_v7x4_explicit_axes = _eval_hw_params("v7x_4", {"ICI_AXES": 3})
+        self.assertEqual(hw_v7x4_explicit_axes["ICI_AXES"], 3.0)
+        self.assertEqual(hw_v7x4_explicit_axes["ICI_DIRECTIONS_PER_AXIS"], 1.0)
+
+        hw_v7x4_all_ici_ov = _eval_hw_params(
+            "v7x_4",
+            {
+                "ICI_AXES": 3,
+                "ICI_DIRECTIONS_PER_AXIS": 2.0,
+                "ici_bw_gbs_per_link": 150.0,
+            },
+        )
+        self.assertEqual(hw_v7x4_all_ici_ov["ICI_AXES"], 3.0)
+        self.assertEqual(hw_v7x4_all_ici_ov["ICI_DIRECTIONS_PER_AXIS"], 2.0)
+        self.assertEqual(hw_v7x4_all_ici_ov["BW_ICI"], 150.0)
+
+    def test_2d_multipod_and_trailing_unit_ici_axes(self) -> None:
+        """Caps 2D v6e/v5e intra-slice ICI at 2 axes on 3-tuple multi-pod and trailing-1 shapes."""
+        # 1) parse_tpu_target consistency across (2, 4, 4), (2, 16, 16), and (4, 4, 1)
+        parse_cases = (
+            ("v6e_2x4x4", None, "tpu_v6e", (2, 4, 4), 2.0, 1.0),
+            ("v6e-32", "2x4x4", "tpu_v6e", (2, 4, 4), 2.0, 1.0),
+            ("v5e_2x4x4", None, "tpu_v5e", (2, 4, 4), 2.0, 1.0),
+            ("v5e-32", [2, 4, 4], "tpu_v5e", (2, 4, 4), 2.0, 1.0),
+            ("v6e_2x16x16", None, "tpu_v6e", (2, 16, 16), 2.0, 2.0),
+            ("v6e-512", "2x16x16", "tpu_v6e", (2, 16, 16), 2.0, 2.0),
+            ("v5e_2x16x16", None, "tpu_v5e", (2, 16, 16), 2.0, 2.0),
+            ("v5litepod-512", "2x16x16", "tpu_v5e", (2, 16, 16), 2.0, 2.0),
+            ("v6e_4x4x1", None, "tpu_v6e", (4, 4, 1), 2.0, 1.0),
+            ("v6e-16", "4x4x1", "tpu_v6e", (4, 4, 1), 2.0, 1.0),
+            ("v6e_16x16x1", None, "tpu_v6e", (16, 16, 1), 2.0, 2.0),
+            ("tpu7x-8", "2x2x2x1", "tpu_v7x", (2, 2, 2, 1), 2.0, 1.0),
+        )
+        for accel, topo, exp_hw, exp_shape, exp_axes, exp_dirs in parse_cases:
+            with self.subTest(stage="parse_tpu_target", accel=accel,
+                              topo=topo):
+                parsed = parse_tpu_target(accel, topology=topo)
+                self.assertEqual(parsed["hw_preset_id"], exp_hw)
+                self.assertEqual(parsed["slice_shape"], exp_shape)
+                self.assertEqual(parsed["hw_params"]["ICI_AXES"], exp_axes)
+                self.assertAlmostEqual(
+                    parsed["hw_params"]["ICI_DIRECTIONS_PER_AXIS"],
+                    exp_dirs,
+                    places=6,
+                )
+
+        # 2) normalize_to_engine_spec and evaluate_to_roofline_ir / evaluate_roofline
+        def _base_spec(hw_fields: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "model":
+                "custom",
+                **hw_fields,
+                "regime":
+                "decode",
+                "model_overrides": {
+                    "L": 1,
+                    "D": 2048,
+                    "F": 4096,
+                },
+                "components": [{
+                    "id": "ffn",
+                    "component": "ffn/dense_ffn",
+                    "layer_count": "1",
+                }],
+                "parallelism": {
+                    "tp": 4,
+                    "dp": 1,
+                },
+                "serving_config": {
+                    "batch_size": 16,
+                    "context_len": 1024,
+                },
+            }
+
+        eval_cases = (
+            ({
+                "hardware": "v6e_2x4x4"
+            }, 2.0, 1.0),
+            ({
+                "hardware": "v6e_16",
+                "hw_overrides": {
+                    "slice_shape": [2, 4, 4]
+                }
+            }, 2.0, 1.0),
+            ({
+                "tpu": {
+                    "accelerator_type": "v6e-32",
+                    "topology": "2x4x4"
+                }
+            }, 2.0, 1.0),
+            ({
+                "hardware": "v5e_2x4x4"
+            }, 2.0, 1.0),
+            ({
+                "hardware": "v5e_16",
+                "hw_overrides": {
+                    "slice_shape": [2, 4, 4]
+                }
+            }, 2.0, 1.0),
+            ({
+                "hardware": "v6e_2x16x16"
+            }, 2.0, 2.0),
+            ({
+                "hardware": "v6e_256",
+                "hw_overrides": {
+                    "slice_shape": [2, 16, 16]
+                }
+            }, 2.0, 2.0),
+            ({
+                "hardware": "v5e_2x16x16"
+            }, 2.0, 2.0),
+            ({
+                "tpu": {
+                    "accelerator_type": "v5litepod-512",
+                    "topology": "2x16x16"
+                }
+            }, 2.0, 2.0),
+            ({
+                "hardware": "v6e_4x4x1"
+            }, 2.0, 1.0),
+            ({
+                "hardware": "v6e_16",
+                "hw_overrides": {
+                    "slice_shape": [4, 4, 1]
+                }
+            }, 2.0, 1.0),
+            ({
+                "tpu": {
+                    "accelerator_type": "v6e-16",
+                    "topology": "4x4x1"
+                }
+            }, 2.0, 1.0),
+            ({
+                "tpu": {
+                    "accelerator_type": "tpu7x-8",
+                    "topology": "2x2x2x1"
+                }
+            }, 2.0, 1.0),
+        )
+        for hw_fields, exp_axes, exp_dirs in eval_cases:
+            with self.subTest(stage="normalize_and_eval", hw_fields=hw_fields):
+                spec = _base_spec(hw_fields)
+                norm = normalize_to_engine_spec(spec)
+                self.assertEqual(norm["hardware_overrides"]["ICI_AXES"],
+                                 exp_axes)
+                self.assertAlmostEqual(
+                    norm["hardware_overrides"]["ICI_DIRECTIONS_PER_AXIS"],
+                    exp_dirs,
+                    places=6,
+                )
+                run_res = run_roofline_spec(spec)
+                self.assertEqual(
+                    run_res.symbols["ICI_AXES"],
+                    exp_axes,
+                )
+                self.assertAlmostEqual(
+                    run_res.symbols["ICI_DIRECTIONS_PER_AXIS"],
+                    exp_dirs,
+                    places=6,
+                )
+                ir = evaluate_to_roofline_ir(spec)
+                ir_hw = {
+                    p["symbol"]: p["value"]
+                    for p in ir["parameters"]["hardware"]
+                }
+                self.assertEqual(ir_hw["ICI_AXES"], exp_axes)
+                self.assertAlmostEqual(ir_hw["ICI_DIRECTIONS_PER_AXIS"],
+                                       exp_dirs,
+                                       places=6)
+
+        # 4-tuple on custom hardware strips the leading pod dimension too
+        custom_4tuple = _base_spec({
+            "hardware": "custom",
+            "hw_overrides": {
+                "slice_shape": [2, 4, 4, 1],
+                "bf16_tflops_per_chip": 1000.0,
+                "hbm_bw_gbs_per_chip": 3000.0,
+                "hbm_capacity_gb_per_chip": 192.0,
+                "ici_link_bw_gbs_per_direction": 100.0,
+            },
+        })
+        custom_norm = normalize_to_engine_spec(custom_4tuple)
+        self.assertEqual(custom_norm["hardware_overrides"]["ICI_AXES"], 2.0)
 
 
 if __name__ == "__main__":

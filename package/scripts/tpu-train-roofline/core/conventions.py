@@ -52,8 +52,8 @@ class ModelingConventions:
     separate_master_weight_copy: bool = True
     fsdp_shards_vocab_tables: bool = True
 
-    # Group C: Component-Level Formula & Counting Conventions (33 logical keys;
-    # 35 dataclass fields including 3 recompute_* fields populated from a
+    # Group C: Component-Level Formula & Counting Conventions (34 logical keys;
+    # 36 dataclass fields including 3 recompute_* fields populated from a
     # single "recompute" dict key)
     mla_weight_absorption: bool = True
     attention_av_dtype: str | None = None
@@ -76,6 +76,7 @@ class ModelingConventions:
     router_dtype: str = "bf16"
     moe_unfused_routing_passes: bool = False
     moe_router_allgather: bool = False
+    moe_read_all_experts_in_decode: bool = False
     tp_activation_sharding: Literal["replicated",
                                     "sequence_parallel"] = ("replicated")
     tp_logits_all_gather: bool = False
@@ -176,6 +177,10 @@ def parse_modeling_conventions(
                     str(x) for x in val.get("offloaded_to_host", [])
                 ]
             elif key in valid_fields:
+                if (key == "moe_read_all_experts_in_decode"
+                        and not isinstance(val, bool)):
+                    raise ValueError(
+                        f"Unsupported {key} {val!r}; expected a boolean.")
                 setattr(conv, key, val)
             elif key in _MOVED_CONVENTION_HINTS:
                 raise ValueError(

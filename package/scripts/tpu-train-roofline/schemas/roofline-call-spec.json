@@ -405,6 +405,10 @@
           "type": "integer",
           "description": "Grouped-matmul M-dimension tile alignment for routed experts."
         },
+        "moe_read_all_experts_in_decode": {
+          "type": "boolean",
+          "description": "Read all E / EP local routed expert weights from HBM during decode (i.e. active_e = E) instead of capping active experts at min(E, max(K, (B/DP)*S_q*K))."
+        },
         "activation_hbm_granularity": {
           "type": "string",
           "description": "Activation HBM accounting granularity."

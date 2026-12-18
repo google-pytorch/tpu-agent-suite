@@ -157,6 +157,13 @@ _FULL_AXIS_BY_HW: dict[str, int] = {
     "tpu_v5e": 16,
 }
 
+_MAX_ICI_AXES_BY_HW: dict[str, int] = {
+    "tpu_v7x": 3,
+    "tpu_v5p": 3,
+    "tpu_v6e": 2,
+    "tpu_v5e": 2,
+}
+
 _GEN_TO_HW_PRESET: dict[str, tuple[str, str]] = {
     "tpu7x": ("tpu_v7x", "v7x"),
     "v7x": ("tpu_v7x", "v7x"),
@@ -211,6 +218,40 @@ def _factor_default_slice(hw_preset_id: str, chips: int) -> tuple[int, ...]:
     return (a, n // max(1, a))
 
 
+def _resolve_ici_topology_overrides(
+    hw_preset_id: str,
+    topo: tuple[int, ...],
+) -> dict[str, float]:
+    """Computes ICI_AXES and ICI_DIRECTIONS_PER_AXIS from a resolved slice shape."""
+    # Multi-slice 4-tuples prepend the slice/pod count (e.g. 2 x 8x16x64 or
+    # 2 x 2x2x1); strip topo[0] before filtering unit axes so a slice with a
+    # unit dim or custom hardware never counts the pod count as an ICI axis.
+    # 3-tuple multi-pod shapes on 2D families (e.g. v6e 2x4x4) cap at max_ici_axes.
+    slice_topo = topo[1:] if len(topo) == 4 else topo
+    active = tuple(int(d) for d in slice_topo if int(d) > 1)
+    max_ici_axes = _MAX_ICI_AXES_BY_HW.get(hw_preset_id)
+    if max_ici_axes is not None and len(active) > max_ici_axes:
+        ici_dims = active[-max_ici_axes:]
+    elif active:
+        ici_dims = active
+    else:
+        ici_dims = (1, )
+    active_axes = max(1, sum(1 for d in ici_dims if d > 1))
+    overrides: dict[str, float] = {"ICI_AXES": float(active_axes)}
+    full_axis = _FULL_AXIS_BY_HW.get(hw_preset_id)
+    if full_axis is not None:
+        if any(1 < d < full_axis for d in ici_dims):
+            # Open-mesh non-wraparound sub-torus axes (1 < d < full_axis) have 1
+            # directional link per axis vs 2 on wraparound torus axes (d >= full_axis).
+            total_links = sum(2 if d >= full_axis else (1 if d > 1 else 0)
+                              for d in ici_dims)
+            overrides["ICI_DIRECTIONS_PER_AXIS"] = (float(total_links) /
+                                                    float(active_axes))
+        else:
+            overrides["ICI_DIRECTIONS_PER_AXIS"] = 2.0
+    return overrides
+
+
 def _load_hw_preset_and_cores(
     hw_preset_id: str, ) -> tuple[dict[str, Any], dict[str, Any], int]:
     """Loads hardware preset data, parameters dict, and tensor_cores_per_chip."""
@@ -243,6 +284,8 @@ def parse_tpu_target(
         hw_preset_id, cat_topo, desc = direct
         final_topo = parsed_topo or cat_topo
         hw_data, hw_params, cores = _load_hw_preset_and_cores(hw_preset_id)
+        hw_params.update(
+            _resolve_ici_topology_overrides(hw_preset_id, final_topo))
         chips = max(1, int(math.prod(final_topo)))
         if parsed_topo is not None and parsed_topo != cat_topo:
             topo_str = "x".join(str(d) for d in final_topo)
@@ -288,6 +331,7 @@ def parse_tpu_target(
         final_topo = HW_CATALOG[hw_preset_id][1]
 
     hw_data, hw_params, cores = _load_hw_preset_and_cores(hw_preset_id)
+    hw_params.update(_resolve_ici_topology_overrides(hw_preset_id, final_topo))
     chips = max(1, int(math.prod(final_topo)))
     topo_str = "x".join(str(d) for d in final_topo)
     desc = f"{hw_data.get('name', hw_preset_id)} {chips}-chip ({topo_str}) slice"
@@ -656,23 +700,14 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
         hw_preset_overrides["ICI_LINK_SHARING"] = (float(cores_per_chip) if (
             is_core_rank and not fsdp_cross_cores) else 1.0)
 
-    active_axes = max(1, sum(1 for d in topo if d > 1))
-    hw_preset_overrides["ICI_AXES"] = float(active_axes)
-    full_axis = _FULL_AXIS_BY_HW.get(hw_preset_id)
-    if full_axis is not None and any(1 < d < full_axis for d in topo):
-        # Open-mesh non-wraparound sub-torus axes (1 < d < full_axis) have 1
-        # directional link per axis vs 2 on wraparound torus axes (d >= full_axis).
-        total_links = sum(2 if d >= full_axis else (1 if d > 1 else 0)
-                          for d in topo)
-        hw_preset_overrides["ICI_DIRECTIONS_PER_AXIS"] = float(
-            total_links) / float(active_axes)
+    hw_preset_overrides.update(
+        _resolve_ici_topology_overrides(hw_preset_id, topo))
 
     merged_hw_overrides = merge_hw_override_layers(
         spec.get("hw_overrides"),
         spec.get("hardware_overrides"),
         backend_opts.get("hardware_overrides"),
     )
-
     hw_preset_overrides.update(
         apply_hw_override_layers(
             (
@@ -1125,6 +1160,7 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
             "indexer_fused_scores",
             "moe_unfused_routing_passes",
             "moe_router_allgather",
+            "moe_read_all_experts_in_decode",
     ):
         if conv_key in serving_cfg:
             conv[conv_key] = serving_cfg[conv_key]
