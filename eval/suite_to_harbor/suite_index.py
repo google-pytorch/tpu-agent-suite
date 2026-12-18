@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -135,6 +136,28 @@ def suite_sources(resolved: Path) -> list[Path]:
         raise ValueError(
             f"Suite directory {resolved} holds no .yaml/.yml files.")
     raise ValueError(f"Suite path is not a YAML file or directory: {resolved}")
+
+
+# Values that leave a variable as good as unset: a flag set to `0` is off,
+# so a suite that needs it on must not start.
+_UNSET_WORDS = ("", "0", "false", "off", "no")
+
+
+def check_required_env(resolved: Path) -> None:
+    """Fails when a suite file declares host variables it needs
+    (`requires_env`) and one is unset, empty or off (`0`, `false`, `off`,
+    `no`), so that a run stops before it stages anything. eval/run.py does
+    not check a preview (`--print-config`, `--dry-run`), which runs nothing."""
+    for path in suite_sources(resolved):
+        names = _read_yaml_mapping(path).get("requires_env") or []
+        missing = [
+            str(n) for n in names
+            if os.environ.get(str(n), "").strip().lower() in _UNSET_WORDS
+        ]
+        if missing:
+            raise RuntimeError(
+                f"{path} needs {', '.join(missing)} set (its `requires_env`); "
+                "see the suite file's header for how to run it.")
 
 
 def suite_dataset_dir(

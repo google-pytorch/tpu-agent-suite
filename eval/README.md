@@ -117,6 +117,8 @@ GKE_TPU_ACCELERATOR=... GKE_TPU_TOPOLOGY=... \
 
 Configs resolve against `eval/configs/`, datasets against `eval/datasets/` or a path, and suites by path or unique declared `suite_name`/`name` (if two suites declare the same name, pass the file path instead). Unrecognized flags (such as `--n-attempts 3` / `-k 3`, `-n 3`, `--no-upload`, `--print-config`, `--verbose`) pass straight through to Harbor. (`HF_TOKEN` and `HF_MODEL_URL` pass through when exported for model-onboarding datasets.)
 
+A suite can list host variables it needs in a top-level `requires_env: [VAR, ...]`; `run.py` stops before staging when one is unset or empty.
+
 ---
 
 ## Interactive Container Sandbox (`eval/sandbox.sh`)

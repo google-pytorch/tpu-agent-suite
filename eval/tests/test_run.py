@@ -49,6 +49,20 @@ _RUN_MOD = importlib.util.module_from_spec(_SPEC)
 sys.modules["eval_run"] = _RUN_MOD
 _SPEC.loader.exec_module(_RUN_MOD)
 
+# These tests run run.py as the public export does: without the internal
+# hook for earlier HC results, so an EVAL_HC_RESULTS left set in the shell
+# changes no job name or mount here.
+_NO_HC_HOOK = patch.object(_RUN_MOD, "hc_results_hook", return_value=None)
+
+
+def setUpModule():
+    _NO_HC_HOOK.start()
+
+
+def tearDownModule():
+    _NO_HC_HOOK.stop()
+
+
 resolve_template = _RUN_MOD.resolve_template
 resolve_config_files = _RUN_MOD.resolve_config_files
 get_harbor_hub_url = _RUN_MOD.get_harbor_hub_url

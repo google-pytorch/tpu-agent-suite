@@ -54,6 +54,17 @@ rank = _load("rank")
 summarize = _load("kb_summarize")
 
 
+def _extensions(attr: str) -> tuple:
+    """The build-time extensions' `attr` entries (kb_lookup_extensions/, see
+    there); none in an install without the directory."""
+    if not (_HERE / "kb_lookup_extensions").is_dir():
+        return ()
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    import kb_lookup_extensions  # pylint: disable=g-import-not-at-top
+    return kb_lookup_extensions.collect(attr)
+
+
 def served_path(query: str) -> pathlib.Path | None:
     """A page or folder the caller named by path rather than by keyword.
 
@@ -622,6 +633,10 @@ def keep_cli(entry: str, keyword: str, path: str, run_id: str) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    commands = {cmd.name: cmd for cmd in _extensions("COMMANDS")}
+    if argv and argv[0] in commands:
+        return commands[argv[0]].main(argv[1:])
     parser = argparse.ArgumentParser(description="Answer a knowledge request.")
     parser.add_argument("keys", nargs="*", help="Keywords, or a page path")
     parser.add_argument("--run",
@@ -664,8 +679,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not args.keys:
         parser.error("give at least one key, or --keep ENTRY KEYWORD FILE")
-    found = route(catalog.rows(), args.keys, args.harness, args.run_id,
-                  args.crawl)
+    keys, fields = args.keys, {}
+    for key_hint in _extensions("KEY_HINTS"):
+        keys, answer, more = key_hint(keys)
+        if answer is not None:
+            print(json.dumps(answer, indent=2))
+            return 0
+        fields.update(more)
+    found = route(catalog.rows(), keys, args.harness, args.run_id, args.crawl)
+    found.update(fields)
     print(json.dumps(found, indent=2))
     # Zero whenever a record was produced. Exiting non-zero on `uncited`
     # told a caller its tool had failed, and a caller that believes that

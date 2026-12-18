@@ -1051,6 +1051,12 @@ class EvalSuite(StrictModel):
         default=None,
         description="Alias for suite name.",
     )
+    requires_env: list[str] = pydantic.Field(
+        default_factory=list,
+        description=(
+            "Host environment variables the suite needs set (non-empty) to run;"
+            " eval/run.py stops before staging when one is missing."),
+    )
     environment: EnvironmentConfig = pydantic.Field(
         default_factory=EnvironmentConfig,
         description="Environment and container configuration.",

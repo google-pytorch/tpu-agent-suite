@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import copy
 import dataclasses
 import fnmatch
+import functools
 import hashlib
 import json
 import math
@@ -1949,6 +1951,10 @@ def stage_package_if_needed(
                     "AGENT_PERSONA=<name> (or AGENT_PERSONA='' to run without "
                     "--agent).")
 
+    # Earlier HC results for the job's hill-climb models (internal only,
+    # off by default): mounted on their own, beside the package.
+    hook = hc_results_hook()
+    hc = hook.stage(config, config_path, kb_blackout) if hook else None
     staging_result = stage_composite_package(
         harness,
         control_arm=control_arm,
@@ -1983,9 +1989,27 @@ def stage_package_if_needed(
         answers_file=staging_result.staged_root / "answers.json",
         agent_persona=persona,
     )
+    updates = advisor.get_updates()
+    if hook:
+        updates = hook.updates(updates, hc)
     return dataclasses.replace(
-        advisor.get_updates(),
-        kb_blackout_manifest=staging_result.kb_blackout_manifest)
+        updates, kb_blackout_manifest=staging_result.kb_blackout_manifest)
+
+
+@functools.cache
+def hc_results_hook():
+    """The hook that stages earlier HC results for a job
+    (google/eval/hc_staging.py's RunHook: internal only, and a no-op unless
+    EVAL_HC_RESULTS=1), or None in a checkout without it: the public export
+    has no google/."""
+    try:
+        from google.eval import hc_staging
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("google", "google.eval", "google.eval.hc_staging"):
+            raise
+        return None
+    return hc_staging.RunHook(_task_path, _selected_dataset_task_dirs,
+                              is_control_arm, _display_path)
 
 
 def task_min_score(task_dir: Path) -> float | None:
@@ -2831,6 +2855,8 @@ def generate_job_name(
         # A blacked-out KB is another system under test, and its cases run
         # as their own job beside the full-KB one (split_by_kb_blackout).
         sut += f"-{kb_blackout_slug(kb_blackout)}"
+    if hook := hc_results_hook():
+        sut += hook.job_name_suffix(config_path)
     accel = resolve_accelerator_slug(config)
     if accel and not sut.endswith(f"-{accel}"):
         sut += f"-{accel}"
@@ -3389,8 +3415,11 @@ def main() -> None:
                     f"--stage-gcs-exact requires a single job, but "
                     f"{len(config_paths)} configs were configured")
         if args.suite:
-            target_suite_dir = compile_suite_if_needed(
-                suite_index.resolve_suite(args.suite, SUITES_DIR, REPO_ROOT))
+            suite_path = suite_index.resolve_suite(args.suite, SUITES_DIR,
+                                                   REPO_ROOT)
+            if not is_preview:
+                suite_index.check_required_env(suite_path)
+            target_suite_dir = compile_suite_if_needed(suite_path)
         elif is_gcs_uri(args.dataset):
             # From here on the download is an ordinary local --dataset; only
             # the summary remembers where it came from. Previews download it
@@ -3505,7 +3534,8 @@ def main() -> None:
                 tasks=tasks,
             )
 
-            with tempfile.TemporaryDirectory() as scratch_dir:
+            with tempfile.TemporaryDirectory() as scratch_dir, \
+                    contextlib.ExitStack() as job_stack:
                 updates = stage_package_if_needed(config,
                                                   config_path,
                                                   subset,
@@ -3526,7 +3556,13 @@ def main() -> None:
 
                 # Must follow the credential setup above: it exports the paths the
                 # mounts name.
-                rendered_config = render_config(config, config_path,
+                # With HC results staged, Harbor runs the job's own copies of
+                # its hill-climb tasks, holding the allowance to read them.
+                hook = hc_results_hook()
+                harbor_view = job_stack.enter_context(
+                    hook.harbor_view(config, config_path, kb_spec,
+                                     job_name)) if hook else config
+                rendered_config = render_config(harbor_view, config_path,
                                                 Path(scratch_dir))
 
                 harbor_bin = shutil.which("harbor") or "harbor"
@@ -3709,6 +3745,8 @@ def main() -> None:
                             job_dir, updates.kb_blackout_manifest):
                         print(f"==> {KB_BLACKOUT_MANIFEST} written to each "
                               "trial's artifacts")
+                    if hook:  # The HC results audit, on the host.
+                        hook.write_audit(job_dir, config, config_path, kb_spec)
                     if v_info is not None:
                         explicit_verifier_flags = bool(
                             getattr(args, "verifier_version", None)

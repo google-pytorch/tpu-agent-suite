@@ -19,6 +19,7 @@ import os
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from eval.suite_to_harbor import suite_index
 
@@ -191,6 +192,46 @@ class SuiteIndexTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 suite_index.suite_dataset_dir(bad_file, self.suites,
                                               self.datasets)
+
+
+class RequiredEnvTest(unittest.TestCase):
+
+    def test_a_suite_fails_fast_without_the_env_it_declares(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = pathlib.Path(tmp) / "s.yaml"
+            suite.write_text("name: s\nrequires_env: [HC_A, HC_B]\n"
+                             "evaluation: {cases: []}\n")
+            plain = pathlib.Path(tmp) / "plain.yaml"
+            plain.write_text("name: p\nevaluation: {cases: []}\n")
+            with patch.dict(os.environ, {"HC_A": "1", "HC_B": " "}):
+                with self.assertRaises(RuntimeError) as raised:
+                    suite_index.check_required_env(suite)
+                self.assertIn("HC_B", str(raised.exception))
+                self.assertNotIn("HC_A,", str(raised.exception))
+                self.assertIn("header", str(raised.exception))
+                # A directory checks each suite file in it.
+                with self.assertRaises(RuntimeError):
+                    suite_index.check_required_env(pathlib.Path(tmp))
+                suite_index.check_required_env(plain)
+            with patch.dict(os.environ, {"HC_A": "1", "HC_B": "x"}):
+                suite_index.check_required_env(suite)
+            # Set to off is as good as unset.
+            for off in ("0", "false", "OFF", " no "):
+                with self.subTest(off=off), \
+                        patch.dict(os.environ, {"HC_A": off, "HC_B": "x"}):
+                    with self.assertRaisesRegex(RuntimeError, "HC_A"):
+                        suite_index.check_required_env(suite)
+
+    def test_the_schema_takes_it(self):
+        from eval.suite_to_harbor import schema
+        suite = schema.EvalSuite.model_validate({
+            "name": "s",
+            "requires_env": ["X"],
+            "evaluation": {
+                "cases": []
+            }
+        })
+        self.assertEqual(suite.requires_env, ["X"])
 
 
 if __name__ == "__main__":

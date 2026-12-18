@@ -55,6 +55,20 @@ else:
     sys.modules["eval_run"] = _RUN_MOD
     _SPEC.loader.exec_module(_RUN_MOD)
 
+# These tests run run.py as the public export does: without the internal
+# hook for earlier HC results, so an EVAL_HC_RESULTS left set in the shell
+# changes no job name or mount here.
+_NO_HC_HOOK = patch.object(_RUN_MOD, "hc_results_hook", return_value=None)
+
+
+def setUpModule():
+    _NO_HC_HOOK.start()
+
+
+def tearDownModule():
+    _NO_HC_HOOK.stop()
+
+
 _REAL_SUBPROCESS_RUN = subprocess.run
 FAKE_SCRIPT = (Path(__file__).resolve().parent / "fixtures" / "kb_blackout" /
                "fake_kb_blackout.py")
@@ -608,6 +622,58 @@ class MainDispatchTest(unittest.TestCase):
             self.assertEqual(manifest.read_text(),
                              (jobs_dir / glm_job / "trial-1__x" / "artifacts" /
                               KB_BLACKOUT_MANIFEST).read_text())
+
+
+class RequiredEnvGateTest(unittest.TestCase):
+    """main() stops a run whose suite needs an unset variable before it
+    stages anything; a preview, which runs nothing, is not checked."""
+
+    class PastTheCheck(Exception):
+        """Raised where main() goes on after the check: compiling the suite."""
+
+    def run_main(self, *extra: str) -> tuple[MagicMock, MagicMock]:
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            cfg_file = _write(tmp / "arm.yaml",
+                              "agents:\n  - name: claude-code\n")
+            suite = _write(tmp / "needs_x.yaml",
+                           "name: needs-x\nrequires_env: [HC_GATE_TEST_X]\n")
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("GITHUB_RUN_ID", "HC_GATE_TEST_X")
+            }
+            with patch("sys.argv", [
+                "run.py", "-c", str(cfg_file), "--suite", str(suite),
+                "--no-upload", "--no-report", *extra
+            ]), patch.dict(os.environ, env, clear=True), \
+               patch.object(_RUN_MOD, "check_dependencies"), \
+               patch.object(_RUN_MOD, "setup_host_auth"), \
+               patch.object(_RUN_MOD, "export_git_ref"), \
+               patch.object(_RUN_MOD, "stage_package_if_needed") as staged, \
+               patch.object(_RUN_MOD, "compile_suite_if_needed",
+                            side_effect=self.PastTheCheck) as compiled, \
+               contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    _RUN_MOD.main()
+                except SystemExit as e:
+                    self.assertEqual(e.code, 1)
+                    self.assertIn("needs HC_GATE_TEST_X set", err.getvalue())
+                    self.stopped = True
+        return staged, compiled
+
+    def test_a_run_stops_before_staging(self) -> None:
+        self.stopped = False
+        staged, compiled = self.run_main()
+        self.assertTrue(self.stopped)
+        staged.assert_not_called()
+        compiled.assert_not_called()
+
+    def test_a_preview_gets_past_the_check(self) -> None:
+        self.stopped = False
+        with self.assertRaises(self.PastTheCheck):
+            self.run_main("--", "--dry-run")
+        self.assertFalse(self.stopped)
 
 
 class PlannerFailureTest(unittest.TestCase):

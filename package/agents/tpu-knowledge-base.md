@@ -17,6 +17,8 @@ scripts:
 - scripts/tpu-knowledge-base/catalog.py
 - scripts/tpu-knowledge-base/kb_summarize.py
 - scripts/tpu-knowledge-base/rank.py
+# Build-time extensions (empty here; a private build adds modules).
+- scripts/tpu-knowledge-base/kb_lookup_extensions/__init__.py
 ---
 
 # Knowledge Base
