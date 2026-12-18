@@ -2,19 +2,21 @@
   "name": "tpu-agent-suite-train",
   "version": "0.7.0",
   "display_name": "TPU agent suite train",
-  "description": "Experimental training optimization build of tpu-agent-suite",
+  "description": "Experimental training optimization and workload troubleshooting build of tpu-agent-suite",
   "author": "Accelerator Agents Team",
   "logo": "assets/logo.svg",
   "skills": [
     "tpu-train-hillclimb",
     "tpu-agent-export-trajectory",
-    "tpu-train-roofline"
+    "tpu-train-roofline",
+    "tpu-troubleshoot"
   ],
   "copy": [
     "assets",
     "schemas",
     "environment",
-    "data/tpu-knowledge-base"
+    "data/tpu-knowledge-base",
+    "data/tpu-workload-troubleshooting"
   ],
   "workspace_memory": [
     {

@@ -70,7 +70,7 @@ Follow the evidence and table standards in
     Level B per-attempt failure table (one row per restart attempt/disruption
     with `Restart Attempt`, `Timestamp (UTC)`, `Culprit Pod & Host`, verbatim
     `Root Signature / Mechanism`, `Downstream Impact & Failure Mode`, `Case`
-    from the 7-value `concepts/failure-tables.md` enum, `Recovery Outcome`, and
+    from the 7-value `{{data:tpu-workload-troubleshooting/concepts/failure-tables.md}}` enum, `Recovery Outcome`, and
     `Source Artifact & Logs Link`), root-cause narrative, proposed mitigations,
     and gaps/unchecked signals. Record any missing section or required column in
     `missing_checks`.

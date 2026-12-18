@@ -208,7 +208,6 @@ class TrainManifestParityTest(unittest.TestCase):
         "version",
         "author",
         "logo",
-        "copy",
         "environment",
         "hillclimber",
         "hooks",
@@ -232,6 +231,11 @@ class TrainManifestParityTest(unittest.TestCase):
         for key in self.SHARED_KEYS:
             with self.subTest(key=key):
                 self.assertEqual(train[key], release[key])
+        self.assertEqual(
+            train["copy"],
+            [*release["copy"], "data/tpu-workload-troubleshooting"],
+        )
+        self.assertIn("tpu-troubleshoot", train["skills"])
 
 
 if __name__ == "__main__":

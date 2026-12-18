@@ -361,6 +361,9 @@ class TestSkillMountAdvisor(unittest.TestCase):
                 "tpu-knowledge-base",
                 "tpu-sharding",
                 "tpu-train-hillclimb",
+                "tpu-troubleshoot",
+                "tpu-troubleshoot-reviewer",
+                "tpu-workload-troubleshooting",
             ],
         )
 
