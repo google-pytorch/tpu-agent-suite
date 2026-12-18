@@ -289,7 +289,9 @@ ones you could not confirm. Then:
    (`<work>/<label>/<phase>/plugins/profile/<timestamp>/`, or
    `<work>/<label>/plugins/profile/<timestamp>/` for the plain profiler),
    checks each one arrived whole against `Content-Length` because a download
-   cut short is not a trace, and verifies that at least one `*.xplane.pb`
+   cut short is not a trace, fails if any `*.xplane.pb` is 0 bytes (listed in
+   `empty_xplane_files`, usually a trace not flushed yet — collect again with a
+   longer `--settle-s`), and verifies that at least one `*.xplane.pb`
    carries a `/device:TPU:` plane (a trace with only `/host:CPU` planes, such
    as when `PYTHON_TRACER_LEVEL=1` overflowed the 1,000,000-event buffer, has
    no TPU device timings and fails with `capture_failed`). Each phase is its
@@ -342,8 +344,9 @@ Each `<capture dir>` is the one holding that capture's `plugins/profile/`
 (for a phased server capture, `<work>/<label>/<phase>`). It prints JSON with
 `published`, `skipped` and `failed`, each keyed by label. Put each
 `published` link in that trace's `ml_diagnostics_url`. The script skips a
-host-only capture (no `/device:TPU:` plane): a dashboard with no TPU timeline
-is worse than none. If either setting is unset, skip this. A `failed` entry
+host-only capture (no `/device:TPU:` plane) and fails a capture with an empty
+(0-byte) `*.xplane.pb` without uploading: a dashboard with no valid TPU
+timeline is worse than none. If either setting is unset, skip this. A `failed` entry
 (or exit 1) does not fail the result: keep the local trace and say why in
 `summary`, since the read itself does not depend on it.
 

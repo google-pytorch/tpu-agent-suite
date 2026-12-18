@@ -82,6 +82,14 @@ def default_files_url(base_url: str, files_port: int = 8790) -> str:
         (parsed.scheme or "http", f"{host}:{files_port}", "", "", ""))
 
 
+def empty_xplane_files(root: Path) -> list[str]:
+    """Returns relative posix paths of 0-byte `*.xplane.pb` files under `root`."""
+    return [
+        f.relative_to(root).as_posix()
+        for f in sorted(root.rglob("*.xplane.pb")) if f.stat().st_size == 0
+    ]
+
+
 def has_tpu_plane(root: Path) -> tuple[int, int]:
     """Returns `(total *.xplane.pb count, count with a /device:TPU: XPlane)`.
 
@@ -280,6 +288,7 @@ def validate_directory(dest: Path) -> dict[str, Any]:
     """Inspects `dest` for phased/plain profile directories and `/device:TPU:` planes."""
     phases = captured_phases(dest)
     total_xplane, tpu_xplane = has_tpu_plane(dest)
+    empty_xplane = empty_xplane_files(dest)
     result: dict[str, Any] = {
         "status": "ok",
         "dir": str(dest),
@@ -290,10 +299,17 @@ def validate_directory(dest: Path) -> dict[str, Any]:
         },
         "xplane_files": total_xplane,
         "xplane_files_with_tpu": tpu_xplane,
+        "empty_xplane_files": empty_xplane,
     }
     if total_xplane == 0:
         result["status"] = "failed"
         result["error"] = "no *.xplane.pb trace files were written"
+    elif empty_xplane:
+        result["status"] = "failed"
+        result["error"] = (
+            f"capture contains {len(empty_xplane)} empty (0-byte) *.xplane.pb "
+            f"file(s): {', '.join(empty_xplane)} (usually a trace not flushed "
+            f"yet; collect again with a longer --settle-s)")
     elif tpu_xplane == 0:
         result["status"] = "failed"
         result["error"] = (

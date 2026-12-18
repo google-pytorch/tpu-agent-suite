@@ -457,7 +457,8 @@ class FakeStorage:
                  config=None,
                  contents=None,
                  fail_on=None,
-                 short=()):
+                 short=(),
+                 missing=()):
         self.contents = dict(contents or {})
         self.sizes = dict(sizes)
         if "config.json" in self.sizes:
@@ -470,6 +471,7 @@ class FakeStorage:
             self.sizes[name] = len(data)
         self.fail_on = fail_on
         self.short = set(short)
+        self.missing = set(missing)
         self.copied = []
 
     def list(self, folder_url):
@@ -484,9 +486,12 @@ class FakeStorage:
         if self.fail_on and name == self.fail_on[0]:
             raise fw._GcsError(self.fail_on[1])
         self.copied.append(name)
+        if name in self.missing:
+            return
         if name in self.contents:
+            data = self.contents[name]
             with open(dst, "wb") as f:
-                f.write(self.contents[name])
+                f.write(data[:-1] if name in self.short else data)
             return
         write(dst, self.sizes[name] - (1 if name in self.short else 0))
 
@@ -718,8 +723,37 @@ class FetchGcsTest(unittest.TestCase):
             with contextlib.redirect_stdout(out), \
                     self.assertRaises(OSError) as ctx:
                 fw.fetch_gcs(URL, interval=0.01)
+            self.assertEqual(os.listdir(fw.gcs_dest(URL)), ["config.json"])
         self.assertEqual(ctx.exception.errno, errno.EIO)
         self.assertIn("did not arrive whole", out.getvalue())
+
+    def test_missing_subfolder_weight_or_short_metadata_leaves_dest_clean(
+            self):
+        nested = {
+            "config.json": 615,
+            "a.safetensors": 200,
+            "sub/b.safetensors": 300,
+        }
+        storage = FakeStorage(nested, missing={"sub/b.safetensors"})
+        with tempfile.TemporaryDirectory() as cache, gcs(storage, cache):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), \
+                    self.assertRaises(OSError) as ctx:
+                fw.fetch_gcs(URL, interval=0.01)
+            self.assertEqual(os.listdir(fw.gcs_dest(URL)), ["config.json"])
+        self.assertEqual(ctx.exception.errno, errno.EIO)
+        self.assertIn(f"{fw.FAILED}: ", out.getvalue())
+        self.assertIn("sub/b.safetensors (missing)", out.getvalue())
+
+        meta_short = FakeStorage(ROBERTA, short={"config.json"})
+        with tempfile.TemporaryDirectory() as cache, gcs(meta_short, cache):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), \
+                    self.assertRaises(OSError) as ctx:
+                fw.fetch_gcs(URL, interval=0.01)
+            self.assertEqual(os.listdir(fw.gcs_dest(URL)), [])
+        self.assertEqual(ctx.exception.errno, errno.EIO)
+        self.assertIn(fw.FAILED, out.getvalue())
 
     def test_no_permission_says_what_to_do(self):
         storage = FakeStorage(ROBERTA)

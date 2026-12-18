@@ -104,6 +104,17 @@ class PublishTest(unittest.TestCase):
         self.assertIn("prefill", res["skipped"])
         self.assertEqual((self.runs, self.calls), ([], []))
 
+    def test_empty_xplane_capture_fails_without_uploading(self):
+        src = self.capture("empty", b"")
+        # Include a valid TPU trace alongside the 0-byte file so the test
+        # proves the empty-file check runs before has_tpu_plane.
+        (next(src.rglob("*.xplane.pb")).parent /
+         "rank1_host.xplane.pb").write_bytes(b"/device:TPU:0")
+        code, res = self.publish(f"empty={src}")
+        self.assertEqual(code, 1)
+        self.assertIn("empty (0-byte)", res["failed"]["empty"])
+        self.assertEqual((self.runs, self.calls), ([], []))
+
     def test_republish_accepts_already_exists_from_the_operation(self):
         src = self.capture("decode", b"/device:TPU:0")
         self.replies[BASE] = (200, {"name": "operations/op1", "done": False})

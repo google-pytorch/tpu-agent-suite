@@ -19,7 +19,8 @@
         --trace <label>=<dir> [--trace <label>=<dir> ...]
 
 Each `<dir>` holds a capture's `plugins/profile/<timestamp>/` files. A capture
-with no `/device:TPU:` plane is skipped. For the rest this copies the files to
+with an empty (0-byte) `*.xplane.pb` fails without uploading, and one with no
+`/device:TPU:` plane is skipped. For the rest this copies the files to
 `<gcs>/<run id>/plugins/profile/` (the backend appends `<run id>/plugins/
 profile/` to the run's gcsPath), registers an ML Diagnostics run, and lists
 its profiler sessions, which makes the backend scan the upload, until one
@@ -63,6 +64,15 @@ def run_id(group: str, label: str = "") -> str:
     """A run id the API accepts: lowercase letters, digits and '-', <= 63."""
     rid = re.sub(r"[^a-z0-9]+", "-", f"{group}-{label}".lower())
     return rid.strip("-")[:63].rstrip("-")
+
+
+def empty_xplane_files(profile_dir: Path) -> list[str]:
+    """Relative posix paths of 0-byte *.xplane.pb files under `profile_dir`."""
+    return [
+        f.relative_to(profile_dir).as_posix()
+        for f in sorted(profile_dir.rglob("*.xplane.pb"))
+        if f.stat().st_size == 0
+    ]
 
 
 def has_tpu_plane(profile_dir: Path) -> bool:
@@ -186,10 +196,15 @@ def main(argv: list[str] | None = None) -> int:
         profile = Path(src) / "plugins" / "profile"
         if not profile.is_dir():
             result["failed"][label] = f"no {profile}"
-        elif has_tpu_plane(profile):
-            todo.append((label, Path(src)))
         else:
-            result["skipped"][label] = "no /device:TPU: plane (host-only)"
+            empty = empty_xplane_files(profile)
+            if empty:
+                result["failed"][label] = (
+                    f"empty (0-byte) *.xplane.pb file(s): {', '.join(empty)}")
+            elif has_tpu_plane(profile):
+                todo.append((label, Path(src)))
+            else:
+                result["skipped"][label] = "no /device:TPU: plane (host-only)"
     token = _run(
         ["gcloud", "auth", "application-default", "print-access-token"],
         "ADC token",

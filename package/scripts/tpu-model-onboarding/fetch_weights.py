@@ -654,12 +654,18 @@ def _tree_bytes(root: str) -> int:
 
 
 def _copy_files(storage: _CliStorage | _LibraryStorage, folder_url: str,
-                dest: str, names: list[str]) -> None:
+                dest: str, names: list[str], sizes: dict[str, int]) -> None:
     """Copies the objects into a staging folder beside `dest`, one call per
-    subfolder, then renames each whole file into place.
+    subfolder, checks each against its listed size, then renames them all
+    into place.
 
-    Nothing under `dest` is ever a partial file, and a copy killed part-way
-    leaves only the staging folder, which the next copy clears.
+    Nothing is renamed until every object is in the staging folder at its
+    listed size, so nothing under `dest` is ever a partial file, and a copy
+    that fails, comes up short or is killed part-way leaves `dest` as it
+    was, plus the staging folder, which the next copy clears. A file that
+    arrives short or not at all raises OSError(EIO). The check is on size
+    only: it catches a short or missing copy, not wrong bytes at the right
+    size.
     """
     staging = dest + PARTIAL_SUFFIX
     groups: dict[str, list[str]] = {}
@@ -670,10 +676,19 @@ def _copy_files(storage: _CliStorage | _LibraryStorage, folder_url: str,
         stage = os.path.join(staging, sub)
         os.makedirs(stage, exist_ok=True)
         storage.copy_many([folder_url + n for n in group], stage)
-        for name in group:
-            path = _local(dest, name)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            os.replace(os.path.join(stage, posixpath.basename(name)), path)
+    short = [n for n in names if not _complete(staging, n, sizes[n])]
+    if short:
+        staged = _local(staging, short[0])
+        got = (f"{os.path.getsize(staged)} of {sizes[short[0]]} bytes"
+               if os.path.isfile(staged) else "missing")
+        raise OSError(
+            errno.EIO, f"{len(short)} of {len(names)} files did not arrive "
+            f"whole from {folder_url}, e.g. {short[0]} ({got}); none of them "
+            f"was moved into place")
+    for name in names:
+        path = _local(dest, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.replace(_local(staging, name), path)
     shutil.rmtree(staging, ignore_errors=True)
 
 
@@ -828,7 +843,7 @@ def fetch_gcs(url: str,
             _copy_files(storage, folder_url, dest, [
                 n for n in METADATA_FILES
                 if n in sizes and not _complete(dest, n, sizes[n])
-            ])
+            ], sizes)
 
             def read_index(name: str) -> list[str]:
                 with open(_local(dest, name), encoding="utf-8") as f:
@@ -839,6 +854,9 @@ def fetch_gcs(url: str,
             problem = _gcs_problem(url, str(exc))
             _say(f"{FAILED}: {problem}")
             raise problem from exc
+        except OSError as exc:  # a file that arrived short, or local disk
+            _say(f"{FAILED}: {exc}")
+            raise
 
         files = [
             f for f in sel.files if not (small_only and _ext(f) in WEIGHT_EXTS)
@@ -879,7 +897,7 @@ def fetch_gcs(url: str,
 
         def copy() -> None:
             try:
-                _copy_files(storage, folder_url, dest, todo)
+                _copy_files(storage, folder_url, dest, todo, sizes)
             except BaseException as exc:  # pylint: disable=broad-exception-caught
                 result["error"] = exc
 
@@ -907,12 +925,6 @@ def fetch_gcs(url: str,
         if error is not None:
             _say(f"{FAILED}: {error}")
             raise error
-        short = [f for f in files if not _complete(dest, f, sizes[f])]
-        if short:
-            problem_text = (f"{len(short)} of {len(files)} files did not "
-                            f"arrive whole from {url}, e.g. {short[0]}")
-            _say(f"{FAILED}: {problem_text}")
-            raise OSError(errno.EIO, problem_text)
 
     if zero_copy and not small_only:
         weights = [f for f in files if _ext(f) in WEIGHT_EXTS]

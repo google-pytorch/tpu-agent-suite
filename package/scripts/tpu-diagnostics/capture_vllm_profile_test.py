@@ -298,6 +298,17 @@ class CaptureVllmProfileTest(unittest.TestCase):
         self.assertEqual(res["status"], "failed")
         self.assertIn("does not support /_capture_load", res["error"])
 
+    def test_empty_xplane_file_fails_validation(self):
+        self._write_trace("prefill_only", "ts_ok")
+        self._write_trace("decode_only", "ts_empty", payload=b"")
+        rc, res = self._run("--validate-only", "--out-dir", str(self.pdir))
+        self.assertEqual(rc, 1)
+        self.assertEqual(res["status"], "failed")
+        self.assertEqual(
+            res["empty_xplane_files"],
+            ["decode_only/plugins/profile/ts_empty/rank0_host.xplane.pb"])
+        self.assertIn("empty (0-byte)", res["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
