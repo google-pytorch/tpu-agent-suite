@@ -20,6 +20,8 @@ import io
 import json
 import os
 import pathlib
+import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -781,6 +783,380 @@ class TestPluginEnv(helpers.CompilerTestCase):
         self.assertIsNone(
             setup_fields.validate_field_format("python_interpreter",
                                                "~/env5/bin/python3"))
+
+    def _make_runtime_bundle(
+            self,
+            name: str,
+            req_line: str = "missing-reexec-dep>=1.0") -> tuple[Path, Path]:
+        """Create a compiled plugin bundle with `framework/runtime.py` and host requirements."""
+        bundle = self.temp_dir / name
+        (bundle / "framework").mkdir(parents=True)
+        (bundle / "tpu-agent-suite-build.json").write_text(
+            json.dumps({
+                "source": "tpu-agent-suite",
+                "version": "0.7.0",
+                "harness": "antigravity"
+            }),
+            encoding="utf-8",
+        )
+        (bundle / utils.HOST_REQUIREMENTS).write_text(f"{req_line}\n",
+                                                      encoding="utf-8")
+        fake_rt = bundle / "framework" / "runtime.py"
+        fake_rt.write_text("", encoding="utf-8")
+        return bundle, fake_rt
+
+    def _make_ready_venv(
+            self,
+            req_line: str = "missing-reexec-dep>=1.0") -> tuple[Path, Path]:
+        """Materialize a ready managed venv directory for `req_line`."""
+        vdir, vpy, _ = plugin_env._venv_paths([req_line])
+        vpy.parent.mkdir(parents=True, exist_ok=True)
+        vpy.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        vpy.chmod(0o755)
+        (vdir / plugin_env.READY_STAMP).write_text("ok\n", encoding="utf-8")
+        return vdir, vpy
+
+    def test_hook_dispatch_and_compute_reexec_into_ready_managed_venv(self):
+        """`hook-dispatch` and `compute` re-exec into a ready managed venv without provisioning."""
+        req_line = "missing-reexec-dep>=1.0"
+        _, fake_rt = self._make_runtime_bundle("reexec_rt_bundle", req_line)
+        _, vpy = self._make_ready_venv(req_line)
+        argv_cases = [
+            (
+                "hook-dispatch",
+                [
+                    "hook-dispatch", "--harness", "antigravity", "--package",
+                    "tpu-agent-suite@0.7.0", "--hook", "session-run-init",
+                    "--event", "SessionStart", "--builtin", "start-run"
+                ],
+                (dispatch, "dispatch_hook", ({}, 0)),
+            ),
+            (
+                "compute",
+                ["compute", "--package", "tpu-agent-suite@0.7.0", "preflight"],
+                (compute, "handle_compute_cli", 0),
+            ),
+        ]
+        for label, cli_argv, (mod, attr, ret) in argv_cases:
+            with self.subTest(cmd=label):
+                with mock.patch.dict(os.environ, {}, clear=False), \
+                     mock.patch.object(runtime, "__file__", str(fake_rt)), \
+                     mock.patch.object(sys, "argv", [str(fake_rt), *cli_argv]), \
+                     mock.patch.object(plugin_env, "ensure_venv") as m_ensure, \
+                     mock.patch("os.execve") as m_exec, \
+                     mock.patch.object(mod, attr, return_value=ret):
+                    os.environ.pop(plugin_env.ACTIVE_ENV_VAR, None)
+                    os.environ.pop(plugin_env.SKIP_ENV_VAR, None)
+                    runtime.main(cli_argv)
+                m_ensure.assert_not_called()
+                m_exec.assert_called_once()
+                exec_bin, exec_argv, exec_env = m_exec.call_args.args
+                self.assertEqual(exec_bin, str(vpy))
+                self.assertEqual(exec_argv,
+                                 [str(vpy), str(fake_rt), *cli_argv])
+                self.assertEqual(exec_env[plugin_env.ACTIVE_ENV_VAR], "1")
+
+        # Non-session hooks (PreToolUse builtins and script hooks) do not re-exec.
+        for skip_argv in (
+            [
+                "hook-dispatch", "--harness", "claude-code", "--package",
+                "tpu-agent-suite@0.7.0", "--hook", "enforce-guardrails",
+                "--event", "PreToolUse", "--builtin", "enforce-guardrails"
+            ],
+            [
+                "hook-dispatch", "--harness", "antigravity", "--package",
+                "tpu-agent-suite@0.7.0", "--hook", "custom", "--event",
+                "PreToolUse", "--script", "scripts/foo.py"
+            ],
+        ):
+            with mock.patch.dict(os.environ, {}, clear=False), \
+                 mock.patch.object(runtime, "__file__", str(fake_rt)), \
+                 mock.patch("os.execve") as m_exec, \
+                 mock.patch.object(dispatch, "dispatch_hook", return_value=({}, 0)):
+                os.environ.pop(plugin_env.ACTIVE_ENV_VAR, None)
+                os.environ.pop(plugin_env.SKIP_ENV_VAR, None)
+                runtime.main(skip_argv)
+            m_exec.assert_not_called()
+
+        # Loop prevention: ACTIVE_ENV_VAR=1 or SKIP_ENV_VAR=1 suppresses re-exec.
+        for env_key in (plugin_env.ACTIVE_ENV_VAR, plugin_env.SKIP_ENV_VAR):
+            with self.subTest(guard=env_key):
+                with mock.patch.dict(os.environ, {env_key: "1"}, clear=False), \
+                     mock.patch.object(runtime, "__file__", str(fake_rt)), \
+                     mock.patch("os.execve") as m_exec, \
+                     mock.patch.object(compute, "handle_compute_cli", return_value=0) as m_cli:
+                    self.assertEqual(
+                        runtime.main([
+                            "compute", "--package", "tpu-agent-suite@0.7.0",
+                            "preflight"
+                        ]), 0)
+                m_exec.assert_not_called()
+                m_cli.assert_called_once()
+
+    def test_reexec_falls_back_gracefully_when_venv_missing_broken_or_unmet(
+            self):
+        """Missing, unready, or unexecutable managed venv never blocks hook-dispatch."""
+        req_line = "missing-fallback-dep>=1.0"
+        _, fake_rt = self._make_runtime_bundle("reexec_fallback_bundle",
+                                               req_line)
+        hook_argv = [
+            "hook-dispatch", "--harness", "antigravity", "--package",
+            "tpu-agent-suite@0.7.0", "--hook", "session-run-init", "--event",
+            "SessionStart", "--builtin", "start-run"
+        ]
+
+        # 1. Venv absent: provision=False means neither hook-dispatch nor
+        #    compute blocks on ensure_venv; both run on the current Python.
+        for argv, mod, attr, ret in (
+            (hook_argv, dispatch, "dispatch_hook", ({
+                "decision": "allow"
+            }, 0)),
+            (["compute", "--package", "tpu-agent-suite@0.7.0",
+              "preflight"], compute, "handle_compute_cli", 0),
+        ):
+            with mock.patch.dict(os.environ, {}, clear=False), \
+                 mock.patch.object(runtime, "__file__", str(fake_rt)), \
+                 mock.patch.object(plugin_env, "ensure_venv") as m_ensure, \
+                 mock.patch("os.execve") as m_exec, \
+                 mock.patch.object(mod, attr, return_value=ret), \
+                 contextlib.redirect_stdout(out := io.StringIO()):
+                os.environ.pop(plugin_env.ACTIVE_ENV_VAR, None)
+                os.environ.pop(plugin_env.SKIP_ENV_VAR, None)
+                rc = runtime.main(argv)
+            self.assertEqual(rc, 0)
+            if mod is dispatch:
+                self.assertEqual(json.loads(out.getvalue()),
+                                 {"decision": "allow"})
+            m_ensure.assert_not_called()
+            m_exec.assert_not_called()
+
+        # 2. Venv ready on disk, but os.execve fails (corrupt/unexecutable binary):
+        #    falls back cleanly to current interpreter and still emits hook verdict.
+        _, vpy = self._make_ready_venv(req_line)
+        with mock.patch.dict(os.environ, {}, clear=False), \
+             mock.patch.object(runtime, "__file__", str(fake_rt)), \
+             mock.patch("os.execve", side_effect=OSError("Exec format error")) as m_exec, \
+             mock.patch.object(dispatch, "dispatch_hook", return_value=({"decision": "allow"}, 0)), \
+             contextlib.redirect_stdout(out := io.StringIO()):
+            os.environ.pop(plugin_env.ACTIVE_ENV_VAR, None)
+            os.environ.pop(plugin_env.SKIP_ENV_VAR, None)
+            rc = runtime.main(hook_argv)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out.getvalue()), {"decision": "allow"})
+        m_exec.assert_called_once()
+
+        # 3. Same interpreter path (target_py resolves to sys.executable): no re-exec loop.
+        with mock.patch.dict(os.environ, {}, clear=False), \
+             mock.patch.object(plugin_env, "resolve_host_python", return_value=Path(sys.executable)), \
+             mock.patch("os.execve") as m_exec:
+            os.environ.pop(plugin_env.ACTIVE_ENV_VAR, None)
+            os.environ.pop(plugin_env.SKIP_ENV_VAR, None)
+            plugin_env.maybe_reexec_in_host_venv(fake_rt, provision=False)
+        m_exec.assert_not_called()
+
+        # 4. User-activated interpreter already satisfies all requirements: no re-exec.
+        with mock.patch.dict(os.environ, {}, clear=False), \
+             mock.patch.object(env_check, "failing_requirements", return_value=[]), \
+             mock.patch("os.execve") as m_exec:
+            os.environ.pop(plugin_env.ACTIVE_ENV_VAR, None)
+            os.environ.pop(plugin_env.SKIP_ENV_VAR, None)
+            plugin_env.maybe_reexec_in_host_venv(fake_rt, provision=False)
+        m_exec.assert_not_called()
+        self.assertEqual(vpy.name, "python")
+
+    def test_hook_dispatch_reexec_preserves_stdin_stdout_exit_code_and_avoids_loop(
+            self):
+        """Real subprocess re-exec on SessionStart preserves stdin/stdout and avoids loops."""
+        req_line = "missing-subproc-dep>=1.0"
+        bundle = self.temp_dir / "real_reexec_bundle"
+        bundle.mkdir()
+        (bundle / "tpu-agent-suite-build.json").write_text(
+            json.dumps({
+                "source": "tpu-agent-suite",
+                "version": "0.7.0",
+                "harness": "antigravity"
+            }),
+            encoding="utf-8",
+        )
+        (bundle / utils.HOST_REQUIREMENTS).write_text(f"{req_line}\n",
+                                                      encoding="utf-8")
+        shutil.copytree(REPO_ROOT / "framework",
+                        bundle / "framework",
+                        ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        shutil.copytree(REPO_ROOT / "package" / "environment",
+                        bundle / "environment")
+        shutil.copytree(REPO_ROOT / "package" / "schemas", bundle / "schemas")
+        vdir, vpy, _ = plugin_env._venv_paths([req_line])
+        vpy.parent.mkdir(parents=True, exist_ok=True)
+
+        stub_site = self.temp_dir / "stub_site"
+        (stub_site / "google" / "cloud").mkdir(parents=True)
+        (stub_site / "google" / "auth.py").write_text(
+            "class _Creds:\n"
+            "    service_account_email = 'sa@proj.iam.gserviceaccount.com'\n"
+            "def default(): return (_Creds(), 'p')\n",
+            encoding="utf-8",
+        )
+        (stub_site / "google" / "cloud" / "storage.py").write_text(
+            "class Client:\n"
+            "    def __init__(self, **kw): pass\n"
+            "    def list_blobs(self, *a, **kw): return []\n",
+            encoding="utf-8",
+        )
+        block_site = self.temp_dir / "block_site"
+        block_site.mkdir()
+        (block_site / "sitecustomize.py").write_text(
+            "import os, sys\n"
+            "if os.environ.get('TPU_AGENT_SUITE_VENV_ACTIVE') != '1':\n"
+            "    class _BlockGoogle:\n"
+            "        def find_spec(self, fullname, path=None, target=None):\n"
+            "            if fullname == 'google' or fullname.startswith('google.'):\n"
+            "                raise ModuleNotFoundError(f'blocked {fullname}', name=fullname)\n"
+            "            return None\n"
+            "    sys.meta_path.insert(0, _BlockGoogle())\n",
+            encoding="utf-8",
+        )
+        exec_count_file = self.temp_dir / "exec_count.txt"
+        vpy.write_text(
+            f"#!/bin/sh\n"
+            f"echo 1 >> {shlex.quote(str(exec_count_file))}\n"
+            f"PYTHONPATH={shlex.quote(str(stub_site))} "
+            f"exec {shlex.quote(sys.executable)} \"$@\"\n",
+            encoding="utf-8",
+        )
+        vpy.chmod(0o755)
+        (vdir / plugin_env.READY_STAMP).write_text("ok\n", encoding="utf-8")
+
+        fake_bin = self.temp_dir / "fake_bin"
+        fake_bin.mkdir()
+        (fake_bin / "kubectl").write_text(
+            "#!/bin/sh\n"
+            "case \"$*\" in\n"
+            "  *'version -o json'*) echo '{\"serverVersion\":{\"gitVersion\":\"v1.31\"}}' ;;\n"
+            "  *'auth can-i'*) echo yes ;;\n"
+            "  *'get nodes'*) echo pool-1 ;;\n"
+            "  *) echo ok ;;\n"
+            "esac\nexit 0\n",
+            encoding="utf-8",
+        )
+        (fake_bin / "kubectl").chmod(0o755)
+        (fake_bin / "gcloud").write_text(
+            "#!/bin/sh\necho tester@example.com\n", encoding="utf-8")
+        (fake_bin / "gcloud").chmod(0o755)
+        profile = {
+            "backend": "gke_job",
+            "params": {
+                "image": "img",
+                "tpu_accelerator": "tpu7x",
+                "tpu_topology": "2x2x1",
+                "pod_service_account": "default",
+                "staging_bucket": "gs://b/p",
+            },
+        }
+        tas_home = self.fake_home / ".tpu-agent-suite"
+        tas_home.mkdir(parents=True, exist_ok=True)
+        (tas_home / "environment.json").write_text(
+            json.dumps({
+                "revision": 1,
+                "default": "v7x",
+                "profiles": {
+                    "v7x": profile
+                },
+            }),
+            encoding="utf-8",
+        )
+        (tas_home / "verification.json").write_text(
+            json.dumps({
+                compute.config.profile_hash(profile): {
+                    "profile": "v7x",
+                    "passed": True,
+                    "version": utils.TPU_AGENT_SUITE_VERSION,
+                }
+            }),
+            encoding="utf-8",
+        )
+        env = {
+            **os.environ,
+            "HOME": str(self.fake_home),
+            "TPU_AGENT_SUITE_HOME": str(tas_home),
+            "PYTHONPATH": str(block_site),
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+        }
+        env.pop(plugin_env.ACTIVE_ENV_VAR, None)
+        env.pop(plugin_env.SKIP_ENV_VAR, None)
+        cmd = [
+            sys.executable,
+            str(bundle / "framework" / "runtime.py"),
+            "hook-dispatch",
+            "--harness",
+            "antigravity",
+            "--package",
+            "tpu-agent-suite@0.7.0",
+            "--hook",
+            "session-run-init",
+            "--event",
+            "SessionStart",
+            "--builtin",
+            "start-run",
+            "--workspace",
+            str(self.temp_dir),
+        ]
+        stdin_payload = json.dumps({
+            "conversationId": "conv-staging-check",
+            "initialNumSteps": 1,
+            "invocationNum": 0,
+        })
+
+        # Re-exec enabled: runs once (no loop) and staging:library passes.
+        proc = subprocess.run(cmd,
+                              input=stdin_payload,
+                              capture_output=True,
+                              text=True,
+                              env=env,
+                              timeout=30,
+                              check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            len(exec_count_file.read_text(encoding="utf-8").splitlines()), 1)
+        injected = "\n".join(
+            s.get("ephemeralMessage", "")
+            for s in json.loads(proc.stdout).get("injectSteps", []))
+        self.assertIn("TPU agent suite run namespace:", injected)
+        self.assertNotIn("staging:library", injected)
+        self.assertIn("Compute ready: profile 'v7x'", injected)
+
+        # Negative control: SKIP_ENV_VAR=1 keeps blocked outer Python and reports staging:library.
+        proc_skip = subprocess.run(cmd,
+                                   input=stdin_payload,
+                                   capture_output=True,
+                                   text=True,
+                                   env={
+                                       **env, plugin_env.SKIP_ENV_VAR: "1"
+                                   },
+                                   timeout=30,
+                                   check=False)
+        self.assertEqual(proc_skip.returncode, 0, proc_skip.stderr)
+        injected_skip = "\n".join(
+            s.get("ephemeralMessage", "")
+            for s in json.loads(proc_skip.stdout).get("injectSteps", []))
+        self.assertIn("staging:library", injected_skip)
+
+    def test_host_requirements_note_respects_skip_env_var(self):
+        """`host_requirements_note()` does not suppress warnings when auto-venv is disabled."""
+        req_line = "missing-skip-dep>=1.0"
+        req_file = self.temp_dir / utils.HOST_REQUIREMENTS
+        req_file.write_text(f"{req_line}\n", encoding="utf-8")
+        self._make_ready_venv(req_line)
+        with mock.patch.object(compute.setup,
+                               "_package_file",
+                               return_value=req_file):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop(plugin_env.SKIP_ENV_VAR, None)
+                self.assertEqual(compute.setup.host_requirements_note(), "")
+            with mock.patch.dict(os.environ, {plugin_env.SKIP_ENV_VAR: "1"},
+                                 clear=False):
+                note = compute.setup.host_requirements_note()
+                self.assertIn(req_line, note)
 
 
 class TestReadTomlSetting(unittest.TestCase):

@@ -1079,7 +1079,8 @@ def host_requirements_note() -> str:
         path = _package_file(utils.HOST_REQUIREMENTS)
     except ComputeConfigError:
         return ""
-    if plugin_env.has_ready_venv(path):
+    if (os.environ.get(plugin_env.SKIP_ENV_VAR) != "1"
+            and plugin_env.has_ready_venv(path)):
         return ""
     missing = env_check.failing_requirements(
         env_check.read_requirements(str(path)))

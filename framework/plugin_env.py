@@ -287,8 +287,17 @@ def _spawn_background_provision(requirements_file: Path) -> None:
             os.close(fd)
 
 
-def maybe_reexec_in_host_venv(script_file: str | Path) -> None:
-    """Re-exec `sys.argv` inside the managed host venv when invoked from a host bundle."""
+def maybe_reexec_in_host_venv(script_file: str | Path,
+                              *,
+                              provision: bool = True) -> None:
+    """Re-exec `sys.argv` inside the managed host venv when invoked from a host bundle.
+
+    Args:
+        script_file: Path to the executing script inside a compiled bundle.
+        provision: When False, re-exec only if the managed venv is already
+            ready on disk, without blocking to install it. Hooks and short CLI
+            paths use `provision=False` so they never stall waiting for pip/uv.
+    """
     if os.environ.get(ACTIVE_ENV_VAR) == "1" or os.environ.get(
             SKIP_ENV_VAR) == "1":
         return
@@ -298,7 +307,7 @@ def maybe_reexec_in_host_venv(script_file: str | Path) -> None:
         return
     try:
         target_py = resolve_host_python(dist_root / utils.HOST_REQUIREMENTS,
-                                        provision=True)
+                                        provision=provision)
     except utils.TpuAgentSuiteError as exc:
         print(
             f"warning: could not activate managed host Python venv ({exc}); "

@@ -516,6 +516,12 @@ def main(argv: list[str] | None = None) -> int:
             run_state.purge_data(force=args.force)
 
         elif cmd == "hook-dispatch":
+            # Re-exec into an already-ready managed host venv before reading
+            # stdin for session-lifecycle builtins that use host packages
+            # (SessionStart preflight / SessionEnd job reaping), without adding
+            # a second Python startup to every PreToolUse/PostToolUse hook.
+            if args.builtin in ("start-run", "reap-jobs"):
+                plugin_env.maybe_reexec_in_host_venv(__file__, provision=False)
             script_args = (args.script_args[1:] if args.script_args
                            and args.script_args[0] == "--" else
                            (args.script_args or []))
@@ -554,6 +560,10 @@ def main(argv: list[str] | None = None) -> int:
             return handle_trajectory_cli(args)
 
         elif cmd == "compute":
+            # Re-exec into an already-ready managed host venv so compute
+            # subcommands (setup verify, preflight, GCS staging, tpu_info)
+            # use the same managed environment when invoked on bare python3.
+            plugin_env.maybe_reexec_in_host_venv(__file__, provision=False)
             return compute.handle_compute_cli(args)
 
         elif cmd == "config":
