@@ -590,6 +590,104 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                 expected_label = overrides.get("regime_label", "Prefill")
                 self.assertIn(f'"regime_label": "{expected_label}"', rendered)
 
+    def test_benchmark_results_schema_example_passes_verifier(self) -> None:
+        slug = "onboard-hillclimb-gemma-4-26b-a4b-it"
+        instruction = (self.out_dir / slug /
+                       "instruction.md").read_text("utf-8")
+
+        mod = _load_speedup_module(self.out_dir / slug / "tests" / "speedup" /
+                                   "calculate_speedup.py")
+        custom_instruction = schema.TestCase(
+            name="custom_32k2k",
+            prompt_file="assets/prompts/onboard_hillclimb_template.md",
+            prompt_vars={
+                "model_name": "Demo/Model",
+                "topology_target": "30B MoE model",
+                "session_hours": "18",
+                "job_cutoff_hours": "17.5",
+                "model_notes": "None — follow the standard workflow above.",
+                "regime": "32k/2k",
+                "regime_slug": "32k2k",
+                "isl": "32768",
+                "osl": "2048",
+                "min_model_len": "34816",
+                "regime_label": "LongPrefill",
+            },
+        ).resolve_prompt(source_root=SUITE_DIR)
+        self.assertIn("(LongPrefill)", custom_instruction)
+
+        required_row_keys = {
+            "accelerator",
+            "regime",
+            "concurrency",
+            "num_chips",
+            "output_tps",
+            "output_tps_per_chip",
+            "raw_output_path",
+        }
+        for label, text, expected_regime in (
+            ("default_8k1k", instruction, "8k/1k"),
+            ("custom_32k2k", custom_instruction, "32k/2k"),
+        ):
+            with self.subTest(case=label):
+                match = re.search(r"```json\n(.*?)\n```", text, re.DOTALL)
+                self.assertIsNotNone(match,
+                                     f"Missing JSON schema block in {label}")
+                assert match is not None
+                example = json.loads(match.group(1))
+                for key in ("baseline", "optimized", "comparison", "failures"):
+                    self.assertIsInstance(example.get(key), list)
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    ws = pathlib.Path(tmp)
+                    manifest_path = ws / "benchmark_results.json"
+                    manifest_path.write_text(json.dumps(example),
+                                             encoding="utf-8")
+                    for stage in ("baseline", "optimized"):
+                        self.assertGreaterEqual(len(example[stage]), 1)
+                        for row in example[stage]:
+                            self.assertTrue(
+                                required_row_keys.issubset(row.keys()))
+                            self.assertEqual(row["regime"], expected_regime)
+                            self.assertIs(type(row["concurrency"]), int)
+                            self.assertGreater(row["concurrency"], 0)
+                            self.assertIs(type(row["num_chips"]), int)
+                            self.assertGreater(row["num_chips"], 0)
+                            self.assertAlmostEqual(
+                                row["output_tps_per_chip"],
+                                row["output_tps"] / row["num_chips"],
+                                places=4,
+                            )
+                            raw_rel = row["raw_output_path"]
+                            self.assertIsInstance(raw_rel, str)
+                            self.assertFalse(
+                                pathlib.Path(raw_rel).is_absolute())
+                            for forbidden in ("#", ",", " ", "*", "{", "}",
+                                              "("):
+                                self.assertNotIn(forbidden, raw_rel)
+                            raw_path = ws / raw_rel
+                            raw_path.parent.mkdir(parents=True, exist_ok=True)
+                            raw_path.write_text(
+                                json.dumps({
+                                    "regime": row["regime"],
+                                    "concurrency": row["concurrency"],
+                                    "completed": row["concurrency"] * 4,
+                                    "failed": 0,
+                                    "output_tps": row["output_tps"],
+                                }),
+                                encoding="utf-8",
+                            )
+
+                    result = mod.verify_and_load_manifest(manifest_path,
+                                                          ws,
+                                                          per_chip=True)
+                    self.assertFalse(result.inferred)
+                    self.assertEqual(result.verification_errors, [])
+                    self.assertEqual(len(result.baseline_runs),
+                                     len(example["baseline"]))
+                    self.assertEqual(len(result.optimized_runs),
+                                     len(example["optimized"]))
+
 
 if __name__ == "__main__":
     unittest.main()
