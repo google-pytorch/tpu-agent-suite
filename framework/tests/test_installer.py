@@ -766,8 +766,10 @@ class TestInstaller(_TranslatedInstallerTestCase):
         deny_after_upgrade = after_upgrade["permissions"]["deny"]
         self.assertIn("Bash(rm -rf *)", deny_after_upgrade)
         self.assertIn("Read(.env)", deny_after_upgrade)
-        self.assertIn("Write(~/.tpu-agent-suite/campaigns/**)",
+        self.assertIn("Edit(~/.tpu-agent-suite/campaigns/**)",
                       deny_after_upgrade)
+        self.assertNotIn("Write(~/.tpu-agent-suite/campaigns/**)",
+                         deny_after_upgrade)
 
         # Uninstall strips only the package's rules and leaves both user rules intact.
         installer.uninstall(package="pkg", destination=workspace)

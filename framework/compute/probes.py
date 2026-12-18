@@ -34,7 +34,7 @@ from .drivers import base, probe, registry
 from .drivers.base import ACCELERATOR_LABEL, TOPOLOGY_LABEL, TPU_RESOURCE
 
 # Seconds each probe may take.
-PROBE_TIMEOUT_SEC = 30
+PROBE_TIMEOUT_SEC = 10
 
 # The probes that can tell which backend to use (see `_backend`).
 _BACKEND_PROBES = ("context", "tpu_nodes", "tpu_pods", "tpu_vms")

@@ -142,9 +142,7 @@
             "permissions" : {
                "deny" : [
                   "Read(~/.tpu-agent-suite/campaigns/**)",
-                  "Write(~/.tpu-agent-suite/campaigns/**)",
                   "Edit(~/.tpu-agent-suite/campaigns/**)",
-                  "Write(~/.tpu-agent-suite/packages/**)",
                   "Edit(~/.tpu-agent-suite/packages/**)"
                ]
             }

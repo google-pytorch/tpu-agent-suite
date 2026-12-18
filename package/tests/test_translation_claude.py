@@ -156,10 +156,10 @@ class TestClaudeTranslationParity(TranslationParityBase, unittest.TestCase):
         self.assertEqual(approved, ["~/.tpu-agent-suite"])
         deny = merge["value"]["permissions"]["deny"]
         self.assertIn("Read(~/.tpu-agent-suite/campaigns/**)", deny)
-        self.assertIn("Write(~/.tpu-agent-suite/campaigns/**)", deny)
         self.assertIn("Edit(~/.tpu-agent-suite/campaigns/**)", deny)
-        self.assertIn("Write(~/.tpu-agent-suite/packages/**)", deny)
         self.assertIn("Edit(~/.tpu-agent-suite/packages/**)", deny)
+        self.assertNotIn("Write(~/.tpu-agent-suite/campaigns/**)", deny)
+        self.assertNotIn("Write(~/.tpu-agent-suite/packages/**)", deny)
         self.assertEqual(plan["toml_sets"], [],
                          "Claude Code configures via JSON, not TOML")
         # The tpu-knowledge-base routing block targets Claude Code's memory file

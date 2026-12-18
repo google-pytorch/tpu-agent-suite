@@ -95,11 +95,12 @@ class ClaudeCodeInstall(base.HarnessInstall):
                     "approved_directories":
                     [paths.TPU_AGENT_SUITE_HOME_SPELLING],
                     "permissions": {
+                        # Claude Code only matches Edit(path) rules for all
+                        # file-editing tools; Write(path) rules emit startup
+                        # warnings and are ignored.
                         "deny": [
                             f"Read({paths.CAMPAIGNS_HOME_SPELLING}/**)",
-                            f"Write({paths.CAMPAIGNS_HOME_SPELLING}/**)",
                             f"Edit({paths.CAMPAIGNS_HOME_SPELLING}/**)",
-                            f"Write({paths.PACKAGES_HOME_SPELLING}/**)",
                             f"Edit({paths.PACKAGES_HOME_SPELLING}/**)",
                         ],
                     },

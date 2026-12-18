@@ -535,6 +535,19 @@ def check_harness_settings(harness: str | None = None,
         if missing_dirs:
             patch["approved_directories"] = [*cur_dir_list, *missing_dirs]
             missing.append("approved_directories")
+        legacy_write_deny = {
+            f"Write({paths.CAMPAIGNS_HOME_SPELLING}/**)",
+            f"Write({paths.PACKAGES_HOME_SPELLING}/**)",
+        }
+        cur_perms = current.get("permissions")
+        cur_deny = (cur_perms.get("deny")
+                    if isinstance(cur_perms, dict) else None)
+        if (isinstance(cur_deny, list)
+                and any(r in legacy_write_deny for r in cur_deny)):
+            patch["permissions.deny"] = [
+                r for r in cur_deny if r not in legacy_write_deny
+            ]
+            missing.append("permissions.deny (prune legacy Write rules)")
         return {
             "status": "needs_config" if missing else "ok",
             "harness": target,
@@ -603,6 +616,10 @@ def apply_harness_settings(harness: str | None = None,
             current["env"] = env_map
         if "approved_directories" in patch:
             current["approved_directories"] = patch["approved_directories"]
+        if "permissions.deny" in patch:
+            perms = dict(current.get("permissions") or {})
+            perms["deny"] = patch["permissions.deny"]
+            current["permissions"] = perms
         jsonio.write_json(cfg_path, current)
         updated = list(report["missing"])
     elif report["harness"] == "codex":

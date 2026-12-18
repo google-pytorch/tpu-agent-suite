@@ -694,7 +694,16 @@ class TestPluginEnv(helpers.CompilerTestCase):
                 "theme": "dark",
                 "env": {
                     "BASH_MAX_TIMEOUT_MS": "9999999"
-                }
+                },
+                "permissions": {
+                    "deny": [
+                        "Bash(rm -rf *)",
+                        "Write(.env)",
+                        "Write(~/.tpu-agent-suite/campaigns/**)",
+                        "Edit(~/.tpu-agent-suite/campaigns/**)",
+                        "Write(~/.tpu-agent-suite/packages/**)",
+                    ]
+                },
             }),
             encoding="utf-8",
         )
@@ -727,6 +736,29 @@ class TestPluginEnv(helpers.CompilerTestCase):
             self.assertEqual(saved_cc["env"]["BASH_MAX_TIMEOUT_MS"], "9999999")
             self.assertIn("~/.tpu-agent-suite",
                           saved_cc["approved_directories"])
+            self.assertEqual(
+                saved_cc["permissions"]["deny"],
+                [
+                    "Bash(rm -rf *)",
+                    "Write(.env)",
+                    "Edit(~/.tpu-agent-suite/campaigns/**)",
+                ],
+            )
+
+            # Re-introducing only a legacy Write rule on an otherwise-complete
+            # config must still trigger needs_config and prune it.
+            saved_cc["permissions"]["deny"].append(
+                "Write(~/.tpu-agent-suite/packages/**)")
+            (cc_dir / "settings.json").write_text(json.dumps(saved_cc),
+                                                  encoding="utf-8")
+            self.assertEqual(
+                plugin_env.check_harness_settings("claude-code")["status"],
+                "needs_config")
+            self.assertTrue(
+                plugin_env.apply_harness_settings("claude-code")["applied"])
+            self.assertEqual(
+                plugin_env.check_harness_settings("claude-code")["status"],
+                "ok")
 
             # Malformed settings.json must warn and never be overwritten.
             (cc_dir / "settings.json").write_text('{"theme": "dark",}',
