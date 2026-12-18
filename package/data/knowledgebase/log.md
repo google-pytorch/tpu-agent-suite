@@ -155,7 +155,7 @@ Parse recent entries: `grep "^## \[" log.md | head -10`
 **Operation**: manual (human-directed: fix the dead See-also links reported on `wiki/MK/pallas-kernel.md`)
 **Pages created**: none
 **Pages updated**: `wiki/MK/pallas-kernel.md`
-**Notes**: Four of its five See-also targets (`mosaic-kernel.md`, `custom-call.md`, `flash-attention.md`, `attention-block-sizes.md`) were never in this tree; they came over with the MaxKernel import, and three exist only as stubs on the unmerged tokamax-context branch (#360). `splash-attention.md` exists only under the tokamax subwiki. Each now points at the page that covers the topic: the Pallas hub (Mosaic), the MK XProf page (custom calls), tokamax splash attention (also its `SplashConfig` block sizes), and tokamax dot_product_attention (flash attention). Link housekeeping only; no claims changed, `human_reviewed` unchanged.
+**Notes**: Four of its five See-also targets (`mosaic-kernel.md`, `custom-call.md`, `flash-attention.md`, `attention-block-sizes.md`) were never in this tree; they came over with the kernel-wiki import, and three exist only as stubs on the unmerged tokamax-context branch (#360). `splash-attention.md` exists only under the tokamax subwiki. Each now points at the page that covers the topic: the Pallas hub (Mosaic), the MK XProf page (custom calls), tokamax splash attention (also its `SplashConfig` block sizes), and tokamax dot_product_attention (flash attention). Link housekeeping only; no claims changed, `human_reviewed` unchanged.
 
 ## [2026-10-12] manual | public-repository hygiene: drop internal references
 
@@ -176,7 +176,7 @@ Parse recent entries: `grep "^## \[" log.md | head -10`
 **Operation**: manual (human-directed: rename specialist subagents per the TPU agent suite branding guidelines)
 **Pages created**: none
 **Pages updated**: `CONTRACT.md`, `index.md`, `wiki/analyses/30-model-onboarding-learnings.md`, `wiki/concepts/gpu-vs-tpu.md`, `wiki/kernel-optimization-index.md`
-**Notes**: Updated references from `tpu-provenance` to `tpu-knowledge-base` and from `tpu-kernel` to `tpu-kernel-development` across the knowledge base contract, index, and wiki pages. No technical claims changed; `human_reviewed` flags preserved.
+**Notes**: Updated the facts-agent and kernel-agent references to their current names, `tpu-knowledge-base` and `tpu-kernel-development`, across the knowledge base contract, index, and wiki pages. No technical claims changed; `human_reviewed` flags preserved.
 
 ## [2026-10-11] manual | flatten repository root and scrub legacy framework references
 
@@ -190,7 +190,7 @@ Parse recent entries: `grep "^## \[" log.md | head -10`
 **Operation**: manual (human-directed: rename `30-model-migration-learnings.md` to `30-model-onboarding-learnings.md` and update links)
 **Pages created**: none
 **Pages updated**: `index.md`, `wiki/analyses/30-model-onboarding-learnings.md` (renamed from `wiki/analyses/30-model-migration-learnings.md`), `wiki/codebases/torch-tpu.md`. Additionally, instances of 'migration' were changed to 'onboarding' across the knowledge base where 'migration' referred to making changes to a model to get it to run on TPUs.
-**Notes**: Renamed `wiki/analyses/30-model-migration-learnings.md` to `wiki/analyses/30-model-onboarding-learnings.md` (along with its `tpu-provenance` counterpart `analysis-30-model-onboarding-learnings.md`) and updated cross-references in `index.md` and `wiki/codebases/torch-tpu.md`. No claims changed; `human_reviewed` flags preserved.
+**Notes**: Renamed `wiki/analyses/30-model-migration-learnings.md` to `wiki/analyses/30-model-onboarding-learnings.md` (along with its `tpu-knowledge-base` counterpart `analysis-30-model-onboarding-learnings.md`) and updated cross-references in `index.md` and `wiki/codebases/torch-tpu.md`. No claims changed; `human_reviewed` flags preserved.
 
 ## [2026-10-03] ingest | tokamax code wiki (openxla/tokamax @ 3a0a3a34)
 
@@ -219,17 +219,17 @@ Parse recent entries: `grep "^## \[" log.md | head -10`
 **Notes**:
 - Physical VMEM, SMEM and per-device HBM bandwidth now follow JAX `tpu_info.py` (be2c88887fb7) and the `hardware/` pages; the scoped VMEM limit is described separately, as measured on TPU7x with libtpu 0.0.44 / 0.0.44.1 (default 32 MiB; a kernel's `vmem_limit_bytes` wins over the flag).
 - The hallucination ceiling takes the higher of the published spec and `tpu_info.py` per generation.
-- The tpu-provenance copies of these pages carry the same corrections (#432).
+- The tpu-knowledge-base copies of these pages carry the same corrections (#432).
 
-## [2026-09-28] manual | the ten unwiring playbooks moved to tpu-provenance
+## [2026-09-28] manual | the ten unwiring playbooks moved to tpu-knowledge-base
 
-**Operation**: manual (human-directed: tpu-onboarding could not read them here)
+**Operation**: manual (human-directed: the onboarding agent could not read them here)
 **Pages created**: none
 **Pages updated**: `index.md` (ten playbook rows removed)
-**Pages moved**: `wiki/playbooks/{apex-to-native-normalization, cuda-api-stripping-and-runtime, custom-cuda-kernel-unwiring, deepspeed-ops-unwiring, flash-attention-to-sdpa, huggingface-runtime-compatibility, mamba-ssm-unwiring, tpu-tensor-layout-and-interp, triton-to-pytorch-ops, xformers-to-sdpa}.md` -> `tpu-provenance/pages/`
+**Pages moved**: `wiki/playbooks/{apex-to-native-normalization, cuda-api-stripping-and-runtime, custom-cuda-kernel-unwiring, deepspeed-ops-unwiring, flash-attention-to-sdpa, huggingface-runtime-compatibility, mamba-ssm-unwiring, tpu-tensor-layout-and-interp, triton-to-pytorch-ops, xformers-to-sdpa}.md` -> `tpu-knowledge-base/pages/`
 **Notes**:
-- `tpu-unwiring` reads all ten by path, and every read was broken: `{{knowledgebase}}` resolves to `tpu-provenance`, which has no `wiki/`, and `knowledgebase` is not in the package's `include[]`, so nothing here ships. Moved rather than copied, so there is one copy to keep current.
-- Registered in `tpu-provenance/index/playbooks.jsonl` as `page` entries, which `generate()` returns directly: a lookup is a read, not a model call. Keywords are each page's id, its `aliases` and its `target_imports`, so `flash_attn` reaches the playbook that unwires it.
+- `tpu-unwiring` reads all ten by path, and every read was broken: `{{knowledgebase}}` resolves to the facts package (now `tpu-knowledge-base`), which has no `wiki/`, and `knowledgebase` is not in the package's `include[]`, so nothing here ships. Moved rather than copied, so there is one copy to keep current.
+- Registered in `tpu-knowledge-base/index/playbooks.jsonl` as `page` entries, which `generate()` returns directly: a lookup is a read, not a model call. Keywords are each page's id, its `aliases` and its `target_imports`, so `flash_attn` reaches the playbook that unwires it.
 - Nine keywords naming a conversion (`flash-attention-to-sdpa`, `apex-to-native-normalization`, ...) were held by PyTorch API reference rows and by the Mamba paper. They now belong to the playbooks that perform them; the reference rows keep their API vocabulary.
 - The five playbooks that no shipped agent reads stay here.
 
@@ -241,14 +241,14 @@ Parse recent entries: `grep "^## \[" log.md | head -10`
 - Checked on GitHub and in the clone: `google-pytorch/torchtitan` is not a GitHub fork and has `torchtitan/experiments/tpu` (240 files); `pytorch/torchtitan` returns 404 for that path. The two share no git history (the Google repo's history starts 2026-03-10; upstream changes are ported by hand). Of the pin's 804 files, 301 exist at the same path in upstream `main` (c8a3e766, 2026-09-25), 75 of them identical.
 - Concept pages were not edited, so their recorded verification stands.
 
-## [2026-09-25] manual | route public TPU facts to tpu-provenance
+## [2026-09-25] manual | route public TPU facts to tpu-knowledge-base
 
-**Operation**: manual (human-directed: stop the contract competing with tpu-provenance)
+**Operation**: manual (human-directed: stop the contract competing with tpu-knowledge-base)
 **Pages updated**: `CONTRACT.md`
 **Notes**: The contract told every agent to read `index.md` first for any TPU
 hardware, performance or optimization claim, so agents read the knowledge base
-and never asked tpu-provenance. Public facts about TPU hardware, runtimes and
-software -- specs, defaults, supported versions -- now go to tpu-provenance
+and never asked tpu-knowledge-base. Public facts about TPU hardware, runtimes and
+software -- specs, defaults, supported versions -- now go to tpu-knowledge-base
 first. The knowledge base stays the source for playbooks, the codebase map and
 the Pallas concept pages. No wiki content changed.
 
@@ -293,7 +293,7 @@ No wiki content changed.
 **Operation**: manual (human-directed: add playbook for custom CUDA unwiring and parity verification)
 **Pages created**: `wiki/playbooks/custom-cuda-kernel-unwiring.md`
 **Pages updated**: `index.md`
-**Notes**: Adds playbook detailing reverse-engineering custom/uncataloged CUDA kernels into native PyTorch fallbacks, executing teacher-forced probe validation with `numerical-parity`, and escalating unresolvable kernels to MaxKernel Pallas synthesis.
+**Notes**: Adds playbook detailing reverse-engineering custom/uncataloged CUDA kernels into native PyTorch fallbacks, executing teacher-forced probe validation with `numerical-parity`, and escalating unresolvable kernels to tpu-kernel-development Pallas synthesis.
 
 ## [2026-09-22] manual | fix torch.compile backend and remove deprecated XLA_USE_BF16
 
@@ -307,7 +307,7 @@ No wiki content changed.
 **Operation**: manual (human-directed: rename components to the PM-agreed public naming standard)
 **Pages created**: none
 **Pages updated**: `SCHEMA.md` (taxonomy row `#migration` -> `#onboarding`; playbook subsection heading; illustrative filename `migrate-cuda-streams.md` -> `convert-cuda-streams.md`), `index.md` (section heading, agent/package names, link text), `wiki/kernel-optimization-index.md`, and the pages carrying component names or the `#migration` tag: `wiki/analyses/30-model-migration-learnings.md`, `wiki/concepts/gpu-vs-tpu.md`, `wiki/sources/2025-scaling-book-gpus.md`, and 10 `wiki/playbooks/` pages.
-**Notes**: No claim changed; this is naming and vocabulary only. Component renames: maxshard -> tpu-sharding, maxkernel -> tpu-kernel, maxauto -> tpu-performance, xprof -> tpu-profiling, provenance -> tpu-provenance, torchtpu-migration -> tpu-onboarding, hello-world -> tpu-hello-world. Customer-facing "migration" vocabulary became "onboarding" for positioning (the suite must not read as being about moving workloads off GPUs); the four X-to-Y playbook titles use "Conversion" instead, since "Onboarding" is ungrammatical there. Deliberately unchanged: the CUDA->TorchTPU construct mappings (reference material an engineer needs, not positioning); the real XProf tool's names; `wiki/codebases/xprof.md` and `wiki/MK/`; the filename of `30-model-migration-learnings.md` (this log links to it); and all captured sources under `raw/`. Human review flags preserved: these were naming-only edits, not claim-touching.
+**Notes**: No claim changed; this is naming and vocabulary only. Component renames: the sharding, kernel, autotuning, profiling, provenance, migration and hello-world components took `tpu-` prefixed names (tpu-sharding and tpu-hello-world among them; later entries rename some again). Customer-facing "migration" vocabulary became "onboarding" for positioning (the suite must not read as being about moving workloads off GPUs); the four X-to-Y playbook titles use "Conversion" instead, since "Onboarding" is ungrammatical there. Deliberately unchanged: the CUDA->TorchTPU construct mappings (reference material an engineer needs, not positioning); the real XProf tool's names; `wiki/codebases/xprof.md` and `wiki/MK/`; the filename of `30-model-migration-learnings.md` (this log links to it); and all captured sources under `raw/`. Human review flags preserved: these were naming-only edits, not claim-touching.
 
 ## [2026-09-21] manual | deprecate torch_xla and standardize on torch_tpu APIs
 
@@ -344,9 +344,9 @@ No wiki content changed.
 **Pages updated**: `index.md` (the `*Last updated: … — N pages total*` line and the `(N)` section counts are gone), `SCHEMA.md` (index skeleton without them; rationale recorded; rule 2 names the validator), `scripts/validate_kb.py`, `package/tests/test_validate_kb.py`, `Makefile` (`validate-kb` target, prerequisite of `verify`), `.github/workflows/ci.yml` (PR log-entry check against the base branch), `.pre-commit-config.yaml` (hook passes `--check-git`)
 **Notes**: the count was redundant — the validator already requires every page under `wiki/` to be cataloged and every index link to resolve, which implies it — and it was a merge conflict on every concurrent knowledge base PR; the date was a second conflict on the same line and is carried by `log.md` and by each page's `updated:` field. The validator now rejects log operation tokens outside the schema enum (`ingest | query | lint | manual`), and keeps the catalog-completeness, link-resolution and ordering checks. The log-entry rule (`--check-git`, now with `--base REF` for comparing a branch to its base) is enforced at commit time by pre-commit and on every PR by the CI workflow; previously nothing invoked it. No wiki page content changed.
 
-## [2026-09-10] ingest | MaxKernel Pallas Kernel Optimization Playbooks & Concepts
+## [2026-09-10] ingest | Pallas Kernel Optimization Playbooks & Concepts
 
-**Operation**: ingest (human-directed: integrate MaxKernel local wiki optimization playbooks & concepts)
+**Operation**: ingest (human-directed: integrate the kernel-optimization team's local wiki playbooks & concepts)
 **Pages created**:
 - 16 playbooks: `wiki/kernel-optimization-index.md`, `wiki/MK/pallas-core-mental-model.md`, `wiki/MK/pallas-tpu-reference.md`, `wiki/MK/pallas-validation-and-xprof.md`, `wiki/MK/matmul-pallas-architectures.md`, `wiki/MK/attention-pallas-data-management.md`, `wiki/MK/design-class-catalog.md`, `wiki/MK/kernel-attention.md`, `wiki/MK/kernel-cross-chip-collective.md`, `wiki/MK/kernel-dense-near-roofline.md`, `wiki/MK/kernel-gemm-conv-epilogue.md`, `wiki/MK/kernel-grouped-ragged-indirection.md`, `wiki/MK/kernel-state-carry-scan.md`, `wiki/MK/kernel-streaming-reduction.md`, `wiki/MK/briefs.md`, `wiki/MK/pallas-kernel.md`.
 - 3 concept pages: `wiki/concepts/grid_blockspec.md`, `wiki/concepts/matmul.md`, `wiki/concepts/pipelining.md`.
