@@ -394,6 +394,30 @@ class VetTest(unittest.TestCase):
         self.assertNotIn("--enable-expert-parallel",
                          entry["serving_change"]["vllm_args"])
 
+    def test_a_lever_turns_ep_off_with_the_flag_set_false(self):
+        payload, served = self._served_ep()
+        out = propose.propose(payload,
+                              served,
+                              self.gpt_oss,
+                              fixtures._HBM,
+                              devices=8,
+                              max_candidates=5,
+                              hypotheses=[
+                                  _hyp("g11.h2",
+                                       "`--enable-expert-parallel=false`"),
+                                  _hyp("g11.h3", "`ep: 1`"),
+                              ])
+        v = _vetted(out, "g11.h2")
+        entry = next(c for c in out["candidates"] + out["reported_only"]
+                     if c["cand_id"] == v["cand_id"])
+        self.assertEqual(entry["kind"], "mesh")
+        self.assertEqual(entry["argv_remove_flags"],
+                         ["--enable-expert-parallel"])
+        self.assertNotIn("--enable-expert-parallel",
+                         entry["serving_change"]["vllm_args"])
+        self.assertEqual(
+            _vetted(out, "g11.h3")["kind"], "not_a_serving_change")
+
     def test_an_argued_for_layout_keeps_its_score(self):
         captured = {}
         real = hypotheses.vet

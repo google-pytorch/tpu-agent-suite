@@ -93,6 +93,8 @@ _fast_stack_test = _load_script_module("fast_stack_test",
                                        _TPU_SHARDING / "fast_stack_test.py")
 _hypotheses_test = _load_script_module("hypotheses_test",
                                        _TPU_SHARDING / "hypotheses_test.py")
+_stack_recipe_test = _load_script_module(
+    "stack_recipe_test", _TPU_SHARDING / "stack_recipe_test.py")
 try:
     import pandas  # noqa: F401,F811
     _HAS_PANDAS = True
@@ -115,6 +117,10 @@ class TestServingLaneBundleInPropose(_fast_stack_test.ProposeWithBundleTest):
 
 class TestServingLaneLeverParser(_hypotheses_test.ParseLeverTest):
     """Wire ParseLeverTest into package discovery."""
+
+
+class TestServingLaneStackRecipe(_stack_recipe_test.StackRecipeTest):
+    """Wire StackRecipeTest into package discovery."""
 
 
 @_NEEDS_PANDAS

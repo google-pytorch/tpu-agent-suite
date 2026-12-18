@@ -61,6 +61,29 @@ def manifest_flags(dep: dict[str, Any]) -> dict[str, str | None]:
     return out
 
 
+# vLLM flags on unless the serve line says `--no-<flag>`: turning one off
+# takes the flag away and adds that.
+DEFAULT_ON = frozenset({"--enable-prefix-caching", "--async-scheduling"})
+# Words a boolean flag may be given as its value.
+_BOOL_WORDS = frozenset({"true", "false", "1", "0", "yes", "no"})
+
+
+def _canon(name: str) -> str:
+    """A flag's name as the manifest spells it: `--enable_expert_parallel`
+    -> `--enable-expert-parallel`."""
+    return "--" + name[2:].replace("_", "-") if name.startswith("--") else name
+
+
+def manifest_off(dep: dict[str, Any]) -> set[str]:
+    """`vllm serve` flags a manifest turns off (a `false` boolean): the
+    recipe's serve line must not keep them."""
+    return {
+        deployment.flag(k)
+        for k, v in dep.items()
+        if v is False and not deployment._is_record(k, v)  # pylint: disable=protected-access
+    }
+
+
 def _tokens(line: str) -> list[tuple[str, str]]:
     """`line` split like the shell splits it, each word as (raw, value): `raw`
     keeps the word's own quoting, so a word such as "$(cat weights_path.txt)"
@@ -79,16 +102,46 @@ def _tokens(line: str) -> list[tuple[str, str]]:
     return out
 
 
-def _rewrite_serve(words: list[tuple[str, str]],
-                   flags: dict[str, str | None]) -> list[str]:
+def _rewrite_serve(
+    words: list[tuple[str, str]],
+    flags: dict[str, str | None],
+    off: frozenset[str] | set[str] = frozenset()
+) -> list[str]:
     """The raw words of a serve command with each of `flags` set to the
-    manifest's value. Every word the manifest does not change is kept as it
-    was written, quoting and shell expansions included."""
+    manifest's value and each of `off` taken off: the flag goes (with a
+    boolean word after it), and a flag that is on by default
+    (`DEFAULT_ON`) becomes `--no-<flag>`; any other `--no-<flag>` the line
+    already has stays. A bare `--no-<flag>` in `flags` (how
+    `deployment.apply_change` writes a flag turned off) counts as off too
+    and is written once, unless `flags` also sets `--<flag>`, which wins.
+    A flag the manifest sets drops a `--no-<flag>` the line had. Names
+    match in either spelling (`-` or `_`). Every word the manifest does not
+    change is kept as it was written, quoting and shell expansions
+    included."""
+    neg = {f for f, v in flags.items() if f.startswith("--no-") and v is None}
+    flags = {f: v for f, v in flags.items() if f not in neg}
+    # Off flags written as `--no-<flag>` at the end, never twice.
+    asked = {"--" + f[5:] for f in neg if "--" + f[5:] not in flags}
+    off = set(off) | asked
+    no_at_end = {f for f in off if f in DEFAULT_ON} | asked
+    negated = {"--no-" + f[2:] for f in flags}
     out, i, done = [], 0, set()
     while i < len(words):
         raw, w = words[i]
-        name = w.split("=", 1)[0]
-        if name in flags and w.startswith("--"):
+        name = _canon(w.split("=", 1)[0])
+        is_flag = w.startswith("--")
+        if is_flag and name in off:
+            i += 2 if ("=" not in w and i + 1 < len(words)
+                       and words[i + 1][1].lower() in _BOOL_WORDS) else 1
+            continue
+        if is_flag and (name in negated or (name.startswith("--no-")
+                                            and "--" + name[5:] in no_at_end)):
+            # Set by the manifest, or written below (`DEFAULT_ON` or a
+            # manifest `--no-<flag>`; any other `--no-<flag>` stays as the
+            # off it already is): never twice.
+            i += 1
+            continue
+        if is_flag and name in flags:
             takes_value = ("=" not in w and i + 1 < len(words)
                            and not words[i + 1][1].startswith("--"))
             v = flags[name]
@@ -101,13 +154,16 @@ def _rewrite_serve(words: list[tuple[str, str]],
     for name, v in flags.items():
         if name not in done:
             out += [name] if v is None else [name, shlex.quote(v)]
+    out += ["--no-" + f[2:] for f in sorted(no_at_end)]
     return out
 
 
 def render(recipe: str, dep: dict[str, Any]) -> str:
-    """`recipe` with the manifest's flags on its serve line and its env and
-    patches exported/applied before it."""
+    """`recipe` with the manifest's flags on its serve line (a flag it sets
+    `false` taken off it) and its env and patches exported/applied before
+    it."""
     flags = manifest_flags(dep)
+    off = manifest_off(dep)
     env = {str(k): str(v) for k, v in (dep.get("env") or {}).items()}
     patches = list(dep.get("vllm_patches") or [])
     joined = recipe.replace("\\\n", " ")
@@ -141,7 +197,7 @@ def render(recipe: str, dep: dict[str, Any]) -> str:
                 if not any(p in x for x in lines):
                     out.append(f"bash apply_vllm_patch.sh {shlex.quote(p)}")
             indent = re.match(r"\s*", line).group(0)
-            out.append(indent + " ".join(_rewrite_serve(toks, flags)))
+            out.append(indent + " ".join(_rewrite_serve(toks, flags, off)))
             continue
         out.append(line)
     return "\n".join(out) + "\n"

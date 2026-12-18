@@ -57,6 +57,94 @@ class StackRecipeTest(unittest.TestCase):
         self.assertEqual(base["env"]["NEW_ENV"], "1")
         self.assertEqual(base["env"]["VLLM_SERVER_DEV_MODE"], "1")
 
+    def test_a_flag_the_manifest_turns_off_leaves_the_serve_line(self):
+        recipe = (
+            "bash /app/serve_vllm.sh /model --enable-expert-parallel \\\n"
+            "  --enable-prefix-caching=true --async-scheduling true"
+            " --max-num-seqs 256\n")
+        out = stack_recipe.render(
+            recipe, {
+                "enable_expert_parallel": False,
+                "enable_prefix_caching": False,
+                "async_scheduling": False,
+            })
+        self.assertNotIn("--enable-expert-parallel", out)
+        self.assertNotIn(" --enable-prefix-caching", out)
+        self.assertNotIn(" --async-scheduling", out)
+        self.assertNotIn("true", out)
+        self.assertIn("/model --max-num-seqs 256", out)
+        # On by default in vLLM: off is `--no-<flag>`, not a missing flag.
+        self.assertIn("--no-enable-prefix-caching", out)
+        self.assertIn("--no-async-scheduling", out)
+        self.assertNotIn("--no-enable-expert-parallel", out)
+
+    def test_off_matches_either_spelling_and_a_numeric_value(self):
+        out = stack_recipe.render(
+            "vllm serve /model --enable_expert_parallel 1"
+            " --enable_prefix_caching --max-num-seqs 8\n", {
+                "enable_expert_parallel": False,
+                "enable_prefix_caching": False,
+            })
+        self.assertEqual(
+            out.strip(), "vllm serve /model --max-num-seqs 8"
+            " --no-enable-prefix-caching")
+
+    def test_no_flag_is_not_left_beside_its_opposite(self):
+        # Already off: one `--no-`; turned on: the `--no-` goes.
+        out = stack_recipe.render(
+            "vllm serve /model --no-enable-prefix-caching"
+            " --no-async-scheduling\n", {
+                "enable_prefix_caching": False,
+                "async_scheduling": True,
+            })
+        self.assertEqual(
+            out.strip(), "vllm serve /model --async-scheduling"
+            " --no-enable-prefix-caching")
+
+    def test_an_explicit_no_flag_off_by_default_stays(self):
+        # Not in DEFAULT_ON: nothing adds `--no-enable-log-requests` back,
+        # so the one the recipe has stays.
+        out = stack_recipe.render(
+            "vllm serve /model --no-enable-log-requests --max-num-seqs 8\n",
+            {"enable_log_requests": False})
+        self.assertEqual(
+            out.strip(),
+            "vllm serve /model --no-enable-log-requests --max-num-seqs 8")
+
+    def test_a_no_flag_key_takes_the_recipe_flag_off(self):
+        # `deployment.apply_change` writes a flag turned off as
+        # `no_<flag>: true`: the recipe's own flag must go.
+        out = stack_recipe.render(
+            "vllm serve /model --async-scheduling true --max-num-seqs 8\n",
+            {"no_async_scheduling": True})
+        self.assertEqual(
+            out.strip(), "vllm serve /model --max-num-seqs 8"
+            " --no-async-scheduling")
+        base = deployment.baseline({"no_async_scheduling": True}, out)
+        self.assertNotIn("--async-scheduling", base["vllm_args"])
+
+    def test_a_no_flag_key_is_written_once(self):
+        # Asked twice (`no_<flag>` and `<flag>: false`) over a line that
+        # already has it: still one `--no-<flag>`.
+        out = stack_recipe.render(
+            "vllm serve /model --no-async-scheduling"
+            " --enable-expert-parallel\n", {
+                "no_async_scheduling": True,
+                "async_scheduling": False,
+                "no_enable_expert_parallel": True,
+            })
+        self.assertEqual(
+            out.strip(), "vllm serve /model --no-async-scheduling"
+            " --no-enable-expert-parallel")
+
+    def test_a_flag_set_on_wins_over_its_no_flag_key(self):
+        out = stack_recipe.render("vllm serve /model --no-async-scheduling\n",
+                                  {
+                                      "no_async_scheduling": True,
+                                      "async_scheduling": True,
+                                  })
+        self.assertEqual(out.strip(), "vllm serve /model --async-scheduling")
+
     def test_cli_writes_both_files_beside_the_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
             win = os.path.join(tmp, "win.json")
