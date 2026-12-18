@@ -45,7 +45,7 @@ LLO_ON = "--xla_xprof_register_llo_debug_info=true"
 # STUB_HAS_DIST_FLAG would, and idles as the profile file server.
 STUB_PYTHON = """#!/bin/bash
 case "$*" in
-  *http.server*) exec sleep 30 ;;
+  *profile_files_server*) [ -n "$STUB_REAL_FILES_PY" ] && exec "$STUB_REAL_FILES_PY" "$@"; exec sleep 30 ;;
   *server_env.json*) [ -n "$STUB_REAL_PY" ] && exec "$STUB_REAL_PY" "$@"; exit 0 ;;
   *distributed_timeout_seconds*) [ "$STUB_HAS_DIST_FLAG" = 1 ] ;;
   *"- worker-0.svc"*) echo "2002:db8::1" ;;
@@ -470,6 +470,208 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
                 "--data-parallel-size-local", "4", "--data-parallel-address",
                 "127.0.0.1"
             ])
+
+    def test_injob_capture_load_endpoint(self):
+        import http.server
+        import threading
+        import time
+        import urllib.error
+        import urllib.request
+
+        prompts, events, scrapes = [], [], [0]
+        fail_once = [False]
+
+        class _FakeVllm(http.server.BaseHTTPRequestHandler):
+
+            def _reply(self, code, body=b"", ctype="application/json"):
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _check_auth(self):
+                if self.headers.get("Authorization") != "Bearer secret-key":
+                    self._reply(401, b"unauthorized")
+                    return False
+                return True
+
+            def do_GET(self):
+                if self.path == "/health":
+                    self._reply(200)
+                elif self.path == "/v1/models":
+                    if self._check_auth():
+                        self._reply(200, b'{"data":[{"id":"test-model"}]}')
+                elif self.path == "/metrics":
+                    scrapes[0] += 1
+                    tok = 100 + scrapes[0] * 50
+                    self._reply(
+                        200,
+                        f'vllm:num_requests_running{{e="0"}} 4.0\n'
+                        f'vllm:kv_cache_usage_perc{{e="0"}} 0.4\n'
+                        f'vllm:kv_cache_usage_perc{{e="1"}} 0.6\n'
+                        f'vllm:prompt_tokens_total{{e="0"}} {tok}.0\n'.encode(
+                        ),
+                        "text/plain",
+                    )
+                else:
+                    self._reply(404)
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n > 0 else b""
+                if self.path in ("/start_profile", "/stop_profile"):
+                    events.append(self.path)
+                    self._reply(200)
+                elif self.path == "/v1/completions":
+                    if not self._check_auth():
+                        return
+                    if fail_once[0]:
+                        fail_once[0] = False
+                        self._reply(500, b"boom")
+                        return
+                    time.sleep(0.15)
+                    p = json.loads(body.decode())["prompt"]
+                    prompts.append(p)
+                    events.append("prompt")
+                    self._reply(200, b'{"choices":[{"text":"ok"}]}')
+                else:
+                    self._reply(404)
+
+            def log_message(self, *args):
+                pass
+
+        vllm_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FakeVllm)
+        self.addCleanup(vllm_srv.server_close)
+        self.addCleanup(vllm_srv.shutdown)
+        threading.Thread(target=vllm_srv.serve_forever, daemon=True).start()
+
+        files_port = _free_port()
+        pdir = pathlib.Path(self.dir) / "profile_live"
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "hello.txt").write_text("ok", encoding="utf-8")
+        stop_file = pathlib.Path(self.dir) / "stop_vllm"
+        vllm_bin = pathlib.Path(self.dir) / "bin" / "vllm"
+        vllm_bin.write_text(
+            f"#!/bin/bash\nwhile [ ! -f {str(stop_file)!r} ]; do sleep 0.1; done\n",
+            encoding="utf-8",
+        )
+        os.chmod(vllm_bin, 0o755)
+
+        env = {
+            k: v
+            for k, v in os.environ.items() if k not in TIMEOUT_ENVS +
+            LLO_ENVS + PROFILER_ENVS and k != "VLLM_DISTRIBUTED_TIMEOUT_S"
+            and not k.startswith(("TPU_", "RAY_", "TORCH_TPU_"))
+        }
+        env.update({
+            "TPU_AGENT_SUITE_PYTHON": self.python,
+            "STUB_REAL_FILES_PY": sys.executable,
+            "VLLM_PROFILE_DIR": str(pdir),
+            "VLLM_PROFILE_FILES_PORT": str(files_port),
+            "STUB_HAS_DIST_FLAG": "1",
+        })
+        proc = subprocess.Popen(
+            [
+                "bash",
+                SCRIPT,
+                "/model",
+                "--port",
+                str(vllm_srv.server_port),
+                "--api-key",
+                "secret-key",
+            ],
+            env=env,
+            cwd=self.dir,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            base = f"http://127.0.0.1:{files_port}"
+            for _ in range(40):
+                try:
+                    with urllib.request.urlopen(f"{base}/hello.txt",
+                                                timeout=1) as r:
+                        if r.read() == b"ok":
+                            break
+                except (OSError, ValueError):
+                    time.sleep(0.1)
+            else:
+                self.fail("profile files server did not become ready")
+
+            def _post(obj):
+                req = urllib.request.Request(
+                    f"{base}/_capture_load",
+                    data=json.dumps(obj).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                return urllib.request.urlopen(req, timeout=5)
+
+            def _wait(lid):
+                for _ in range(50):
+                    with urllib.request.urlopen(f"{base}/_capture_load/{lid}",
+                                                timeout=5) as r:
+                        st = json.loads(r.read())
+                    if st.get("status") in ("done", "failed"):
+                        return st
+                    time.sleep(0.1)
+                return {}
+
+            with self.assertRaises(urllib.error.HTTPError) as bad:
+                _post({"timeout_s": "not-a-number"})
+            self.assertEqual(bad.exception.code, 400)
+
+            with _post({
+                    "concurrency": 4,
+                    "input_len": 16,
+                    "output_len": 8,
+                    "num_prompts": 6,
+                    "warmup_prompts": 2
+            }) as r:
+                self.assertEqual(r.status, 202)
+                lid = json.loads(r.read())["load_id"]
+
+            state = _wait(lid)
+            self.assertEqual(
+                (state.get("status"), state.get("succeeded"),
+                 state.get("failed"), state.get("model")),
+                ("done", 6, 0, "test-model"),
+            )
+            # 2 warmup prompts must complete before /start_profile, followed by 6 profiled prompts and /stop_profile.
+            self.assertEqual(
+                events,
+                ["prompt", "prompt", "/start_profile"] + ["prompt"] * 6 +
+                ["/stop_profile"],
+            )
+            self.assertTrue(
+                all(isinstance(p, list) and len(p) == 16 for p in prompts))
+            self.assertEqual(len({tuple(p[:2]) for p in prompts}), 8)
+            self.assertTrue(all(p[0] >= 108 and p[1] >= 108 for p in prompts))
+            self.assertEqual(
+                state["runtime_values"]["vllm:kv_cache_usage_perc"]["median"],
+                0.5)
+            self.assertGreater(
+                state["runtime_values"]["vllm:prompt_tokens_total"]["delta"],
+                0)
+
+            # Partial failure must fail the capture rather than returning done.
+            fail_once[0] = True
+            with _post({
+                    "concurrency": 2,
+                    "input_len": 8,
+                    "output_len": 4,
+                    "num_prompts": 2
+            }) as r:
+                lid2 = json.loads(r.read())["load_id"]
+            st2 = _wait(lid2)
+            self.assertEqual(
+                (st2.get("status"), st2.get("succeeded"), st2.get("failed")),
+                ("failed", 1, 1))
+            self.assertTrue(st2.get("error"))
+        finally:
+            stop_file.write_text("done", encoding="utf-8")
+            proc.wait(timeout=10)
 
 
 if __name__ == "__main__":

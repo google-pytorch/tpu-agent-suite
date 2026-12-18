@@ -75,11 +75,39 @@ class CaptureVllmProfileTest(unittest.TestCase):
             def __init__(self, *a, **kw):
                 super().__init__(*a, directory=str(pdir), **kw)
 
+            def _send_json(self, code, obj):
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                if self.server.injob_post and self.path == "/_capture_load":
+                    n = int(self.headers.get("Content-Length") or 0)
+                    code, obj = self.server.injob_post(
+                        json.loads(self.rfile.read(n).decode()))
+                    self._send_json(code, obj)
+                    return
+                self.send_response(501)
+                self.end_headers()
+
+            def do_GET(self):
+                if (self.server.injob_get
+                        and self.path.startswith("/_capture_load/")):
+                    code, obj = self.server.injob_get(self.path)
+                    self._send_json(code, obj)
+                    return
+                super().do_GET()
+
             def log_message(self, *args):
                 pass
 
         self.files_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0),
                                                          _DirHandler)
+        self.files_srv.injob_post = None
+        self.files_srv.injob_get = None
         threading.Thread(target=self.files_srv.serve_forever,
                          daemon=True).start()
         self.files_url = f"http://127.0.0.1:{self.files_srv.server_port}"
@@ -178,6 +206,97 @@ class CaptureVllmProfileTest(unittest.TestCase):
         self.assertEqual(res["xplane_files"], 1)
         self.assertEqual(res["xplane_files_with_tpu"], 0)
         self.assertIn("no /device:TPU: plane", res["error"])
+
+    def test_injob_load_triggers_endpoint_polls_and_collects(self):
+        self._write_trace("decode_only", "old_ts")
+        received: list[dict] = []
+        polls = [0]
+
+        def _post(body):
+            received.append(body)
+            self._write_trace("prefill_only", "injob_ts")
+            return 202, {"load_id": "abc123", "status": "running"}
+
+        def _get(_path):
+            polls[0] += 1
+            if polls[0] == 1:
+                return 503, {"error": "transient tunnel blip"}
+            if polls[0] == 2:
+                return 200, {"load_id": "abc123", "status": "running"}
+            return 200, {
+                "load_id": "abc123",
+                "status": "done",
+                "succeeded": 256,
+                "failed": 0,
+                "runtime_values": {
+                    "vllm:num_requests_running": {
+                        "min": 128,
+                        "median": 256,
+                        "max": 256
+                    }
+                },
+            }
+
+        self.files_srv.injob_post = _post
+        self.files_srv.injob_get = _get
+
+        rc, res = self._run(
+            "--files-url",
+            self.files_url,
+            "--injob-load",
+            "--concurrency",
+            "256",
+            "--input-len",
+            "8192",
+            "--output-len",
+            "128",
+            "--warmup-prompts",
+            "4",
+            "--load-poll-s",
+            "0.05",
+            "--settle-s",
+            "0",
+            "--out-dir",
+            str(self.out),
+        )
+        self.assertEqual((rc, res["status"], res["phases"]),
+                         (0, "ok", ["prefill_only"]))
+        self.assertFalse(
+            (self.out /
+             "decode_only/plugins/profile/old_ts/rank0_host.xplane.pb"
+             ).exists())
+        self.assertEqual(
+            (received[0]["concurrency"], received[0]["input_len"],
+             received[0]["output_len"], received[0]["warmup_prompts"]),
+            (256, 8192, 128, 4))
+        self.assertEqual(res["injob_load"]["succeeded"], 256)
+        self.assertIn("vllm:num_requests_running", res["runtime_values"])
+
+    def test_injob_load_conflict_and_mutually_exclusive_flags(self):
+        self.files_srv.injob_post = lambda _b: (409, {
+            "error": "already running"
+        })
+        rc, res = self._run("--files-url", self.files_url, "--injob-load",
+                            "--out-dir", str(self.out))
+        self.assertEqual((rc, res["status"]), (1, "failed"))
+        self.assertIn("HTTP 409", res["error"])
+        with self.assertRaises(SystemExit):
+            capture_vllm_profile.parse_args(
+                ["--injob-load", "--load-cmd", "true"])
+
+    def test_injob_load_unsupported_files_server_reports_clear_error(self):
+        rc, res = self._run(
+            "--files-url",
+            self.files_url,
+            "--injob-load",
+            "--concurrency",
+            "64",
+            "--out-dir",
+            str(self.out),
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("does not support /_capture_load", res["error"])
 
 
 if __name__ == "__main__":

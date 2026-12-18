@@ -223,16 +223,30 @@ are for reading only: never restart or relaunch the server from them. Without
 them, take the launch details from the `prompt`, and say in the report which
 ones you could not confirm. Then:
 
-1. Forward both ports with `port-forward --port <local>:<port> --job-id <job>
-   --background`, once for the server's port and once for `files_port`, and
+1. Forward `files_port` (and the server's port when driving load from the host)
+   with `port-forward --port <local>:<port> --job-id <job> --background`, and
    confirm the server answers before you start.
+   - **In-job load for `injob_sweep_client: true` backends or high concurrency
+     (`c >= 64`):** On servers started by `serve_vllm.sh`, prefer `python3
+     {{script:tpu-diagnostics/capture_vllm_profile.py}} --files-url
+     http://localhost:<local_files_port> --injob-load --concurrency <c>
+     --input-len <isl> --output-len <osl> [--num-prompts <n>]
+     [--warmup-prompts <w>] --out-dir <work>/<label>`. It snapshots
+     `files_port`, runs optional warmup prompts, `/start_profile`, concurrent
+     `/v1/completions` load, `/metrics` sampling, and `/stop_profile` over
+     loopback inside the server job (avoiding port-forward tunnel bottlenecks),
+     then settles, downloads, and validates the new traces in one step. Pass
+     `--warmup-prompts <c>` (at least `<c>`) when the server has not yet been
+     warmed at that shape, record the concurrency, prompt count, and
+     input/output lengths in `load.sent`, and copy the script's top-level
+     `runtime_values` into `load.runtime_values`. Fall back to steps 2–4 only when the server
+     predates `/_capture_load` or needs a custom prompt payload.
 2. Snapshot the forwarded files port before starting the capture (`python3
    {{script:tpu-diagnostics/capture_vllm_profile.py}} --files-url
    http://localhost:<local_files_port> --snapshot --snapshot-file
-   <work>/<label>_before.json`) -- `serve_vllm.sh` runs `python3 -m
-   http.server` over `VLLM_PROFILE_DIR` there, serving an HTML index page of
-   the trace directory tree over HTTP -- so you can tell your session from an
-   earlier one. The launcher arms
+   <work>/<label>_before.json`) -- `serve_vllm.sh` serves `VLLM_PROFILE_DIR`
+   there on `GET` (HTML directory listing) and `/_capture_load` on `POST` -- so
+   you can tell your session from an earlier one. The launcher arms
    vllm_torchtpu's phased profiler, which writes one directory per inference
    phase (`prefill_only/`, `prefill_heavy/`, `balanced/`, `decode_heavy/`,
    `decode_only/`), each with its own `plugins/profile/<timestamp>/`; a

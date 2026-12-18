@@ -35,7 +35,8 @@
 # 6-12x and skews kernel timings.
 #
 # Environment: VLLM_PROFILE_DIR (default artifacts/vllm_profile),
-#              VLLM_PROFILE_FILES_PORT (default 8790),
+#              VLLM_PROFILE_FILES_PORT (default 8790; serves VLLM_PROFILE_DIR
+#                on GET and structured in-job /_capture_load on POST),
 #              VLLM_PROFILE_LLO (default 1; 0 leaves LIBTPU_INIT_ARGS as is),
 #              VLLM_PROFILE_MAX_ITERATIONS (default 5; steps per phase),
 #              USE_PHASED_PROFILER (default true when our --profiler-config is
@@ -448,10 +449,292 @@ pathlib.Path(sys.argv[1]).write_text(
     json.dumps(env_doc, indent=2) + "\n", encoding="utf-8")
 PY
 
+VLLM_PORT=8000
+CAPTURE_API_KEY="${VLLM_API_KEY:-}"
+prev=""
+for arg in "${ARGS[@]}"; do
+  case "$prev" in
+    --port | -p) VLLM_PORT="$arg" ;;
+    --api-key) CAPTURE_API_KEY="$arg" ;;
+  esac
+  case "$arg" in
+    --port=* | -p=*) VLLM_PORT="${arg#*=}" ;;
+    --api-key=*) CAPTURE_API_KEY="${arg#*=}" ;;
+  esac
+  prev="$arg"
+done
+
 FILES_LOG="${PROFILE_DIR%/}.files.log"
-# No --bind: dual-stack, so the port-forward reaches it as it reaches vLLM.
-"$PY" -m http.server "$FILES_PORT" --directory "$PROFILE_DIR" \
+# Dual-stack profile files server + loopback-only /_capture_load endpoint so
+# high-concurrency XProf captures run over loopback inside the server job.
+TAS_CAPTURE_API_KEY="$CAPTURE_API_KEY" \
+  "$PY" - profile_files_server "$FILES_PORT" "$PROFILE_DIR" "$VLLM_PORT" <<'PY' \
   >"$FILES_LOG" 2>&1 &
+import concurrent.futures as cf, contextlib, http.server, json, os, re, socket
+import statistics, sys, threading, time, urllib.request, uuid
+
+files_port, profile_dir, default_vllm_port = int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+_API_KEY = os.environ.get("TAS_CAPTURE_API_KEY") or ""
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_LOCK, _JOBS = threading.Lock(), {}
+_LOOPBACK_ADDRS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+_GAUGES = ("vllm:num_requests_running", "vllm:num_requests_waiting",
+           "vllm:kv_cache_usage_perc", "vllm:gpu_cache_usage_perc")
+_AVG_GAUGES = {"vllm:kv_cache_usage_perc", "vllm:gpu_cache_usage_perc"}
+_COUNTERS = ("vllm:prompt_tokens_total", "vllm:generation_tokens_total")
+_WANTED = set(_GAUGES) | set(_COUNTERS)
+_METRIC_RE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{[^}]*\})?\s+([-+eE0-9.]+)")
+
+
+def _clamp(val, default, lo, hi, cast=int):
+    if val is None:
+        return default
+    try:
+        return max(lo, min(hi, cast(val)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _auth_headers(extra=None):
+    hdrs = dict(extra or {})
+    if _API_KEY:
+        hdrs["Authorization"] = f"Bearer {_API_KEY}"
+    return hdrs
+
+
+def _find_base_url(port):
+    for host in ("127.0.0.1", "[::1]"):
+        for path in ("/health", "/v1/models"):
+            with contextlib.suppress(Exception):
+                req = urllib.request.Request(f"http://{host}:{port}{path}", headers=_auth_headers())
+                with _OPENER.open(req, timeout=5) as r:
+                    if 200 <= r.status < 300:
+                        return f"http://{host}:{port}"
+    return None
+
+
+def _post_empty(url, timeout=60.0):
+    req = urllib.request.Request(url, data=b"", headers=_auth_headers(), method="POST")
+    with _OPENER.open(req, timeout=timeout) as r:
+        r.read()
+
+
+def _scrape_metrics(base_url):
+    try:
+        with _OPENER.open(f"{base_url}/metrics", timeout=5) as r:
+            text = r.read().decode("utf-8", errors="replace")
+    except Exception:
+        return None
+    buckets = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        m = _METRIC_RE.match(line)
+        if m and m.group(1) in _WANTED:
+            with contextlib.suppress(ValueError):
+                buckets.setdefault(m.group(1), []).append(float(m.group(2)))
+    if not buckets:
+        return None
+    return {k: (statistics.fmean(v) if k in _AVG_GAUGES else sum(v)) for k, v in buckets.items()}
+
+
+def _summarize_metrics(gauge_samples, pre_counters, post_counters):
+    out = {}
+    for name in _GAUGES:
+        vals = [s[name] for s in gauge_samples if name in s]
+        if vals:
+            out[name] = {"min": round(min(vals), 4),
+                         "median": round(statistics.median(vals), 4),
+                         "max": round(max(vals), 4)}
+    if pre_counters and post_counters:
+        for name in _COUNTERS:
+            if name in pre_counters and name in post_counters:
+                out[name] = {"delta": round(post_counters[name] - pre_counters[name], 4)}
+    return out
+
+
+def _make_prompt(idx, input_len):
+    if input_len <= 1:
+        return [108 + (idx % 900)]
+    return [108 + (idx % 900), 108 + (idx // 900)] + [42] * (input_len - 2)
+
+
+def _run_load(lid, cfg):
+    started, done_evt, gauge_samples = time.monotonic(), threading.Event(), []
+    profile_started = False
+    succeeded = failed = 0
+    first_err = stop_err = base_url = pre_counters = post_counters = None
+    model, sampler = cfg["model"], None
+    try:
+        base_url = _find_base_url(cfg["port"])
+        if not base_url:
+            raise RuntimeError(f"vLLM server not reachable on loopback port {cfg['port']}")
+        if not model:
+            req = urllib.request.Request(f"{base_url}/v1/models", headers=_auth_headers())
+            with _OPENER.open(req, timeout=15) as r:
+                items = json.loads(r.read().decode("utf-8")).get("data") or []
+                model = str(items[0].get("id") or "") if items else ""
+        if not model:
+            raise RuntimeError("could not determine model id from /v1/models")
+
+        deadline = time.monotonic() + cfg["timeout_s"]
+
+        def _send(idx):
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError("capture load deadline exceeded")
+            payload = json.dumps({
+                "model": model, "prompt": _make_prompt(idx, cfg["input_len"]),
+                "max_tokens": cfg["output_len"], "temperature": 0.0,
+                "ignore_eos": True, "stream": False,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{base_url}/v1/completions", data=payload,
+                headers=_auth_headers({"Content-Type": "application/json"}), method="POST")
+            with _OPENER.open(req, timeout=max(1.0, rem)) as r:
+                r.read()
+                return 200 <= r.status < 300
+
+        if cfg["warmup_prompts"] > 0:
+            deadline = time.monotonic() + cfg["timeout_s"]
+            with cf.ThreadPoolExecutor(max_workers=min(cfg["concurrency"], cfg["warmup_prompts"])) as wpool:
+                for fut in cf.as_completed([wpool.submit(_send, 100000 + i) for i in range(cfg["warmup_prompts"])]):
+                    fut.result()
+
+        # Reset deadline after warmup so cold-shape compilation does not eat
+        # into the profiled load's timeout budget.
+        deadline = time.monotonic() + cfg["timeout_s"]
+        if cfg["sample_metrics"]:
+            pre_counters = _scrape_metrics(base_url)
+        if cfg["toggle_profile"]:
+            _post_empty(f"{base_url}/start_profile", timeout=60.0)
+            profile_started = True
+        with cf.ThreadPoolExecutor(max_workers=cfg["concurrency"]) as pool:
+            futs = [pool.submit(_send, i) for i in range(cfg["num_prompts"])]
+            if cfg["sample_metrics"]:
+                def _poll():
+                    while not done_evt.wait(0.25):
+                        if s := _scrape_metrics(base_url):
+                            gauge_samples.append(s)
+                sampler = threading.Thread(target=_poll, daemon=True)
+                sampler.start()
+            for fut in cf.as_completed(futs):
+                try:
+                    if fut.result():
+                        succeeded += 1
+                    else:
+                        failed += 1
+                except Exception as exc:
+                    failed += 1
+                    first_err = first_err or f"{type(exc).__name__}: {exc}"
+    except Exception as exc:
+        first_err = first_err or f"{type(exc).__name__}: {exc}"
+    finally:
+        done_evt.set()
+        if sampler is not None:
+            sampler.join(timeout=5.0)
+        if cfg["sample_metrics"] and base_url:
+            post_counters = _scrape_metrics(base_url)
+        if profile_started and cfg["toggle_profile"] and base_url:
+            try:
+                _post_empty(f"{base_url}/stop_profile", timeout=120.0)
+            except Exception as exc:
+                stop_err = f"POST /stop_profile failed: {exc}"
+    ok = (failed == 0 and succeeded == cfg["num_prompts"] and not stop_err)
+    err = stop_err or (first_err if not ok else None)
+    if not ok and not err:
+        err = f"{failed}/{cfg['num_prompts']} capture load requests failed"
+    with _LOCK:
+        _JOBS[lid].update({
+            "status": "done" if ok else "failed",
+            "model": model, "base_url": base_url, "sent": cfg["num_prompts"],
+            "succeeded": succeeded, "failed": failed,
+            "elapsed_s": round(time.monotonic() - started, 2),
+            "profile_started": profile_started,
+            "profile_stopped": profile_started and not stop_err,
+            "runtime_values": _summarize_metrics(gauge_samples, pre_counters, post_counters),
+            "sample_error": first_err, "error": err,
+        })
+
+
+class _Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=profile_dir, **kw)
+
+    def _send_json(self, code, obj):
+        raw = (json.dumps(obj) + "\n").encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _is_loopback(self):
+        return (self.client_address[0] if self.client_address else "") in _LOOPBACK_ADDRS
+
+    def do_GET(self):
+        if self.path.startswith("/_capture_load/"):
+            if not self._is_loopback():
+                return self._send_json(403, {"error": "/_capture_load is loopback-only"})
+            lid = self.path.split("/_capture_load/", 1)[1].split("?", 1)[0]
+            with _LOCK:
+                job = dict(_JOBS[lid]) if lid in _JOBS else None
+            self._send_json(200, job) if job else self._send_json(404, {"error": f"unknown load_id: {lid}"})
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        if self.path.split("?", 1)[0] != "/_capture_load":
+            return self._send_json(404, {"error": "not found"})
+        if not self._is_loopback():
+            return self._send_json(403, {"error": "/_capture_load is loopback-only"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            data = json.loads((self.rfile.read(n) if n > 0 else b"{}").decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("JSON body must be an object")
+            conc = _clamp(data.get("concurrency"), 32, 1, 2048)
+            cfg = {
+                "port": _clamp(data.get("port"), default_vllm_port, 1, 65535),
+                "model": str(data.get("model") or "").strip(),
+                "concurrency": conc,
+                "input_len": _clamp(data.get("input_len"), 1024, 1, 1048576),
+                "output_len": _clamp(data.get("output_len"), 128, 1, 32768),
+                "num_prompts": _clamp(data.get("num_prompts"), conc or 32, 1, 10000),
+                "warmup_prompts": _clamp(data.get("warmup_prompts"), 0, 0, 512),
+                "timeout_s": _clamp(data.get("timeout_s"), 300.0, 1.0, 3600.0, float),
+                "toggle_profile": bool(data.get("toggle_profile", True)),
+                "sample_metrics": bool(data.get("sample_metrics", True)),
+            }
+            if any(cfg[k] is None for k in ("port", "concurrency", "input_len", "output_len", "num_prompts", "warmup_prompts", "timeout_s")):
+                raise ValueError("numeric load parameter is invalid")
+        except Exception as exc:
+            return self._send_json(400, {"error": f"invalid payload: {exc}"})
+        with _LOCK:
+            if active := next((k for k, v in _JOBS.items() if v.get("status") == "running"), None):
+                return self._send_json(409, {"error": f"capture load already running: {active}"})
+            lid = uuid.uuid4().hex[:12]
+            _JOBS[lid] = {"load_id": lid, "status": "running",
+                          **{k: cfg[k] for k in ("concurrency", "input_len", "output_len", "num_prompts")}}
+        threading.Thread(target=_run_load, args=(lid, cfg), daemon=True).start()
+        self._send_json(202, {"load_id": lid, "status": "running"})
+
+
+class _DualStackServer(http.server.ThreadingHTTPServer):
+    address_family, allow_reuse_address = socket.AF_INET6, True
+
+    def server_bind(self):
+        with contextlib.suppress(OSError):
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+try:
+    srv = _DualStackServer(("", files_port), _Handler)
+except OSError:
+    srv = http.server.ThreadingHTTPServer(("0.0.0.0", files_port), _Handler)
+srv.serve_forever()
+PY
 FILES_PID=$!
 sleep 1
 if kill -0 "$FILES_PID" 2>/dev/null; then
