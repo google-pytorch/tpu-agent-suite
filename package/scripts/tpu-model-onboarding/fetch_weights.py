@@ -66,7 +66,9 @@ The copy uses a local bucket mount under `GCS_MOUNT_ROOT` (`<root>/<bucket>/...`
 symlinking selected files in place without occupying `/dev/shm`, then reading
 the weights once so the page cache holds them, unless they exceed available
 memory), else `gcloud
-storage`, else `gsutil`, else the google-cloud-storage library, with the job's
+storage`, else `gsutil`, else the google-cloud-storage library (run as a
+script, a large object as many byte ranges at once; see
+`FETCH_WEIGHTS_STREAMS`), with the job's
 own credentials (the TPU VM's service account, or Workload Identity on
 gke_job). A pod with no identity for the bucket can be given an access token in
 a file named by `GCS_TOKEN_FILE`; the token is read, never printed.
@@ -87,6 +89,7 @@ import errno
 import fcntl
 import glob
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -152,6 +155,28 @@ LAYER_KEYS = ("num_hidden_layers", "num_layers", "n_layer")
 GCS_SCHEME = "gs://"
 # Root directory where GCS buckets are FUSE-mounted locally (`<root>/<bucket>/...`).
 GCS_MOUNT_ENV = "GCS_MOUNT_ROOT"
+# The google-cloud-storage library reads an object as one HTTP stream:
+# about 0.1 GB/s from a gke_job pod (95-105 MB/s measured on tpu7x), so the
+# 756 GB of a large MoE checkpoint took over two hours, longer than a Job
+# may run. That path (an image with no gcloud or gsutil) reads an object of
+# at least LIBRARY_PARALLEL_MIN_BYTES as byte ranges of LIBRARY_RANGE_BYTES
+# instead, LIBRARY_STREAMS processes at a time, each writing its range in
+# place; the ranges' CRC32Cs are combined and checked against the object's.
+# Processes, not threads: the library's reads hold the GIL, so 16 or 64
+# threads read no faster than one stream (measured), while range reads
+# from 64 processes on a tpu7x pod measured 3.7 GB/s against 62 MB/s for one.
+# The worker processes are forked from the caller, so only the command line
+# (`python3 fetch_weights.py ...`, its own process, which is how a serving
+# recipe stages weights before the engine starts) reads in parallel by
+# default. A caller that imports this module may already hold the TPU
+# runtime (capture_parity.py, a FastAPI recipe), and forking it is unsafe,
+# so the module reads one stream unless `FETCH_WEIGHTS_STREAMS` asks for
+# more. `FETCH_WEIGHTS_STREAMS` sets the process count either way; 1 turns
+# the ranges off.
+LIBRARY_STREAMS_ENV = "FETCH_WEIGHTS_STREAMS"
+LIBRARY_STREAMS = 64
+LIBRARY_RANGE_BYTES = 64 * 1024 * 1024
+LIBRARY_PARALLEL_MIN_BYTES = 2 * LIBRARY_RANGE_BYTES
 # Weights linked from that mount are read once into the page cache, this
 # many files at a time in reads of this size (see `_warm_page_cache`).
 WARM_THREADS = 16
@@ -501,6 +526,35 @@ class _CliStorage:
         self._run(args)
 
 
+def library_streams() -> int:
+    """How many byte ranges of one object the library path reads at once:
+    `FETCH_WEIGHTS_STREAMS` when it is a positive integer, else 1 (one
+    stream, as before). The command line sets it to `LIBRARY_STREAMS` when
+    it is unset."""
+    raw = os.environ.get(LIBRARY_STREAMS_ENV, "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    return 1
+
+
+def _ranged_download():
+    """The library's `transfer_manager` when it can read an object as
+    checksummed byte ranges, else None (an older library: one stream)."""
+    try:
+        # pylint: disable=g-import-not-at-top
+        from google.cloud.storage import transfer_manager
+    except ImportError:
+        return None
+    fn = getattr(transfer_manager, "download_chunks_concurrently", None)
+    if fn is None or not hasattr(transfer_manager, "PROCESS"):
+        return None
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return None
+    return transfer_manager if "crc32c_checksum" in params else None
+
+
 class _LibraryStorage:
     """Lists and copies objects with the google-cloud-storage library."""
 
@@ -534,14 +588,31 @@ class _LibraryStorage:
             raise _GcsError(f"{type(exc).__name__}: {exc}") from exc
 
     def copy_many(self, srcs: list[str], folder: str) -> None:
-        """Copies each object into `folder`."""
+        """Copies each object into `folder`; a large one as byte ranges
+        read by parallel processes (see `LIBRARY_STREAMS`)."""
         try:
             for src in srcs:
-                self._bucket(src).blob(
-                    parse_gcs_url(src)[1]).download_to_filename(
-                        os.path.join(folder, posixpath.basename(src)))
+                self._copy_one(
+                    self._bucket(src).blob(parse_gcs_url(src)[1]),
+                    os.path.join(folder, posixpath.basename(src)))
         except Exception as exc:  # pylint: disable=broad-exception-caught
             raise _GcsError(f"{type(exc).__name__}: {exc}") from exc
+
+    def _copy_one(self, blob, dst: str) -> None:
+        streams = library_streams()
+        ranged = _ranged_download() if streams > 1 else None
+        if ranged is not None:
+            blob.reload()  # size, generation and CRC32C
+            if (blob.size or 0) >= LIBRARY_PARALLEL_MIN_BYTES:
+                ranged.download_chunks_concurrently(
+                    blob,
+                    dst,
+                    chunk_size=LIBRARY_RANGE_BYTES,
+                    max_workers=streams,
+                    worker_type=ranged.PROCESS,
+                    crc32c_checksum=bool(blob.crc32c))
+                return
+        blob.download_to_filename(dst)
 
 
 def _mounted_entry(mount_root: str, url: str) -> str | None:
@@ -644,12 +715,17 @@ def _complete(dest: str, name: str, size: int) -> bool:
 
 
 def _tree_bytes(root: str) -> int:
-    """Bytes under `root`, partial copies included."""
+    """Bytes under `root`, partial copies included.
+
+    A file written as ranges out of order is sparse until whole, so a file
+    counts the bytes it holds (its blocks), never more than its size.
+    """
     total = 0
     for folder, _, files in os.walk(root):
         for name in files:
             with contextlib.suppress(OSError):
-                total += os.path.getsize(os.path.join(folder, name))
+                st = os.stat(os.path.join(folder, name))
+                total += min(st.st_size, st.st_blocks * 512)
     return total
 
 
@@ -1084,6 +1160,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Write the local snapshot path to this file, "
                         "for a launcher to serve from.")
     args = parser.parse_args(argv)
+    # Its own process, holding no TPU runtime: safe to fork the range readers.
+    os.environ.setdefault(LIBRARY_STREAMS_ENV, str(LIBRARY_STREAMS))
     path = fetch(args.model_id, revision=args.revision, interval=args.interval)
     if args.path_file:
         with open(args.path_file, "w", encoding="utf-8") as f:

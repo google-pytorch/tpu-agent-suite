@@ -20,6 +20,7 @@ repos' file listings.
 
 import contextlib
 import errno
+import inspect
 import io
 import json
 import os
@@ -1193,6 +1194,174 @@ class LibraryStorageTest(unittest.TestCase):
                 "403 GET")
             with self.assertRaisesRegex(fw._GcsError, "Forbidden: 403"):
                 lib.list(FOLDER)
+
+
+class LibraryRangedCopyTest(unittest.TestCase):
+    """A large object on the library path is read as parallel byte ranges."""
+
+    SIZES = {
+        "models/m/model-00001-of-00002.safetensors": 5 * 1024**3,
+        "models/m/config.json": 615,
+        "models/m/edge.safetensors": 2 * 64 * 1024 * 1024,
+        "models/m/just-under.safetensors": 2 * 64 * 1024 * 1024 - 1,
+    }
+    PARALLEL = {"FETCH_WEIGHTS_STREAMS": "64"}
+
+    def setUp(self):
+        self.ranged, self.whole, self.reloaded = [], [], []
+        self.crc = {n: "AAAAAA==" for n in self.SIZES}
+        sizes, crc = self.SIZES, self.crc
+        ranged, whole, reloaded = self.ranged, self.whole, self.reloaded
+
+        class Blob:
+
+            def __init__(self, name):
+                self.name, self.size, self.crc32c = name, None, None
+
+            def reload(self):
+                reloaded.append(self.name)
+                self.size, self.crc32c = sizes[self.name], crc[self.name]
+
+            def download_to_filename(self, dst):
+                whole.append((self.name, dst))
+
+        def download_chunks_concurrently(blob,
+                                         filename,
+                                         chunk_size=None,
+                                         download_kwargs=None,
+                                         deadline=None,
+                                         worker_type=None,
+                                         max_workers=None,
+                                         *,
+                                         crc32c_checksum=True):
+            del download_kwargs, deadline
+            ranged.append((blob.name, filename, chunk_size, worker_type,
+                           max_workers, crc32c_checksum))
+
+        tm = types.ModuleType("google.cloud.storage.transfer_manager")
+        tm.THREAD, tm.PROCESS = "thread", "process"
+        tm.download_chunks_concurrently = download_chunks_concurrently
+        self.tm = tm
+        storage = types.ModuleType("google.cloud.storage")
+        storage.Client = lambda **kw: mock.Mock(bucket=lambda name: mock.Mock(
+            blob=Blob))
+        storage.transfer_manager = tm
+        cloud = types.ModuleType("google.cloud")
+        cloud.storage = storage
+        self.modules = {
+            "google.cloud": cloud,
+            "google.cloud.storage": storage,
+            "google.cloud.storage.transfer_manager": tm,
+        }
+
+    def copy(self, names, env=None):
+        """copy_many under `env` (None: FETCH_WEIGHTS_STREAMS unset)."""
+        with mock.patch.dict(sys.modules, self.modules), \
+                mock.patch.dict(os.environ, env or {}):
+            if env is None:
+                os.environ.pop(fw.LIBRARY_STREAMS_ENV, None)
+            fw._LibraryStorage(None).copy_many(["gs://b/" + n for n in names],
+                                               "/d.partial")
+
+    def test_a_large_object_is_read_as_checksummed_ranges(self):
+        self.copy(list(self.SIZES)[:2], env=self.PARALLEL)
+        self.assertEqual(self.ranged, [
+            ("models/m/model-00001-of-00002.safetensors",
+             "/d.partial/model-00001-of-00002.safetensors",
+             fw.LIBRARY_RANGE_BYTES, "process", 64, True),
+        ])
+        # A small file is not worth splitting.
+        self.assertEqual(self.whole,
+                         [("models/m/config.json", "/d.partial/config.json")])
+
+    def test_ranges_start_at_the_minimum_size(self):
+        self.copy(
+            ["models/m/edge.safetensors", "models/m/just-under.safetensors"],
+            env=self.PARALLEL)
+        self.assertEqual([r[0] for r in self.ranged],
+                         ["models/m/edge.safetensors"])
+        self.assertEqual([w[0] for w in self.whole],
+                         ["models/m/just-under.safetensors"])
+
+    def test_an_object_with_no_crc32c_is_read_unchecked(self):
+        self.crc["models/m/model-00001-of-00002.safetensors"] = None
+        self.copy(list(self.SIZES)[:1], env=self.PARALLEL)
+        self.assertIs(self.ranged[0][5], False)
+
+    def test_an_importer_reads_one_stream_by_default(self):
+        # It may hold the TPU runtime, which must not be forked.
+        self.copy(list(self.SIZES)[:2])
+        self.assertEqual(self.ranged, [])
+        self.assertEqual(self.reloaded, [])
+        self.assertEqual(len(self.whole), 2)
+
+    def test_the_command_line_reads_in_parallel_by_default(self):
+        seen = {}
+
+        def fake_fetch(model_id, revision=None, interval=None):
+            del model_id, revision, interval
+            seen["streams"] = fw.library_streams()
+            return "/d"
+
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(fw, "fetch", fake_fetch):
+            os.environ.pop(fw.LIBRARY_STREAMS_ENV, None)
+            self.assertEqual(fw.main(["gs://b/models/m"]), 0)
+        self.assertEqual(seen["streams"], fw.LIBRARY_STREAMS)
+
+    def test_the_command_line_keeps_an_explicit_stream_count(self):
+        seen = {}
+
+        def fake_fetch(model_id, revision=None, interval=None):
+            del model_id, revision, interval
+            seen["streams"] = fw.library_streams()
+            return "/d"
+
+        with mock.patch.dict(os.environ, {fw.LIBRARY_STREAMS_ENV: "1"}), \
+                mock.patch.object(fw, "fetch", fake_fetch):
+            fw.main(["gs://b/models/m"])
+        self.assertEqual(seen["streams"], 1)
+
+    def test_the_stream_count_is_read_from_the_environment(self):
+        self.copy(list(self.SIZES)[:1], env={fw.LIBRARY_STREAMS_ENV: "128"})
+        self.assertEqual(self.ranged[0][4], 128)
+
+    def test_an_unreadable_stream_count_reads_one_stream(self):
+        for raw in ("", "0", "-4", "many"):
+            with mock.patch.dict(os.environ, {fw.LIBRARY_STREAMS_ENV: raw}):
+                self.assertEqual(fw.library_streams(), 1)
+
+    def test_a_library_without_checksummed_ranges_reads_one_stream(self):
+        self.tm.download_chunks_concurrently = (
+            lambda blob, filename, chunk_size=None, max_workers=None: None)
+        self.copy(list(self.SIZES)[:2], env=self.PARALLEL)
+        self.assertEqual(self.ranged, [])
+        self.assertEqual(len(self.whole), 2)
+
+    def test_a_failed_range_raises_a_storage_error(self):
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("DataCorruption: crc32c mismatch")
+
+        # The signature check reads the parameters, so keep them.
+        fail.__signature__ = inspect.Signature([
+            inspect.Parameter("crc32c_checksum",
+                              inspect.Parameter.KEYWORD_ONLY)
+        ])
+        self.tm.download_chunks_concurrently = fail
+        with self.assertRaisesRegex(fw._GcsError, "crc32c mismatch"):
+            self.copy(list(self.SIZES)[:1], env=self.PARALLEL)
+
+    def test_a_sparse_partial_file_counts_the_bytes_it_holds(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "shard.safetensors")
+            with open(path, "wb") as f:
+                f.seek(64 * 1024 * 1024)
+                f.write(b"x")
+            st = os.stat(path)
+            if st.st_blocks * 512 >= st.st_size:
+                self.skipTest("this filesystem does not keep files sparse")
+            self.assertLess(fw._tree_bytes(root), 1024 * 1024)
 
 
 if __name__ == "__main__":
