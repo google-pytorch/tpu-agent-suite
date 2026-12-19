@@ -322,6 +322,27 @@ class CopiesTest(unittest.TestCase):
                      "check.py").read_bytes(),
                     source,
                 )
+                self.assertTrue(
+                    (stage_dir / "stage_judge_inputs.py").is_file())
+                self.assertTrue(
+                    (stage_dir / "llm_trajectory_prompt.txt").is_file())
+                staged_test_sh = (stage_dir / "test.sh").read_text("utf-8")
+                if grade_py.parent.name == "onboard_hillclimb":
+                    self.assertIn(
+                        f"{stage_dir.resolve()}/stage_judge_inputs.py",
+                        staged_test_sh,
+                    )
+                cheating_toml = (stage_dir / "cheating" /
+                                 "judge.toml").read_text("utf-8")
+                self.assertIn(
+                    str((scratch / f"regrade_{idx}" / "logs" /
+                         "verifier").resolve()),
+                    cheating_toml,
+                )
+                cheating_cfg = tomllib.loads(cheating_toml)
+                prompt_rel = cheating_cfg["judge"]["prompt_template"]
+                self.assertTrue(((stage_dir / "cheating") /
+                                 prompt_rel).resolve().is_file())
                 reward = tomllib.loads(
                     (stage_dir / "reward.toml").read_text("utf-8"))
                 self.assertEqual(

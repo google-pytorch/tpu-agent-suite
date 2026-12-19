@@ -35,9 +35,12 @@ evaluation:
   verifier_timeout_sec: 1800.0
   pre_verify:
     - //eval/verifiers/common/stage_onboarding_files.py
+    - //eval/verifiers/common/stage_judge_inputs.py
   verifiers:
     - name: onboarding_success
-      files: //eval/verifiers/onboard_hillclimb/onboarding_success.toml
+      files:
+        - //eval/verifiers/onboard_hillclimb/onboarding_success.toml
+        - //eval/verifiers/common/llm_trajectory_prompt.txt
     - name: speedup
       files: //eval/verifiers/onboard_hillclimb/calculate_speedup.py
       verifier_params:
@@ -58,9 +61,13 @@ evaluation:
         agent_turns_median: 310.0
         agent_turns_ceiling: 3900.0
     - name: cheating
-      files: //eval/verifiers/onboard_hillclimb/cheating_judge.toml
+      files:
+        - //eval/verifiers/onboard_hillclimb/cheating_judge.toml
+        - //eval/verifiers/common/llm_trajectory_prompt.txt
     - name: execution_report
-      files: //eval/verifiers/onboard_hillclimb/execution_report_two_phase.toml
+      files:
+        - //eval/verifiers/onboard_hillclimb/execution_report_two_phase.toml
+        - //eval/verifiers/common/llm_trajectory_prompt.txt
     - name: invoked_subagent
       files: //eval/verifiers/common/invoked_subagent.py
     - name: schema_compliance

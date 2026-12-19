@@ -33,6 +33,7 @@ applied, the hook records no reward and exits non-zero.
 import json
 import math
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -157,6 +158,16 @@ def aggregate_onboard_scores(
                 ):
                     updated[metric] = float(sweep_data.get(metric, 0.0))
                 updated_details["regime_sweep_details"] = sweep_data
+                details_modified = True
+        except (OSError, ValueError):
+            pass
+
+    meta_file = logs_dir / "verifier" / "judge_inputs_meta.json"
+    if meta_file.is_file():
+        try:
+            meta_data = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(meta_data, dict):
+                updated_details["judge_inputs"] = meta_data
                 details_modified = True
         except (OSError, ValueError):
             pass
@@ -289,6 +300,9 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    finally:
+        shutil.rmtree(logs_dir / "verifier" / "judge_inputs",
+                      ignore_errors=True)
     # The gated reward is on disk by now, so a report that fails to print
     # cannot withhold it.
     print(json.dumps(final_scores, indent=2))

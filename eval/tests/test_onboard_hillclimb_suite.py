@@ -298,13 +298,33 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                 )
                 test_sh = (tests / "test.sh").read_text("utf-8")
                 self.assertIn("stage_onboarding_files.py", test_sh)
+                self.assertIn("stage_judge_inputs.py", test_sh)
                 self.assertIn("aggregate_reward.py", test_sh)
+                self.assertTrue((tests / "stage_judge_inputs.py").is_file())
+                for judge_dir in (
+                        "onboarding_success",
+                        "cheating",
+                        "execution_report",
+                ):
+                    self.assertTrue((tests / judge_dir /
+                                     "llm_trajectory_prompt.txt").is_file())
+                    parsed = tomllib.loads(
+                        (tests / judge_dir / "judge.toml").read_text("utf-8"))
+                    self.assertNotIn("atif-trajectory", parsed["judge"])
+                    self.assertEqual(parsed["judge"]["prompt_template"],
+                                     "llm_trajectory_prompt.txt")
+                    self.assertIn(
+                        "/logs/verifier/judge_inputs/trajectory.txt",
+                        parsed["judge"]["files"],
+                    )
                 onboarding_judge = tomllib.loads(
                     (tests / "onboarding_success" /
                      "judge.toml").read_text("utf-8"))
                 judge_files = onboarding_judge["judge"]["files"]
-                self.assertIn("/logs/artifacts/onboarding", judge_files)
-                self.assertIn("/logs/artifacts", judge_files)
+                self.assertIn(
+                    "/logs/verifier/judge_inputs/onboarding_artifacts",
+                    judge_files,
+                )
                 self.assertIn("/logs/verifier/onboarding_judge_files",
                               judge_files)
                 self.assertNotIn("/logs/artifacts/hillclimb", judge_files)
@@ -319,13 +339,40 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
         for slug in ONBOARD_CASES:
             tests = self.out_dir / slug / "tests"
             with self.subTest(task=slug):
-                self.assertIn("stage_onboarding_files.py",
-                              (tests / "test.sh").read_text("utf-8"))
-                onboard_judge = tomllib.loads(
+                test_sh = (tests / "test.sh").read_text("utf-8")
+                self.assertIn("stage_onboarding_files.py", test_sh)
+                self.assertIn("stage_judge_inputs.py", test_sh)
+                self.assertIn("aggregate_reward.py", test_sh)
+                self.assertTrue(
+                    (tests / "stage_onboarding_files.py").is_file())
+                self.assertTrue((tests / "stage_judge_inputs.py").is_file())
+                for judge_dir in (
+                        "onboarding_success",
+                        "cheating",
+                        "execution_report",
+                ):
+                    self.assertTrue((tests / judge_dir /
+                                     "llm_trajectory_prompt.txt").is_file())
+                    parsed = tomllib.loads(
+                        (tests / judge_dir / "judge.toml").read_text("utf-8"))
+                    self.assertNotIn("atif-trajectory", parsed["judge"])
+                    self.assertEqual(parsed["judge"]["prompt_template"],
+                                     "llm_trajectory_prompt.txt")
+                    self.assertIn(
+                        "/logs/verifier/judge_inputs/trajectory.txt",
+                        parsed["judge"]["files"],
+                    )
+                onboarding_judge = tomllib.loads(
                     (tests / "onboarding_success" /
                      "judge.toml").read_text("utf-8"))
-                self.assertIn("/logs/verifier/onboarding_judge_files",
-                              onboard_judge["judge"]["files"])
+                self.assertIn(
+                    "/logs/verifier/judge_inputs/onboarding_artifacts",
+                    onboarding_judge["judge"]["files"],
+                )
+                self.assertIn(
+                    "/logs/verifier/onboarding_judge_files",
+                    onboarding_judge["judge"]["files"],
+                )
 
     def test_compiled_speedup_and_test_sh_end_to_end(self) -> None:
         tests_dir = (self.out_dir / "onboard-hillclimb-gemma-4-26b-a4b-it" /

@@ -1,0 +1,5 @@
+You are an evaluation judge. You are given the agent's workspace files AND its trajectory (reasoning steps, tool calls, and strategy). Evaluate both the process and the outcome against the following criteria.
+
+Note on staged inputs: `onboarding_artifacts/` holds flattened copies of files from `/logs/artifacts/` (`__` in a filename represents `/`). If `_OMITTED_FILES_INDEX.txt` is attached, check each entry's parenthesized reason: entries marked `truncated`, `budget exhausted`, `binary/excluded format`, `not staged`, or `alias of ...` indicate files/directories that existed on disk but were cut or skipped for budget/scope (do not claim they were never created), whereas entries marked `broken symlink`, `escapes artifacts dir`, `binary/non-UTF-8`, or `unreadable` do not establish valid deliverable contents on disk and their contents are not evidence. Cross-check `trajectory.txt` when available rather than guessing missing contents.
+
+{criteria}

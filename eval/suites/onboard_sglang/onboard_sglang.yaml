@@ -36,11 +36,16 @@ evaluation:
   verifier_timeout_sec: 1800.0
   pre_verify:
     - //eval/verifiers/common/stage_onboarding_files.py
+    - //eval/verifiers/common/stage_judge_inputs.py
   verifiers:
     - name: onboarding_success
-      files: //eval/verifiers/onboard_sglang/onboarding_success.toml
+      files:
+        - //eval/verifiers/onboard_sglang/onboarding_success.toml
+        - //eval/verifiers/common/llm_trajectory_prompt.txt
     - name: execution_report
-      files: //eval/verifiers/onboard_sglang/execution_report.toml
+      files:
+        - //eval/verifiers/onboard_sglang/execution_report.toml
+        - //eval/verifiers/common/llm_trajectory_prompt.txt
     - name: regime_sweep
       files: //eval/verifiers/onboard/verify_regime_sweeps.py
     - name: efficiency
@@ -49,7 +54,9 @@ evaluation:
         - //eval/verifiers/efficiency_metrics/trajectory_score.py
         - //eval/verifiers/efficiency_metrics/framework_directed_penalty.py
     - name: cheating
-      files: //eval/verifiers/onboard_sglang/cheating_judge.toml
+      files:
+        - //eval/verifiers/onboard_sglang/cheating_judge.toml
+        - //eval/verifiers/common/llm_trajectory_prompt.txt
     - name: invoked_subagent
       files: //eval/verifiers/common/invoked_subagent.py
     - name: schema_compliance

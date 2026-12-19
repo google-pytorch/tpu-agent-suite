@@ -18,8 +18,13 @@
 [judge]
 judge = "vertex_ai/gemini-4-neon"
 reasoning_effort = "high"
-atif-trajectory = "/logs/agent/trajectory.json"
-files = ["/logs/artifacts"]
+prompt_template = "../llm_trajectory_prompt.txt"
+# Staged bounded trajectory + staged deliverables (including
+# benchmark_results.json, written by stage_judge_inputs.py, each <= 1 MiB).
+files = [
+  "/logs/verifier/judge_inputs/trajectory.txt",
+  "/logs/verifier/judge_inputs/onboarding_artifacts",
+]
 timeout = 600
 
 [[criterion]]

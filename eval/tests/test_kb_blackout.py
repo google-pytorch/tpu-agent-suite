@@ -849,6 +849,29 @@ class ExampleSuiteTest(unittest.TestCase):
                 {"datasets": [{
                     "path": str(out)
                 }]})
+            # Verify bounded judge-input stager and prompts are compiled into
+            # every kb-blackout-examples hill-climb task.
+            for task_dir in sorted(p for p in out.iterdir() if p.is_dir()):
+                tests = task_dir / "tests"
+                self.assertTrue((tests / "stage_judge_inputs.py").is_file(),
+                                str(tests))
+                self.assertIn("stage_judge_inputs.py",
+                              (tests / "test.sh").read_text("utf-8"))
+                for judge_dir in (
+                        "onboarding_success",
+                        "cheating",
+                        "execution_report",
+                ):
+                    self.assertTrue(
+                        (tests / judge_dir /
+                         "llm_trajectory_prompt.txt").is_file(),
+                        str(tests / judge_dir),
+                    )
+                    toml_txt = (tests / judge_dir /
+                                "judge.toml").read_text("utf-8")
+                    self.assertIn("/logs/verifier/judge_inputs/trajectory.txt",
+                                  toml_txt)
+                    self.assertNotIn("atif-trajectory", toml_txt)
             jobs = {
                 _RUN_MOD.kb_blackout_key(spec) if spec else None: {
                     d.name

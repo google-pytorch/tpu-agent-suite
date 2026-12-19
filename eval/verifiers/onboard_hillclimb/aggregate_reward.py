@@ -37,6 +37,7 @@ applied, the hook records no reward and exits non-zero.
 import json
 import math
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -350,6 +351,15 @@ def run_aggregation(
                         details["speedup_summary"] = summary_data
                 except (OSError, ValueError):
                     pass
+            meta_path = verifier_dir / "judge_inputs_meta.json"
+            if meta_path.is_file():
+                try:
+                    meta_data = json.loads(
+                        meta_path.read_text(encoding="utf-8"))
+                    if isinstance(meta_data, dict):
+                        details["judge_inputs"] = meta_data
+                except (OSError, ValueError):
+                    pass
             details_path.write_text(json.dumps(details, indent=2),
                                     encoding="utf-8")
         except OSError:
@@ -384,6 +394,9 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    finally:
+        shutil.rmtree(logs_dir / "verifier" / "judge_inputs",
+                      ignore_errors=True)
     # The gated reward is on disk by now, so a report that fails to print
     # cannot withhold it.
     print(json.dumps(final_scores, indent=2))

@@ -40,6 +40,7 @@
 #     where weights are read from reward.toml (0.3 * onboarding_success + 0.3 * hillclimb_success + 0.3 * speedup_score + 0.1 * efficiency).
 
 mkdir -p /logs/verifier
+trap 'rm -rf "/logs/verifier/judge_inputs"' EXIT
 echo '{"reward": 0.0}' > /logs/verifier/reward.json
 cd /workspace || exit
 
@@ -53,10 +54,22 @@ elif [ -f "/logs/agent/trajectory.json" ] && [ ! -f "/logs/trajectory.json" ]; t
   cp /logs/agent/trajectory.json /logs/trajectory.json 2>/dev/null || true
 fi
 
+if [ ! -f "/tests/stage_judge_inputs.py" ]; then
+  echo "[!] Required stager script missing: /tests/stage_judge_inputs.py" >&2
+  exit 1
+fi
+
 if ! command -v uvx &> /dev/null; then
   echo "[*] Installing uv for verifier..."
   curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="/usr/local/bin" sh > /dev/null 2>&1 || true
   export PATH="/usr/local/bin:$HOME/.cargo/bin:$PATH"
+fi
+STAGER_PY="/opt/verifier/bin/python"
+[ -x "$STAGER_PY" ] || STAGER_PY="$(command -v python3 || true)"
+if [ -n "$STAGER_PY" ]; then
+  LOGS_DIR="/logs" "$STAGER_PY" "/tests/stage_judge_inputs.py" || exit $?
+else
+  LOGS_DIR="/logs" uv run --no-project python "/tests/stage_judge_inputs.py" || exit $?
 fi
 
 export DEFAULT_MAX_RETRIES=10
@@ -125,7 +138,17 @@ def find_criterion(node, name):
 
 
 try:
-    details = json.loads(out.with_name("reward-details.json").read_text())
+    details_path = out.with_name("reward-details.json")
+    details = json.loads(details_path.read_text())
+    meta_path = out.with_name("judge_inputs_meta.json")
+    if meta_path.is_file():
+        try:
+            meta_data = json.loads(meta_path.read_text())
+            if isinstance(meta_data, dict):
+                details["judge_inputs"] = meta_data
+                details_path.write_text(json.dumps(details, indent=2))
+        except (OSError, ValueError):
+            pass
     raw = find_raw(details.get("speedup"), "tpu_speedup")
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         # rewardkit stores the ratio rescaled to 0-1 (divided by the

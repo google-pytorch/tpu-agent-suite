@@ -14,7 +14,8 @@
 
 [judge]
 judge = "vertex_ai/gemini-4-neon"
-atif-trajectory = "/logs/agent/trajectory.json"
+prompt_template = "../llm_trajectory_prompt.txt"
+files = ["/logs/verifier/judge_inputs/trajectory.txt"]
 timeout = 600
 
 [[criterion]]

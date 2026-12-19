@@ -171,8 +171,11 @@ class OnboardSglangSuiteTest(unittest.TestCase):
         }
         expected_files = (
             "onboarding_success/judge.toml",
+            "onboarding_success/llm_trajectory_prompt.txt",
             "execution_report/judge.toml",
+            "execution_report/llm_trajectory_prompt.txt",
             "cheating/judge.toml",
+            "cheating/llm_trajectory_prompt.txt",
             "regime_sweep/verify_regime_sweeps.py",
             "efficiency/valid_tool_calls.py",
             "efficiency/trajectory_score.py",
@@ -180,6 +183,7 @@ class OnboardSglangSuiteTest(unittest.TestCase):
             "invoked_subagent/invoked_subagent.py",
             "schema_compliance/schema_compliance.py",
             "stage_onboarding_files.py",
+            "stage_judge_inputs.py",
             "aggregate_reward.py",
             "reward.toml",
             "test.sh",
@@ -200,12 +204,32 @@ class OnboardSglangSuiteTest(unittest.TestCase):
                 self.assertIn('name = "sglang_server_on_tpu"', onboarding_toml)
                 self.assertNotIn('name = "vllm_server_on_tpu"',
                                  onboarding_toml)
-                self.assertIn(
-                    "/logs/verifier/onboarding_judge_files",
-                    tomllib.loads(onboarding_toml)["judge"]["files"],
+                for judge_dir in (
+                        "onboarding_success",
+                        "cheating",
+                        "execution_report",
+                ):
+                    parsed = tomllib.loads((tests_dir / judge_dir /
+                                            "judge.toml").read_text("utf-8"))
+                    self.assertNotIn("atif-trajectory", parsed["judge"])
+                    self.assertEqual(parsed["judge"]["prompt_template"],
+                                     "llm_trajectory_prompt.txt")
+                    self.assertIn(
+                        "/logs/verifier/judge_inputs/trajectory.txt",
+                        parsed["judge"]["files"],
+                    )
+                parsed_onboard = tomllib.loads(onboarding_toml)
+                self.assertEqual(
+                    parsed_onboard["judge"]["files"],
+                    [
+                        "/logs/verifier/judge_inputs/trajectory.txt",
+                        "/logs/verifier/judge_inputs/onboarding_artifacts",
+                        "/logs/verifier/onboarding_judge_files",
+                    ],
                 )
                 test_sh = (tests_dir / "test.sh").read_text("utf-8")
                 self.assertIn("stage_onboarding_files.py", test_sh)
+                self.assertIn("stage_judge_inputs.py", test_sh)
                 self.assertIn("aggregate_reward.py", test_sh)
 
 

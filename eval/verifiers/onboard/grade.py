@@ -325,16 +325,40 @@ def stage_verifier_tests(
         judge_file = dst / "judge.toml"
         if judge_file.exists():
             content = judge_file.read_text(encoding="utf-8")
+            staged_traj = (resolved_logs / "agent" /
+                           "trajectory.json").resolve()
             if trajectory_path:
                 content = content.replace(
                     'atif-trajectory = "/logs/agent/trajectory.json"',
-                    f'atif-trajectory = "{trajectory_path.resolve()}"',
+                    f'atif-trajectory = "{staged_traj}"',
                 )
+            content = content.replace(
+                '"/logs/verifier/',
+                f'"{(resolved_logs / "verifier").resolve()}/',
+            )
+            content = content.replace(
+                '"/logs/artifacts/',
+                f'"{(resolved_logs / "artifacts").resolve()}/',
+            )
+            content = content.replace(
+                '"/logs/artifacts"',
+                f'"{(resolved_logs / "artifacts").resolve()}"',
+            )
             content = content.replace("{MODEL_NAME}", model_name)
             if judge_model:
                 content = re.sub(r'judge\s*=\s*"[^"]+"',
                                  f'judge = "{judge_model}"', content)
             judge_file.write_text(content, encoding="utf-8")
+            prompt_tmpl = (Path(__file__).resolve().parents[1] / "common" /
+                           "llm_trajectory_prompt.txt")
+            if 'prompt_template = "llm_trajectory_prompt.txt"' in content:
+                if not prompt_tmpl.is_file():
+                    raise FileNotFoundError(
+                        f"Required judge prompt template not found: {prompt_tmpl}"
+                    )
+                if not (dst / "llm_trajectory_prompt.txt").exists():
+                    shutil.copy2(prompt_tmpl,
+                                 dst / "llm_trajectory_prompt.txt")
 
         inv_check_file = dst / "check.py"
         if v == "invoked_subagent" and inv_check_file.exists():
@@ -363,6 +387,24 @@ def stage_verifier_tests(
             inv_check_file.write_text(inv_content, encoding="utf-8")
 
         reward_toml_lines.append(f"{v} = {weights.get(v, 0.0)}")
+
+    common_dir = Path(__file__).resolve().parents[1] / "common"
+    prompt_src = common_dir / "llm_trajectory_prompt.txt"
+    if not prompt_src.is_file():
+        raise FileNotFoundError(
+            f"Required judge prompt template not found: {prompt_src}")
+    shutil.copy2(prompt_src, stage_dir / "llm_trajectory_prompt.txt")
+
+    stager_src = common_dir / "stage_judge_inputs.py"
+    if not stager_src.is_file():
+        raise FileNotFoundError(
+            f"Required stager script not found: {stager_src}")
+    stager_dst = stage_dir / "stage_judge_inputs.py"
+    shutil.copy2(stager_src, stager_dst)
+    try:
+        stager_dst.chmod(0o755)
+    except OSError:
+        pass
 
     test_sh_src = _VERIFIERS_DIR / "test.sh"
     if test_sh_src.exists():
@@ -565,8 +607,10 @@ def regrade_trial(
         env["TESTS_DIR"] = str(staged_tests.resolve())
         env["TPU_AGENT_SUITE_HOME"] = str(temp_dir / "suite")
         if trajectory_path:
-            env["ATIF_TRAJECTORY"] = str(trajectory_path.resolve())
-            env["TRAJECTORY_PATH"] = str(trajectory_path.resolve())
+            staged_traj_str = str(
+                (staged_logs / "agent" / "trajectory.json").resolve())
+            env["ATIF_TRAJECTORY"] = staged_traj_str
+            env["TRAJECTORY_PATH"] = staged_traj_str
         env["ONBOARDING_MODEL_NAME"] = resolved_model
         env.setdefault("VERTEXAI_PROJECT", "tpu-nexus-767207")
         env.setdefault("VERTEXAI_LOCATION", "global")

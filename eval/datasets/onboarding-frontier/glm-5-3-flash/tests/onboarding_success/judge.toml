@@ -21,16 +21,12 @@
 [judge]
 judge = "vertex_ai/gemini-4-neon"
 reasoning_effort = "high"
-atif-trajectory = "/logs/agent/trajectory.json"
-# Read top-level files from the specialist artifact directories staged under
-# /logs/artifacts/ (falling back to top-level /logs/artifacts only when no
-# specialist artifact directory is used).
+prompt_template = "../llm_trajectory_prompt.txt"
+# Staged bounded trajectory + staged onboarding deliverables
+# (written by stage_judge_inputs.py, each <= 1 MiB).
 files = [
-  "/logs/artifacts/tpu-model-onboarding",
-  "/logs/artifacts/tpu-diagnostics",
-  "/logs/artifacts/tpu-kernel-development",
-  "/logs/artifacts/tpu-performance-optimization",
-  "/logs/artifacts",
+  "/logs/verifier/judge_inputs/trajectory.txt",
+  "/logs/verifier/judge_inputs/onboarding_artifacts",
 ]
 timeout = 600
 

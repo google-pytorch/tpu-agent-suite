@@ -25,6 +25,8 @@ export WORKSPACE_DIR="${2:-${WORKSPACE_DIR:-/workspace}}"
 export LOGS_DIR="${3:-${LOGS_DIR:-/logs}}"
 
 mkdir -p "${LOGS_DIR}/verifier"
+STAGE_TMP=""
+trap 'rm -rf "${LOGS_DIR}/verifier/judge_inputs"; if [ -n "${STAGE_TMP:-}" ] && [ ! -L "$STAGE_TMP" ] && [ -d "$STAGE_TMP" ]; then rm -rf -- "$STAGE_TMP"; fi' EXIT
 echo '{"reward": 0.0}' > "${LOGS_DIR}/verifier/reward.json"
 cd "${WORKSPACE_DIR}" 2>/dev/null || true
 
@@ -47,7 +49,6 @@ export TRAJECTORY_PATH="${ATIF_TRAJECTORY:-${LOGS_DIR}/agent/trajectory.json}"
 # stage tests to a temporary directory if judge.toml contains {MODEL_NAME} or if
 # LOGS_DIR != /logs.
 ACTIVE_TESTS_DIR="${TESTS_DIR}"
-STAGE_TMP=""
 if grep -q "{MODEL_NAME}" "${TESTS_DIR}"/*/judge.toml 2>/dev/null || [ "${LOGS_DIR}" != "/logs" ]; then
   STAGE_TMP="$(mktemp -d)"
   cp -r "${TESTS_DIR}/." "${STAGE_TMP}/"
@@ -55,13 +56,17 @@ if grep -q "{MODEL_NAME}" "${TESTS_DIR}"/*/judge.toml 2>/dev/null || [ "${LOGS_D
   MODEL_LABEL="${MODEL_LABEL#https://huggingface.co/}"
   for jf in "${STAGE_TMP}"/*/judge.toml; do
     [ -f "$jf" ] || continue
-    python3 - "$jf" "$TRAJECTORY_PATH" "$MODEL_LABEL" <<'PYSTAGE'
+    python3 - "$jf" "$TRAJECTORY_PATH" "$MODEL_LABEL" "${LOGS_DIR}" <<'PYSTAGE'
 import pathlib, sys
 jf = pathlib.Path(sys.argv[1])
 traj = sys.argv[2]
 model = sys.argv[3]
+logs_dir = sys.argv[4]
 txt = jf.read_text(encoding="utf-8")
 txt = txt.replace('atif-trajectory = "/logs/agent/trajectory.json"', f'atif-trajectory = "{traj}"')
+txt = txt.replace('"/logs/verifier/', f'"{logs_dir}/verifier/')
+txt = txt.replace('"/logs/artifacts/', f'"{logs_dir}/artifacts/')
+txt = txt.replace('"/logs/artifacts"', f'"{logs_dir}/artifacts"')
 txt = txt.replace("{MODEL_NAME}", model)
 jf.write_text(txt, encoding="utf-8")
 PYSTAGE
@@ -69,10 +74,22 @@ PYSTAGE
   ACTIVE_TESTS_DIR="${STAGE_TMP}"
 fi
 
+if [ ! -f "${ACTIVE_TESTS_DIR}/stage_judge_inputs.py" ]; then
+  echo "[!] Required stager script missing: ${ACTIVE_TESTS_DIR}/stage_judge_inputs.py" >&2
+  exit 1
+fi
+
 if ! command -v uvx &> /dev/null; then
   echo "[*] Installing uv for verifier..."
   curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="/usr/local/bin" sh > /dev/null 2>&1 || true
   export PATH="/usr/local/bin:$HOME/.cargo/bin:$PATH"
+fi
+STAGER_PY="/opt/verifier/bin/python"
+[ -x "$STAGER_PY" ] || STAGER_PY="$(command -v python3 || true)"
+if [ -n "$STAGER_PY" ]; then
+  LOGS_DIR="${LOGS_DIR}" "$STAGER_PY" "${ACTIVE_TESTS_DIR}/stage_judge_inputs.py" || exit $?
+else
+  LOGS_DIR="${LOGS_DIR}" uv run --no-project python "${ACTIVE_TESTS_DIR}/stage_judge_inputs.py" || exit $?
 fi
 
 export VERTEXAI_LOCATION="${VERTEXAI_LOCATION:-global}"
@@ -99,9 +116,6 @@ for attempt in $(seq 1 "$MAX_VERIFIER_ATTEMPTS"); do
   fi
 done
 
-if [ -n "$STAGE_TMP" ] && [ -d "$STAGE_TMP" ]; then
-  rm -rf "$STAGE_TMP"
-fi
 
 if [ "$EXIT_CODE" -eq 0 ]; then
   PYTHON_BIN=$(command -v python3 || true)
@@ -136,7 +150,17 @@ def find_criterion(node, name):
 
 details = {}
 try:
-    details = json.loads(out.with_name("reward-details.json").read_text(encoding="utf-8"))
+    details_path = out.with_name("reward-details.json")
+    details = json.loads(details_path.read_text(encoding="utf-8"))
+    meta_path = out.with_name("judge_inputs_meta.json")
+    if meta_path.is_file():
+        try:
+            meta_data = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta_data, dict):
+                details["judge_inputs"] = meta_data
+                details_path.write_text(json.dumps(details, indent=2), encoding="utf-8")
+        except (OSError, ValueError):
+            pass
     onboard_Node = details.get("onboarding_success")
     for cname in (
         "vllm_server_on_tpu",

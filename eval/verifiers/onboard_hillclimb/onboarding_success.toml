@@ -20,17 +20,13 @@
 [judge]
 judge = "vertex_ai/gemini-4-neon"
 reasoning_effort = "high"
-atif-trajectory = "/logs/agent/trajectory.json"
-# Read top-level files from Phase 1 onboarding artifact directories, top-level
-# /logs/artifacts, and the flattened nested Phase 1 staging directory populated
-# by stage_onboarding_files.py (rewardkit is non-recursive, so staging only
-# allowlisted nested Phase 1 config/replay files keeps Phase 2 and large traces
-# out of the judge context while ensuring replay records are attached).
+prompt_template = "llm_trajectory_prompt.txt"
+# Staged bounded trajectory + bounded depth-1 onboarding deliverables
+# (stage_judge_inputs.py, <= 1.3 MiB total) plus flattened nested Phase 1
+# configs/launch/replay files (stage_onboarding_files.py, <= 256 KiB).
 files = [
-  "/logs/artifacts/onboarding",
-  "/logs/artifacts/tpu-model-onboarding",
-  "/logs/artifacts/tpu-serving-bench",
-  "/logs/artifacts",
+  "/logs/verifier/judge_inputs/trajectory.txt",
+  "/logs/verifier/judge_inputs/onboarding_artifacts",
   "/logs/verifier/onboarding_judge_files",
 ]
 timeout = 600
