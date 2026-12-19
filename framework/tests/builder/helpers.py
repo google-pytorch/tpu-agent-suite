@@ -41,139 +41,7 @@ class CompilerTestCase(unittest.TestCase):
         super().tearDown()
 
     def _create_valid_package(self) -> Path:
-        pkg_dir = self.temp_dir / "valid-pkg"
-        pkg_dir.mkdir(parents=True, exist_ok=True)
-        (pkg_dir / "scripts").mkdir(parents=True, exist_ok=True)
-        (pkg_dir / "scripts" / "custom.py").write_text("print('hello')",
-                                                       encoding="utf-8")
-
-        manifest = {
-            "name":
-            "valid-pkg",
-            "version":
-            "1.0.0",
-            "description":
-            "Valid test package",
-            "native_tools": [
-                {
-                    "name": "read",
-                    "visibility": "external",
-                    "action_level": {
-                        "effect": "read",
-                        "scope": "workspace"
-                    },
-                },
-                {
-                    "name": "write",
-                    "visibility": "external",
-                    "action_level": {
-                        "effect": "write",
-                        "scope": "workspace"
-                    },
-                },
-            ],
-            "script_tools": [{
-                "name": "custom_runner",
-                "path": "scripts/custom.py",
-                "visibility": "internal",
-                "action_level": {
-                    "effect": "execute",
-                    "scope": "host"
-                },
-                "description": "Custom runner",
-            }],
-            "mcp_servers": [{
-                "name": "query_db",
-                "command": "python3",
-                "visibility": "external",
-                "action_level": {
-                    "effect": "read",
-                    "scope": "workspace"
-                },
-            }],
-            "skills": ["entry"],
-            "copy": ["schemas", "environment", "scripts"],
-            "environment": {
-                "questions": "environment/questions.json",
-                "schema": "schemas/env.json",
-            },
-            "compatibility_targets": [
-                {
-                    "name": "claude",
-                    "harness": "claude-code",
-                    "versions": ">=2.0.0",
-                },
-                {
-                    "name": "codex",
-                    "harness": "codex",
-                    "versions": ">=0.1.0",
-                },
-                {
-                    "name": "antigravity",
-                    "harness": "antigravity",
-                    "versions": ">=1.0.0",
-                },
-            ],
-        }
-        self._write_manifest(pkg_dir, manifest)
-        (pkg_dir / "skills" / "entry").mkdir(parents=True, exist_ok=True)
-        (pkg_dir / "agents").mkdir(parents=True, exist_ok=True)
-        (pkg_dir / "skills" / "entry" / "SKILL.md").write_text(
-            "---\n"
-            "name: entry\n"
-            "description: Entry description\n"
-            "delegates:\n"
-            "  - worker\n"
-            "---\n"
-            "Call {{agent:worker}}.",
-            encoding="utf-8")
-        (pkg_dir / "agents" / "worker.md").write_text(
-            "---\n"
-            "name: worker\n"
-            "description: Worker\n"
-            "tools:\n"
-            "  - read\n"
-            "  - write\n"
-            "  - custom_runner\n"
-            "  - query_db\n"
-            "delegates: []\n"
-            "accepts: schemas/in.json\n"
-            "produces: schemas/out.json\n"
-            "---\n"
-            "Work.",
-            encoding="utf-8")
-        (pkg_dir / "schemas").mkdir(parents=True, exist_ok=True)
-        (pkg_dir / "schemas" / "in.json").write_text(json.dumps(
-            {"type": "object"}),
-                                                     encoding="utf-8")
-        (pkg_dir / "schemas" / "out.json").write_text(json.dumps(
-            {"type": "object"}),
-                                                      encoding="utf-8")
-        (pkg_dir / "schemas" / "env.json").write_text(
-            json.dumps({
-                "type": "object",
-                "properties": {
-                    "tpu_target": {
-                        "type": "string"
-                    }
-                },
-                "required": ["tpu_target"],
-            }),
-            encoding="utf-8",
-        )
-        (pkg_dir / "environment").mkdir(parents=True, exist_ok=True)
-        (pkg_dir / "environment" / "questions.json").write_text(
-            json.dumps({
-                "questions": [{
-                    "name": "tpu_target",
-                    "prompt": "TPU target",
-                    "type": "string",
-                    "default": "local",
-                }]
-            }),
-            encoding="utf-8",
-        )
-        return pkg_dir
+        return create_valid_package(self.temp_dir)
 
     @staticmethod
     def _read_manifest(pkg_dir: Path) -> dict:
@@ -217,3 +85,140 @@ class CompilerTestCase(unittest.TestCase):
         path.write_text(text.replace("delegates: []\n",
                                      "delegates: []\n" + extra, 1),
                         encoding="utf-8")
+
+
+def create_valid_package(root: Path) -> Path:
+    """Write a small valid package (entry skill, worker agent) under `root`."""
+    pkg_dir = root / "valid-pkg"
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "scripts").mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "scripts" / "custom.py").write_text("print('hello')",
+                                                   encoding="utf-8")
+
+    manifest = {
+        "name":
+        "valid-pkg",
+        "version":
+        "1.0.0",
+        "description":
+        "Valid test package",
+        "native_tools": [
+            {
+                "name": "read",
+                "visibility": "external",
+                "action_level": {
+                    "effect": "read",
+                    "scope": "workspace"
+                },
+            },
+            {
+                "name": "write",
+                "visibility": "external",
+                "action_level": {
+                    "effect": "write",
+                    "scope": "workspace"
+                },
+            },
+        ],
+        "script_tools": [{
+            "name": "custom_runner",
+            "path": "scripts/custom.py",
+            "visibility": "internal",
+            "action_level": {
+                "effect": "execute",
+                "scope": "host"
+            },
+            "description": "Custom runner",
+        }],
+        "mcp_servers": [{
+            "name": "query_db",
+            "command": "python3",
+            "visibility": "external",
+            "action_level": {
+                "effect": "read",
+                "scope": "workspace"
+            },
+        }],
+        "skills": ["entry"],
+        "copy": ["schemas", "environment", "scripts"],
+        "environment": {
+            "questions": "environment/questions.json",
+            "schema": "schemas/env.json",
+        },
+        "compatibility_targets": [
+            {
+                "name": "claude",
+                "harness": "claude-code",
+                "versions": ">=2.0.0",
+            },
+            {
+                "name": "codex",
+                "harness": "codex",
+                "versions": ">=0.1.0",
+            },
+            {
+                "name": "antigravity",
+                "harness": "antigravity",
+                "versions": ">=1.0.0",
+            },
+        ],
+    }
+    CompilerTestCase._write_manifest(pkg_dir, manifest)
+    (pkg_dir / "skills" / "entry").mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "agents").mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "skills" / "entry" / "SKILL.md").write_text(
+        "---\n"
+        "name: entry\n"
+        "description: Entry description\n"
+        "delegates:\n"
+        "  - worker\n"
+        "---\n"
+        "Call {{agent:worker}}.",
+        encoding="utf-8")
+    (pkg_dir / "agents" / "worker.md").write_text(
+        "---\n"
+        "name: worker\n"
+        "description: Worker\n"
+        "tools:\n"
+        "  - read\n"
+        "  - write\n"
+        "  - custom_runner\n"
+        "  - query_db\n"
+        "delegates: []\n"
+        "accepts: schemas/in.json\n"
+        "produces: schemas/out.json\n"
+        "---\n"
+        "Work.",
+        encoding="utf-8")
+    (pkg_dir / "schemas").mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "schemas" / "in.json").write_text(json.dumps({"type":
+                                                             "object"}),
+                                                 encoding="utf-8")
+    (pkg_dir / "schemas" / "out.json").write_text(json.dumps(
+        {"type": "object"}),
+                                                  encoding="utf-8")
+    (pkg_dir / "schemas" / "env.json").write_text(
+        json.dumps({
+            "type": "object",
+            "properties": {
+                "tpu_target": {
+                    "type": "string"
+                }
+            },
+            "required": ["tpu_target"],
+        }),
+        encoding="utf-8",
+    )
+    (pkg_dir / "environment").mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "environment" / "questions.json").write_text(
+        json.dumps({
+            "questions": [{
+                "name": "tpu_target",
+                "prompt": "TPU target",
+                "type": "string",
+                "default": "local",
+            }]
+        }),
+        encoding="utf-8",
+    )
+    return pkg_dir

@@ -52,8 +52,10 @@ def _delegation_coverage(document: prompt_text.Document) -> list[str]:
 
 def skill_frontmatter(name: str, description: str) -> str:
     """Generate YAML frontmatter for a skill."""
-    escaped = description.replace('"', "'")
-    return f'---\nname: {name}\ndescription: "{escaped}"\n---\n\n'
+    return frontmatter.render_frontmatter({
+        "name": name,
+        "description": description
+    })
 
 
 def load_produces_schema(

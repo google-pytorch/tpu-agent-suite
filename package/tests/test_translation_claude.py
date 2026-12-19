@@ -30,10 +30,9 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from test_translation_base import TranslationParityBase  # noqa: E402
-from test_translation_base import parse_yaml_frontmatter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-from framework import harnesses, jsonio, utils  # noqa: E402
+from framework import frontmatter, harnesses, jsonio, utils  # noqa: E402
 from framework.builder import harness_rules  # noqa: E402
 
 Path = pathlib.Path
@@ -309,12 +308,12 @@ class TestClaudeTranslationParity(TranslationParityBase, unittest.TestCase):
                 expected.append(DELEGATION_TOOL)
 
             for path in self.agent_files(agent["name"]):
-                fields = parse_yaml_frontmatter(
-                    path.read_text(encoding="utf-8"))
+                fields, _ = frontmatter.parse_frontmatter_document(
+                    path.read_text(encoding="utf-8"), path.name)
                 self.assertEqual(fields["name"], agent["name"])
                 self.assertEqual(fields["description"], agent["description"])
-                self.assertEqual(
-                    fields["background"], "false",
+                self.assertIs(
+                    fields["background"], False,
                     f"{path} must pin background: false so subagents run "
                     f"inline")
                 granted = [t.strip() for t in fields["tools"].split(",")]

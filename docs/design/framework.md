@@ -54,7 +54,7 @@ A package passes through four stages on its way to a running agent:
 
 | Stage | What it guarantees |
 | --- | --- |
-| Compiler | Delegation has no cycles, is at most 3 levels deep, and reaches every agent.<br>Every tool a prose unit uses is declared.<br>Every script, reference and schema a prose unit names exists.<br>Prose names package files only through tokens.<br>Every requirement has a version pin.<br>Only a skill can ask the user. |
+| Compiler | Delegation has no cycles, is at most 3 levels deep, and reaches every agent.<br>Every tool a prose unit uses is declared.<br>Every script, reference and schema a prose unit names exists.<br>Prose names package files only through tokens.<br>Every requirement has a version pin.<br>Only a skill can ask the user.<br>Every emitted agent and skill parses with a strict loader and reads back with its declared name and description. |
 | Installer | It never overwrites a file it did not add, or replaces a setting the user already has.<br>The harness version is one the package supports. |
 | Runtime | Every request matches the callee's `accepts` schema, and every result its `produces` schema.<br>A completed result points to an artifact.<br>A package cannot use another package's run.<br>No path escapes its root directory. |
 
@@ -82,6 +82,9 @@ It has six commands:
   contract** to every prompt. Its `tpu-agent-suite-build.json` publishes the
   delegation graph `verify` checked, as `delegation`: each node's edges, the
   roots a request with no parent may reach, and the depth cap.
+  It then parses everything it wrote (frontmatter, TOML, JSON) and fails if
+  any agent or skill is missing or would not load with its declared name and
+  description, since a harness skips such an agent without an error.
 - **`explain`** shows which blocks of the prompt documents one skill or agent
   gets on one harness, and the text they render to.
 - **`archive`** packages a build as a release archive.

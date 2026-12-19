@@ -27,8 +27,8 @@ import shutil
 from typing import Any, Sequence
 
 from framework import harnesses, jsonio, utils
-from framework.builder import (dist_assets, hook_config, package_checks,
-                               package_loader)
+from framework.builder import (dist_assets, hook_config, output_checks,
+                               package_checks, package_loader)
 
 Path = pathlib.Path
 
@@ -124,3 +124,4 @@ def translate(
     jsonio.write_json(output / "tpu-agent-suite-build.json", build_doc)
 
     dist_assets.bundle_standalone_distribution(output, manifest, harness)
+    output_checks.check_emitted_output(output, manifest)

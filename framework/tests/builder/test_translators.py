@@ -31,10 +31,11 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from framework import compiler, jsonio, utils
-from framework.builder import (harness_rules, hook_config, package_checks,
-                               package_discovery, package_loader,
-                               prompt_contracts, translators, verify)
+from framework import compiler, harnesses, jsonio, utils
+from framework.builder import (harness_rules, hook_config, output_checks,
+                               package_checks, package_discovery,
+                               package_loader, prompt_contracts, translators,
+                               verify)
 from framework.harnesses.codex import build as codex_build
 from framework.tests.builder import helpers
 
@@ -71,6 +72,78 @@ class TestHarnessTranslation(helpers.CompilerTestCase):
                                         "tpu-agent-suite-build.json")
         self.assertIsNone(claude_build["skill_allowed_tools"]["entry"])
         self.assertIn("shell", claude_build["agent_tools"]["entry"])
+
+
+class TestEmittedOutputCheck(helpers.CompilerTestCase):
+    """`translate` refuses output a harness would not load as declared."""
+
+    def _translated(self, harness: str = "claude-code") -> Path:
+        pkg_dir = self._create_valid_package()
+        output = self.temp_dir / harness
+        translators.translate(pkg_dir, harness, output)
+        self.manifest = package_loader.load_package(pkg_dir)
+        return output
+
+    def test_clean_translation_passes(self):
+        for harness in ("claude-code", "antigravity", "codex"):
+            with self.subTest(harness=harness):
+                output_checks.check_emitted_output(self._translated(harness),
+                                                   self.manifest)
+
+    def test_rejects_frontmatter_a_strict_loader_cannot_parse(self):
+        output = self._translated()
+        agent = output / "agents" / "worker.md"
+        text = agent.read_text(encoding="utf-8")
+        self.assertIn("\ndescription: Worker\n", text)
+        agent.write_text(text.replace("description: Worker",
+                                      "description: Worker: does work", 1),
+                         encoding="utf-8")
+        with self.assertRaisesRegex(utils.TpuAgentSuiteError,
+                                    r"agents/worker\.md: does not parse"):
+            output_checks.check_emitted_output(output, self.manifest)
+
+    def test_rejects_a_description_that_reads_back_changed(self):
+        output = self._translated()
+        skill = output / "skills" / "entry" / "SKILL.md"
+        text = skill.read_text(encoding="utf-8")
+        skill.write_text(text.replace("Entry description", "Entry", 1),
+                         encoding="utf-8")
+        with self.assertRaisesRegex(utils.TpuAgentSuiteError,
+                                    r"SKILL\.md: description reads back"):
+            output_checks.check_emitted_output(output, self.manifest)
+
+    def test_rejects_a_dropped_agent_and_bad_toml_or_json(self):
+        output = self._translated("codex")
+        (output / "agents" / "worker.toml").unlink()
+        (output / "broken.toml").write_text('a = "unterminated',
+                                            encoding="utf-8")
+        (output / "broken.json").write_text("{", encoding="utf-8")
+        with self.assertRaises(utils.TpuAgentSuiteError) as caught:
+            output_checks.check_emitted_output(output, self.manifest)
+        message = str(caught.exception)
+        self.assertIn("agents not emitted under any agents/ directory: worker",
+                      message)
+        self.assertIn("broken.toml: does not parse", message)
+        self.assertIn("broken.json: does not parse", message)
+
+    def test_rejects_a_dropped_skill(self):
+        output = self._translated("antigravity")
+        (output / "skills" / "entry" / "SKILL.md").unlink()
+        with self.assertRaisesRegex(
+                utils.TpuAgentSuiteError,
+                r"skills not emitted as any skills/<name>/SKILL\.md: entry"):
+            output_checks.check_emitted_output(output, self.manifest)
+
+    def test_translate_fails_on_frontmatter_that_does_not_parse(self):
+        """`translate` runs the check itself, not only callers that ask."""
+        pkg_dir = self._create_valid_package()
+        bad = "---\nname: worker\ndescription: Worker: does work\n---\n\n"
+        build = harnesses.require("claude-code").build
+        with mock.patch.object(type(build), "frontmatter", return_value=bad):
+            with self.assertRaisesRegex(utils.TpuAgentSuiteError,
+                                        r"agents/worker\.md: does not parse"):
+                translators.translate(pkg_dir, "claude-code",
+                                      self.temp_dir / "out")
 
 
 class TestDelegationContract(helpers.CompilerTestCase):

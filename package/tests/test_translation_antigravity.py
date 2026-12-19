@@ -27,7 +27,6 @@ Code in the details this suite pins:
 
 from __future__ import annotations
 
-import json
 import pathlib
 import sys
 import unittest
@@ -35,7 +34,6 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from test_translation_base import TranslationParityBase  # noqa: E402
-from test_translation_base import parse_yaml_frontmatter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from framework import frontmatter, harnesses, jsonio, utils  # noqa: E402
@@ -160,37 +158,17 @@ class TestAntigravityTranslationParity(TranslationParityBase,
                 expected.extend(t for t in extra if t not in expected)
 
             path = self.dist_dir / "agents" / f"{agent['name']}.md"
-            fields = parse_yaml_frontmatter(path.read_text(encoding="utf-8"))
+            fields, _ = frontmatter.parse_frontmatter_document(
+                path.read_text(encoding="utf-8"), path.name)
             self.assertEqual(fields["name"], agent["name"])
-            self.assertEqual(fields["subagent"], "true",
-                             f"{agent['name']} must be marked subagent: true")
+            self.assertIs(fields["subagent"], True,
+                          f"{agent['name']} must be marked subagent: true")
 
-            granted = [
-                line.lstrip("- ").strip()
-                for line in fields["tools"].split("\n") if line.strip()
-            ]
+            granted = fields["tools"]
             self.assertEqual(
                 sorted(granted), sorted(expected),
                 f"{agent['name']} tool grant mismatch: got {granted}, "
                 f"expected {expected}")
-
-    def test_description_is_quoted(self):
-        """Descriptions are emitted quoted so punctuation cannot break YAML."""
-        for agent in self.manifest["agents"]:
-            path = self.dist_dir / "agents" / f"{agent['name']}.md"
-            raw = path.read_text(encoding="utf-8")
-            fields = parse_yaml_frontmatter(raw)
-            self.assertEqual(
-                fields["description"],
-                json.dumps(agent["description"], ensure_ascii=False),
-                f"{agent['name']}: description must be double-quoted and escaped",
-            )
-            parsed, _ = frontmatter.parse_frontmatter_document(raw, path.name)
-            self.assertEqual(
-                parsed["description"],
-                agent["description"],
-                f"{agent['name']}: frontmatter YAML must round-trip description",
-            )
 
     def test_no_claude_tool_vocabulary_leaked(self):
         """Claude's tool names must not survive into an Antigravity build.
@@ -200,11 +178,9 @@ class TestAntigravityTranslationParity(TranslationParityBase,
         """
         for agent in self.manifest["agents"]:
             path = self.dist_dir / "agents" / f"{agent['name']}.md"
-            fields = parse_yaml_frontmatter(path.read_text(encoding="utf-8"))
-            granted = {
-                line.lstrip("- ").strip()
-                for line in fields["tools"].split("\n") if line.strip()
-            }
+            fields, _ = frontmatter.parse_frontmatter_document(
+                path.read_text(encoding="utf-8"), path.name)
+            granted = set(fields["tools"])
             for claude_tool in ("Read", "Write", "Edit", "Grep", "Glob",
                                 "Bash", "Agent"):
                 self.assertNotIn(

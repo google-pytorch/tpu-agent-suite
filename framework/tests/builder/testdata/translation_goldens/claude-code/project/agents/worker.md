@@ -1,7 +1,7 @@
 ---
 name: worker
 description: Worker
-tools: Read, Write, Bash, query_db
+tools: "Read, Write, Bash, query_db"
 effort: high
 background: false
 ---

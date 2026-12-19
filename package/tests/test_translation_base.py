@@ -23,7 +23,6 @@ metadata layout, tool vocabulary -- belongs in the per-harness suite instead.
 from __future__ import annotations
 
 import fnmatch
-import json
 import os
 import pathlib
 import shutil
@@ -41,7 +40,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from framework import jsonio, utils  # noqa: E402
+from framework import frontmatter, jsonio, utils  # noqa: E402
 from framework.builder import package_discovery  # noqa: E402
 from framework.builder import package_loader  # noqa: E402
 from framework.builder import dist_assets, translators  # noqa: E402
@@ -254,11 +253,12 @@ class TranslationParityBase:
                     # TOML escapes quotes, so compare the parsed value.
                     content = tomllib.loads(content).get("description", "")
                 elif content.startswith("---\n"):
-                    raw_desc = parse_yaml_frontmatter(content).get(
-                        "description", "")
-                    if raw_desc.startswith('"') and raw_desc.endswith('"'):
-                        # Double-quoted YAML scalars escape embedded quotes.
-                        content = json.loads(raw_desc)
+                    # Parse with a real YAML loader: a harness that cannot
+                    # parse the frontmatter drops the agent silently.
+                    fields, _ = frontmatter.parse_frontmatter_document(
+                        content, path.name)
+                    self.assertEqual(fields.get("name"), agent["name"])
+                    content = fields.get("description", "")
                 self.assertIn(
                     agent["description"], content,
                     f"{path} does not carry the declared description")
@@ -514,28 +514,3 @@ class TranslationParityBase:
             self.assertTrue(
                 (self.dist_dir / rel).is_file(),
                 f"Critical file missing from {self.HARNESS} build: {rel}")
-
-
-def parse_yaml_frontmatter(content: str) -> dict[str, str]:
-    """Return the raw key/value lines of a leading `---` YAML block.
-
-    Deliberately not a YAML parser: values stay as written so a test can assert
-    on exact formatting (quoting, list style) that a parser would normalise away.
-    Nested list items are collected under their parent key, newline-joined.
-    """
-    if not content.startswith("---\n"):
-        raise AssertionError("content has no leading frontmatter block")
-    body = content[4:]
-    end = body.find("\n---\n")
-    if end == -1:
-        raise AssertionError("frontmatter block is not terminated")
-    fields: dict[str, str] = {}
-    current: str | None = None
-    for line in body[:end].split("\n"):
-        if line.startswith("  ") and current is not None:
-            fields[current] = (fields[current] + "\n" + line.strip()).strip()
-        elif ":" in line:
-            key, _, value = line.partition(":")
-            current = key.strip()
-            fields[current] = value.strip()
-    return fields

@@ -1,6 +1,6 @@
 ---
 name: worker
-description: "Worker"
+description: Worker
 tools:
   - view_file
   - write_to_file

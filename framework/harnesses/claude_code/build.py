@@ -24,7 +24,7 @@ from __future__ import annotations
 import pathlib
 from typing import Any
 
-from framework import jsonio
+from framework import frontmatter, jsonio
 from framework.builder import (harness_rules, hook_config, package_loader,
                                prompt_contracts)
 from framework.harnesses import base
@@ -63,15 +63,15 @@ class ClaudeCodeBuild(base.HarnessBuild):
 
         # Claude Code reads effort from the agent's own file; the Agent tool
         # has no per-call effort.
-        optional = (f"effort: {agent['effort']}\n" if agent.get("effort")
-                    and self.harness.capabilities.effort else "")
-        return ("---\n"
-                f"name: {agent['name']}\n"
-                f"description: {agent['description']}\n"
-                f"tools: {', '.join(tools)}\n"
-                f"{optional}"
-                "background: false\n"
-                "---\n\n")
+        fields: dict[str, Any] = {
+            "name": agent["name"],
+            "description": agent["description"],
+            "tools": ", ".join(tools),
+        }
+        if agent.get("effort") and self.harness.capabilities.effort:
+            fields["effort"] = agent["effort"]
+        fields["background"] = False
+        return frontmatter.render_frontmatter(fields)
 
     def translate(
         self,

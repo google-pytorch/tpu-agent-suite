@@ -20,11 +20,10 @@ tooling, and distributions leave it out.
 
 from __future__ import annotations
 
-import json
 import pathlib
 from typing import Any
 
-from framework import jsonio
+from framework import frontmatter, jsonio
 from framework.builder import (dist_assets, harness_rules, hook_config,
                                package_loader, prompt_contracts)
 from framework.harnesses import base
@@ -106,14 +105,16 @@ class AntigravityBuild(base.HarnessBuild):
             if root and run_modes.headless_idle_root_timeout_s is not None:
                 tools.extend(t for t in ROOT_TOOLS if t not in tools)
 
-        tools_yaml = "\n".join(f"  - {t}" for t in tools)
-        return (
-            "---\n"
-            f"name: {agent['name']}\n"
-            f"description: {json.dumps(agent['description'], ensure_ascii=False)}\n"
-            f"tools:\n{tools_yaml}\n"
-            "subagent: true\n"
-            "---\n\n")
+        return frontmatter.render_frontmatter({
+            "name":
+            agent["name"],
+            "description":
+            agent["description"],
+            "tools":
+            tools,
+            "subagent":
+            True,
+        })
 
     def translate(
         self,

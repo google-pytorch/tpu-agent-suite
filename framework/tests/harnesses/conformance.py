@@ -17,8 +17,11 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import pathlib
 import sys
+import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -26,9 +29,11 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from framework import harnesses, trajectory, utils  # noqa: E402
+from framework import frontmatter, harnesses, trajectory, utils  # noqa: E402
+from framework.builder import translators  # noqa: E402
 from framework.harnesses import base  # noqa: E402
 from framework.hooks import dispatch  # noqa: E402
+from framework.tests.builder import helpers  # noqa: E402
 
 
 class HarnessConformance(unittest.TestCase):
@@ -158,3 +163,67 @@ class HarnessConformance(unittest.TestCase):
                               candidates)
         self.assertEqual(self.harness.canonical_event("NoSuchEvent", {}),
                          "NoSuchEvent")
+
+    def test_emitted_descriptions_round_trip_through_a_strict_parser(self):
+        """Agent and skill headers read back exactly, whatever the text.
+
+        A description holding `": "` or `"` once produced frontmatter that a
+        strict YAML loader rejected, and the harness then dropped the agent
+        without an error. Every header this adaptor writes is parsed the way
+        a harness parses it and must return the declared name and description.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pkg_dir = helpers.create_valid_package(root)
+            for doc, description in (
+                (pkg_dir / "agents" / "worker.md", ADVERSARIAL_DESCRIPTION),
+                (pkg_dir / "skills" / "entry" / "SKILL.md",
+                 "Skill " + ADVERSARIAL_DESCRIPTION),
+            ):
+                text = doc.read_text(encoding="utf-8")
+                old = next(line for line in text.splitlines()
+                           if line.startswith("description:"))
+                doc.write_text(text.replace(
+                    old, "description: " +
+                    json.dumps(description, ensure_ascii=False), 1),
+                               encoding="utf-8")
+
+            output = root / "out"
+            with contextlib.redirect_stderr(io.StringIO()):
+                translators.translate(pkg_dir, self.harness.name, output)
+
+            expected = {
+                ("agents", "worker"): ADVERSARIAL_DESCRIPTION,
+                ("skills", "entry"): "Skill " + ADVERSARIAL_DESCRIPTION,
+            }
+            seen: set[tuple[str, str]] = set()
+            for path in sorted(output.rglob("*")):
+                if path.parent.name == "agents" and path.suffix in (".md",
+                                                                    ".toml"):
+                    key = ("agents", path.stem)
+                elif path.name == "SKILL.md":
+                    key = ("skills", path.parent.name)
+                else:
+                    continue
+                if key not in expected:
+                    continue
+                text = path.read_text(encoding="utf-8")
+                if path.suffix == ".toml":
+                    fields = tomllib.loads(text)
+                else:
+                    fields, _ = frontmatter.parse_frontmatter_document(
+                        text, str(path))
+                with self.subTest(path=str(path.relative_to(output))):
+                    self.assertEqual(fields["name"], key[1])
+                    self.assertEqual(fields["description"], expected[key])
+                seen.add(key)
+            self.assertEqual(seen, set(expected))
+
+
+# Everything a hand-written YAML or TOML f-string gets wrong: quotes of both
+# kinds, `": "` (a mapping), ` #` (a comment), backslashes, a `---` line, a
+# tab, a newline, non-ASCII and astral characters, and a trailing backslash.
+ADVERSARIAL_DESCRIPTION = (
+    'Answers "what should this start from": it\'s # not a comment, '
+    'C:\\path\\x, a --- rule,\ta tab,\na newline, '
+    'caf\u00e9 \u2713 \U0001f680, ends \\')

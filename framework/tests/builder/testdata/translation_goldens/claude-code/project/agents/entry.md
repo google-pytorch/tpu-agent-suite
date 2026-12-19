@@ -1,7 +1,7 @@
 ---
 name: entry
-description: Entry description
-tools: Read, Agent
+description: "Entry description"
+tools: "Read, Agent"
 background: false
 ---
 

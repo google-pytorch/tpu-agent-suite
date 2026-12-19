@@ -39,6 +39,8 @@ the repo and CI and is not shipped.
   skill files) and adds what every build has.
 - `dist_assets`: copies everything else into the output: runtime code,
   scripts, docs, requirements files and the install plan.
+- `output_checks`: parses what `translate` wrote (frontmatter, TOML, JSON)
+  and checks each agent and skill reads back as the manifest declares.
 - `verify`: the checks behind `compiler.py verify`.
 
 The names below are the public API. Use them instead of reaching into the
