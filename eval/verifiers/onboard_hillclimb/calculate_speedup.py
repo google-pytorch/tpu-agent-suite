@@ -150,8 +150,10 @@ _VALID_TABLE_CONCURRENCIES = {
 
 OUTPUT_TPS_KEYS: tuple[str, ...] = (
     "output_tps",
+    "output_tps_mean",
     "output_tokens_per_s",
     "output_tok_s",
+    "output_tok_s_mean",
     "output_throughput_tok_s",
     "throughput_tok_per_s",
     "throughput_tokens_per_s",
@@ -187,6 +189,7 @@ FAILED_REQUESTS_KEYS: tuple[str, ...] = (
     "failed_requests",
     "failed_prompts",
     "num_failed",
+    "failed_total",
     "errors",
 )
 
@@ -240,18 +243,26 @@ def _first(
     dicts: Iterable[dict[str, Any]],
     keys: Iterable[str],
     default: Any = None,
+    *,
+    skip_lists: bool = False,
 ) -> Any:
-    """Returns the first non-None value found across dicts and keys (avoids falsy 0 bugs)."""
+    """Returns the first non-None value across dicts and keys (optionally skipping lists)."""
     for d in dicts:
         for k in keys:
-            if d.get(k) is not None:
-                return d[k]
+            val = d.get(k)
+            if val is not None and not (skip_lists and isinstance(val, list)):
+                return val
     return default
 
 
 def _to_float(val: Any, default: float | None = None) -> float | None:
+    if isinstance(val, dict) and "mean" in val:
+        val = val["mean"]
     try:
-        return float(str(val).split()[0]) if val is not None else default
+        if val is None or isinstance(val, bool):
+            return default
+        out = float(str(val).split()[0])
+        return out if math.isfinite(out) else default
     except (ValueError, TypeError, IndexError):
         return default
 
@@ -259,13 +270,134 @@ def _to_float(val: Any, default: float | None = None) -> float | None:
 def _to_int(val: Any, default: int | None = None) -> int | None:
     if isinstance(val, list):
         return len(val)
+    if val is None or isinstance(val, bool):
+        return default
     if isinstance(val, str):
         m = re.search(r"\b(\d+)\b", val)
         return int(m.group(1)) if m else default
     try:
-        return int(round(float(val))) if val is not None else default
-    except (ValueError, TypeError):
+        fv = float(val)
+        return int(round(fv)) if math.isfinite(fv) else default
+    except (ValueError, TypeError, OverflowError):
         return default
+
+
+def _is_nonneg_finite_nums(vals: list[Any]) -> bool:
+    """True when `vals` is a non-empty list of finite non-negative numbers (excluding bool)."""
+    return bool(vals) and all(
+        isinstance(x, (int, float)) and not isinstance(x, bool)
+        and math.isfinite(x) and x >= 0 for x in vals)
+
+
+def _completed_replicate_list(val: Any) -> list[Any] | None:
+    """Returns replicate completed entries from a list or stat dict with `values`."""
+    if isinstance(val, list):
+        return val
+    if isinstance(val, dict) and isinstance(val.get("values"), list):
+        return val["values"]
+    return None
+
+
+def _parse_completed_count(val: Any) -> int | None:
+    """Extracts a completed-request count from scalars, lists, or stat dicts."""
+    if val is None:
+        return None
+    if isinstance(val, dict):
+        if isinstance(val.get("values"), list):
+            return _parse_completed_count(val["values"])
+        if "mean" in val:
+            fv = _to_float(val["mean"])
+            return int(round(fv)) if fv is not None else 0
+        return 0
+    if isinstance(val, list):
+        if _is_nonneg_finite_nums(val):
+            return int(round(sum(val)))
+        return len(val)
+    fv = _to_float(val)
+    if fv is not None:
+        return int(round(fv))
+    return _to_int(val, 0) or 0
+
+
+def _has_nonpositive_completed(vals: list[Any]) -> bool:
+    """Returns True if any replicate completed entry is missing, unparseable, non-finite, or <= 0."""
+    return any((cv := _to_float(x)) is None or cv <= 0.0 for x in vals)
+
+
+def _completed_shortfall(
+    completed_raw: Any,
+    completed: int,
+    num_prompts: int,
+) -> int:
+    """Returns dropped-request shortfall against `num_prompts` (per replicate for list inputs)."""
+    if num_prompts <= 0 or completed_raw is None:
+        return 0
+    rep_vals = _completed_replicate_list(completed_raw)
+    if rep_vals is not None:
+        if not rep_vals:
+            return num_prompts
+        shortfall = 0
+        for x in rep_vals:
+            cv = _to_float(x)
+            if cv is None or cv <= 0.0:
+                shortfall += num_prompts
+            elif cv < num_prompts:
+                shortfall += int(math.ceil(num_prompts - cv))
+        return shortfall
+    cv = _to_float(completed_raw)
+    if cv is not None:
+        if cv <= 0.0:
+            return num_prompts
+        if cv < num_prompts:
+            return int(math.ceil(num_prompts - cv))
+        return 0
+    if completed <= 0:
+        return num_prompts
+    if completed < num_prompts:
+        return num_prompts - completed
+    return 0
+
+
+def _parse_failed_count(val: Any) -> int:
+    """Conservatively extracts a failed-request count from scalars, lists, or stat/error dicts."""
+    if val is None:
+        return 0
+    if isinstance(val, bool):
+        return int(val)
+    if isinstance(val, float) and not math.isfinite(val):
+        return 1
+    if isinstance(val, dict):
+        if not val:
+            return 0
+        if isinstance(val.get("values"), list) or any(
+                k in val for k in ("max", "total", "sum", "mean")):
+            if isinstance(val.get("values"), list):
+                if val_count := _parse_failed_count(val["values"]):
+                    return val_count
+            for key in ("max", "total", "sum", "mean"):
+                if key in val and (count := _parse_failed_count(val[key])):
+                    return count
+            return 0
+        return sum(_parse_failed_count(v) for v in val.values())
+    if isinstance(val, list):
+        if not val:
+            return 0
+        if _is_nonneg_finite_nums(val):
+            total = sum(val)
+            return max(1, int(math.ceil(total))) if total > 0 else 0
+        return len(val)
+    fv = _to_float(val)
+    if fv is not None:
+        if fv < 0.0:
+            return 1
+        return max(1, int(math.ceil(fv))) if fv > 0.0 else 0
+    iv = _to_int(val)
+    if iv is not None and iv > 0:
+        return iv
+    if isinstance(val, str):
+        return (0 if val.strip().lower() in ("", "none", "null", "false",
+                                             "n/a", "na") else 1)
+    return 0
 
 
 def infer_regime_from_filename(text: str) -> str | None:
@@ -398,20 +530,16 @@ class BenchmarkRunMetrics:
         """Parses a benchmark result dictionary from vllm bench serve, summary, or raw JSON."""
         sources = _extract_json_sources(raw)
 
-        completed = (_to_int(
-            _first(sources, COMPLETED_REQUESTS_KEYS),
-            0,
-        ) or 0)
-        failed = (_to_int(
-            _first(sources, FAILED_REQUESTS_KEYS),
-            0,
-        ) or 0)
+        completed_raw = _first(sources, COMPLETED_REQUESTS_KEYS)
+        completed = _parse_completed_count(completed_raw) or 0
+        failed = _parse_failed_count(_first(sources, FAILED_REQUESTS_KEYS))
         num_prompts = (_to_int(
             _first(sources, TOTAL_REQUESTS_KEYS),
             0,
         ) or 0)
-        if failed == 0 and 0 < completed < num_prompts:
-            failed = num_prompts - completed
+        if failed == 0:
+            failed = _completed_shortfall(completed_raw, completed,
+                                          num_prompts)
 
         regime = (_infer_regime_from_sources(sources, completed)
                   or _first(sources, ("regime", ), default_regime))
@@ -429,7 +557,7 @@ class BenchmarkRunMetrics:
         ) or 0.0)
 
         output_tps = (_to_float(
-            _first(sources, OUTPUT_TPS_KEYS),
+            _first(sources, OUTPUT_TPS_KEYS, skip_lists=True),
             0.0,
         ) or 0.0)
         total_tps = _to_float(_first(sources, TOTAL_TPS_KEYS))
@@ -827,7 +955,7 @@ def load_runs_from_path(
                         r.concurrency = cell_conc
                     if completed is not None:
                         r.completed = completed
-                    r.failed = total_failed
+                    r.failed = max(r.failed, total_failed)
                     if r.output_tps > 0.0:
                         runs.append(r)
                 return runs
@@ -1273,6 +1401,19 @@ def resolve_raw_output_path(
         if base:
             candidates.extend(
                 _candidate_raw_paths(base, manifest_path, workspace))
+    if " (" in cleaned and cleaned.endswith(")"):
+        m_summary = re.search(r"\s+\(summary:\s*(\S.*?)\s*\)$", cleaned,
+                              re.IGNORECASE)
+        if m_summary:
+            candidates.extend(
+                _candidate_raw_paths(m_summary.group(1), manifest_path,
+                                     workspace))
+            base = cleaned[:m_summary.start()].strip()
+        else:
+            base = cleaned.rsplit(" (", 1)[0].strip()
+        if base:
+            candidates.extend(
+                _candidate_raw_paths(base, manifest_path, workspace))
     contained = [
         c for c in candidates if _is_within_allowed_roots(c, allowed_roots)
     ]
@@ -1331,31 +1472,15 @@ def _has_explicit_cell_shape(cell: dict[str, Any]) -> bool:
 def _metrics_failed_count(cell: dict[str, Any]) -> int:
     """Extracts a conservative failed-request count from nested `metrics.failed`."""
     metrics = cell.get("metrics")
-    if not isinstance(metrics, dict):
-        return 0
-    m_fail = metrics.get("failed")
-    if isinstance(m_fail, dict):
-        vals = m_fail.get("values")
-        if isinstance(vals, list) and vals:
-            val_sum = sum(
-                max(0, int(math.ceil(v))) for x in vals
-                if (v := _to_float(x, 0.0)) is not None and v > 0.0)
-            if val_sum > 0:
-                return val_sum
-        for key in ("max", "mean"):
-            fv = _to_float(m_fail.get(key), 0.0) or 0.0
-            if fv > 0.0:
-                return max(1, int(math.ceil(fv)))
-    elif m_fail is not None:
-        fv = _to_float(m_fail, 0.0) or 0.0
-        if fv > 0.0:
-            return max(1, int(math.ceil(fv)))
-    return 0
+    return (_parse_failed_count(metrics.get("failed")) if isinstance(
+        metrics, dict) else 0)
 
 
 def _aggregate_cell_request_counts(
     cell: dict[str, Any], ) -> tuple[int | None, bool, int]:
     """Returns (completed_sum_or_none, has_zero_completed, total_failed) across replicates."""
+    sources = _extract_json_sources(cell)
+    cell_num_prompts = _to_int(_first(sources, TOTAL_REQUESTS_KEYS), 0) or 0
     replicates = cell.get("replicates")
     if isinstance(replicates, list) and replicates:
         rep_dicts = [r for r in replicates if isinstance(r, dict)]
@@ -1365,44 +1490,51 @@ def _aggregate_cell_request_counts(
             has_zero_completed = False
             for rep in rep_dicts:
                 f_val = _first((rep, ), FAILED_REQUESTS_KEYS)
-                rep_failed = max(0, _to_int(f_val, 0) or 0)
+                rep_failed = _parse_failed_count(f_val)
                 c_val = _first((rep, ), COMPLETED_REQUESTS_KEYS)
-                rep_comp = (_to_int(c_val, 0)
-                            or 0) if c_val is not None else None
-                num_prompts = _to_int(_first(
-                    (rep, ), TOTAL_REQUESTS_KEYS), 0) or 0
+                rep_comp = _parse_completed_count(c_val)
+                num_prompts = (_to_int(_first((rep, ), TOTAL_REQUESTS_KEYS), 0)
+                               or cell_num_prompts)
                 if rep_comp is not None:
                     completed_vals.append(rep_comp)
-                    if rep_comp <= 0:
+                    rep_list = _completed_replicate_list(c_val)
+                    if rep_comp <= 0 or (rep_list is not None and
+                                         _has_nonpositive_completed(rep_list)):
                         has_zero_completed = True
-                    elif rep_failed == 0 and rep_comp < num_prompts:
-                        rep_failed = num_prompts - rep_comp
+                    if rep_failed == 0:
+                        rep_failed = _completed_shortfall(
+                            c_val, rep_comp, num_prompts)
                 total_failed += rep_failed
             if total_failed == 0:
-                total_failed = _metrics_failed_count(cell)
+                total_failed = (_parse_failed_count(
+                    _first(sources, FAILED_REQUESTS_KEYS))
+                                or _metrics_failed_count(cell))
             return (
                 sum(completed_vals) if completed_vals else None,
                 has_zero_completed,
                 total_failed,
             )
 
-    sources = _extract_json_sources(cell)
     comp_raw = _first(sources, COMPLETED_REQUESTS_KEYS)
-    comp = (_to_int(comp_raw, 0) or 0) if comp_raw is not None else None
+    comp = _parse_completed_count(comp_raw)
     has_zero_completed = comp is not None and comp <= 0
-    if not has_zero_completed and isinstance(cell.get("metrics"), dict):
+    comp_list = _completed_replicate_list(comp_raw)
+    if not has_zero_completed and comp_list is not None:
+        has_zero_completed = _has_nonpositive_completed(comp_list)
+    m_comp_vals: list[Any] | None = None
+    if isinstance(cell.get("metrics"), dict):
         m_comp = cell["metrics"].get("completed")
         if isinstance(m_comp, dict) and isinstance(m_comp.get("values"), list):
-            for x in m_comp["values"]:
-                cv = _to_float(x)
-                if cv is not None and cv <= 0.0:
-                    has_zero_completed = True
-                    break
+            m_comp_vals = m_comp["values"]
+    if not has_zero_completed and m_comp_vals is not None:
+        has_zero_completed = _has_nonpositive_completed(m_comp_vals)
     fail_raw = _first(sources, FAILED_REQUESTS_KEYS)
-    fail_f = _to_float(fail_raw, 0.0) or 0.0
-    failed = max(1, int(math.ceil(fail_f))) if fail_f > 0.0 else 0
+    failed = _parse_failed_count(fail_raw) or _metrics_failed_count(cell)
     if failed == 0:
-        failed = _metrics_failed_count(cell)
+        shortfall_src = (comp_raw if comp_list is not None else
+                         m_comp_vals if m_comp_vals is not None else comp_raw)
+        failed = _completed_shortfall(shortfall_src, comp or 0,
+                                      cell_num_prompts)
     return comp, has_zero_completed, failed
 
 
@@ -1433,7 +1565,7 @@ def _check_cell_health(
 
 def _extract_summary_cells(
         data: dict[str, Any]) -> tuple[list[Any] | None, str | None]:
-    """Extracts serving-summary cells from `cells: [...]` or singular `cell: {...}`."""
+    """Extracts serving-summary cells from `cells`, singular `cell`, or `points`."""
     if isinstance(data.get("cells"), list):
         return data["cells"], None
     if isinstance(data.get("cell"), dict):
@@ -1441,6 +1573,9 @@ def _extract_summary_cells(
         if outer_err is not None:
             return None, outer_err
         return [data["cell"]], None
+    if isinstance(data.get("points"), list) and any(
+            isinstance(x, dict) for x in data["points"]):
+        return data["points"], None
     return None, None
 
 
@@ -1848,14 +1983,14 @@ def verify_and_load_manifest(
             continue
 
         failed_val = _first((entry, ), FAILED_REQUESTS_KEYS)
-        if (failed_val is not None and _to_int(failed_val, 0) > 0) or str(
-                entry.get("status", "")).lower() == "failed":
+        if (_parse_failed_count(failed_val) > 0) or str(entry.get(
+                "status", "")).lower() == "failed":
             errors.append(
                 f"Rejected {stage} {regime} c={concurrency}: marked as failed in manifest"
             )
             continue
 
-        raw_tps = _first((entry, ), OUTPUT_TPS_KEYS)
+        raw_tps = _first((entry, ), OUTPUT_TPS_KEYS, skip_lists=True)
         claimed_tps = _to_float(raw_tps)
         if claimed_tps is None or claimed_tps <= 0.0:
             errors.append(

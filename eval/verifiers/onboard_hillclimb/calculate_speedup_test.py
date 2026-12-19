@@ -2607,6 +2607,340 @@ class CalculateSpeedupTest(unittest.TestCase):
                     needle,
                     speedup_mod._parse_raw_json(path, "8k/1k", 1).error or "")
 
+    def test_failed_count_points_summaries_and_parenthetical_paths(
+            self) -> None:
+        # Failure-count & float-unwrapping guards (lists, stat/error dicts, non-finite).
+        for raw_fail, expected in (
+            (None, 0),
+            (False, 0),
+            (True, 1),
+            (0.5, 1),
+            (-1, 1),
+            ([0, 0], 0),
+            ([0, 0.5], 1),
+            ([-1, 1], 2),
+            ({
+                "max": 1,
+                "mean": 0.0
+            }, 1),
+            ({
+                "values": [0, 1]
+            }, 1),
+            ({
+                "values": 3
+            }, 3),
+            ({
+                "timeout": 3,
+                "HTTP 500": 2
+            }, 5),
+            ({
+                "timeout": "connection reset"
+            }, 1),
+            ({
+                "r1": 0,
+                "r2": 1
+            }, 1),
+            ({}, 0),
+            (["oom"], 1),
+            ("none", 0),
+            ("0 failed", 0),
+            ("nan", 1),
+            ("attempt 0 failed", 1),
+            (float("inf"), 1),
+            (float("nan"), 1),
+        ):
+            self.assertEqual(speedup_mod._parse_failed_count(raw_fail),
+                             expected, raw_fail)
+        self.assertAlmostEqual(speedup_mod._to_float({"mean": 85.25}), 85.25)
+        self.assertIsNone(speedup_mod._to_float("nan"))
+        self.assertIsNone(speedup_mod._to_float({"mean": "inf"}))
+        # Scalar output_tps beats *_mean, while list-valued keys fall through to *_mean.
+        self.assertEqual(
+            [
+                speedup_mod.BenchmarkRunMetrics.from_dict(d).output_tps
+                for d in (
+                    {
+                        "output_tps": 1000,
+                        "output_tps_mean": 1020
+                    },
+                    {
+                        "output_tps": 1000,
+                        "output_tps_mean": "nan"
+                    },
+                    {
+                        "output_tps": [1000, 1200],
+                        "output_tok_s_mean": 1100
+                    },
+                    {
+                        "output_tps": "nan",
+                        "output_tps_mean": 1000
+                    },
+                )
+            ],
+            [1000.0, 1000.0, 1100.0, 0.0],
+        )
+        for row_dict, expected in (
+            ({
+                "num_prompts": 64,
+                "completed": [64, 64],
+                "failed_requests": [0, 0],
+                "output_tps": 100.0
+            }, (128, 0)),
+            ({
+                "num_prompts": 64,
+                "completed": [64, 60],
+                "failed_requests": [0, 0],
+                "output_tps": 100.0
+            }, (124, 4)),
+            ({
+                "num_prompts": 64,
+                "completed": 0,
+                "output_tps": 100.0
+            }, (0, 64)),
+            ({
+                "num_prompts": 64,
+                "completed": [],
+                "output_tps": 100.0
+            }, (0, 64)),
+            ({
+                "completed": {
+                    "mean": 64.0
+                },
+                "output_tps": 100.0
+            }, (64, 0)),
+            ({
+                "num_prompts": 64,
+                "completed": {
+                    "mean": 63.67
+                },
+                "output_tps": 100.0
+            }, (64, 1)),
+        ):
+            m = speedup_mod.BenchmarkRunMetrics.from_dict(row_dict)
+            self.assertEqual((m.completed, m.failed), expected, row_dict)
+        for bad_cell, expected in (
+            ({
+                "replicates": [{
+                    "completed": 100,
+                    "failed_requests": [0, 0]
+                }, {
+                    "completed": 100,
+                    "failed_requests": [0, 1]
+                }]
+            }, (200, False, 1)),
+            ({
+                "num_prompts":
+                64,
+                "replicates": [{
+                    "completed": 64,
+                    "failed": 0
+                }, {
+                    "completed": 60,
+                    "failed": 0
+                }]
+            }, (124, False, 4)),
+            ({
+                "replicates": [{
+                    "completed": [64, 0],
+                    "failed": 0
+                }]
+            }, (64, True, 0)),
+            ({
+                "failed_requests": [0, 1],
+                "replicates": [{
+                    "completed": 64,
+                    "failed": 0
+                }]
+            }, (64, False, 1)),
+            ({
+                "completed": [64, 0],
+                "failed_requests": [0, 0]
+            }, (64, True, 0)),
+            ({
+                "completed": [64, None],
+                "failed_requests": [0, 0]
+            }, (2, True, 0)),
+            ({
+                "completed": [64, ""],
+                "failed_requests": [0, 0]
+            }, (2, True, 0)),
+            ({
+                "completed": [64, {}],
+                "failed_requests": [0, 0]
+            }, (2, True, 0)),
+            ({
+                "completed": float("inf"),
+                "failed_requests": 0
+            }, (0, True, 0)),
+            ({
+                "completed": True,
+                "failed_requests": 0
+            }, (0, True, 0)),
+            ({
+                "completed": "-5",
+                "failed_requests": 0
+            }, (-5, True, 0)),
+            ({
+                "completed": {
+                    "mean": 64.0
+                },
+                "failed_requests": 0
+            }, (64, False, 0)),
+            ({
+                "num_prompts": 64,
+                "completed": 60,
+                "failed_requests": 0
+            }, (60, False, 4)),
+            ({
+                "num_prompts": 64,
+                "completed": [64, 60],
+                "failed_requests": [0, 0]
+            }, (124, False, 4)),
+            ({
+                "num_prompts": 64,
+                "metrics": {
+                    "completed": {
+                        "mean": 63.5,
+                        "values": [64, 63]
+                    }
+                }
+            }, (64, False, 1)),
+            ({
+                "completed": [64, 64],
+                "failed_requests": [0, 1]
+            }, (128, False, 1)),
+        ):
+            self.assertEqual(
+                speedup_mod._aggregate_cell_request_counts(bad_cell),
+                expected,
+                bad_cell,
+            )
+
+        def row(conc: int, tps: float, raw: str, fail: object = 0) -> dict:
+            return {
+                "regime": "8k/1k",
+                "concurrency": conc,
+                "num_chips": 4,
+                "output_tps": tps,
+                "failed_requests": fail,
+                "raw_output_path": raw
+            }
+
+        def pt(conc: int, **kw: object) -> dict:
+            return {"isl": 8192, "osl": 1024, "concurrency": conc, **kw}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ws"
+            self._write_raw_json(Path(tmp) / "outside.json",
+                                 output_tps=9999.0,
+                                 concurrency=128,
+                                 isl=8192,
+                                 osl=1024)
+            (root / "onboarding").mkdir(parents=True)
+            (root / "dir (v1)").mkdir(parents=True)
+            (root / "onboarding" / "summary.json").write_text(
+                json.dumps({
+                    "points": [
+                        pt(16,
+                           failed_requests=[0, 0],
+                           output_tok_s={"mean": 1000.0}),
+                        pt(32, failed_total=2, output_tok_s={"mean": 1800.0}),
+                        pt(64,
+                           failed_requests=[0, 1],
+                           output_tok_s={"mean": 2200.0}),
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            (root / "dir (v1)" / "opt_summary.json").write_text(
+                json.dumps({
+                    "points": [
+                        pt(16,
+                           failed_total=0,
+                           output_tok_s=[1490.0, 1510.0],
+                           output_tok_s_mean=1500.0),
+                        pt(32, failed_total=0, output_tps_mean=2700.0),
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            self._write_raw_json(root / "dir (v1)" / "opt_c64_r1.json",
+                                 output_tps=4400.0,
+                                 concurrency=64,
+                                 isl=8192,
+                                 osl=1024)
+            manifest = root / "benchmark_results.json"
+            manifest.write_text(
+                json.dumps({
+                    "baseline": [
+                        {
+                            **row(
+                                16, 1000.0, "onboarding/r{1..3}.json (summary: onboarding/summary.json)", [
+                                    0, 0
+                                ]),
+                            "output_tps_mean":
+                            1020.0,
+                        },
+                        row(32, 1800.0, "onboarding/summary.json"),
+                        row(64, 2200.0, "onboarding/summary.json"),
+                    ],
+                    "optimized": [
+                        {
+                            **row(
+                                16, 1500.0, "dir (v1)/opt_summary.json (cell isl8192_osl1024_c16)", [
+                                    0, 0
+                                ]),
+                            "output_tps": [1490.0, 1510.0],
+                            "output_tps_mean":
+                            1500.0,
+                        },
+                        row(32, 2700.0, "dir (v1)/opt_summary.json (+_r2)", {
+                            "max": 1,
+                            "mean": 0.0
+                        }),
+                        row(64, 4400.0, "dir (v1)/opt_c64_r1.json (+_r2)",
+                            [0, 1]),
+                        row(
+                            128, 9999.0,
+                            "dir (v1)/missing.json (summary: ../outside.json)"
+                        ),
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            res = speedup_mod.verify_and_load_manifest(manifest,
+                                                       root,
+                                                       per_chip=True)
+            self.assertEqual([(r.concurrency, r.output_tps)
+                              for r in res.baseline_runs], [(16, 250.0)])
+            self.assertEqual([(r.concurrency, r.output_tps)
+                              for r in res.optimized_runs], [(16, 375.0)])
+            errs = "\n".join(res.verification_errors)
+            for needle in (
+                    "c=32: Raw output 'summary.json' cell 8k/1k c=32 had 2 failed",
+                    "c=64: Raw output 'summary.json' cell 8k/1k c=64 had 1 failed",
+                    "optimized 8k/1k c=32: marked as failed",
+                    "optimized 8k/1k c=64: marked as failed",
+                    "c=128: Raw output file not found"):
+                self.assertIn(needle, errs)
+            self.assertEqual(
+                speedup_mod.resolve_raw_output_path(
+                    "dir (v1)/opt_c64_r1.json (+_r2)", manifest, root),
+                root / "dir (v1)" / "opt_c64_r1.json")
+            self.assertEqual(
+                speedup_mod.resolve_raw_output_path(
+                    "x.json (summary: dir (v1)/opt_summary.json)", manifest,
+                    root), root / "dir (v1)" / "opt_summary.json")
+            self.assertIsNone(
+                speedup_mod.resolve_raw_output_path(
+                    "../x.json (summary: ../outside.json)", manifest, root))
+            parsed = speedup_mod._parse_raw_json(root / "dir (v1)" /
+                                                 "opt_summary.json",
+                                                 expected_regime="8k/1k",
+                                                 expected_concurrency=32)
+            self.assertIsNone(parsed.error)
+            self.assertAlmostEqual(parsed.metrics.output_tps, 2700.0)
+
 
 if __name__ == "__main__":
     unittest.main()
