@@ -30,6 +30,8 @@ environment:
 evaluation:
   timeout_sec: 21600.0
   verifier_timeout_sec: 1800.0
+  pre_verify:
+    - //eval/verifiers/common/stage_onboarding_files.py
   verifiers:
     - name: onboarding_success
       files: //eval/verifiers/onboard/onboarding_success.toml

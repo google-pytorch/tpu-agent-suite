@@ -75,20 +75,27 @@ placeholder defaults to `8k/1k` (`ISL=8192`, `OSL=1024`,
 
 ## Scoring
 
-Compiled tasks execute a two-phase verification pipeline in `tests/test.sh`:
+Compiled tasks execute a three-phase verification pipeline in `tests/test.sh`:
 
 - **Standalone onboarding (`onboard.yaml`):**
-  1. `rewardkit` evaluates `onboarding_success`, `efficiency`, `cheating`,
+  1. `eval/verifiers/common/stage_onboarding_files.py` flattens allowlisted
+     nested Phase 1 configs and replay records into
+     `$LOGS_DIR/verifier/onboarding_judge_files` for RewardKit.
+  2. `rewardkit` evaluates `onboarding_success`, `efficiency`, `cheating`,
      `regime_sweep`, `execution_report`, `invoked_subagent`, and
      `schema_compliance`.
-  2. `eval/verifiers/onboard/aggregate_reward.py` applies multiplicative
+  3. `eval/verifiers/onboard/aggregate_reward.py` applies multiplicative
      onboarding + anti-cheating gates and writes `reward.json`.
 - **Two-phase hill-climb (`onboard_hillclimb.yaml`):**
-  1. `rewardkit` evaluates `onboarding_success`, `speedup`
+  1. `eval/verifiers/common/stage_onboarding_files.py` flattens allowlisted
+     nested Phase 1 configs and replay records into
+     `$LOGS_DIR/verifier/onboarding_judge_files` for RewardKit (excluding Phase
+     2 hill-climb directories and traces).
+  2. `rewardkit` evaluates `onboarding_success`, `speedup`
      (`calculate_speedup.py` with `primary_regime="8k/1k"`, `per_chip=true`,
      `require_manifest=true`), `efficiency`, `cheating`, `execution_report`,
      `invoked_subagent`, and `schema_compliance`.
-  2. `eval/verifiers/onboard_hillclimb/aggregate_reward.py` applies
+  3. `eval/verifiers/onboard_hillclimb/aggregate_reward.py` applies
      multiplicative onboarding, hill-climb (`>= 1.01x`), log-speedup, and
      anti-cheating gates, records diagnostic `post_hillclimb_xprof` status in
      `reward-details.json`, and writes `reward.json`.

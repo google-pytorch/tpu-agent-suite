@@ -23,9 +23,8 @@ judge = "vertex_ai/gemini-4-neon"
 reasoning_effort = "high"
 atif-trajectory = "/logs/agent/trajectory.json"
 # Read top-level files from the specialist artifact directories staged under
-# /logs/artifacts/ (falling back to top-level /logs/artifacts only when no
-# specialist artifact directory is used). tpu-serving-bench is where the
-# serving tpu-agent routes for a serve_pending onboarding writes its reports.
+# /logs/artifacts/ plus the flattened nested Phase 1 staging directory
+# populated by stage_onboarding_files.py (rewardkit is non-recursive).
 files = [
   "/logs/artifacts/tpu-model-onboarding",
   "/logs/artifacts/tpu-serving-bench",
@@ -33,6 +32,7 @@ files = [
   "/logs/artifacts/tpu-kernel-development",
   "/logs/artifacts/tpu-performance-optimization",
   "/logs/artifacts",
+  "/logs/verifier/onboarding_judge_files",
 ]
 timeout = 600
 

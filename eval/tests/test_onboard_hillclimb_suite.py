@@ -297,6 +297,7 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                     schema_src,
                 )
                 test_sh = (tests / "test.sh").read_text("utf-8")
+                self.assertIn("stage_onboarding_files.py", test_sh)
                 self.assertIn("aggregate_reward.py", test_sh)
                 onboarding_judge = tomllib.loads(
                     (tests / "onboarding_success" /
@@ -304,6 +305,8 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                 judge_files = onboarding_judge["judge"]["files"]
                 self.assertIn("/logs/artifacts/onboarding", judge_files)
                 self.assertIn("/logs/artifacts", judge_files)
+                self.assertIn("/logs/verifier/onboarding_judge_files",
+                              judge_files)
                 self.assertNotIn("/logs/artifacts/hillclimb", judge_files)
                 self.assertNotIn("/logs/artifacts/tpu-diagnostics",
                                  judge_files)
@@ -312,6 +315,17 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                 self.assertNotIn(
                     "/logs/artifacts/tpu-performance-optimization",
                     judge_files)
+
+        for slug in ONBOARD_CASES:
+            tests = self.out_dir / slug / "tests"
+            with self.subTest(task=slug):
+                self.assertIn("stage_onboarding_files.py",
+                              (tests / "test.sh").read_text("utf-8"))
+                onboard_judge = tomllib.loads(
+                    (tests / "onboarding_success" /
+                     "judge.toml").read_text("utf-8"))
+                self.assertIn("/logs/verifier/onboarding_judge_files",
+                              onboard_judge["judge"]["files"])
 
     def test_compiled_speedup_and_test_sh_end_to_end(self) -> None:
         tests_dir = (self.out_dir / "onboard-hillclimb-gemma-4-26b-a4b-it" /
@@ -435,6 +449,11 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
             (logs / "artifacts" / "hillclimb" / "xprof").mkdir(parents=True)
             (logs / "artifacts" / "hillclimb" / "xprof" /
              "trace.xplane.pb").write_bytes(b"xplane")
+            (logs / "artifacts" / "tpu-serving-bench" /
+             "onboard-1").mkdir(parents=True)
+            (logs / "artifacts" / "tpu-serving-bench" / "onboard-1" /
+             "serving_bench_request.json").write_text('{"mode": "bench"}',
+                                                      encoding="utf-8")
             (logs / "artifacts" / "xprof_bottlenecks_and_gaps.md").write_text(
                 "x" * 150, encoding="utf-8")
             fake_bin.mkdir()
@@ -484,6 +503,10 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                            capture_output=True)
             r_slow = json.loads(
                 (logs / "verifier" / "reward.json").read_text("utf-8"))
+            self.assertTrue(
+                (logs / "verifier" / "onboarding_judge_files" /
+                 "tpu-serving-bench__onboard-1__serving_bench_request.json"
+                 ).is_file())
             self.assertEqual(r_slow["hillclimb_success"], 0.0)
             self.assertEqual(r_slow["speedup_score"], 0.0)
             self.assertEqual(r_slow["reward"], 0.3)

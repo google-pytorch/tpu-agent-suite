@@ -179,6 +179,7 @@ class OnboardSglangSuiteTest(unittest.TestCase):
             "efficiency/framework_directed_penalty.py",
             "invoked_subagent/invoked_subagent.py",
             "schema_compliance/schema_compliance.py",
+            "stage_onboarding_files.py",
             "aggregate_reward.py",
             "reward.toml",
             "test.sh",
@@ -199,7 +200,12 @@ class OnboardSglangSuiteTest(unittest.TestCase):
                 self.assertIn('name = "sglang_server_on_tpu"', onboarding_toml)
                 self.assertNotIn('name = "vllm_server_on_tpu"',
                                  onboarding_toml)
+                self.assertIn(
+                    "/logs/verifier/onboarding_judge_files",
+                    tomllib.loads(onboarding_toml)["judge"]["files"],
+                )
                 test_sh = (tests_dir / "test.sh").read_text("utf-8")
+                self.assertIn("stage_onboarding_files.py", test_sh)
                 self.assertIn("aggregate_reward.py", test_sh)
 
 

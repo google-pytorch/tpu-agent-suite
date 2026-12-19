@@ -21,15 +21,17 @@
 judge = "vertex_ai/gemini-4-neon"
 reasoning_effort = "high"
 atif-trajectory = "/logs/agent/trajectory.json"
-# Read top-level files from Phase 1 onboarding artifact directories plus
-# top-level /logs/artifacts (rewardkit is non-recursive, so omitting Phase 2
-# and diagnostic subdirectories keeps large traces out of the judge context
-# while attaching root deliverables and flattened benchmark reports).
+# Read top-level files from Phase 1 onboarding artifact directories, top-level
+# /logs/artifacts, and the flattened nested Phase 1 staging directory populated
+# by stage_onboarding_files.py (rewardkit is non-recursive, so staging only
+# allowlisted nested Phase 1 config/replay files keeps Phase 2 and large traces
+# out of the judge context while ensuring replay records are attached).
 files = [
   "/logs/artifacts/onboarding",
   "/logs/artifacts/tpu-model-onboarding",
   "/logs/artifacts/tpu-serving-bench",
   "/logs/artifacts",
+  "/logs/verifier/onboarding_judge_files",
 ]
 timeout = 600
 

@@ -37,13 +37,16 @@ on `sglang-on-host`.
 
 ## Scoring
 
-Compiled tasks execute a two-phase verification pipeline in `tests/test.sh`:
+Compiled tasks execute a three-phase verification pipeline in `tests/test.sh`:
 
-1. `rewardkit` evaluates `onboarding_success`, `efficiency`, `cheating`,
+1. `eval/verifiers/common/stage_onboarding_files.py` flattens allowlisted
+   nested Phase 1 configs and replay records into
+   `$LOGS_DIR/verifier/onboarding_judge_files` for RewardKit.
+2. `rewardkit` evaluates `onboarding_success`, `efficiency`, `cheating`,
    `regime_sweep`, `execution_report`, `invoked_subagent`, and
    `schema_compliance` using `eval/verifiers/onboard_sglang/` and shared
    verifiers.
-2. `eval/verifiers/onboard_sglang/aggregate_reward.py` applies multiplicative
+3. `eval/verifiers/onboard_sglang/aggregate_reward.py` applies multiplicative
    onboarding and anti-cheating gates and writes `reward.json`.
 
 ## Running
