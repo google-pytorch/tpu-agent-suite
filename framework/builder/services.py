@@ -14,13 +14,17 @@
 """Shared services: runtime capabilities a skill or agent opts into.
 
 A service is something the runtime offers that only some prose units use,
-such as compute access. Only the units that use a service get its guidance.
+such as compute access or the session journal. Only the units that use a
+service get its guidance.
 
-A unit opts in one of two ways:
-
-- It declares `services` in its frontmatter. The list is the whole answer:
-  `services: []` opts a unit with a shell out of everything.
-- It leaves `services` out, and gets every service its tools can use.
+- An agent declares the services it uses in its frontmatter, such as
+  `services: [compute, journal]`. An agent that leaves `services` out uses
+  none: a shell alone doesn't mean the agent runs compute or experiments, and
+  every agent that got the guidance without using it would pay for it on
+  every dispatch.
+- A skill, and the agent twin built from it, may declare `services` too, and
+  the list is the whole answer (`services: []` opts out of everything). A
+  skill that leaves it out gets every service its tools can use.
 
 Declaring a service the unit's tools cannot use, or one that does not
 exist, fails the build.
@@ -31,7 +35,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
-from framework import harnesses, utils
+from framework import utils
 
 
 @dataclasses.dataclass(frozen=True)
@@ -45,50 +49,50 @@ class Service:
 SERVICES: dict[str, Service] = {
     # Every compute command is a `{{runtime}} compute ...` shell call.
     "compute": Service("compute", frozenset({"shell"})),
+    # The run's experiment journal, written with `{{runtime}} journal ...`;
+    # for units that form and test hypotheses, not lookups or bookkeeping.
+    "journal": Service("journal", frozenset({"shell"})),
 }
 
 
-def _skill_tools(skill: dict[str, Any]) -> set[str] | None:
-    """The tools a skill declares, or None when it leaves them unrestricted.
+def _unit_tools(unit: dict[str, Any], kind: str) -> set[str] | None:
+    """The tools `unit` lists, or None for a skill that lists none.
 
     A skill that omits `tools` may use every tool, unlike an agent, for which
     an empty list grants none.
     """
-    return set(skill["tools"]) if skill.get("tools") else None
+    tools = unit.get("tools") or []
+    if kind == "skill" and not tools:
+        return None
+    return set(tools)
 
 
-def _can_use(service: Service, tools: set[str] | None) -> bool:
-    return tools is None or service.requires_tools <= tools
+def has_shell(unit: dict[str, Any], kind: str) -> bool:
+    """Whether `unit` has a shell; a skill that lists no tools has one."""
+    tools = _unit_tools(unit, kind)
+    return tools is None or "shell" in tools
 
 
-def resolve(unit: dict[str, Any],
-            kind: str,
-            harness: str | None = None) -> frozenset[str]:
+def resolve(unit: dict[str, Any], kind: str) -> frozenset[str]:
     """The services `unit` uses.
 
     `kind` is "skill" or "agent". A declared `services` list is returned as
-    is. Otherwise the unit gets every service its tools can use. For a skill,
-    that includes a harness that cannot limit a skill's tools (no
-    `skill_tool_limits`), since the tools are all there anyway.
+    is. Otherwise an agent uses none, and a skill gets every service the
+    tools it lists can use: all of them if it lists none. This holds on a
+    harness that can't enforce a skill's `tools` too, since a skill that
+    leaves a tool out isn't written to use it.
     """
     if "services" in unit:
         return frozenset(unit["services"])
-    if kind == "skill":
-        tools = _skill_tools(unit)
-        adaptor = harnesses.get(harness) if harness else None
-        if adaptor is not None and not adaptor.capabilities.skill_tool_limits:
-            tools = None
-    else:
-        tools = set(unit.get("tools") or [])
+    if kind != "skill":
+        return frozenset()
+    tools = _unit_tools(unit, kind)
     return frozenset(name for name, service in SERVICES.items()
-                     if _can_use(service, tools))
+                     if tools is None or service.requires_tools <= tools)
 
 
-def reaches(manifest: dict[str, Any],
-            unit: dict[str, Any],
-            kind: str,
-            service: str,
-            harness: str | None = None) -> bool:
+def reaches(manifest: dict[str, Any], unit: dict[str, Any], kind: str,
+            service: str) -> bool:
     """Whether `unit`, or anything it delegates to, uses `service`.
 
     Follows `delegates` transitively. A name that is a skill is resolved as
@@ -103,7 +107,7 @@ def reaches(manifest: dict[str, Any],
         if current["name"] in seen:
             continue
         seen.add(current["name"])
-        if service in resolve(current, current_kind, harness):
+        if service in resolve(current, current_kind):
             return True
         for name in current.get("delegates", []):
             if name in skills:
@@ -131,8 +135,7 @@ def check_declared(unit: dict[str, Any], kind: str) -> None:
         raise utils.TpuAgentSuiteError(
             f"{label} declares unknown services {unknown}; known services:"
             f" {sorted(SERVICES)}")
-    tools = _skill_tools(unit) if kind == "skill" else set(
-        unit.get("tools") or [])
+    tools = _unit_tools(unit, kind)
     if tools is None:
         return
     for name in declared:

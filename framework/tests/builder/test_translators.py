@@ -459,7 +459,7 @@ class TestContractSchemaTemplates(unittest.TestCase):
                                  self._result_contract(empty))
 
     def test_compute_without_backends_is_a_build_error(self):
-        agent = {"name": "worker", "tools": ["shell"]}
+        agent = {"name": "worker", "tools": ["shell"], "services": ["compute"]}
         with mock.patch.object(prompt_contracts.compute,
                                "describe_backends",
                                return_value={}):
@@ -490,24 +490,6 @@ class TestContractSchemaTemplates(unittest.TestCase):
                 agent,
                 "claude-code",
                 package_dir=pathlib.Path(tmp))
-
-    def test_only_a_unit_with_a_shell_is_told_to_keep_the_journal(self):
-        """A skill that lists no tools counts as having a shell."""
-        manifest = {"name": "pkg", "version": "1.0.0"}
-        section = "## Session journal"
-        for tools, expected in ((["shell"], True), (["read"], False)):
-            with self.subTest(agent_tools=tools):
-                agent = {"name": "worker", "tools": tools, "delegates": []}
-                self.assertEqual(
-                    section in prompt_contracts.agent_execution_contract(
-                        manifest, agent, "claude-code"), expected)
-        for tools, expected in (([], True), (["read", "shell"], True),
-                                (["read"], False)):
-            with self.subTest(skill_tools=tools):
-                skill = {"name": "entry", "tools": tools, "delegates": []}
-                self.assertEqual(
-                    section in prompt_contracts.skill_package_contract(
-                        manifest, skill, "claude-code"), expected)
 
 
 class TestCopyAssetExclusions(unittest.TestCase):

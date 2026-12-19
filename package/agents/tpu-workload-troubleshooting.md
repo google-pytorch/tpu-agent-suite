@@ -11,6 +11,7 @@ tools:
   - read
   - shell
   - write
+services: [journal]
 accepts: schemas/troubleshoot-request.json
 produces: schemas/troubleshoot-result.json
 delegates:

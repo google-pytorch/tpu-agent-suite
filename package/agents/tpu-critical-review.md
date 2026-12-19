@@ -13,6 +13,7 @@ tools:
   - read
   - write
   - shell
+services: [compute, journal]
 accepts: schemas/review-request.json
 produces: schemas/review-result.json
 delegates:

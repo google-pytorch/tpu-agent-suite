@@ -8,6 +8,7 @@ tools:
   - read
   - shell
   - write
+services: [compute, journal]
 accepts: schemas/profiling-request.json
 produces: schemas/profiling-result.json
 delegates: []

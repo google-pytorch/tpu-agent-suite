@@ -145,8 +145,9 @@ same session, it reuses the run it already created.
   state (`~/.tpu-agent-suite/campaigns/`, including `campaign.db`, `sealed_jobs/`,
   and campaign directories) for every workspace. It asks for confirmation first.
 - `journal` keeps the run's experiment journal, `journal.jsonl` and its
-  rendering `experiment.md`, beside `artifacts/`. Every agent with a shell is
-  told to use it by its generated contract.
+  rendering `experiment.md`, beside `artifacts/`. Agents that declare the
+  `journal` service, and skills with a shell, are told to use it by their
+  generated contract.
 - `items` keeps the run's delegated work in `items/items.json` and one
   `StateChange` record per write in `items/events.jsonl`, beside `artifacts/`.
   Its lock is `~/.tpu-agent-suite/runs/.<run_id>.items.lock`, outside `items/`.

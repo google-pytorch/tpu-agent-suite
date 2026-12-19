@@ -13,6 +13,7 @@ tools:
   - read
   - write
   - shell
+services: [compute, journal]
 accepts: schemas/perf-triage-request.json
 produces: schemas/perf-triage-result.json
 delegates:

@@ -20,6 +20,7 @@ tools:
   - read
   - write
   - shell
+services: [compute, journal]
 accepts: schemas/serving-bench-request.json
 produces: schemas/serving-bench-result.json
 delegates:

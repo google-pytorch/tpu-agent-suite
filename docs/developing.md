@@ -319,11 +319,17 @@ Adding one agent to a domain that already exists:
    wait/logs/artifacts) or session-journal instructions. The compiler adds
    both for you:
 
-   - **Compute:** added to every agent or skill that uses compute. By default
-     that's any whose `tools` include `shell`; set `services: []` in the
-     frontmatter to opt out. `lint`'s `generic-compute-prose` check flags
-     compute instructions you wrote yourself.
-   - **Journal:** added to every agent or skill whose `tools` include `shell`.
+   - **Compute:** added to every agent or skill that uses compute. An agent
+     uses it only when its frontmatter says `services: [compute]`; a skill
+     uses it whenever its `tools` include `shell` (or it lists none), unless
+     it sets `services: []`. `lint`'s `compute-opt-in` check flags an agent
+     whose instructions or references run `{{runtime}} compute` without
+     declaring it, and `generic-compute-prose` flags compute instructions you
+     wrote yourself.
+   - **Journal:** added to every agent that declares `services: [journal]`
+     (declare it when the agent forms and tests hypotheses, not for lookups
+     or bookkeeping), and to every skill whose `tools` include `shell` (or
+     it lists none), unless it sets `services: []`.
 
 2. **Nothing to register; place scripts and references under their `<family>/` directory.**
    The compiler finds an agent by following `delegates` from the released

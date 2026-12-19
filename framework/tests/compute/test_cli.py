@@ -1120,7 +1120,8 @@ class TestContractGeneration(unittest.TestCase):
                 "version": "1.0.0"
             }, {
                 "name": "worker",
-                "tools": ["shell"]
+                "tools": ["shell"],
+                "services": ["compute"]
             }, "claude-code")
         self.assertIn("## Accelerator Compute Access", section)
         job_lines = " ".join(line for line in section.splitlines()

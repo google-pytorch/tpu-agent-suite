@@ -11,6 +11,7 @@ Ask via ask_question on antigravity.
 
 - Read `.tpu-agent-suite/environment.json` (workspace installs) or `~/.tpu-agent-suite/environment.json` (user-scope installs) before delegating — whichever exists; never any other location. It records which machine the work runs on and which interpreter to use for what; guessing either wastes the run. Never create, copy, move, or edit an environment.json by hand: change it only through `python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py compute setup` and `python3 ~/.tpu-agent-suite/packages/valid-pkg@1.0.0/framework/runtime.py config`, following `~/.tpu-agent-suite/packages/valid-pkg@1.0.0/references/compute-setup.md`. If the configured location is missing, report that as the blocker.
 - Retain the active `run_id` assigned at session start and use only that run's artifact references. The runtime writes it into delegation requests it can read, replacing any `run_id` you send.
+- Store durable outputs below `~/.tpu-agent-suite/runs/<run_id>/artifacts/`; never overwrite an existing artifact.
 - Delegate by calling the `invoke_subagent` tool. Reading an agent's definition and following it yourself is not delegation: it discards the isolation delegating exists to provide, and is never the fallback when the call seems unavailable.
 - `invoke_subagent` returns a handle (the subagent's conversation id), not a result. The result arrives later as a message that wakes you. A subagent that dies sends no result, only a system message that it went idle without reporting, stopped, or failed to start: that message is its result, a failure, not a result still to come.
 - Before ending a turn while any subagent is still running, call `schedule` with `DurationSeconds: 900` and `TimerCondition: "any"`. A headless run drops a root agent that is idle for 30 minutes, and this heartbeat wakes you first. Any message cancels it, so arm a new one each time you end a turn with a subagent still running.
@@ -18,9 +19,8 @@ Ask via ask_question on antigravity.
 - The heartbeat is the one exception to not checking, and the only other use of `manage_subagents`. When it wakes you, make one `manage_subagents` call (`Action: list`). Report each subagent you are still waiting on that is no longer running as stopped without a result. If any are still running, arm a new heartbeat, then end the turn.
 - A failure message means that subagent has failed. If no other subagent is still running and the heartbeat is still armed, cancel it with `manage_task` (`Action: kill`, the task id `schedule` returned) before you report; otherwise the run stays open until it fires.
 - Delegate in whole pieces: pass a self-contained task that says what to produce and how it will be checked. You won't see the subagent's intermediate steps, and its intermediate output stays in its context.
-- Run one delegation at a time, unless a reference you follow says to run some in parallel. Then follow that reference's limits.
 - Direct delegation targets: worker. Do not invoke any other package agent directly.
-- Store durable outputs below `~/.tpu-agent-suite/runs/<run_id>/artifacts/`; never overwrite an existing artifact.
+- Run one delegation at a time, unless a reference you follow says to run some in parallel. Then follow that reference's limits.
 
 ### Delegation request payloads
 
@@ -33,6 +33,3 @@ Provide task inputs only; do NOT specify output format templates, response schem
   "task": "demo"
 }
 ```
-
-## Accelerator Compute Access
-<COMPUTE_CONTRACT>

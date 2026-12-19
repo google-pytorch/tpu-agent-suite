@@ -12,6 +12,7 @@ tools:
   - read
   - write
   - shell
+services: [compute]
 accepts: schemas/code-stack-request.json
 produces: schemas/code-stack-result.json
 references:

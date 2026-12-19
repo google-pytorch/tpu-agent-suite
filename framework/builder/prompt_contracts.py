@@ -145,31 +145,6 @@ def delegation_payloads(
     return "\n".join(lines).strip()
 
 
-def compute_backends() -> str:
-    """One line per registered compute backend and its flags.
-
-    Read from the registry, so the contract never names a backend the build
-    doesn't have.
-    """
-    required = compute.describe_required_flags()
-    lines = []
-    for name, flags in compute.describe_backends().items():
-        needed = required.get(name, set())
-        rendered = " ".join(f"`{flag} <value>`" +
-                            ("" if flag in needed else " (optional)")
-                            for flag in flags)
-        lines.append(
-            f"- `{name}`: {rendered or '(no backend-specific flags)'}")
-    return "\n".join(lines)
-
-
-def _has_shell(unit: dict[str, Any], kind: str) -> bool:
-    """Whether the unit has a shell; a skill that lists no tools has one."""
-    if kind == "skill":
-        return not unit.get("tools") or "shell" in unit["tools"]
-    return "shell" in (unit.get("tools") or [])
-
-
 @dataclasses.dataclass(frozen=True)
 class _Unit:
     """A skill or agent, and what its contract is built from."""
@@ -186,6 +161,7 @@ class _Unit:
     example: Any
     payloads: str
     uses_compute: bool
+    uses_journal: bool
     root: bool
     runtime: str
     package_tag: str
@@ -206,8 +182,10 @@ def _read_unit(
     produces = unit.get("produces") or ""
     statuses, status_rules, completed_needs_artifact = result_facts(
         load_produces_schema(package_dir, produces))
-    services_used = (services.resolve(unit, "skill", harness)
-                     if kind == "skill" else services.resolve(unit, "agent"))
+    root = kind == "skill" or harness_rules.is_root_agent(manifest, unit)
+    # A skill's twin carries the skill's frontmatter, so it opts in the way
+    # the skill does.
+    services_used = services.resolve(unit, "skill" if root else "agent")
     uses_compute = "compute" in services_used
     # Like a harness that can't delegate: compute guidance this build can't
     # back is an error, not text.
@@ -232,8 +210,9 @@ def _read_unit(
         payloads=delegation_payloads(manifest, delegates, package_dir,
                                      agent_prefix),
         uses_compute=uses_compute,
+        uses_journal="journal" in services_used,
         # A skill, or a skill's agent twin, is where the run starts.
-        root=kind == "skill" or harness_rules.is_root_agent(manifest, unit),
+        root=root,
         runtime=runtime,
         package_tag=package_tag,
         package_path=package_path,
@@ -263,17 +242,19 @@ _TAGS: dict[str, Callable[[_Unit], bool]] = {
     "heartbeat":
     lambda u: u.root and u.idle_limit_s is not None,
     "shell":
-    lambda u: _has_shell(u.unit, u.kind),
+    lambda u: services.has_shell(u.unit, u.kind),
     "delegates":
     lambda u: bool(u.delegates),
     "payloads":
     lambda u: bool(u.payloads),
     "compute":
     lambda u: u.uses_compute,
+    "journal":
+    lambda u: u.uses_journal,
     # Covers the skill's whole delegation tree.
     "reaches-compute":
-    lambda u: u.kind == "skill" and services.reaches(
-        u.manifest, u.unit, "skill", "compute", u.harness),
+    lambda u: u.kind == "skill" and services.reaches(u.manifest, u.unit,
+                                                     "skill", "compute"),
     "accepts":
     lambda u: _is_agent(u) and bool(u.unit.get("accepts")),
     "produces":
@@ -298,8 +279,6 @@ _VALUES: dict[str, Callable[[_Unit], str]] = {
     lambda u: u.unit["name"],
     "runtime":
     lambda u: u.runtime,
-    "package_tag":
-    lambda u: u.package_tag,
     "runs_home":
     lambda u: paths.RUNS_HOME_SPELLING,
     "home":
@@ -333,8 +312,6 @@ _VALUES: dict[str, Callable[[_Unit], str]] = {
     lambda u: "|".join(journal.KINDS),
     "compute_cmd":
     lambda u: f"{u.runtime} compute --package {u.package_tag}",
-    "compute_backends":
-    lambda u: compute_backends(),
     # `wait` has its own line: it takes its own flags, and its point -- use
     # it instead of a sleep loop -- is lost in a list of action names.
     "job_actions":

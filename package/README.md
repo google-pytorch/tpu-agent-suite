@@ -53,6 +53,7 @@ To make your existing AGY Agent compatible with the framework, restructure it to
    * **`accepts`**: Relative path to the input contract schema in `schemas/`.
    * **`produces`**: Relative path to the output contract schema in `schemas/`.
    * **`delegates`**: List of subagent names this agent may invoke (empty `[]` for leaf agents).
+   * **`services`**: Shared runtime services the agent uses, e.g. `[compute, journal]`. An agent gets neither the compute nor the journal section of its contract unless it lists them here.
    * Optional: `scripts` (executable files under `scripts/`), `references` (files or directories under `references/`), and `host_dependencies` / `tpu_dependencies` (unpinned package names the scripts need; pinned centrally, see Step 5).
 
 2. **Template Agent References**: Replace hardcoded file paths or skill names with TPU agent suite template tokens (`{{agent:<name>}}`). Agent names referenced this way must resolve to a declared agent name in the package.
@@ -98,7 +99,7 @@ To make your existing AGY Agent compatible with the framework, restructure it to
    Compute target configuration (such as TPU VM details or GKE cluster/pod/job) is automatically resolved from the run's compute profile in `.tpu-agent-suite/environment.json` (or chosen with `--profile <name>`, or `--backend <backend>` plus driver CLI flags).
 
    > **Do not author generic compute instructions in package prompts**:
-   > The compiled accelerator contract (appended by `compiler.py` to every skill and agent prompt that uses compute: by default, those whose `tools` include `shell`; `services` in the frontmatter overrides this) owns generic compute instructions: run vs. submit semantics, dynamic backend listings, interpreter resolution, default artifact directory routing, and job lifecycle commands. Manually authoring generic compute prose in package prompts causes documentation drift and is flagged by `compiler.py lint` (`generic-compute-prose`). Author only the specific execution command required for the agent's task.
+   > The compiled accelerator contract (appended by `compiler.py` to every skill and agent prompt that uses compute: agents that declare `services: [compute]`, and skills whose `tools` include `shell` unless `services` says otherwise) owns generic compute instructions: run vs. submit semantics, how to pick a configured profile, interpreter resolution, default artifact directory routing, and job lifecycle commands. Manually authoring generic compute prose in package prompts causes documentation drift and is flagged by `compiler.py lint` (`generic-compute-prose`). Author only the specific execution command required for the agent's task.
 
    > **_NOTE:_**
    > **How `environment.json` is populated**:
@@ -139,6 +140,7 @@ tools:
 - write
 - edit
 - shell
+services: [compute, journal]
 accepts: schemas/kernel-worker-request.json
 produces: schemas/kernel-worker-result.json
 delegates:

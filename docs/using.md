@@ -157,7 +157,8 @@ pointing into that directory rather than copying payloads. Ask the agent for
 the run id, or take the newest directory under `~/.tpu-agent-suite/runs/`, to find
 the artifacts afterwards.
 
-Every agent with a shell also keeps the run's journal, beside `artifacts/`:
+Agents that run experiments (those that declare the `journal` service) and
+skills with a shell also keep the run's journal, beside `artifacts/`:
 `journal.jsonl` records each hypothesis, experiment, result and decision with
 the evidence behind it, and `experiment.md` beside it is a readable view (a
 table of hypotheses with their status, then a timeline). Read `experiment.md`

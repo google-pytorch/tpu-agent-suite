@@ -6,6 +6,7 @@ tools:
 - write
 - edit
 - shell
+services: [compute, journal]
 accepts: schemas/onboarding-request.json
 produces: schemas/onboarding-result.json
 delegates:

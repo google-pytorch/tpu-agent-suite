@@ -106,15 +106,20 @@ labels a unit matches and fills in values, and `compiler.py explain` shows
 what one unit gets on one harness. The memory preamble and the context
 added at session start live beside it, in `memory.md` and `session-start.md`.
 
-Either version also gets a **session journal** section when the agent or skill
-has a shell: how to record hypotheses, experiments and results with
+Either version also gets a **session journal** section when it uses the
+`journal` service: how to record hypotheses, experiments and results with
 `runtime.py journal`, in one log per run. No agent's own text has to mention it.
+An agent uses the journal when it declares `services: [journal]`, which agents
+that form and test hypotheses do and lookup or bookkeeping agents don't; a
+skill uses it, like compute, when it has a shell.
 
 Compute is a **shared service**: only the agents and skills that use it get
-the compute section. A prose unit uses compute when it declares
-`services: [compute]`, or when it leaves `services` out and has a shell
+the compute section. An agent uses compute only when it declares
+`services: [compute]`. A skill (and the agent twin built from it) uses it when
+it declares it, or when it leaves `services` out and has a shell
 (`framework/builder/services.py`). `lint`'s `compute-opt-in` check flags a
-prompt that runs `{{runtime}} compute` in a code block without using compute.
+prompt, or a reference of an agent with a shell, that runs
+`{{runtime}} compute` in a code block without using compute.
 
 ## Installer
 

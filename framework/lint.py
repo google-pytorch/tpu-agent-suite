@@ -1206,35 +1206,45 @@ def check_compute_opt_in(package_dir: Path,
         kind = "skill" if unit["name"] in skill_names else "agent"
         if "compute" in services.resolve(unit, kind):
             continue
-        rel = unit["instructions"]
-        path = package_dir / rel
-        if not path.is_file():
-            continue
-        # A unit that declares `services` opted out on purpose; one that
-        # doesn't is missing the shell compute needs.
-        fix = ("add `compute` to its `services`"
-               if "services" in unit else "give it the `shell` tool")
-        in_block = False
-        for lineno, line in _iter_lines(path):
-            if line.lstrip().startswith(("```", "~~~")):
-                in_block = not in_block
+        # compute needs the shell, so a unit without it needs that too. A
+        # skill that declares no `services` gets compute once it has shell.
+        has_shell = services.has_shell(unit, kind)
+        if has_shell:
+            fix = "add `compute` to its `services`"
+        elif kind == "skill" and "services" not in unit:
+            fix = "give it the `shell` tool"
+        else:
+            fix = "give it the `shell` tool and add `compute` to its `services`"
+        # A reference the unit declares is read as part of its prompt, so a
+        # command in one is the unit's own, if it has the shell to run it.
+        # A unit without one shares the reference with the delegate that
+        # runs the command, and its own instructions are still checked.
+        refs = unit.get("references", []) if has_shell else []
+        for rel in (unit["instructions"], *refs):
+            path = package_dir / rel
+            if not path.is_file():
                 continue
-            match = _COMPUTE_CALL.search(line) if in_block else None
-            if match:
-                findings.append(
-                    Finding(
-                        "compute-opt-in", unit["name"], rel, lineno,
-                        f"{kind} {unit['name']} runs"
-                        f" `{match.group(0).strip()}` but does not use"
-                        f" compute. Either {fix}, or have a delegate that"
-                        " uses compute run the command."))
+            in_block = False
+            for lineno, line in _iter_lines(path):
+                if line.lstrip().startswith(("```", "~~~")):
+                    in_block = not in_block
+                    continue
+                match = _COMPUTE_CALL.search(line) if in_block else None
+                if match:
+                    findings.append(
+                        Finding(
+                            "compute-opt-in", unit["name"], rel, lineno,
+                            f"{kind} {unit['name']} runs"
+                            f" `{match.group(0).strip()}` but does not use"
+                            f" compute. Either {fix}, or have a delegate that"
+                            " uses compute run the command."))
     return findings
 
 
 # Generic compute prose patterns. The compiled compute contract (the `compute`
 # blocks of framework/prompts/contract.md) injects compute instructions
-# (commands, flags, backends, run/submit semantics, artifact handling,
-# interpreter setup). Authored package prompts should not duplicate generic
+# (commands, flags, run/submit semantics, profile selection, artifact
+# handling, interpreter setup). Authored package prompts should not duplicate generic
 # explanations of these mechanisms.
 _GENERIC_COMPUTE_PATTERNS = {
     "generic-run-vs-submit": (
@@ -1256,8 +1266,8 @@ _GENERIC_COMPUTE_PATTERNS = {
     "generic-backend-list": (
         re.compile(
             r"(?i)\bsupports\s+`?local`?,\s*`?gce_tpu_vm`?,\s*`?gke_pod`?"),
-        "generic compute backend listing; backends are dynamically registered "
-        "and rendered in the compiled contract",
+        "generic compute backend listing; backends are registered in the "
+        "runtime and chosen through the configured compute profile",
     ),
     "generic-compute-intro": (
         re.compile(
@@ -1280,9 +1290,9 @@ def check_generic_compute_prose(package_dir: Path,
                                 manifest: dict[str, Any]) -> list[Finding]:
     """Flags prompts that re-explain compute instead of just using it.
 
-    The compiled accelerator contract already tells every agent how compute
-    works -- run versus submit, which backends exist, how the interpreter is
-    chosen, where artifacts go, the job commands. A prompt restating any of
+    The compiled accelerator contract already tells every unit that uses
+    compute how it works -- run versus submit, how a profile is chosen, how
+    the interpreter is chosen, where artifacts go, the job commands. A prompt restating any of
     that is a second copy that drifts. Same files as `check_compute_contract`:
     the prompts and the references they declare.
 

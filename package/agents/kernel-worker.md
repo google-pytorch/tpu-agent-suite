@@ -6,6 +6,7 @@ tools:
 - write
 - edit
 - shell
+services: [compute, journal]
 accepts: schemas/kernel-worker-request.json
 produces: schemas/kernel-worker-result.json
 delegates:

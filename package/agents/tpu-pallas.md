@@ -14,6 +14,7 @@ tools:
   - write
   - edit
   - shell
+services: [compute, journal]
 accepts: schemas/pallas-request.json
 produces: schemas/pallas-result.json
 delegates:

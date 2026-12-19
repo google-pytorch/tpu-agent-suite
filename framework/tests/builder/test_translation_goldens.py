@@ -195,6 +195,7 @@ class TestCrossHarnessTranslationGoldens(helpers.CompilerTestCase):
             "  - shell\n"
             "  - custom_runner\n"
             "  - query_db\n"
+            "services: [compute, journal]\n"
             "delegates: []\n"
             "scripts:\n"
             "  - scripts/custom.py\n"

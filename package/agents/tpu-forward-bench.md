@@ -14,6 +14,7 @@ tools:
   - read
   - write
   - shell
+services: [compute, journal]
 accepts: schemas/forward-bench-request.json
 produces: schemas/forward-bench-result.json
 delegates:

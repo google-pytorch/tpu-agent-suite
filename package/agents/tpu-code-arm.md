@@ -13,6 +13,7 @@ tools:
   - write
   - edit
   - shell
+services: [compute, journal]
 accepts: schemas/code-arm-request.json
 produces: schemas/code-arm-result.json
 delegates:

@@ -7,6 +7,7 @@ description: >-
 tools:
   - read
   - shell
+services: [compute]
 accepts: schemas/hello-world-request.json
 produces: schemas/hello-world-result.json
 delegates: []

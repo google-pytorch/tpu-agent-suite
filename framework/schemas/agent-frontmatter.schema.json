@@ -25,7 +25,7 @@
     "services": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Shared runtime services the agent uses, such as 'compute'. Only these add their guidance to the agent's contract. Omit to get every service the agent's tools can use; [] opts out of all of them. The known services are in framework/builder/services.py."
+      "description": "Shared runtime services the agent uses, such as 'compute' or 'journal'. Only these add their guidance to the agent's contract; an agent that omits this uses none. The known services are in framework/builder/services.py."
     },
     "delegates": {
       "type": "array",

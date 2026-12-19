@@ -19,6 +19,7 @@ tools:
   - read
   - shell
   - write
+services: [compute, journal]
 accepts: schemas/sharding-request.json
 produces: schemas/sharding-result.json
 delegates:

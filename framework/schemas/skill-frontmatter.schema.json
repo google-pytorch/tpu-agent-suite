@@ -29,7 +29,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Shared runtime services the skill uses, such as 'compute'. Only these add their guidance to the skill's contract. Omit to get every service the skill's tools can use; [] opts out of all of them. The known services are in framework/builder/services.py."
+      "description": "Shared runtime services the skill uses, such as 'compute' or 'journal'. Only these add their guidance to the skill's contract. Omit to get every service the skill's tools can use; [] opts out of all of them. The known services are in framework/builder/services.py."
     },
     "scripts": {
       "type": "array",

@@ -5,12 +5,6 @@
 - Take the `run_id` from the request, or, if it has none, from the run namespace line in your context.
 <!-- requires: agent, statuses -->
 - Return a result whose `status` is one of {{statuses}}.
-<!-- requires: agent -->
-- Keep every output under `{{runs_home}}/<run_id>/artifacts/`.
-- Read only your own run's directory under `{{runs_home}}/`, or a run the user specifies. Other runs hold other sessions' work, possibly other people's, so don't search or read them.
-- Never overwrite an existing artifact.
-- Reject artifact paths that escape the run's artifacts directory.
-- Materialize durable outputs.
 <!-- requires: agent, shell -->
 - Wait for slow work inside the command that started it, not by asking again in a later turn. Every turn resends the whole conversation, so polling for a result costs a full context each time to learn one bit.
 - When a command will outlast your shell call's timeout or wait window, raise it for the call past the command's own `--timeout`, or sleep inside the command. Polling is what is left when neither is done, not a technique in its own right.
@@ -26,6 +20,13 @@
 - Read `.tpu-agent-suite/{{environment_file}}` (workspace installs) or `{{home}}/{{environment_file}}` (user-scope installs) before delegating — whichever exists; never any other location. It records which machine the work runs on and which interpreter to use for what; guessing either wastes the run. Never create, copy, move, or edit an environment.json by hand: change it only through `{{runtime}} compute setup` and `{{runtime}} config`, following `{{setup_guide}}`. If the configured location is missing, report that as the blocker.
 <!-- requires: skill -->
 - Retain the active `run_id` assigned at session start and use only that run's artifact references. The runtime writes it into delegation requests it can read, replacing any `run_id` you send.
+<!-- requires: skill | note: a skill may write to the workspace on purpose (close-gaps' ledger, the user's own code), so only its durable outputs go under artifacts/ -->
+- Store durable outputs below `{{runs_home}}/<run_id>/artifacts/`; never overwrite an existing artifact.
+<!-- requires: agent -->
+- Keep every output under `{{runs_home}}/<run_id>/artifacts/`.
+- Never overwrite an existing artifact.
+- Read only your own run's directory under `{{runs_home}}/`, or a run the user specifies. Other runs hold other sessions' work, possibly other people's, so don't search or read them.
+- Reject artifact paths that escape the run's artifacts directory.
 <!-- requires: delegates -->
 - Delegate by calling the `{{delegate_tool}}` tool. Reading an agent's definition and following it yourself is not delegation: it discards the isolation delegating exists to provide, and is never the fallback when the call seems unavailable.
 <!-- requires: delegates, antigravity -->
@@ -46,16 +47,12 @@
 - If the subagent limit is reached, wait for one to finish and close it before retrying.
 <!-- requires: delegates -->
 - Delegate in whole pieces: pass a self-contained task that says what to produce and how it will be checked. You won't see the subagent's intermediate steps, and its intermediate output stays in its context.
-<!-- requires: agent -->
-- Allowed delegation targets: {{delegates}}.
-- Never weaken inherited permissions or approvals.
+<!-- requires: delegates -->
+- Direct delegation targets: {{delegates}}. Do not invoke any other package agent directly.
 <!-- requires: delegates, nested -->
 - Run one delegation at a time: wait for each subagent's result before you start the next.
 <!-- requires: delegates, root | note: hill-climb's Step 4 is the one reference that runs delegations in parallel, with its own limits -->
 - Run one delegation at a time, unless a reference you follow says to run some in parallel. Then follow that reference's limits.
-<!-- requires: skill -->
-- Direct delegation targets: {{delegates}}. Do not invoke any other package agent directly.
-- Store durable outputs below `{{runs_home}}/<run_id>/artifacts/`; never overwrite an existing artifact.
 <!-- requires: payloads -->
 
 ### Delegation request payloads
@@ -74,7 +71,7 @@ When completing your task, your final response MUST hold exactly one JSON object
 ```json
 {{result_example}}
 ```
-<!-- requires: shell -->
+<!-- requires: journal -->
 
 ## Session journal
 Keep the session's experiment journal, so the user, your caller and the next agent can see what was tried, why, and what it showed. One per run, shared by every agent in it: `{{runs_home}}/<run_id>/{{journal_file}}`, re-rendered after every entry to `{{runs_home}}/<run_id>/{{rendered_file}}`. Both sit beside `artifacts/`, not in it: they are the one exception to keeping every output under `artifacts/` or your own work directory. Write them only with these commands, never by editing either file:
@@ -96,8 +93,7 @@ Run `show` before you start, and don't re-run a hypothesis this run already refu
 ## Accelerator Compute Access
 Whenever you need to interact with TPU or compute, execute via `{{compute_cmd}}`.
 Every job, server, log and port-forward goes through it. Don't run `kubectl`, `ssh`, `scp`, `xpk` or `gcloud compute` yourself, not even to read; a recipe that compute runs may. The cluster and its namespace are shared with other runs and with people: compute only acts on jobs this run submitted, and a raw command can't tell which those are. Anything already there belongs to someone else: don't read, copy, benchmark, delete or reuse it. When a compute command fails, read its error, which names the cause and usually the next command; if it still fails, stop and report the command and its error rather than working around it with raw cluster commands.
-Configuration inherits from the package's installed environment (view it with `{{runtime}} compute inspect --package {{package_tag}} --json`). When overriding `--backend` via CLI, supply that backend's arguments:
-{{compute_backends}}
+Configuration comes from the package's installed environment: `{{compute_cmd}} inspect --json` shows it, and `--profile <name>` picks another configured profile for one command.
 
 Commands:
 - Inspect hardware and health: `{{compute_cmd}} inspect [--json]`
@@ -112,7 +108,7 @@ For later `job` commands, use the `job_id` that `run` and `submit` print, not yo
 
 A recipe (`--recipe`, like `run`'s `--code`) is one local script file, copied to the target and executed there with the arguments after `--`, in the working directory that holds its `--input` files and collects its `--output` files. The runner is picked by extension: a `.sh` file runs under `bash`; any other file is a Python script. There is no recipe schema or config format: the script is the whole workload. Python scripts run under the interpreter set in compute setup (`python_interpreter` in the compute profile's `params` in the workspace's `environment.json`), or the target's `python3` if none was configured; `--interpreter <python>` overrides it for one call. Nothing activates a virtualenv -- name its `bin/python3` directly. A `.sh` recipe gets that same interpreter as `$TPU_AGENT_SUITE_PYTHON`: call it instead of a bare `python3`, and look for tools installed beside it (such as a virtualenv's commands) in its directory. For example, a `train.sh` holding `exec "$TPU_AGENT_SUITE_PYTHON" train.py "$1"` runs with `{{compute_cmd}} submit --recipe train.sh --input train.py -- <config>`; then `job wait --job-id <id> --until done`.
 
-Session start says whether compute is set up for this run, and the message is in your context. `COMPUTE_NOT_CONFIGURED` (no usable profile) and the other `*_NOT_CONFIGURED` codes such as `STAGING_NOT_CONFIGURED` (a field asked only when first needed; `missing` names it and `fix` is the command that asks for it) are fixed with the user by following the compute setup guide, `{{setup_guide}}`. Only the main session asks the user: elsewhere, stop and report the error with its `missing` and `fix`. A compute command checks the target again first if its profile changed; a failed check lists each failure and its fix, which needs a person (credentials, cluster access, configuration), so report it to the user rather than working around it. `CLUSTER_ACCESS_DENIED` means the cluster refused both the gcloud account and application default credentials; report its `fix` to the user.
+Session start says whether compute is set up for this run, and the message is in your context. A `*_NOT_CONFIGURED` error, such as `COMPUTE_NOT_CONFIGURED`, names what is `missing` and the `fix` command that asks for it: the main session fixes it with the user by following the compute setup guide, `{{setup_guide}}`; anywhere else, stop and report the error with its `missing` and `fix`. A failed target check or `CLUSTER_ACCESS_DENIED` needs a person (credentials, cluster access, configuration): report its `fix` to the user rather than working around it.
 
 `run` holds your shell call open until the workload returns, and a shell call that hits its own timeout kills the run with it. Pass `--timeout <s>`, and if your shell tool takes a per-call timeout, set it to at least `<s>` + {{shell_headroom_s}} seconds. Keep `--timeout` at or under {{max_sync_timeout_s}}; longer work goes through `submit`.
 

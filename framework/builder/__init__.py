@@ -23,8 +23,9 @@ the repo and CI and is not shipped.
   reference and script the package uses.
 - `package_checks`: rejects broken packages while they load (agent call
   loops, unknown tools, bad hooks, references to missing files).
-- `services`: the shared runtime services (compute) a skill or agent opts
-  into, by declaring them or by holding the tools they need.
+- `services`: the shared runtime services (compute, journal) a skill or agent opts
+  into: an agent by declaring them, a skill also by holding the tools they
+  need.
 - `tokens`: replaces placeholders like `{{agent:name}}` with real names and
   install paths.
 - `prompt_contracts`: composes the contract added to every agent and skill

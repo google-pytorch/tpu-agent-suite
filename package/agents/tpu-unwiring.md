@@ -6,6 +6,7 @@ tools:
 - write
 - edit
 - shell
+services: [compute, journal]
 accepts: schemas/unwiring-request.json
 produces: schemas/unwiring-result.json
 delegates: []
