@@ -228,6 +228,21 @@ class ShardingResultContractTest(unittest.TestCase):
                    sol_sweep="/runs/x/artifacts/roofline/sol_e2e_sweep.json")
         self.assertEqual(utils.validate_instance(req, self.request), [])
 
+    def test_request_hypothesis_accepts_phase_all(self):
+        hyp = {
+            "source": "tpu-performance-optimization",
+            "id": "g1.h1",
+            "lever": "--kv-cache-dtype=fp8",
+            "rationale": "Halves KV cache HBM traffic",
+            "expected_gain_pct": 12.0,
+            "phase": "all",
+        }
+        req = dict(self.request["examples"][0], hypotheses=[hyp])
+        self.assertEqual(utils.validate_instance(req, self.request), [])
+        bad_req = dict(self.request["examples"][0],
+                       hypotheses=[dict(hyp, phase="unknown")])
+        self.assertNotEqual(utils.validate_instance(bad_req, self.request), [])
+
     def test_every_status_has_an_example(self):
         self.assertEqual({e["status"]
                           for e in self.schema["examples"]},

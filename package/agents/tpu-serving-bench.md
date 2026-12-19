@@ -63,8 +63,10 @@ is started, measured, verified and stopped.
 `run_id`, `action`, `engine` and `label` are always required. `bench` also
 needs `model`, `tpu`, `arms` with exactly one `baseline: true`, and a
 workload: `bench_request`, or `deployment` with `client_args`; it may also
-be a screening read (`points`, `prompts_per_concurrency`). `serve` needs
-`model`, `tpu`, `arms`, and `deployment` or `bench_request`. `eval` needs
+be a screening read (`points`, `prompts_per_concurrency`) and name a slot
+`lane` (`serving` or `code`). `serve` needs
+`model`, `tpu`, `arms`, and `deployment` or `bench_request` (and may also
+name `lane`). `eval` needs
 `model`, `tpu`, `vllm_server_cmd`, `config`, `limit`, and `arms` (the stack
 arm plus a `baseline: true` arm unless the config has a recorded baseline or
 the request supplies `baseline` per accuracy.md Step 0, or a `baseline: true`

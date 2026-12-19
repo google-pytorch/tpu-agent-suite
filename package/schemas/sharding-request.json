@@ -301,9 +301,10 @@
           "phase": {
             "enum": [
               "prefill",
-              "decode"
+              "decode",
+              "all"
             ],
-            "description": "The phase it targets, when the caller names one: it then ranks with the candidates for that phase."
+            "description": "The phase it targets, when the caller names one: it then ranks with the candidates for that phase (`all` matches every target phase, matching E2E SoL findings)."
           }
         }
       }

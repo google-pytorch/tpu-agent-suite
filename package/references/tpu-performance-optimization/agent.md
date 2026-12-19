@@ -158,12 +158,20 @@ Do not query for an op until this step is complete.
    {"prompt": "For each trace below, build XProf's events database: the events parquet with one row per event and the columns device, category, kernel_name, start_ns, end_ns, self_time_ns, input_tensors and output_tensors, with no event limit. Write it to <workdir>/events/<label>.parquet and list it in the trace's tool_outputs. Report the device planes each trace holds.", "run_id": "<run_id>", "traces": [{"path": "<baseline arm traces[0]>", "label": "base_j1_r0"}, {"path": "<baseline arm traces[1]>", "label": "base_j2_r0"}], "report_path": "<workdir>/tpu_profiling_events_report.md", "fields": ["events_parquet_path", "event_count"]}
    ```
 
-   On `reported`, check every parquet exists and each trace's `coverage` matches the device planes
-   you expect. On `failed` with `trace_empty_or_partial`, record a capture defect. On any other
-   status, return `failed` with what it returned. Count captured cores (one process can hold
-   several), not files, and give that count to 5.5.
-   If the `tpu-diagnostics` result also carries `sol_gaps` (produced by `tpu-diagnostics` via
-   `sol_analyzer --e2e_gaps`), record its `artifact` path and `stopping_signal` alongside the
+   Do **not** pass `sol_context` for forward-bench twin traces (1 layer per layer kind, multiple
+   shapes in one profile): `sol_analyzer --e2e_gaps` expects separate **served** prefill and
+   decode XProf sessions of the full model (which `hill-climb.md` Step 6 sends). Pass
+   `sol_context` (e.g. `{"hf_config": "<path/to/config.json>", "hardware": "<chip>=<topology>", "tp": <tp>, "dp": <dp>, "ep": <ep>}`)
+   only when the traces are separate served prefill and decode captures of the full model and the
+   HF `config.json` and serving sharding are known. On `reported`, check every parquet exists and
+   each trace's `coverage` matches the device planes you expect. On `failed` with
+   `trace_empty_or_partial`, record a capture defect. On any other status, return `failed` with
+   what it returned. Count captured cores (one process can hold several), not files, and give that
+   count to 5.5.
+   If the `tpu-diagnostics` result also carries `sol_gaps` (produced via
+   `sol_analyzer --e2e_gaps`), record its `artifact` path and `stopping_signal` in
+   `decomposition.md` and `summary` (not as an extra top-level key in `perf-triage-result`,
+   {{schema:perf-triage-result.json}}, which enforces `additionalProperties: false`) alongside the
    twin-profile join (mapping route kind `kernel` to `tpu-pallas` and `code` to `tpu-code-arm`);
    never run `sol_analyzer` or read `.xplane.pb` files directly here.
 3. **Run `inventory.py` once on the exported parquets.** It finds the step module, lists every

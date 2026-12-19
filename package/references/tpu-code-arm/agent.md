@@ -87,7 +87,7 @@ holder would put every job on one slot.
 
 ```bash
 python3 {{script:common/tpu_slots.py}} claim \
-  --holder tpu-code-arm:<slug>:<nn> --hardware <target.hardware> --ttl 900
+  --holder tpu-code-arm:<slug>:<nn> --hardware <target.hardware> --role code --ttl 900
 python3 {{script:common/tpu_slots.py}} set-job --resource <resource> \
   --holder tpu-code-arm:<slug>:<nn> --job-id $JOB_ID
 python3 {{script:common/tpu_slots.py}} release --resource <resource> \
@@ -98,7 +98,7 @@ Submit with the `profile` the claim prints. Exit 2 (no `parallel.json`): retry `
 `--runtime "{{runtime}}" --package {{package_tag}}` to initialize the session's slots from its
 compute profiles; a second exit 2 returns `blocked`. Exit 3 (refused): wait for one of your own jobs
 to end and release it. If you hold no slots, other delegates have them all. Run `claim` again with
-`--wait 480 --runtime "{{runtime}}" --package {{package_tag}}` to wait for one to free up, and set
+`--role code --wait 480 --runtime "{{runtime}}" --package {{package_tag}}` to wait for one to free up, and set
 the shell call's timeout to 10 minutes: the claim waits up to 8, and freeing slots left behind by
 crashed agents can take another minute. If it exits 3 again, repeat, up to seven times (about an
 hour). Only then return `blocked` with the `show` output. Don't give up sooner: your changes are

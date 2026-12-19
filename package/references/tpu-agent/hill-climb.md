@@ -224,6 +224,13 @@ tpu-serving-bench, tpu-pallas and tpu-code-arm book their own from the session's
 
   Slot bookkeeping only. No source edits, no xprof CLI, no raw XPlane reads, no floors.
 
+- **Slot lanes.** Pass `lane: serving` on a `tpu-serving-bench` request only when a `tpu-pallas`
+  or `tpu-code-arm` delegate is running concurrently (on hardware keys with 2+ slots, this leaves
+  one slot free for code/kernel work while `tpu-pallas`, `tpu-code-arm`, and `tpu-code-stack`
+  claim with `--role code`). When no code/kernel delegate is active — including step 1b's
+  `serve-r<round>`, step 4.6's serving waves, and steps 6 and 7 — omit `lane` so serving sweeps
+  use all available slots (for example, running wave-1 candidates or companion requests
+  side-by-side on 2-slot clusters).
 - **At most 2 delegates at once**, counting every kind, not just TPU ones. This keeps token
   cost, slot contention and rebase churn low while parallel runs are validated on real TPUs, and
   keeps the whole tree, delegates' own subagents included, well under the harness's limit of 20
@@ -510,6 +517,10 @@ this gap or added as row `<rank>.n-<slug>`, priced from step 1's roofline result
 ({{agent:tpu-roofline}} with `rows` and `cells` for one it lacks). Write the diagnosis in three
 lines: where the time goes, why, what would remove it. A diagnosis that contradicts the
 reviewed claim rewrites it and goes back to tpu-critical-review before the A/B.
+For a Pallas kernel reached through torch_tpu's `jax_op`, the diagnosis names the op
+(`pallas::<name>`) and its `vllm_torchtpu` registration site (`vllm_torchtpu/...:<function>`,
+relative to the package root) as `block`, never the `torch_tpu` bridge frame or a `site-packages`
+path, and gives the per-call µs of each of its trace names.
 
 ### 4.3 Test
 
@@ -643,20 +654,26 @@ start counts against the lane's budget of 3 (step 1b).
    one wave. Within a wave, release your slots, then send {{agent:tpu-serving-bench}} one
    `serving-bench-request`, `action: bench`, `label: serving-r<round>` (wave 2:
    `serving-r<round>-w2`), with `engine`, `model`,
-   `tpu`, `hardware` the stack key, the source's workload as step 6 sends it with `shapes` the
-   target points' `<isl>:<osl>`, and arms on the pinned image with `plugin` from `stack`: one arm
+   `tpu`, `hardware` the stack key, the source's workload as step 6 sends it — passing `points`
+   for the target cells instead of the full `shapes` grid and `profile: false` whenever no `plan`
+   is passed (keeping the workload's `prompts_per_concurrency` so `arm_verdict verify` compares
+   apples-to-apples against the full-count onboarding / step 6 reference; `serving_benchmark.py
+   --only-cells` keeps each target cell's exact seed from the full `--isl-osl` grid without
+   running non-target cells; reduce `prompts_per_concurrency` only if both candidate and
+   reference/stack arms run in the same request under the same plan) — and arms on the pinned image with `plugin` from `stack`: one arm
    per gated candidate whose change is flags only, labelled by its rank (`server_args` the stack's plus the candidate's change:
    `--tensor-parallel-size`, `--data-parallel-size` and the other parallel sizes for a layout,
    its vLLM flags as written). A candidate that also changes `env` or `patches` cannot be one
    arm's `server_args`: put each in a **companion request**, `label` the wave's label plus
    `-<rank>`,
    one arm (`baseline: true`) with `deployment` the launch recipe built from its
-   `deployments_json`, the same workload, and `plan` the `plan` in the `replay` request file of
-   the measurement the candidates are judged against, so every arm runs the same cells and
-   seeds. The onboarding result has no `replay` file: in round 1 pass its `sweep_plan` when it
-   has one, else no `plan` and the main request's workload, shapes and seed. A `plan` overrides
-   `shapes`: pass it unchanged (never edit another measurement's plan) and compare only the
-   target points' cells. There is no stack
+   `deployments_json`, the same workload, and `profile: false`. Companion requests that run after
+   the main wave pass `plan` from the main wave's `replay` request file (or from the reference
+   measurement's `replay` / round-1 `sweep_plan` when replaying a full plan), so every arm runs the
+   same cells and seeds; if launched concurrently before `replay` exists (or when the onboarding
+   result has no `sweep_plan`), pass no `plan` and the main request's workload, `points` and seed.
+   A `plan` overrides `points` and `shapes`: pass it unchanged
+   (never edit another measurement's plan) and compare only the target points' cells. There is no stack
    arm: the reference is the onboarding baseline's `summary.json` in round 1, else step 6's latest
    measurement of the current stack. Put `s-fast-stack-perf` first as `baseline: true` when it was
    proposed and is in the main request; otherwise, if `s-fast-stack-bundle` is flags only alongside

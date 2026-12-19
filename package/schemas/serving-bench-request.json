@@ -405,6 +405,13 @@
       "minimum": 4,
       "description": "bench: serving_benchmark.py --prompts-per-concurrency for every cell, in place of the workload's (10 when it sets none). A screening read uses 4."
     },
+    "lane": {
+      "enum": [
+        "serving",
+        "code"
+      ],
+      "description": "bench and serve: slot lane passed to serving_sweep.py --role / tpu_slots.py claim --role. 'serving' leaves one slot free for code and kernel jobs on hardware keys with two or more slots; 'code' takes any free slot. Absent: no role cap."
+    },
     "profile": {
       "type": "boolean",
       "default": true,
@@ -792,6 +799,7 @@
         "1024:1024:64"
       ],
       "prompts_per_concurrency": 4,
+      "lane": "serving",
       "profile": false
     }
   ]

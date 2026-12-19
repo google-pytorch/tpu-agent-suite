@@ -54,7 +54,7 @@ that bundles the history, under a slot released on every exit:
 
 ```bash
 python3 {{script:common/tpu_slots.py}} claim \
-  --holder tpu-code-stack:probe --profile <profile> \
+  --holder tpu-code-stack:probe --profile <profile> --role code \
   --runtime "{{runtime}}" --package {{package_tag}}
 {{runtime}} compute submit --profile <profile> --image <image> \
   --recipe {{script:common/plugin_source.py}} --output plugin.bundle --output plugin.json \
@@ -72,7 +72,10 @@ git -C <repo> switch stack 2>/dev/null || git -C <repo> switch -c stack base
 Probe exit 7 returns `blocked` with the probe's message: the image's plugin checkout has modified
 tracked files, or its tree could not be bundled. A plugin that is not a git checkout is not a
 block: the probe commits its tree once and `plugin.json` says `synthesized`; report that in the
-summary, since the base then has no upstream history. A refused claim also returns `blocked`, with the claim's output. A
+summary, since the base then has no upstream history. If `claim` exits 3 because slots are busy,
+retry with `--role code --wait 480 --runtime "{{runtime}}" --package {{package_tag}}` (up to ~1 h,
+10-minute shell timeout per call) before returning `blocked` with the claim's output; any other
+refused claim returns `blocked` with the claim's output. A
 repo holds one base; `base` exit 2 for another image is `invalid_input`. The repo's own work dir
 stays on `stack`: return it as `worktree`, and `stack` cut as in `ref` as `plugin`.
 

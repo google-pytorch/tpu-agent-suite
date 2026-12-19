@@ -393,12 +393,20 @@ class TestServingBenchSchemas(unittest.TestCase):
             ("points", ["isl8192_osl1024_c512"]),
             ("prompts_per_concurrency", 3),
             ("prompts_per_concurrency", 4.5),
+            ("lane", "other"),
         )
         for field, bad in bad_cases:
             with self.subTest(field=field, value=bad):
                 self.assertNotEqual(
                     utils.validate_instance(dict(request, **{field: bad}),
                                             schema), [])
+        for action in ("bench", "serve"):
+            for lane in ("serving", "code"):
+                with self.subTest(action=action, lane=lane):
+                    self.assertEqual(
+                        utils.validate_instance(
+                            dict(_example(schema, action), lane=lane), schema),
+                        [])
 
     def test_each_outcome_owes_its_payload(self):
         schema = _load(RESULT)

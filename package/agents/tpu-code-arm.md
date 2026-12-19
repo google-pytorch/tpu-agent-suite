@@ -65,7 +65,7 @@ caller's limit on concurrent delegates.
 ## Slots
 
 Claim a slot from the request's run before each TPU job, under the holder
-`tpu-code-arm:<slug>:<nn>`, and release it when the job ends. Release every
+`tpu-code-arm:<slug>:<nn>` with `--role code`, and release it when the job ends. Release every
 slot before every delegation and before you return, whatever the status. If
 a claim is refused while you hold no slot, wait for one to free up as
 `agent.md` describes, and return `blocked` only if none frees up within about

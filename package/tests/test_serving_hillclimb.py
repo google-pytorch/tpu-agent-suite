@@ -197,9 +197,9 @@ class TestServingLaneClusterFailures(unittest.TestCase):
         # Editing another measurement's plan by hand can leave its `queue`
         # and `shapes` out of step; only the comparison is narrowed.
         self.assertIn(
-            "A `plan` overrides `shapes`: pass it unchanged (never edit another"
-            " measurement's plan) and compare only the target points' cells.",
-            self.text)
+            "A `plan` overrides `points` and `shapes`: pass it unchanged"
+            " (never edit another measurement's plan) and compare only the"
+            " target points' cells.", self.text)
 
     def test_bundle_eval_never_scores_its_own_baseline(self):
         for phrase in (

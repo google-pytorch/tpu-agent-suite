@@ -213,7 +213,8 @@ Pick the route from `<caps>`:
 #### Route A (`supports_parallel_sweep: true`)
 
 Arms run side by side only when the request names `hardware` and that key has a free slot for
-every arm's servers (`tpu_slots.py show --backend <backend>`). Otherwise run them one at a time, each through steps 2
+every arm's servers (`tpu_slots.py show --backend <backend>`: use `free_serving` when `lane` is
+`"serving"`, else `free`). Otherwise run them one at a time, each through steps 2
 to 7 (sweep, wait, check, capture, release) before the next starts: without `hardware`, the first
 arm's sweep finds the key every later arm passes; with too few slots, and with `profile` on, an
 arm's kept servers hold its slot until its own step 7.
@@ -238,7 +239,7 @@ arm's kept servers hold its slot until its own step 7.
      --server-input <each other input> [--interpreter <interpreter>] \
      [--server-submit-arg=<flag> ...] [--server-image <arm image>] \
      [--patch <patch> ...] [--hardware <hardware>] [--keep-servers] \
-     [--server-budget-s <s>] \
+     [--role <lane> --slot-wait-s 3000] [--server-budget-s <s>] \
      --plan <plan> --out-dir "$W" > "$W/sweep.out" 2>&1 < /dev/null & echo $! > "$W/pid"
    ```
 
@@ -246,7 +247,9 @@ arm's kept servers hold its slot until its own step 7.
    the whole chain, `$W` stays unset, and the pid write fails on `/pid`.
 
    `--patch` for `plugin.patch`, or each `patches` file in order. Omit `--hardware` when
-   `hardware` is unset or `"unknown"`. `--keep-servers` when `profile`
+   `hardware` is unset or `"unknown"`. Pass `--role <lane>` and `--slot-wait-s 3000` (wait up to
+   50 min for a busy serving slot before failing) only when `lane` is set on the request; omit
+   both when `lane` is absent. `--keep-servers` when `profile`
    is true. The sweep starts every server it measures on, on a slot it claims, and stops them and
    frees their slots when it ends; it never measures on a server another request left running.
    A sweep that ends `refused` is rerun into a new out-dir once another arm has finished step 7;
@@ -320,14 +323,15 @@ next arm starts):
    ```bash
    python3 {{script:common/tpu_slots.py}} claim \
      --holder tpu-serving-bench:<label>:<arm> --profile <compute_profile> \
-     [--hardware <hardware>] --backend <backend> \
+     [--hardware <hardware>] [--role <lane> --wait 480] --backend <backend> \
      --runtime "{{runtime}}" --package {{package_tag}}
    ```
 
-   Omit `--hardware` when `hardware` is unset or `"unknown"`. Verify the claim's returned
-   `profile` matches `<compute_profile>` and `backend` matches `<backend>` before submitting, and
-   record `resource`, `profile`, and `hardware` (if non-null). Exit 3 with no free slot on
-   `<compute_profile>` is `blocked`.
+   Omit `--hardware` when `hardware` is unset or `"unknown"`, and pass `--role <lane> --wait 480`
+   only when `lane` is set (omit both when `lane` is absent; give the shell call a 10-minute
+   timeout when waiting). Verify the claim's returned `profile` matches `<compute_profile>` and `backend` matches
+   `<backend>` before submitting, and record `resource`, `profile`, and `hardware` (if non-null).
+   Exit 3 with no free slot on `<compute_profile>` is `blocked`.
 2. **Submit and wait** as **serve** step 2 below, **omitting `--serve`** (Route B servers are
    ephemeral and must stay eligible for session cleanup) and omitting `--image` when the arm has
    no `image` (or `isolated_container_jobs` is `false`). `patch does not apply: <name>` stops the
@@ -396,11 +400,13 @@ Per arm, one server left running:
    ```bash
    python3 {{script:common/tpu_slots.py}} claim \
      --holder tpu-serving-bench:<label>:<arm> [--profile <compute_profile>] [--hardware <hardware>] \
-     --backend <backend> --runtime "{{runtime}}" --package {{package_tag}}
+     [--role <lane> --wait 480] --backend <backend> --runtime "{{runtime}}" --package {{package_tag}}
    ```
 
-   Verify the claim's returned `backend` matches `<backend>` before submitting, and omit
-   `--hardware` when `hardware` is unset or `"unknown"`:
+   Verify the claim's returned `backend` matches `<backend>` before submitting, omit
+   `--hardware` when `hardware` is unset or `"unknown"`, and pass `--role <lane> --wait 480`
+   only when `lane` is set (omit both when `lane` is absent; give the shell call a 10-minute
+   timeout when waiting):
    - On **pool backends (`slot_mode == "pool"`)**, omit `--profile` so any slot matching
      `hardware` can be booked.
    - On **single-target / stateful backends (`slot_mode == "single"`)**, always pass
