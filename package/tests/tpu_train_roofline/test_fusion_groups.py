@@ -1004,7 +1004,7 @@ class FusionGroupsTest(unittest.TestCase):
                 res_mla.by_cell[cname]["unfused_f1_total_ms"] + 1e-12,
             )
 
-        # 2. Qwen3.5-style GDN + Dense FFN (prefill has short_conv1d, decode does not)
+        # 2. Qwen3.5-style GDN + Dense FFN
         gdn_spec = _gqa_dense_spec(regime="decode", tp=1, batch_size=64)
         gdn_spec["components"][0]["component"] = "attention/gdn"
         gdn_spec["model_overrides"].update({
@@ -1741,6 +1741,90 @@ class FusionGroupsTest(unittest.TestCase):
         self.assertEqual(
             res_dup.by_cell["decode"]["custom_fused_total_ms"],
             res_clean.by_cell["decode"]["custom_fused_total_ms"],
+        )
+
+    def test_custom_fusion_group_dominant_unit_picks_vpu_when_vpu_exceeds_mxu(
+            self) -> None:
+        """Custom multi-op fusion group sets unit='vpu' when sum_vpu_ms > sum_mxu_ms."""
+        spec = {
+            "backend":
+            "analytic_roofline",
+            "model":
+            "custom",
+            "model_overrides": {
+                "name": "gdn_probe",
+                "hidden_dim": 4096,
+                "num_layers": 1,
+                "linear_num_key_heads": 16,
+                "linear_num_value_heads": 64,
+                "linear_key_head_dim": 128,
+                "linear_value_head_dim": 128,
+                "linear_conv_kernel_dim": 4,
+                "vocab_size": 248320,
+            },
+            "components": [{
+                "id": "gdn",
+                "component": "attention/gdn",
+                "layer_count": "1",
+            }],
+            "hardware":
+            "v7x_2x2x1",
+            "regime":
+            "prefill",
+            "parallelism": {
+                "tp": 1,
+                "dp": 1,
+                "ep": 1,
+                "attn_dp": 8,
+            },
+            "serving_config": {
+                "batch_size": 8,
+                "prompt_len": 1024,
+                "context_len": 1024,
+                "weight_dtype": "fp8",
+                "kv_dtype": "fp8",
+                "use_fp8_gemm": True,
+            },
+            "backend_options": {
+                "analytic_roofline": {
+                    "conventions": {
+                        "linear_attention_output_gate": True,
+                        "linear_attention_state_dtype": "bf16",
+                        "gdn_non_chunked_prefill": True,
+                        "include_lm_head": False,
+                        "count_norm_ops": False,
+                    }
+                }
+            },
+        }
+        fg = api_mod.evaluate_fusion_groups(
+            api_mod.build_op_graph(spec),
+            [{
+                "id":
+                "fuse_gdn",
+                "ops": [
+                    "attention/gdn::in_proj",
+                    "attention/gdn::short_conv1d",
+                    "attention/gdn::state_recurrence",
+                ],
+            }],
+        )
+        row = [r for r in fg.rows if r["op_id"] == "fused::fuse_gdn"][0]
+        self.assertGreater(row["vpu_ms"], row["mxu_ms"])
+        self.assertEqual((row["unit"], row["bound_by"]), ("vpu", "VPU"))
+        self.assertEqual(fg.groups[0]["bound_by"], "VPU")
+        sub_units = {
+            r["op_id"]: (r["unit"], r["bound_by"])
+            for r in fg.rows
+            if r["role"] == "sub" and r["parent"] == "Fused: fuse_gdn"
+        }
+        self.assertEqual(
+            sub_units,
+            {
+                "attention/gdn::in_proj": ("mxu", "MXU"),
+                "attention/gdn::short_conv1d": ("vpu", "VPU"),
+                "attention/gdn::state_recurrence": ("vpu", "VPU"),
+            },
         )
 
 

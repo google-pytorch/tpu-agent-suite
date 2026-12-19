@@ -721,6 +721,46 @@ def make_vpu_op(
     )
 
 
+def group_fused_ops(
+    ops: Sequence[OpDescriptor],
+) -> list[tuple[OpDescriptor, list[OpDescriptor]]]:
+    """Groups ``role='sub'`` children under their preceding ``role='fused'`` parent."""
+    grouped: list[tuple[OpDescriptor, list[OpDescriptor]]] = []
+    for op in ops:
+        if op.role == "sub" and grouped and grouped[-1][0].role == "fused":
+            grouped[-1][1].append(op)
+        else:
+            grouped.append((op, []))
+    return grouped
+
+
+def op_compute_split_ns(
+        op: OpDescriptor,
+        children: Sequence[OpDescriptor] = (),
+) -> tuple[float, float]:
+    """Returns ``(mxu_ns, vpu_ns)`` for an ``OpDescriptor`` and optional ``sub`` children."""
+    if op.role == "fused" and children:
+        mxu_ns = sum(c.compute_time_ns for c in children if c.unit == "mxu")
+        vpu_ns = sum(c.compute_time_ns for c in children if c.unit == "vpu")
+        return mxu_ns, vpu_ns
+    mxu_ns = op.compute_time_ns if op.unit == "mxu" else 0.0
+    vpu_ns = op.compute_time_ns if op.unit == "vpu" else 0.0
+    return mxu_ns, vpu_ns
+
+
+def resolve_dominant_compute_unit(
+    mxu_time: float,
+    vpu_time: float,
+    fallback_unit: Literal["mxu", "vpu", "collective"] = "mxu",
+) -> Literal["mxu", "vpu", "collective"]:
+    """Returns dominant compute unit (``'vpu'`` when ``vpu_time > mxu_time``, else ``'mxu'``, or ``fallback_unit`` when both are zero)."""
+    if vpu_time > mxu_time:
+        return "vpu"
+    if mxu_time > 0.0:
+        return "mxu"
+    return fallback_unit
+
+
 def make_fused_op(
     operator: str,
     sub_ops: list[OpDescriptor],
@@ -749,13 +789,26 @@ def make_fused_op(
     kv_read = sum(c.kv_read_bytes for c in children)
     mem_ns = (float(memory_time_ns_override) if memory_time_ns_override
               is not None else sum(c.memory_time_ns for c in children))
+    vpu_ns = sum(c.compute_time_ns for c in children if c.unit == "vpu")
+    mxu_ns = sum(c.compute_time_ns for c in children if c.unit == "mxu")
+    fallback_unit: Literal["mxu", "vpu"] = ("vpu" if (children and all(
+        c.unit == "vpu" for c in children)) else "mxu")
+    dominant_unit = resolve_dominant_compute_unit(mxu_ns, vpu_ns,
+                                                  fallback_unit)
+    dominant_children = [c for c in children if c.unit == dominant_unit]
+    dominant_child = max(dominant_children,
+                         key=lambda c: c.compute_time_ns,
+                         default=None)
+    dominant_pipe = (
+        dominant_child.compute_pipe if dominant_child is not None else
+        (children[0].compute_pipe if children else "Peak_MXU_BF16"))
     parent_op = OpDescriptor(
         operator=operator,
         role="fused",
         parent=None,
-        unit="mxu",
+        unit=dominant_unit,
         flops=sum(c.flops for c in children),
-        compute_pipe=children[0].compute_pipe if children else "Peak_MXU_BF16",
+        compute_pipe=dominant_pipe,
         compute_time_ns=sum(c.compute_time_ns for c in children),
         act_bytes=act_b,
         weight_read_bytes=w_read,

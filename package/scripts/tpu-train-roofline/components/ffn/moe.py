@@ -110,7 +110,8 @@ def compute_prefill(ctx: ComponentContext) -> ComponentOutput:
     comm_terms = _ep_collectives(
         ctx,
         unrouted_token_elems_expr=f"(B / DP) * {tok_expr} * D / Expert_TP",
-        routed_token_elems_expr=f"(B / DP) * {tok_expr} * K * D / Expert_TP",
+        routed_token_elems_expr=(
+            f"(B / DP) * {tok_expr} * K * D / (EP * Expert_TP)"),
         unrouted_router_elems_expr=f"(B / DP) * {tok_expr} * E / Expert_TP",
     )
     comm_terms.extend(
@@ -275,7 +276,8 @@ def compute_decode(ctx: ComponentContext) -> ComponentOutput:
     comm_terms = _ep_collectives(
         ctx,
         unrouted_token_elems_expr=f"(B / DP) * {tok_expr} * D / Expert_TP",
-        routed_token_elems_expr=f"(B / DP) * {tok_expr} * K * D / Expert_TP",
+        routed_token_elems_expr=(
+            f"(B / DP) * {tok_expr} * K * D / (EP * Expert_TP)"),
         unrouted_router_elems_expr=f"(B / DP) * {tok_expr} * E / Expert_TP",
     )
     comm_terms.extend(
@@ -724,7 +726,7 @@ def compute_training(ctx: ComponentContext) -> ComponentOutput:
     comm_terms = _ep_collectives(
         ctx,
         unrouted_token_elems_expr=f"(B / {routed_batch_div}) * S * D / TP",
-        routed_token_elems_expr=f"(B / {routed_batch_div}) * S * K * D / TP",
+        routed_token_elems_expr=f"(B / {dp_batch_div}) * S * K * D / TP",
         mult=2.0 + float(down_remat),
     )
     comm_terms.extend([

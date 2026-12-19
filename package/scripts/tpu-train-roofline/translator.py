@@ -88,6 +88,18 @@ _HARDWARE_SYMBOLS: dict[str, tuple[str, str]] = {
         "Devices Sharing One Chip's ICI Links",
         "devices",
     ),
+    "ICI_TORUS_MIN_AXIS": (
+        "Minimum Axis Length for Torus Wraparound",
+        "chips",
+    ),
+    "ICI_SLICE_CHIPS": (
+        "ICI Pod Physical Chip Count",
+        "chips",
+    ),
+    "DCN_LATENCY_US": (
+        "Data Center Network Per-Hop Latency",
+        "us",
+    ),
 }
 
 _PRECISION_SYMBOLS: dict[str, tuple[str, str]] = {

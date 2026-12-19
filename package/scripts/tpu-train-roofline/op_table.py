@@ -25,7 +25,8 @@ import presets
 from core.registry import invoke_component
 from core.resolver import resolve_input_spec
 from core.types import (ComponentContext, ComponentOutput, OpDescriptor,
-                        dtype_to_bytes)
+                        dtype_to_bytes, op_compute_split_ns,
+                        resolve_dominant_compute_unit)
 
 _MIB = float(2**20)
 _EXCLUDED_LAYER_COMPONENTS = frozenset({
@@ -119,8 +120,10 @@ def _bound_by(
         return "collective"
     if mem_ms >= comp_ms:
         return "HBM"
-    if unit == "vpu" or (mxu_ms is not None and vpu_ms is not None
-                         and vpu_ms > mxu_ms):
+    if mxu_ms is not None and vpu_ms is not None and (mxu_ms > 0.0
+                                                      or vpu_ms > 0.0):
+        return "VPU" if vpu_ms > mxu_ms else "MXU"
+    if unit == "vpu":
         return "VPU"
     return "MXU"
 
@@ -513,6 +516,19 @@ def _prepare_cell_pass_spec(
     return s
 
 
+def _collect_children_after(
+    plist: Sequence[OpDescriptor],
+    idx: int,
+) -> list[OpDescriptor]:
+    """Collects contiguous ``role='sub'`` children immediately following ``plist[idx]``."""
+    children: list[OpDescriptor] = []
+    for sub in plist[idx + 1:]:
+        if sub.role != "sub":
+            break
+        children.append(sub)
+    return children
+
+
 def _emit_aggregated_rows(
     all_rows: list[dict[str, Any]],
     *,
@@ -541,6 +557,19 @@ def _emit_aggregated_rows(
             (o.ici_latency_ns + o.ici_bw_ns) / 1e6 for o in across_passes)
         layer_total_ms = floor_ms * float(kind_count) * stage_factor
 
+        mxu_ms = 0.0
+        vpu_ms = 0.0
+        for plist in pass_lists:
+            if op_idx >= len(plist):
+                continue
+            p_op = plist[op_idx]
+            children = (_collect_children_after(plist, op_idx)
+                        if p_op.role == "fused" else ())
+            p_mxu_ns, p_vpu_ns = op_compute_split_ns(p_op, children)
+            mxu_ms += p_mxu_ns / 1e6
+            vpu_ms += p_vpu_ns / 1e6
+        unit_out = resolve_dominant_compute_unit(mxu_ms, vpu_ms, base_op.unit)
+
         # Peak activation & KV MiB across chunk passes (never summed across passes)
         act_mib = max((o.act_bytes for o in across_passes), default=0.0) / _MIB
         weight_mib = base_op.weight_resident_bytes / _MIB
@@ -548,7 +577,12 @@ def _emit_aggregated_rows(
             (o.kv_resident_bytes for o in across_passes), default=0.0) / _MIB
 
         shape_out = _reconcile_pass_shape([o.shape for o in across_passes])
-        bound = _bound_by(mem_ms, comp_ms, ici_ms, base_op.unit)
+        bound = _bound_by(mem_ms,
+                          comp_ms,
+                          ici_ms,
+                          unit_out,
+                          mxu_ms=mxu_ms,
+                          vpu_ms=vpu_ms)
         all_rows.append(
             _build_op_row(
                 cell_name=cell_name,
@@ -558,7 +592,7 @@ def _emit_aggregated_rows(
                 operator=base_op.operator,
                 op_id=base_op.op_id,
                 parent=base_op.parent if base_op.role == "sub" else None,
-                unit=base_op.unit,
+                unit=unit_out,
                 floor_ms=floor_ms,
                 layer_total_ms=layer_total_ms,
                 mem_ms=mem_ms,

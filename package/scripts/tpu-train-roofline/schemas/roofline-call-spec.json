@@ -93,11 +93,79 @@
           "properties": {
             "conventions": {
               "type": "object",
-              "description": "Optional overrides for analytic_roofline modeling conventions."
+              "description": "Optional overrides for analytic_roofline modeling conventions (e.g., ep_hierarchical_order defaults to 'ici_first'; 'd2d_first' is opt-in).",
+              "additionalProperties": true,
+              "properties": {
+                "ep_hierarchical_order": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "ici_first",
+                        "d2d_first"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "value"
+                      ],
+                      "properties": {
+                        "value": {
+                          "type": "string",
+                          "enum": [
+                            "ici_first",
+                            "d2d_first"
+                          ]
+                        },
+                        "rationale": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  ],
+                  "default": "ici_first",
+                  "description": "Hierarchical EP collective schedule order on multi-core chips: 'ici_first' (default, separate-HBM cut-set model with ICI + D2D fan-out, consistent with fsdp_core_to_core_phase) or 'd2d_first' (opt-in idealized model assuming zero post-ICI D2D broadcast)."
+                }
+              }
             },
             "modeling_conventions": {
               "type": "object",
-              "description": "Optional overrides for analytic_roofline modeling conventions."
+              "description": "Optional overrides for analytic_roofline modeling conventions (e.g., ep_hierarchical_order defaults to 'ici_first'; 'd2d_first' is opt-in).",
+              "additionalProperties": true,
+              "properties": {
+                "ep_hierarchical_order": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "ici_first",
+                        "d2d_first"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "value"
+                      ],
+                      "properties": {
+                        "value": {
+                          "type": "string",
+                          "enum": [
+                            "ici_first",
+                            "d2d_first"
+                          ]
+                        },
+                        "rationale": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  ],
+                  "default": "ici_first",
+                  "description": "Hierarchical EP collective schedule order on multi-core chips: 'ici_first' (default, separate-HBM cut-set model with ICI + D2D fan-out, consistent with fsdp_core_to_core_phase) or 'd2d_first' (opt-in idealized model assuming zero post-ICI D2D broadcast)."
+                }
+              }
             },
             "parameters": {
               "type": "object",
@@ -358,7 +426,11 @@
         },
         "mla_absorb_decode": {
           "type": "boolean",
-          "description": "Enable MLA weight absorption in decode attention."
+          "description": "Enable MLA weight absorption in decode attention (default: true)."
+        },
+        "mla_absorb_prefill": {
+          "type": "boolean",
+          "description": "Opt-in MLA weight absorption in prefill attention (default: false; maps to mla_prefill_weight_absorption)."
         },
         "attn_av_dtype": {
           "type": "string",
@@ -412,6 +484,11 @@
         "activation_hbm_granularity": {
           "type": "string",
           "description": "Activation HBM accounting granularity."
+        },
+        "gdn_non_chunked_prefill": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt-in flag to price GDN serving prefill with the non-chunked per-token recurrence kernel (6x MXU + per-token VPU) instead of the default chunked parallel scan (4x MXU)."
         },
         "execution": {
           "type": "object",

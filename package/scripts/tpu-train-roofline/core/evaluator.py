@@ -246,7 +246,10 @@ def evaluate_component(output: ComponentOutput,
     fwd_fsdp_ag_time_ns = 0.0
 
     for cterm in output.comm_terms:
-        evaluate_comm_term(cterm, merged_symbols, ctx.conventions)
+        evaluate_comm_term(cterm,
+                           merged_symbols,
+                           ctx.conventions,
+                           params=ctx.params)
         total_comm_bytes += cterm.effective_comm_bytes
         if cterm.comm_group == "fsdp":
             fsdp_comm_time_ns += cterm.time_ns

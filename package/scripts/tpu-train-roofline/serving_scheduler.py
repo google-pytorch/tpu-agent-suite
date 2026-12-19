@@ -24,7 +24,8 @@ from typing import Any
 import op_table
 import presets
 from core.aggregator import pp_default_partition
-from core.types import OpDescriptor
+from core.types import (OpDescriptor, group_fused_ops, op_compute_split_ns,
+                        resolve_dominant_compute_unit)
 
 _GIB = float(2**30)
 
@@ -506,28 +507,46 @@ def _solve_model2(
     by_bound: dict[str, float] = {}
     total_ici_ms = 0.0
 
-    def _merge_component_ops(inst_id: str, dec_co: Any) -> list[OpDescriptor]:
+    def _pipe_for_unit(
+        op: OpDescriptor,
+        subs: list[OpDescriptor],
+        unit: str,
+    ) -> str:
+        if op.unit == unit:
+            return op.compute_pipe
+        matching = [s for s in subs if s.unit == unit]
+        if matching:
+            return max(matching, key=lambda s: s.compute_time_ns).compute_pipe
+        return op.compute_pipe
+
+    def _merge_component_ops(
+        inst_id: str,
+        dec_co: Any,
+    ) -> list[tuple[OpDescriptor, float, float]]:
         pre_co = pre_by_id.get(inst_id)
         coll_co = coll_by_id.get(inst_id, dec_co)
-        dec_non_coll = [
-            o for o in dec_co.op_descriptors
-            if o.unit != "collective" and o.role != "sub"
-        ]
-        pre_non_coll = ([
-            o for o in pre_co.op_descriptors
-            if o.unit != "collective" and o.role != "sub"
-        ] if pre_co is not None else [])
-        pre_map = {o.operator: o for o in pre_non_coll}
+        dec_grouped = [(o, subs)
+                       for o, subs in group_fused_ops(dec_co.op_descriptors)
+                       if o.unit != "collective"]
+        pre_grouped = ([(o, subs)
+                        for o, subs in group_fused_ops(pre_co.op_descriptors)
+                        if o.unit != "collective"]
+                       if pre_co is not None else [])
+        pre_map = {o.operator: (o, subs) for o, subs in pre_grouped}
         matched_pre: set[str] = set()
-        merged_ops: list[OpDescriptor] = []
-        for dop in dec_non_coll:
+        merged_ops: list[tuple[OpDescriptor, float, float]] = []
+        for dop, dec_subs in dec_grouped:
             m_op = copy.deepcopy(dop)
             m_op.flops = dop.flops * d_scale
             m_op.compute_time_ns = dop.compute_time_ns * d_scale
             m_op.act_bytes = dop.act_bytes * d_scale
             m_op.kv_read_bytes = dop.kv_read_bytes * d_scale
-            pop = pre_map.get(dop.operator)
-            if pop is not None:
+            d_mxu_ns, d_vpu_ns = op_compute_split_ns(dop, dec_subs)
+            mxu_ns = d_mxu_ns * d_scale
+            vpu_ns = d_vpu_ns * d_scale
+            pre_entry = pre_map.get(dop.operator)
+            if pre_entry is not None:
+                pop, pre_subs = pre_entry
                 matched_pre.add(dop.operator)
                 m_op.flops += pop.flops * p_scale
                 m_op.compute_time_ns += pop.compute_time_ns * p_scale
@@ -536,11 +555,27 @@ def _solve_model2(
                 # Shared weight read: parameters are read ONCE per fused step!
                 m_op.weight_read_bytes = max(dop.weight_read_bytes,
                                              pop.weight_read_bytes)
+                p_mxu_ns, p_vpu_ns = op_compute_split_ns(pop, pre_subs)
+                mxu_ns += p_mxu_ns * p_scale
+                vpu_ns += p_vpu_ns * p_scale
+            m_op.unit = resolve_dominant_compute_unit(mxu_ns, vpu_ns, dop.unit)
+            if pre_entry is not None and m_op.unit in ("mxu", "vpu"):
+                pop, pre_subs = pre_entry
+                d_win = (d_vpu_ns
+                         if m_op.unit == "vpu" else d_mxu_ns) * d_scale
+                p_win = (p_vpu_ns
+                         if m_op.unit == "vpu" else p_mxu_ns) * p_scale
+                if p_win > d_win:
+                    m_op.compute_pipe = _pipe_for_unit(pop, pre_subs,
+                                                       m_op.unit)
+                else:
+                    m_op.compute_pipe = _pipe_for_unit(dop, dec_subs,
+                                                       m_op.unit)
             tot_b = m_op.act_bytes + m_op.weight_read_bytes + m_op.kv_read_bytes
             m_op.memory_time_ns = tot_b / bw_hbm if bw_hbm > 0 else 0.0
-            merged_ops.append(m_op)
+            merged_ops.append((m_op, mxu_ns, vpu_ns))
         # Preserve prefill-only ops (e.g. MLA: KV Up Proj under mla_absorb_decode=True)
-        for pop in pre_non_coll:
+        for pop, pre_subs in pre_grouped:
             if pop.operator in matched_pre:
                 continue
             m_op = copy.deepcopy(pop)
@@ -548,28 +583,34 @@ def _solve_model2(
             m_op.compute_time_ns = pop.compute_time_ns * p_scale
             m_op.act_bytes = pop.act_bytes * p_scale
             m_op.kv_read_bytes = pop.kv_read_bytes * p_scale
+            p_mxu_ns, p_vpu_ns = op_compute_split_ns(pop, pre_subs)
+            mxu_ns = p_mxu_ns * p_scale
+            vpu_ns = p_vpu_ns * p_scale
             tot_b = m_op.act_bytes + m_op.weight_read_bytes + m_op.kv_read_bytes
             m_op.memory_time_ns = tot_b / bw_hbm if bw_hbm > 0 else 0.0
-            merged_ops.append(m_op)
+            merged_ops.append((m_op, mxu_ns, vpu_ns))
         for cop in coll_co.op_descriptors:
             if cop.unit == "collective":
                 c_copy = copy.deepcopy(cop)
                 c_copy.ici_bw_ns *= tot_scale
-                merged_ops.append(c_copy)
+                merged_ops.append((c_copy, 0.0, 0.0))
         # Preserve PCP collectives from prefill when PCP > 1 (decode clamps PCP=1)
         if pre_co is not None and pcp_deg > 1.0:
             for cop in pre_co.op_descriptors:
                 if cop.unit == "collective" and "pcp" in cop.operator.lower():
                     c_copy = copy.deepcopy(cop)
                     c_copy.ici_bw_ns *= p_scale
-                    merged_ops.append(c_copy)
+                    merged_ops.append((c_copy, 0.0, 0.0))
         return merged_ops
 
-    merged_by_comp: dict[str, tuple[str, list[OpDescriptor]]] = {
-        _inst_key(co):
-        (co.component_id, _merge_component_ops(_inst_key(co), co))
-        for co, _ in dec_outs if co.layer_count > 0
-    }
+    merged_by_comp: dict[str,
+                         tuple[str,
+                               list[tuple[OpDescriptor, float, float]]]] = {
+                                   _inst_key(co):
+                                   (co.component_id,
+                                    _merge_component_ops(_inst_key(co), co))
+                                   for co, _ in dec_outs if co.layer_count > 0
+                               }
 
     step_ms = 0.0
     for kind_key, kind_info in layer_types.items():
@@ -578,14 +619,21 @@ def _solve_model2(
         for comp_id, m_ops in merged_by_comp.values():
             if not op_table._component_applies_to_kind(comp_id, kind_key):
                 continue
-            for o in m_ops:
+            for o, mxu_ns, vpu_ns in m_ops:
                 mem_m = o.memory_time_ns / 1e6
                 cmp_m = o.compute_time_ns / 1e6
                 ici_m = (o.ici_bw_ns + o.ici_latency_ns) / 1e6
                 fl_m = max(mem_m, cmp_m) + ici_m
                 kind_floor_ms += fl_m
                 lt_m = fl_m * cnt * stage_factor
-                b_lbl = op_table._bound_by(mem_m, cmp_m, ici_m, o.unit)
+                b_lbl = op_table._bound_by(
+                    mem_m,
+                    cmp_m,
+                    ici_m,
+                    o.unit,
+                    mxu_ms=mxu_ns / 1e6,
+                    vpu_ms=vpu_ns / 1e6,
+                )
                 by_bound[b_lbl] = by_bound.get(b_lbl, 0.0) + lt_m
                 total_ici_ms += ici_m * cnt * stage_factor
         per_kind_ms[kind_key] = kind_floor_ms
@@ -596,11 +644,11 @@ def _solve_model2(
     head_ms = 0.0
     for comp_id, m_ops in merged_by_comp.values():
         if comp_id in ("embedding/token_embedding", "token_embedding"):
-            for o in m_ops:
+            for o, _, _ in m_ops:
                 emb_ms += (max(o.memory_time_ns, o.compute_time_ns) +
                            o.ici_bw_ns + o.ici_latency_ns) / 1e6
         elif comp_id in ("head/lm_head", "lm_head"):
-            for o in m_ops:
+            for o, _, _ in m_ops:
                 head_ms += (max(o.memory_time_ns, o.compute_time_ns) +
                             o.ici_bw_ns + o.ici_latency_ns) / 1e6
 

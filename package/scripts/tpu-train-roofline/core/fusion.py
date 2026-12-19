@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, NamedTuple
 
 from core.types import (ComponentContext, ComponentOutput, OpDescriptor,
-                        _slugify_comm_name)
+                        _slugify_comm_name, group_fused_ops,
+                        op_compute_split_ns, resolve_dominant_compute_unit)
 
 _MIB = float(2**20)
 
@@ -381,18 +382,13 @@ def _build_layer_op_graph(
 ) -> LayerOpGraph:
     """Constructs a pre-indexed LayerOpGraph from a pass's OpDescriptor list."""
     # Group role='sub' children under their preceding role='fused' parent.
-    top_entries: list[tuple[OpDescriptor, list[OpDescriptor]]] = []
+    top_entries = group_fused_ops(ops)
     sub_op_to_parent: dict[str, str] = {}
-    for op in ops:
-        if op.role == "sub" and top_entries and top_entries[-1][
-                0].role == "fused":
-            parent_op = top_entries[-1][0]
-            top_entries[-1][1].append(op)
-            sub_op_to_parent[op.operator] = parent_op.operator
-            if op.op_id:
-                sub_op_to_parent[op.op_id] = parent_op.operator
-        else:
-            top_entries.append((op, []))
+    for parent_op, children in top_entries:
+        for child in children:
+            sub_op_to_parent[child.operator] = parent_op.operator
+            if child.op_id:
+                sub_op_to_parent[child.op_id] = parent_op.operator
 
     n_nodes = len(top_entries)
     ext_bit = 1 << n_nodes
@@ -412,15 +408,10 @@ def _build_layer_op_graph(
         seen_op_ids[base_oid] = c_cnt + 1
         oid = base_oid if c_cnt == 0 else f"{base_oid}_{c_cnt + 1}"
 
+        mxu_ns, vpu_ns = op_compute_split_ns(op, children)
         if op.role == "fused" and children:
-            mxu_ns = sum(c.compute_time_ns for c in children
-                         if c.unit == "mxu")
-            vpu_ns = sum(c.compute_time_ns for c in children
-                         if c.unit == "vpu")
             unfused_act_bytes = sum(c.act_bytes for c in children)
         else:
-            mxu_ns = op.compute_time_ns if op.unit == "mxu" else 0.0
-            vpu_ns = op.compute_time_ns if op.unit == "vpu" else 0.0
             unfused_act_bytes = float(op.act_bytes)
 
         t_loc_node = 0.0
@@ -1507,18 +1498,21 @@ def evaluate_fusion_groups(
                 cell_custom_ms += sum_floor_ms * layer_mult
                 cell_act_saved_bytes += sum_act_saved_bytes * layer_mult
 
+                g_unit = resolve_dominant_compute_unit(
+                    sum_mxu_ms,
+                    sum_vpu_ms,
+                    lg0.nodes[rg.member_indices[0]].unit,
+                )
+                g_bound = op_table._bound_by(
+                    sum_mem_ms,
+                    sum_comp_ms,
+                    sum_comm_ms,
+                    g_unit,
+                    mxu_ms=sum_mxu_ms,
+                    vpu_ms=sum_vpu_ms,
+                )
+
                 if rg.is_explicit:
-                    g_unit = ("mxu" if sum_mxu_ms > 0.0 else
-                              ("vpu" if sum_vpu_ms > 0.0 else
-                               lg0.nodes[rg.member_indices[0]].unit))
-                    g_bound = op_table._bound_by(
-                        sum_mem_ms,
-                        sum_comp_ms,
-                        sum_comm_ms,
-                        g_unit,
-                        mxu_ms=sum_mxu_ms,
-                        vpu_ms=sum_vpu_ms,
-                    )
                     groups_summary.append({
                         "id":
                         rg.group_id,
@@ -1569,14 +1563,6 @@ def evaluate_fusion_groups(
                              for plg in pass_lgs),
                             default=0.0,
                         )
-                        bound = op_table._bound_by(
-                            sum_mem_ms,
-                            sum_comp_ms,
-                            sum_comm_ms,
-                            n0.unit,
-                            mxu_ms=sum_mxu_ms,
-                            vpu_ms=sum_vpu_ms,
-                        )
                         all_rows.append(
                             op_table._build_op_row(
                                 cell_name=cell_name,
@@ -1586,7 +1572,7 @@ def evaluate_fusion_groups(
                                 operator=n0.operator,
                                 op_id=n0.op_id,
                                 parent=None,
-                                unit=n0.unit,
+                                unit=g_unit,
                                 floor_ms=sum_floor_ms,
                                 layer_total_ms=sum_floor_ms * layer_mult,
                                 mem_ms=sum_mem_ms,
@@ -1594,7 +1580,7 @@ def evaluate_fusion_groups(
                                 ici_ms=sum_comm_ms,
                                 lat_ms=lat_ms,
                                 bw_ms=bw_ms,
-                                bound_by=bound,
+                                bound_by=g_bound,
                                 act_mib=act_mib,
                                 weight_mib=w_mib,
                                 kv_mib=kv_mib,
@@ -1651,17 +1637,6 @@ def evaluate_fusion_groups(
                                     ))
                     else:
                         parent_label = f"Fused: {rg.group_id}"
-                        g_unit = ("mxu" if sum_mxu_ms > 0.0 else
-                                  ("vpu" if sum_vpu_ms > 0.0 else
-                                   lg0.nodes[rg.member_indices[0]].unit))
-                        g_bound = op_table._bound_by(
-                            sum_mem_ms,
-                            sum_comp_ms,
-                            sum_comm_ms,
-                            g_unit,
-                            mxu_ms=sum_mxu_ms,
-                            vpu_ms=sum_vpu_ms,
-                        )
                         lat_ms = sum(
                             sum(plg.nodes[i].ici_latency_ns / 1e6
                                 for i in rg.member_indices)
@@ -1722,6 +1697,10 @@ def evaluate_fusion_groups(
                                         for plg in pass_lgs)
                             s_comp = sum(plg._n_ucomp[m_idx] / 1e6
                                          for plg in pass_lgs)
+                            s_mxu = sum(plg._n_mxu[m_idx] / 1e6
+                                        for plg in pass_lgs)
+                            s_vpu = sum(plg._n_vpu[m_idx] / 1e6
+                                        for plg in pass_lgs)
                             s_comm = sum(plg._n_comm[m_idx] / 1e6
                                          for plg in pass_lgs)
                             s_lat = sum(plg.nodes[m_idx].ici_latency_ns / 1e6
@@ -1731,6 +1710,8 @@ def evaluate_fusion_groups(
                             s_floor = sum(
                                 (max(plg._n_umem[m_idx], plg._n_ucomp[m_idx]) +
                                  plg._n_comm[m_idx]) / 1e6 for plg in pass_lgs)
+                            m_unit = resolve_dominant_compute_unit(
+                                s_mxu, s_vpu, mn.unit)
                             all_rows.append(
                                 op_table._build_op_row(
                                     cell_name=cell_name,
@@ -1740,7 +1721,7 @@ def evaluate_fusion_groups(
                                     operator=mn.operator,
                                     op_id=mn.op_id,
                                     parent=parent_label,
-                                    unit=mn.unit,
+                                    unit=m_unit,
                                     floor_ms=s_floor,
                                     layer_total_ms=s_floor * layer_mult,
                                     mem_ms=s_mem,
@@ -1752,11 +1733,9 @@ def evaluate_fusion_groups(
                                         s_mem,
                                         s_comp,
                                         s_comm,
-                                        mn.unit,
-                                        mxu_ms=sum(plg._n_mxu[m_idx] / 1e6
-                                                   for plg in pass_lgs),
-                                        vpu_ms=sum(plg._n_vpu[m_idx] / 1e6
-                                                   for plg in pass_lgs),
+                                        m_unit,
+                                        mxu_ms=s_mxu,
+                                        vpu_ms=s_vpu,
                                     ),
                                     act_mib=max(
                                         (plg.nodes[m_idx].act_mib_unfused

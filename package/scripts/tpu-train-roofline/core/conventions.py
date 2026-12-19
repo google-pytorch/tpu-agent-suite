@@ -56,6 +56,7 @@ class ModelingConventions:
     # 36 dataclass fields including 3 recompute_* fields populated from a
     # single "recompute" dict key)
     mla_weight_absorption: bool = True
+    mla_prefill_weight_absorption: bool = False
     attention_av_dtype: str | None = None
     attention_matmul_dtype: str | None = None
     causal_attention: bool = True
@@ -67,8 +68,10 @@ class ModelingConventions:
     moe_gmm_tile_m: int | None = None
     linear_attention_output_gate: bool = True
     linear_attention_state_dtype: str = "bf16"
+    gdn_non_chunked_prefill: bool = False
     ep_dispatch_collective: Literal["all_to_all", "all_gather",
                                     "hierarchical_ag"] | None = None
+    ep_hierarchical_order: Literal["ici_first", "d2d_first"] = "ici_first"
     pcp_kv_strategy: Literal["ring", "allgather"] = "ring"
     dcp_indexer_gather: Literal["two_ag", "single_ag"] = "two_ag"
     sparse_attention_strategy: Literal["gathered", "masked_dense"] = "gathered"
@@ -107,7 +110,7 @@ class ModelingConventions:
         return dict(self.explicit_keys)
 
 
-def _unwrap_convention_entry(entry: Any) -> tuple[Any, str]:
+def unwrap_convention_entry(entry: Any) -> tuple[Any, str]:
     """Extracts (value, rationale) from either {'value': v, 'rationale': r} or bare v."""
     if isinstance(entry, dict) and "value" in entry:
         return entry["value"], str(entry.get("rationale", ""))
@@ -158,7 +161,7 @@ def parse_modeling_conventions(
         for key, raw_entry in raw.items():
             if key.startswith("_"):
                 continue
-            val, rationale = _unwrap_convention_entry(raw_entry)
+            val, rationale = unwrap_convention_entry(raw_entry)
 
             if key == "recompute":
                 if not isinstance(val, dict):
@@ -177,8 +180,11 @@ def parse_modeling_conventions(
                     str(x) for x in val.get("offloaded_to_host", [])
                 ]
             elif key in valid_fields:
-                if (key == "moe_read_all_experts_in_decode"
-                        and not isinstance(val, bool)):
+                if (key in (
+                        "moe_read_all_experts_in_decode",
+                        "mla_prefill_weight_absorption",
+                        "gdn_non_chunked_prefill",
+                ) and not isinstance(val, bool)):
                     raise ValueError(
                         f"Unsupported {key} {val!r}; expected a boolean.")
                 setattr(conv, key, val)

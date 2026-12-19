@@ -23,6 +23,7 @@ from typing import Any
 
 from core import resolver as hw_resolver
 from core.aggregator import indexer_layer_ids, spread_layer_ids
+from core.conventions import unwrap_convention_entry
 from core.efficiency import (_first_numeric_override, apply_hw_override_layers,
                              merge_hw_override_layers)
 from core.types import dtype_to_bytes
@@ -218,40 +219,6 @@ def _factor_default_slice(hw_preset_id: str, chips: int) -> tuple[int, ...]:
     return (a, n // max(1, a))
 
 
-def _resolve_ici_topology_overrides(
-    hw_preset_id: str,
-    topo: tuple[int, ...],
-) -> dict[str, float]:
-    """Computes ICI_AXES and ICI_DIRECTIONS_PER_AXIS from a resolved slice shape."""
-    # Multi-slice 4-tuples prepend the slice/pod count (e.g. 2 x 8x16x64 or
-    # 2 x 2x2x1); strip topo[0] before filtering unit axes so a slice with a
-    # unit dim or custom hardware never counts the pod count as an ICI axis.
-    # 3-tuple multi-pod shapes on 2D families (e.g. v6e 2x4x4) cap at max_ici_axes.
-    slice_topo = topo[1:] if len(topo) == 4 else topo
-    active = tuple(int(d) for d in slice_topo if int(d) > 1)
-    max_ici_axes = _MAX_ICI_AXES_BY_HW.get(hw_preset_id)
-    if max_ici_axes is not None and len(active) > max_ici_axes:
-        ici_dims = active[-max_ici_axes:]
-    elif active:
-        ici_dims = active
-    else:
-        ici_dims = (1, )
-    active_axes = max(1, sum(1 for d in ici_dims if d > 1))
-    overrides: dict[str, float] = {"ICI_AXES": float(active_axes)}
-    full_axis = _FULL_AXIS_BY_HW.get(hw_preset_id)
-    if full_axis is not None:
-        if any(1 < d < full_axis for d in ici_dims):
-            # Open-mesh non-wraparound sub-torus axes (1 < d < full_axis) have 1
-            # directional link per axis vs 2 on wraparound torus axes (d >= full_axis).
-            total_links = sum(2 if d >= full_axis else (1 if d > 1 else 0)
-                              for d in ici_dims)
-            overrides["ICI_DIRECTIONS_PER_AXIS"] = (float(total_links) /
-                                                    float(active_axes))
-        else:
-            overrides["ICI_DIRECTIONS_PER_AXIS"] = 2.0
-    return overrides
-
-
 def _load_hw_preset_and_cores(
     hw_preset_id: str, ) -> tuple[dict[str, Any], dict[str, Any], int]:
     """Loads hardware preset data, parameters dict, and tensor_cores_per_chip."""
@@ -263,6 +230,45 @@ def _load_hw_preset_and_cores(
             hw_params.get("devices_per_chip", 1),
         ) or 1)
     return hw_data, hw_params, cores
+
+
+def _resolve_ici_topology_overrides(
+    hw_preset_id: str,
+    topo: Sequence[int],
+    base_hw_params: dict[str, Any],
+) -> tuple[tuple[int, ...], int, int, dict[str, float]]:
+    """Resolves single-pod ICI topology axes, chip count, and ICI_* overrides."""
+    # Multi-slice 4-tuples (e.g. v7x_2pods_16K = (2, 8, 16, 64) or 2x2x2x1)
+    # encode the DCN pod count as topo[0]; strip it before filtering size-1 axes
+    # so trailing/unit dims or custom hardware never count the pod dim as ICI.
+    max_ici_axes = _MAX_ICI_AXES_BY_HW.get(hw_preset_id)
+    slice_topo = topo[1:] if len(topo) == 4 else topo
+    active = tuple(int(d) for d in slice_topo if int(d) > 1)
+    ici_topo = (active[-max_ici_axes:]
+                if max_ici_axes and len(active) > max_ici_axes else active)
+    pod_chips = max(1, int(math.prod(ici_topo)))
+    active_axes = max(1, len(ici_topo))
+    overrides: dict[str, float] = {
+        "ICI_AXES": float(active_axes),
+    }
+    if pod_chips > 1:
+        overrides["ICI_SLICE_CHIPS"] = float(pod_chips)
+    full_axis = _FULL_AXIS_BY_HW.get(hw_preset_id)
+    default_ici_dirs = float(base_hw_params.get("ICI_DIRECTIONS_PER_AXIS",
+                                                2.0))
+    if full_axis is not None:
+        overrides["ICI_TORUS_MIN_AXIS"] = float(full_axis)
+        if any(1 < d < full_axis for d in ici_topo):
+            # Open-mesh non-wraparound sub-torus axes (1 < d < full_axis) have 1
+            # directional link per axis vs 2 on wraparound torus axes (d >= full_axis).
+            overrides["ICI_DIRECTIONS_PER_AXIS"] = _ici_directions_per_axis(
+                ici_topo,
+                float(full_axis),
+                default=default_ici_dirs,
+            )
+        else:
+            overrides["ICI_DIRECTIONS_PER_AXIS"] = default_ici_dirs
+    return ici_topo, pod_chips, active_axes, overrides
 
 
 def parse_tpu_target(
@@ -280,61 +286,53 @@ def parse_tpu_target(
     # tpu7x-8) are parsed below because GCP counts TensorCores (2/chip) on
     # v5p and TPU7x, whereas catalog keys count physical chips.
     direct = HW_CATALOG.get(raw) or HW_CATALOG.get(raw.lower())
+    desc: str | None = None
     if direct is not None:
-        hw_preset_id, cat_topo, desc = direct
+        hw_preset_id, cat_topo, cat_desc = direct
         final_topo = parsed_topo or cat_topo
-        hw_data, hw_params, cores = _load_hw_preset_and_cores(hw_preset_id)
-        hw_params.update(
-            _resolve_ici_topology_overrides(hw_preset_id, final_topo))
-        chips = max(1, int(math.prod(final_topo)))
-        if parsed_topo is not None and parsed_topo != cat_topo:
-            topo_str = "x".join(str(d) for d in final_topo)
-            desc = (f"{hw_data.get('name', hw_preset_id)} {chips}-chip"
-                    f" ({topo_str}) slice")
-        return {
-            "hw_preset_id": hw_preset_id,
-            "slice_shape": final_topo,
-            "slice_chips": chips,
-            "cores_per_chip": cores,
-            "description": desc,
-            "hw_params": hw_params,
-        }
-
-    m = re.match(r"^([a-zA-Z0-9_]+?)(?:([-_])(\d+(?:x\d+)*))?$", raw.lower())
-    if not m:
-        raise ValueError(
-            f"Unrecognized TPU accelerator_type {accelerator_type!r}. Supported"
-            f" families: {sorted(_GEN_TO_HW_PRESET.keys())}.")
-    gen_key, sep, suffix = m.group(1), m.group(2), m.group(3)
-    if gen_key not in _GEN_TO_HW_PRESET:
-        raise ValueError(
-            f"Unknown TPU generation {gen_key!r} in {accelerator_type!r}."
-            f" Supported presets: {sorted(HW_CATALOG.keys())}.")
-    hw_preset_id, short_prefix = _GEN_TO_HW_PRESET[gen_key]
-
-    if parsed_topo is not None:
-        final_topo = parsed_topo
-    elif suffix and "x" in suffix:
-        final_topo = _parse_topology(suffix) or (1, )
-    elif suffix and suffix.isdigit():
-        count = int(suffix)
-        if sep == "-" and hw_preset_id in _GCP_TENSORCORE_COUNT_FAMILIES:
-            chips_count = max(1, count // 2)
-        else:
-            chips_count = count
-        cat_lookup = HW_CATALOG.get(f"{short_prefix}_{chips_count}")
-        if cat_lookup is not None:
-            final_topo = cat_lookup[1]
-        else:
-            final_topo = _factor_default_slice(hw_preset_id, chips_count)
+        if parsed_topo is None or parsed_topo == cat_topo:
+            desc = cat_desc
     else:
-        final_topo = HW_CATALOG[hw_preset_id][1]
+        m = re.match(r"^([a-zA-Z0-9_]+?)(?:([-_])(\d+(?:x\d+)*))?$",
+                     raw.lower())
+        if not m:
+            raise ValueError(
+                f"Unrecognized TPU accelerator_type {accelerator_type!r}. Supported"
+                f" families: {sorted(_GEN_TO_HW_PRESET.keys())}.")
+        gen_key, sep, suffix = m.group(1), m.group(2), m.group(3)
+        if gen_key not in _GEN_TO_HW_PRESET:
+            raise ValueError(
+                f"Unknown TPU generation {gen_key!r} in {accelerator_type!r}."
+                f" Supported presets: {sorted(HW_CATALOG.keys())}.")
+        hw_preset_id, short_prefix = _GEN_TO_HW_PRESET[gen_key]
+
+        if parsed_topo is not None:
+            final_topo = parsed_topo
+        elif suffix and "x" in suffix:
+            final_topo = _parse_topology(suffix) or (1, )
+        elif suffix and suffix.isdigit():
+            count = int(suffix)
+            if sep == "-" and hw_preset_id in _GCP_TENSORCORE_COUNT_FAMILIES:
+                chips_count = max(1, count // 2)
+            else:
+                chips_count = count
+            cat_lookup = HW_CATALOG.get(f"{short_prefix}_{chips_count}")
+            if cat_lookup is not None:
+                final_topo = cat_lookup[1]
+            else:
+                final_topo = _factor_default_slice(hw_preset_id, chips_count)
+        else:
+            final_topo = HW_CATALOG[hw_preset_id][1]
 
     hw_data, hw_params, cores = _load_hw_preset_and_cores(hw_preset_id)
-    hw_params.update(_resolve_ici_topology_overrides(hw_preset_id, final_topo))
     chips = max(1, int(math.prod(final_topo)))
-    topo_str = "x".join(str(d) for d in final_topo)
-    desc = f"{hw_data.get('name', hw_preset_id)} {chips}-chip ({topo_str}) slice"
+    if desc is None:
+        topo_str = "x".join(str(d) for d in final_topo)
+        desc = (f"{hw_data.get('name', hw_preset_id)} {chips}-chip"
+                f" ({topo_str}) slice")
+    _, _, _, ici_overrides = _resolve_ici_topology_overrides(
+        hw_preset_id, final_topo, hw_params)
+    hw_params.update(ici_overrides)
     return {
         "hw_preset_id": hw_preset_id,
         "slice_shape": final_topo,
@@ -376,6 +374,18 @@ def _prod(val: Any) -> int:
     if val is None:
         return 1
     return max(1, int(val))
+
+
+def _first_non_none(
+    mapping: dict[str, Any],
+    *keys: str,
+    default: Any = 1,
+) -> Any:
+    for key in keys:
+        val = mapping.get(key)
+        if val is not None:
+            return val
+    return default
 
 
 def resolve_layer_types_schedule(
@@ -494,6 +504,65 @@ _DIRECT_MODEL_SYMBOL_KEYS = frozenset({
 })
 
 
+def _ici_directions_per_axis(
+    ici_topo: Sequence[int],
+    torus_min_axis: float,
+    default: float = 2.0,
+) -> float:
+    """Computes effective bidirectional links per active axis for ``ici_topo``."""
+    active_dims = [int(d) for d in ici_topo if int(d) > 1]
+    if not active_dims:
+        return default
+    total_links = sum(2 if (d > 2 and d >= torus_min_axis) else 1
+                      for d in active_dims)
+    return float(total_links) / float(len(active_dims))
+
+
+def _match_ep_mesh_to_topo(
+    ep_dims: Sequence[int],
+    topo: Sequence[int],
+    full_axis: float | None,
+) -> tuple[tuple[int, ...], tuple[bool, ...]] | None:
+    """Fits chip-level EP mesh dims onto physical slice ``topo``.
+
+    Returns ``(matched_dims, torus_axes)`` where an axis is a wraparound torus
+    only if it spans a full physical slice axis whose length is ``>= full_axis``
+    (or any full slice axis when ``full_axis is None``). Returns ``None`` when
+    ``ep_dims`` cannot fit inside ``topo`` (e.g. a logical 1D ``ep_mesh=[16]``
+    on a ``4x4x4`` slice), signaling callers to use the symmetric fallback.
+    """
+    active_ep = [int(d) for d in ep_dims if int(d) > 1]
+    active_topo = [int(d) for d in topo if int(d) > 1]
+    if not active_ep or len(active_ep) > len(active_topo):
+        return None
+
+    remaining_topo = list(active_topo)
+    unmatched_ep: list[int] = []
+    matched_dims: list[int] = []
+    torus_flags: list[bool] = []
+
+    # Match exact full-slice axes first so full-axis wraparound is preserved.
+    for side in active_ep:
+        if side in remaining_topo:
+            remaining_topo.remove(side)
+            matched_dims.append(side)
+            torus_flags.append(side > 2
+                               and (full_axis is None or side >= full_axis))
+        else:
+            unmatched_ep.append(side)
+
+    # Fit remaining sub-axis segments into remaining physical axes (open mesh).
+    unmatched_ep.sort(reverse=True)
+    remaining_topo.sort(reverse=True)
+    for side, phys in zip(unmatched_ep, remaining_topo):
+        if side > phys:
+            return None
+        matched_dims.append(side)
+        torus_flags.append(False)
+
+    return tuple(matched_dims), tuple(torus_flags)
+
+
 def _parse_positive_int_opt(cfg: dict[str, Any], key: str) -> int | None:
     """Returns a validated positive integer option from cfg[key], or None if unset."""
     val = cfg.get(key)
@@ -568,6 +637,8 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
         topo = tuple(int(x) for x in hw_overrides["slice_dims"] if int(x) > 0)
     else:
         topo = default_topo
+    if hw_preset_id != "custom" and topo != default_topo:
+        _, base_hw_params, _ = _load_hw_preset_and_cores(hw_preset_id)
     slice_chips = max(1, int(math.prod(topo)))
 
     # Each physical chip has `tensor_cores_per_chip` TensorCore devices (e.g., 2
@@ -575,35 +646,16 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
     is_multi_core_chip = cores_per_chip > 1
 
     # Parallelism extraction
-    tp = _prod(par.get("tp_mesh", par.get("tp", 1)))
-    raw_dp = _prod(par.get("dp_mesh", par.get("dp", 1)))
-    cp = _prod(par.get("cp_mesh", par.get("cp", 1)))
-    pcp = _prod(par.get("pcp", cp)) if regime == "prefill" else 1
-    dcp = _prod(par.get("dcp", cp if regime == "decode" else 1))
-    pp = _prod(par.get("pp_mesh", par.get("pp", 1)))
-    raw_ep = par.get("ep_mesh", par.get("ep", 1))
+    tp = _prod(_first_non_none(par, "tp_mesh", "tp", default=1))
+    raw_dp = _prod(_first_non_none(par, "dp_mesh", "dp", default=1))
+    cp = _prod(_first_non_none(par, "cp_mesh", "cp", default=1))
+    pcp = (_prod(_first_non_none(par, "pcp", default=cp))
+           if regime == "prefill" else 1)
+    dcp = _prod(
+        _first_non_none(par, "dcp", default=cp if regime == "decode" else 1))
+    pp = _prod(_first_non_none(par, "pp_mesh", "pp", default=1))
+    raw_ep = _first_non_none(par, "ep_mesh", "ep", default=1)
     ep_is_vllm_bool = isinstance(raw_ep, bool)
-    if ep_is_vllm_bool:
-        dp = 1 if raw_ep else raw_dp
-        ep = (tp * pcp * raw_dp) if raw_ep else 1
-        expert_tp = 1 if raw_ep else tp
-        attn_dp = _prod(par.get("attn_dp", raw_dp))
-        has_explicit_attn_dp = True
-    else:
-        dp = raw_dp
-        ep = _prod(raw_ep)
-        expert_tp = _prod(par.get("expert_tp", tp))
-        attn_dp = _prod(par.get("attn_dp", dp))
-        has_explicit_attn_dp = "attn_dp" in par
-    fsdp_raw = _prod(par.get("fsdp_mesh", par.get("fsdp", 1)))
-    fsdp_cross_cores = bool(par["fsdp_cross_cores"] if "fsdp_cross_cores" in
-                            par and par["fsdp_cross_cores"] is not None else
-                            par.get("fsdp_uses_cores", False))
-
-    if regime == "training":
-        fsdp = fsdp_raw * (cores_per_chip if fsdp_cross_cores else 1)
-    else:
-        fsdp = 1
 
     # Determine whether each parallelism rank is a single TensorCore (core_divisor = 2)
     # or a full physical chip (core_divisor = 1), honoring explicit device_granularity.
@@ -614,6 +666,44 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(
             f"Invalid device_granularity {granularity!r}; expected 'core',"
             " 'chip', or 'auto'.")
+
+    if ep_is_vllm_bool:
+        dp = 1 if raw_ep else raw_dp
+        ep = (tp * pcp * raw_dp) if raw_ep else 1
+        expert_tp = 1 if raw_ep else tp
+        attn_dp = _prod(_first_non_none(par, "attn_dp", default=raw_dp))
+        has_explicit_attn_dp = True
+    else:
+        dp = raw_dp
+        ep = _prod(raw_ep)
+        attn_dp = _prod(_first_non_none(par, "attn_dp", default=dp))
+        has_explicit_attn_dp = par.get("attn_dp") is not None
+        has_explicit_expert_tp = par.get("expert_tp") is not None
+        expert_tp = _prod(_first_non_none(par, "expert_tp", default=tp))
+        if (not has_explicit_expert_tp and regime in ("decode", "prefill")
+                and ep > 1 and tp > 1):
+            ctx_p = pcp if regime == "prefill" else dcp
+            serving_attn_ranks = tp * attn_dp * ctx_p * pp
+            effective_slice_ranks = slice_chips * (cores_per_chip if (
+                is_multi_core_chip and granularity != "chip") else 1)
+            # Detect serving rank overlap where experts are not TP-sharded:
+            # 1) vLLM-style EP = TP * attn_dp * ctx * PP across all serving ranks,
+            # 2) vLLM-style EP = TP * attn_dp * ctx per pipeline stage, or
+            # 3) over-packed single-slice serving (ep * tp * pp > slice_ranks).
+            if (ep <= serving_attn_ranks and
+                (ep == serving_attn_ranks or ep == tp * attn_dp * ctx_p or
+                 (serving_attn_ranks <= effective_slice_ranks
+                  and ep * tp * pp > effective_slice_ranks))):
+                expert_tp = 1
+    fsdp_raw = _prod(_first_non_none(par, "fsdp_mesh", "fsdp", default=1))
+    fsdp_cross_cores = bool(par["fsdp_cross_cores"] if "fsdp_cross_cores" in
+                            par and par["fsdp_cross_cores"] is not None else
+                            par.get("fsdp_uses_cores", False))
+
+    if regime == "training":
+        fsdp = fsdp_raw * (cores_per_chip if fsdp_cross_cores else 1)
+    else:
+        fsdp = 1
 
     in_slice_non_dp = ((ep * fsdp * pp) if (ep_is_vllm_bool and raw_ep) else
                        (tp * ep * fsdp * cp * pp))
@@ -700,8 +790,12 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
         hw_preset_overrides["ICI_LINK_SHARING"] = (float(cores_per_chip) if (
             is_core_rank and not fsdp_cross_cores) else 1.0)
 
-    hw_preset_overrides.update(
-        _resolve_ici_topology_overrides(hw_preset_id, topo))
+    ici_topo, pod_chips, active_axes, ici_overrides = (
+        _resolve_ici_topology_overrides(hw_preset_id, topo, base_hw_params))
+    hw_preset_overrides.update(ici_overrides)
+    full_axis = _FULL_AXIS_BY_HW.get(hw_preset_id)
+    default_ici_dirs = float(base_hw_params.get("ICI_DIRECTIONS_PER_AXIS",
+                                                2.0))
 
     merged_hw_overrides = merge_hw_override_layers(
         spec.get("hw_overrides"),
@@ -719,6 +813,15 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
             chip_divisor=core_divisor,
             extra_passthrough_last_layer=True,
         ))
+    if (hw_preset_id != "custom"
+            and "ICI_TORUS_MIN_AXIS" in merged_hw_overrides
+            and "ICI_DIRECTIONS_PER_AXIS" not in merged_hw_overrides):
+        hw_preset_overrides["ICI_DIRECTIONS_PER_AXIS"] = (
+            _ici_directions_per_axis(
+                ici_topo,
+                float(hw_preset_overrides["ICI_TORUS_MIN_AXIS"]),
+                default=default_ici_dirs,
+            ))
 
     # Model & workload parameters
     params: dict[str, Any] = {}
@@ -1161,6 +1264,7 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
             "moe_unfused_routing_passes",
             "moe_router_allgather",
             "moe_read_all_experts_in_decode",
+            "gdn_non_chunked_prefill",
     ):
         if conv_key in serving_cfg:
             conv[conv_key] = serving_cfg[conv_key]
@@ -1203,6 +1307,9 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
         if "mla_absorb_decode" in serving_cfg:
             conv["mla_weight_absorption"] = bool(
                 serving_cfg["mla_absorb_decode"])
+        if "mla_absorb_prefill" in serving_cfg:
+            conv["mla_prefill_weight_absorption"] = bool(
+                serving_cfg["mla_absorb_prefill"])
         if serving_cfg.get("attn_matmul_dtype"):
             conv["attention_matmul_dtype"] = str(
                 serving_cfg["attn_matmul_dtype"]).lower()
@@ -1384,8 +1491,115 @@ def normalize_to_engine_spec(spec_dict: dict[str, Any]) -> dict[str, Any]:
 
     if isinstance(backend_opts.get("parameters"), dict):
         params.update(backend_opts["parameters"])
+    params.pop("_ep_alltoall_mesh_dims", None)
+    params.pop("_ep_alltoall_torus_axes", None)
     if ("D_nope" in params and "D_rope" in params and "D_h" not in params):
         params["D_h"] = int(params["D_nope"]) + int(params["D_rope"])
+
+    eff_ep = int(round(float(params.get("EP", ep))))
+    raw_ep_disp, _ = unwrap_convention_entry(
+        conv.get("ep_dispatch_collective"))
+    is_all_to_all_ep = (raw_ep_disp is None
+                        or str(raw_ep_disp).strip().lower() == "all_to_all")
+    if eff_ep > 1 and is_all_to_all_ep:
+        use_exact_dims = True
+        eff_full_axis_raw = hw_preset_overrides.get(
+            "ICI_TORUS_MIN_AXIS", base_hw_params.get("ICI_TORUS_MIN_AXIS"))
+        eff_full_axis: float | None = (float(eff_full_axis_raw)
+                                       if eff_full_axis_raw is not None else
+                                       full_axis)
+        force_open_mesh = False
+        if "ICI_DIRECTIONS_PER_AXIS" in merged_hw_overrides:
+            ici_dirs_ov = float(hw_preset_overrides["ICI_DIRECTIONS_PER_AXIS"])
+            preset_ici_dirs = float(
+                ici_overrides.get("ICI_DIRECTIONS_PER_AXIS", default_ici_dirs))
+            # Echoing a preset's own ICI_DIRECTIONS_PER_AXIS (e.g. 5/3 on
+            # v7x_2x4x4) is an idempotent no-op.
+            if hw_preset_id == "custom" or not math.isclose(
+                    ici_dirs_ov, preset_ici_dirs, rel_tol=0.0, abs_tol=1e-9):
+                if ici_dirs_ov <= 1.0:
+                    force_open_mesh = True
+                elif ici_dirs_ov >= 2.0:
+                    if "ICI_TORUS_MIN_AXIS" not in merged_hw_overrides:
+                        eff_full_axis = None
+                else:
+                    use_exact_dims = False
+
+        eff_ici_axes = float(
+            hw_preset_overrides.get(
+                "ICI_AXES", base_hw_params.get("ICI_AXES", active_axes)))
+        if abs(eff_ici_axes - float(active_axes)) > 1e-6:
+            use_exact_dims = False
+        eff_slice_chips_raw = hw_preset_overrides.get(
+            "ICI_SLICE_CHIPS", base_hw_params.get("ICI_SLICE_CHIPS"))
+        if (eff_slice_chips_raw is not None
+                and abs(float(eff_slice_chips_raw) - float(pod_chips)) > 1e-6):
+            use_exact_dims = False
+
+        if use_exact_dims:
+            c_share_eff = max(
+                float(
+                    hw_preset_overrides.get(
+                        "ICI_LINK_SHARING",
+                        base_hw_params.get("ICI_LINK_SHARING", 1.0),
+                    )),
+                1.0,
+            )
+            eff_expert_tp = max(1,
+                                int(round(float(params.get("Expert_TP", tp)))))
+            ep_chip_share = max(1.0, c_share_eff / float(eff_expert_tp))
+            n_ep_chips = float(eff_ep) / ep_chip_share
+            has_explicit_ep_mesh = (ep_chip_share <= 1.0 + 1e-9
+                                    and eff_ep == ep
+                                    and isinstance(raw_ep, (list, tuple)))
+            active_ep = ([int(d) for d in raw_ep
+                          if int(d) > 1] if has_explicit_ep_mesh else [])
+            matched: tuple[tuple[int, ...], tuple[bool, ...]] | None = None
+            if abs(n_ep_chips - float(pod_chips)) < 1e-6:
+                ep_shape = raw_ep if has_explicit_ep_mesh else ici_topo
+                matched = _match_ep_mesh_to_topo(ep_shape, ici_topo,
+                                                 eff_full_axis)
+                if (matched is None and has_explicit_ep_mesh
+                        and len(active_ep) <= len(ici_topo)):
+                    matched = _match_ep_mesh_to_topo(ici_topo, ici_topo,
+                                                     eff_full_axis)
+            elif pod_chips > 1 and n_ep_chips > float(pod_chips) + 1e-6:
+                # Multi-pod EP: when EP spans an integer multiple of pods,
+                # intra-pod ICI AllToAll runs over each pod's slice.
+                k_pods = round(n_ep_chips / float(pod_chips))
+                if (k_pods >= 2 and abs(n_ep_chips - float(k_pods * pod_chips))
+                        < 1e-6):
+                    if has_explicit_ep_mesh:
+                        if k_pods in active_ep:
+                            intra_ep = list(active_ep)
+                            intra_ep.remove(k_pods)
+                            matched = _match_ep_mesh_to_topo(
+                                intra_ep, ici_topo, eff_full_axis)
+                            if (matched is None
+                                    and len(intra_ep) <= len(ici_topo)):
+                                matched = _match_ep_mesh_to_topo(
+                                    ici_topo, ici_topo, eff_full_axis)
+                        elif len(active_ep) <= len(ici_topo):
+                            matched = _match_ep_mesh_to_topo(
+                                ici_topo, ici_topo, eff_full_axis)
+                    else:
+                        matched = _match_ep_mesh_to_topo(
+                            ici_topo, ici_topo, eff_full_axis)
+            elif has_explicit_ep_mesh:
+                matched = _match_ep_mesh_to_topo(raw_ep, ici_topo,
+                                                 eff_full_axis)
+            if matched is not None:
+                ep_chip_dims, ep_torus_axes = matched
+                if force_open_mesh:
+                    ep_torus_axes = tuple(False for _ in ep_chip_dims)
+                # Internal non-numeric metadata only; core/resolver.py excludes
+                # non-numeric entries from public symbols and parameters.execution.
+                params["_ep_alltoall_mesh_dims"] = [
+                    int(d) for d in ep_chip_dims
+                ]
+                params["_ep_alltoall_torus_axes"] = [
+                    bool(t) for t in ep_torus_axes
+                ]
 
     resolved_model_name = override_name or (raw_model or "custom")
     out_spec: dict[str, Any] = {

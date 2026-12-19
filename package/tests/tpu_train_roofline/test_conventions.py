@@ -28,21 +28,32 @@ api_mod: Any = None
 cli_mod: Any = None
 conventions_mod: Any = None
 efficiency_mod: Any = None
+sched_mod: Any = None
 evaluate_roofline: Any = None
+evaluate_to_roofline_ir: Any = None
 resolve_input_spec: Any = None
 invoke_component: Any = None
+evaluate_comm_term: Any = None
+parse_modeling_conventions: Any = None
+CommTerm: Any = None
 
 
 def setUpModule() -> None:
-    global api_mod, cli_mod, conventions_mod, efficiency_mod
-    global evaluate_roofline, resolve_input_spec, invoke_component
+    global api_mod, cli_mod, conventions_mod, efficiency_mod, sched_mod
+    global evaluate_roofline, evaluate_to_roofline_ir
+    global resolve_input_spec, invoke_component
+    global evaluate_comm_term, parse_modeling_conventions, CommTerm
     (api_mod, cli_mod, conventions_mod, efficiency_mod, resolver_mod,
-     registry_mod) = _IMPORT_GUARD.enter("api", "cli", "core.conventions",
-                                         "core.efficiency", "core.resolver",
-                                         "core.registry")
+     registry_mod, collective_mod, types_mod, sched_mod) = _IMPORT_GUARD.enter(
+         "api", "cli", "core.conventions", "core.efficiency", "core.resolver",
+         "core.registry", "core.collective", "core.types", "serving_scheduler")
     evaluate_roofline = api_mod.evaluate_roofline
+    evaluate_to_roofline_ir = api_mod.evaluate_to_roofline_ir
     resolve_input_spec = resolver_mod.resolve_input_spec
     invoke_component = registry_mod.invoke_component
+    evaluate_comm_term = collective_mod.evaluate_comm_term
+    parse_modeling_conventions = conventions_mod.parse_modeling_conventions
+    CommTerm = types_mod.CommTerm
 
 
 def tearDownModule() -> None:
@@ -235,33 +246,39 @@ class ConventionsTest(unittest.TestCase):
 
     def test_hierarchical_ep_d2d_and_dcn_dp_collectives(self) -> None:
         """Verifies hierarchical 2-stage EP D2D+ICI and cross-slice DCN DP comms."""
+        ep_spec_kwargs: dict[str, Any] = {
+            "regime": "decode",
+            "hardware_overrides": {
+                "ICI_AXES": 2.0,
+                "ICI_DIRECTIONS_PER_AXIS": 1.0,
+                "ICI_LINK_SHARING": 2.0,
+            },
+            "parameters": {
+                "B": 512,
+                "S_q": 1,
+                "S": 1024,
+                "TP": 1,
+                "EP": 8,
+                "Attn_DP": 8,
+                "weight_dtype": "fp8",
+                "kv_dtype": "fp8",
+                "use_fp8_gemm": True,
+                "ep_dispatch_dtype": "fp8",
+                "ep_combine_dtype": "bf16",
+            },
+        }
+        base_conv = {
+            "pricing_model": "first_principles_roofline",
+            "ep_dispatch_collective": "all_gather",
+            "linear_attention_state_dtype": "bf16",
+        }
+        # Default ICI-first hierarchical order (consistent with separate per-core HBM stacks):
+        # 60 layers * 6 MiB * ((3/8)/100 + (1/2)/600) = 1.7301504 ms.
         ep_hier = evaluate_roofline(
             _make_spec(
                 "qwen3_5_397b",
-                regime="decode",
-                hardware_overrides={
-                    "ICI_AXES": 2.0,
-                    "ICI_DIRECTIONS_PER_AXIS": 1.0,
-                    "ICI_LINK_SHARING": 2.0,
-                },
-                parameters={
-                    "B": 512,
-                    "S_q": 1,
-                    "S": 1024,
-                    "TP": 1,
-                    "EP": 8,
-                    "Attn_DP": 8,
-                    "weight_dtype": "fp8",
-                    "kv_dtype": "fp8",
-                    "use_fp8_gemm": True,
-                    "ep_dispatch_dtype": "fp8",
-                    "ep_combine_dtype": "bf16",
-                },
-                modeling_conventions={
-                    "pricing_model": "first_principles_roofline",
-                    "ep_dispatch_collective": "all_gather",
-                    "linear_attention_state_dtype": "bf16",
-                },
+                **ep_spec_kwargs,
+                modeling_conventions=base_conv,
             ))
         self._assert_close(ep_hier["summary"]["total_comm_time_ms"],
                            1.7301504,
@@ -269,6 +286,21 @@ class ConventionsTest(unittest.TestCase):
         self._assert_close(ep_hier["hbm_budget"]["kv_cache_gb"],
                            6.7602539,
                            rel_tol=1e-5)
+
+        # Opt-in D2D-first hierarchical order (idealized zero post-ICI D2D broadcast):
+        # 60 layers * 6 MiB * ((3/4)/200 + (1/8)/600) = 1.4942208 ms.
+        ep_d2d_first = evaluate_roofline(
+            _make_spec(
+                "qwen3_5_397b",
+                **ep_spec_kwargs,
+                modeling_conventions={
+                    **base_conv,
+                    "ep_hierarchical_order": "d2d_first",
+                },
+            ))
+        self._assert_close(ep_d2d_first["summary"]["total_comm_time_ms"],
+                           1.4942208,
+                           rel_tol=1e-4)
 
         dp_dcn = evaluate_roofline(
             _make_spec(
@@ -1003,8 +1035,628 @@ class ConventionsTest(unittest.TestCase):
                 ir_all_srv["modules"][0]["metrics"]["total_bytes"],
             )
 
-    def test_retired_and_moved_conventions_rejected_and_count_53(self) -> None:
-        """Rejects retired/moved convention keys and verifies 53 keys remain."""
+    def test_mla_prefill_weight_absorption_true_vs_false(self) -> None:
+        """Verifies MLA prefill honors opt-in mla_prefill_weight_absorption while defaulting to unabsorbed."""
+        base_params = {
+            "B": 8,
+            "Attn_DP": 8,
+            "S": 1024,
+            "S_q": 1024,
+            "L": 1,
+            "D": 7168,
+            "D_cq": 1536,
+            "D_c": 512,
+            "D_nope": 128,
+            "D_rope": 64,
+            "D_v": 128,
+            "H_q": 128,
+            "TP": 1,
+            "bytes_act": 1,
+            "bytes_weight": 1,
+            "bytes_weight_read": 1,
+            "bytes_kv": 1,
+            "use_fp8_gemm": True,
+        }
+
+        def _eval_mla_serving(
+            absorbed: bool | None,
+            extra_params: dict[str, Any] | None = None,
+            extra_conv: dict[str, Any] | None = None,
+            *,
+            regime: str = "prefill",
+        ):
+            params = {**base_params, **(extra_params or {})}
+            conv: dict[str, Any] = {
+                "mxu_contraction_padding": False,
+                "attention_matmul_dtype": "fp8",
+                "attention_av_dtype": "fp8",
+                **(extra_conv or {}),
+            }
+            if absorbed is not None:
+                conv_key = ("mla_prefill_weight_absorption" if regime
+                            == "prefill" else "mla_weight_absorption")
+                conv[conv_key] = absorbed
+            wl = resolve_input_spec({
+                "regime":
+                regime,
+                "hardware_preset":
+                "tpu_v7x",
+                "parameters":
+                params,
+                "components": [{
+                    "id": "mla",
+                    "component": "attention/mla",
+                    "layer_count": "1",
+                }],
+                "modeling_conventions":
+                conv,
+            })
+            comp_cfg, ctx = wl.component_contexts[0]
+            return invoke_component(comp_cfg["component"], ctx)
+
+        # 0. Default conventions keep prefill unabsorbed (even with mla_weight_absorption=True)
+        # while decode defaults to absorbed.
+        default_prefill = _eval_mla_serving(
+            None, extra_conv={"mla_weight_absorption": True})
+        abs_out = _eval_mla_serving(True)
+        unabs_out = _eval_mla_serving(False)
+        self.assertEqual(default_prefill.total_flops, unabs_out.total_flops)
+        self.assertEqual(default_prefill.total_hbm_bytes,
+                         unabs_out.total_hbm_bytes)
+        default_prefill_ops = {
+            op.operator
+            for op in default_prefill.op_descriptors
+        }
+        self.assertIn("MLA: KV Up Proj", default_prefill_ops)
+        self.assertNotIn("MLA: Q Absorb W_UK", default_prefill_ops)
+
+        default_decode = _eval_mla_serving(None,
+                                           extra_params={"S_q": 1},
+                                           regime="decode")
+        default_decode_ops = {
+            op.operator
+            for op in default_decode.op_descriptors
+        }
+        self.assertIn("MLA: Q Absorb W_UK", default_decode_ops)
+        self.assertNotIn("MLA: KV Up Proj", default_decode_ops)
+
+        # 1. Exact FLOPs & HBM activation deltas for absorbed vs unabsorbed prefill
+
+        expected_attn_delta = (0.5 * 2 * 1 * 1024 * 1024 * 128 *
+                               (2 * 512 - 128 - 128))
+        self.assertAlmostEqual(
+            abs_out.total_flops - unabs_out.total_flops,
+            expected_attn_delta,
+            delta=1.0,
+        )
+        # Absorbed vs unabsorbed activation HBM delta: 2 * S * H_q * (D_c - D_nope) * bytes_act
+        expected_mem_delta = 2 * 1 * 1024 * 128 * (512 - 128) * 1
+        self.assertAlmostEqual(
+            abs_out.total_hbm_bytes - unabs_out.total_hbm_bytes,
+            expected_mem_delta,
+            delta=1.0,
+        )
+
+        # Verify expected ComputeTerm names in each mode
+        abs_names = {t.name for t in abs_out.compute_terms}
+        unabs_names = {t.name for t in unabs_out.compute_terms}
+        self.assertIn("MLA Weight Absorption (Q_nope @ W_UK^T)", abs_names)
+        self.assertIn("MLA Weight Absorption (Context_c @ W_UV)", abs_names)
+        self.assertIn("MLA Absorbed Latent Score Matmul (Q_absorbed @ C_KV^T)",
+                      abs_names)
+        self.assertIn("MLA Decoupled RoPE Score Matmul (Q_rope @ K_rope^T)",
+                      abs_names)
+        self.assertIn("MLA Absorbed Latent Value Matmul (A @ C_KV)", abs_names)
+        self.assertNotIn("MLA Weight Absorption (Q_nope @ W_UK^T)",
+                         unabs_names)
+        self.assertIn("MLA KV Up-Projections (W_UK, W_UV)", unabs_names)
+        self.assertIn(
+            "MLA FlashAttention Nope Score Matmul (Q_nope @ K_nope^T)",
+            unabs_names,
+        )
+        self.assertIn("MLA Decoupled RoPE Score Matmul (Q_rope @ K_rope^T)",
+                      unabs_names)
+        self.assertIn("MLA FlashAttention Value Matmul (A @ V)", unabs_names)
+
+        # 2. MXU contraction padding (D_nope=128 -> 2x, D_rope=64 -> 4x) and attention_av_dtype routing
+        abs_padded_fp8_av = _eval_mla_serving(
+            True,
+            extra_conv={
+                "mxu_contraction_padding": True,
+                "attention_av_dtype": "fp8",
+            },
+        )
+        abs_padded_bf16_av = _eval_mla_serving(
+            True,
+            extra_conv={
+                "mxu_contraction_padding": True,
+                "attention_av_dtype": "bf16",
+            },
+        )
+        terms_by_name = {t.name: t for t in abs_padded_bf16_av.compute_terms}
+        self.assertEqual(
+            terms_by_name["MLA Absorbed Latent Value Matmul (A @ C_KV)"].pipe,
+            "Peak_MXU_BF16",
+        )
+        self.assertEqual(
+            terms_by_name[
+                "MLA Absorbed Latent Score Matmul (Q_absorbed @ C_KV^T)"].pipe,
+            "Peak_MXU_FP8",
+        )
+        # Padding adds 1x Q_nope@W_UK^T + 3x Q_rope@K_rope^T effective compute time,
+        # and switching AV matmul to BF16 further increases compute_time_ns.
+        self.assertGreater(abs_padded_fp8_av.compute_time_ns,
+                           abs_out.compute_time_ns)
+        self.assertGreater(abs_padded_bf16_av.compute_time_ns,
+                           abs_padded_fp8_av.compute_time_ns)
+
+        # 3. Op-descriptor parity with component rollup in both modes
+        for absorbed_flag, out in ((True, abs_out), (False, unabs_out)):
+            op_names = {op.operator for op in out.op_descriptors}
+            if absorbed_flag:
+                self.assertIn("MLA: Q Absorb W_UK", op_names)
+                self.assertIn("MLA: Absorbed V Up Proj", op_names)
+                self.assertNotIn("MLA: KV Up Proj", op_names)
+            else:
+                self.assertIn("MLA: KV Up Proj", op_names)
+                self.assertNotIn("MLA: Q Absorb W_UK", op_names)
+                self.assertNotIn("MLA: Absorbed V Up Proj", op_names)
+            leaf_mxu_flops = sum(op.flops for op in out.op_descriptors
+                                 if op.role != "fused" and op.unit == "mxu")
+            self.assertAlmostEqual(
+                leaf_mxu_flops,
+                out.mxu_flops,
+                delta=max(1.0, out.mxu_flops * 1e-6),
+            )
+
+        # 4. D_cq=0 (no Q-LoRA) in both absorbed and unabsorbed prefill
+        abs_no_qlora = _eval_mla_serving(True, extra_params={"D_cq": 0})
+        unabs_no_qlora = _eval_mla_serving(False, extra_params={"D_cq": 0})
+        self.assertAlmostEqual(
+            abs_no_qlora.total_flops - unabs_no_qlora.total_flops,
+            expected_attn_delta,
+            delta=1.0,
+        )
+        for out in (abs_no_qlora, unabs_no_qlora):
+            leaf_mxu_flops = sum(op.flops for op in out.op_descriptors
+                                 if op.role != "fused" and op.unit == "mxu")
+            self.assertAlmostEqual(
+                leaf_mxu_flops,
+                out.mxu_flops,
+                delta=max(1.0, out.mxu_flops * 1e-6),
+            )
+
+        # 5. Non-causal doubles absorbed attention FLOPs; chunked prefill conserves FLOPs in both modes
+        abs_noncausal = _eval_mla_serving(
+            True, extra_conv={"causal_attention": False})
+        expected_causal_attn = (0.5 * 2 * 1 * 1024 * 1024 * 128 *
+                                (2 * 512 + 64))
+        self.assertAlmostEqual(
+            abs_noncausal.total_flops - abs_out.total_flops,
+            expected_causal_attn,
+            delta=1.0,
+        )
+        for absorbed_flag in (True, False):
+            full_out = _eval_mla_serving(absorbed_flag)
+            chunks = [
+                _eval_mla_serving(
+                    absorbed_flag,
+                    extra_params={
+                        "S_q": 256,
+                        "kv_prefix": i * 256,
+                        "S": (i + 1) * 256,
+                    },
+                ) for i in range(4)
+            ]
+            self.assertAlmostEqual(
+                sum(c.total_flops for c in chunks) / full_out.total_flops,
+                1.0,
+                places=9,
+            )
+
+        # 6. Rollup vs op-descriptor MXU parity across absorbed/unabsorbed prefill (padding, DCP > 1, sub-1 s_scan, S=0) and decode (S=1 DCP=4, padding, bf16 AV, half-rate)
+        parity_cases = [
+            ("prefill", True, True, "default", {}, {}),
+            ("prefill", False, True, "default", {}, {}),
+            ("prefill", True, True, "dcp4", {
+                "DCP": 4
+            }, {}),
+            ("prefill", False, True, "dcp4", {
+                "DCP": 4
+            }, {}),
+            ("prefill", True, True, "small_S", {
+                "S": 64,
+                "S_q": 64
+            }, {}),
+            ("prefill", False, True, "small_S", {
+                "S": 64,
+                "S_q": 64
+            }, {}),
+            ("prefill", True, True, "d_cq_64", {
+                "D_cq": 64
+            }, {}),
+            ("prefill", False, True, "d_cq_64", {
+                "D_cq": 64
+            }, {}),
+            ("prefill", True, False, "S1", {
+                "S": 1,
+                "S_q": 1
+            }, {}),
+            ("prefill", True, True, "S1", {
+                "S": 1,
+                "S_q": 1
+            }, {}),
+            ("prefill", False, False, "S1", {
+                "S": 1,
+                "S_q": 1
+            }, {}),
+            ("prefill", False, True, "S1", {
+                "S": 1,
+                "S_q": 1
+            }, {}),
+            ("prefill", True, False, "chunk1_Sq1", {
+                "S_q": 1,
+                "kv_prefix": 0
+            }, {}),
+            ("prefill", True, True, "chunk1_Sq1", {
+                "S_q": 1,
+                "kv_prefix": 0
+            }, {}),
+            ("prefill", True, True, "S4_DCP4", {
+                "S": 4,
+                "S_q": 4,
+                "DCP": 4
+            }, {}),
+            ("prefill", True, True, "S0", {
+                "S": 0,
+                "S_q": 0
+            }, {}),
+            ("decode", True, False, "S1_DCP4", {
+                "S": 1,
+                "S_q": 1,
+                "DCP": 4
+            }, {}),
+            ("decode", True, True, "S1_DCP4", {
+                "S": 1,
+                "S_q": 1,
+                "DCP": 4
+            }, {}),
+            ("decode", False, False, "S1_DCP4", {
+                "S": 1,
+                "S_q": 1,
+                "DCP": 4
+            }, {}),
+            ("decode", False, True, "S1_DCP4", {
+                "S": 1,
+                "S_q": 1,
+                "DCP": 4
+            }, {}),
+            ("decode", False, True, "S1024_bf16_av", {
+                "S": 1024,
+                "S_q": 1,
+                "Attn_DP": 1
+            }, {
+                "attention_av_dtype": "bf16"
+            }),
+            ("decode", False, False, "S1024_half_rate", {
+                "S": 1024,
+                "S_q": 1,
+                "Attn_DP": 1
+            }, {
+                "attention_low_contraction_half_rate": True
+            }),
+            ("decode", False, True, "S1024_bf16_av_half_rate", {
+                "S": 1024,
+                "S_q": 1,
+                "Attn_DP": 1
+            }, {
+                "attention_av_dtype": "bf16",
+                "attention_low_contraction_half_rate": True,
+            }),
+        ]
+        for (regime, absorbed_flag, padded, label, extra_p,
+             extra_c) in parity_cases:
+            with self.subTest(regime=regime,
+                              case=label,
+                              absorbed=absorbed_flag,
+                              padded=padded):
+                out = _eval_mla_serving(
+                    absorbed_flag,
+                    extra_params=extra_p,
+                    extra_conv={
+                        "mxu_contraction_padding": padded,
+                        **extra_c,
+                    },
+                    regime=regime,
+                )
+                leaf_mxu = [
+                    op for op in out.op_descriptors
+                    if op.role != "fused" and op.unit == "mxu"
+                ]
+                op_flops = sum(op.flops for op in leaf_mxu)
+                op_ns = sum(op.compute_time_ns for op in leaf_mxu)
+                if label == "S0":
+                    self.assertEqual(op_flops, 0.0)
+                    self.assertEqual(out.mxu_flops, 0.0)
+                    self.assertEqual(op_ns, 0.0)
+                    self.assertEqual(out.compute_time_ns, 0.0)
+                else:
+                    self.assertAlmostEqual(
+                        op_flops,
+                        out.mxu_flops,
+                        delta=max(1.0, out.mxu_flops * 1e-6),
+                    )
+                    self.assertAlmostEqual(
+                        op_ns,
+                        out.compute_time_ns,
+                        delta=max(1.0, out.compute_time_ns * 1e-6),
+                    )
+                if extra_c.get("attention_av_dtype") == "bf16":
+                    terms_by_name = {t.name: t for t in out.compute_terms}
+                    self.assertEqual(
+                        terms_by_name[
+                            "MLA FlashAttention Value Matmul (A @ V)"].pipe,
+                        "Peak_MXU_BF16",
+                    )
+                mem_names = {m.name for m in out.memory_terms}
+                if absorbed_flag:
+                    self.assertIn("MLA Projection & Absorption Weights Read",
+                                  mem_names)
+                else:
+                    self.assertIn("MLA Projection Weights Read", mem_names)
+
+        # 7. End-to-end serving_config.mla_absorb_prefill & modeling_conventions plumbing
+        #    (default unabsorbed prefill + absorbed decode, opt-in absorbed prefill, and Model 2 mixed step)
+        e2e_base = {
+            "model":
+            "custom",
+            "hardware":
+            "v7x_2x2x1",
+            "regime":
+            "prefill",
+            "components": [{
+                "id": "mla",
+                "component": "attention/mla",
+                "layer_count": 1,
+            }],
+            "model_overrides": {
+                "L": 1,
+                "D": 4096,
+                "D_cq": 1536,
+                "D_c": 512,
+                "D_nope": 128,
+                "D_rope": 64,
+                "D_v": 128,
+                "H_q": 64,
+            },
+            "parallelism": {
+                "tp": 1,
+                "dp": 1
+            },
+            "serving_config": {
+                "batch_size": 1,
+                "prompt_len": 1024,
+                "context_len": 1024,
+                "weight_dtype": "fp8",
+                "kv_dtype": "fp8",
+                "use_fp8_gemm": True,
+                "mla_absorb_decode": True,
+            },
+        }
+        e2e_default = api_mod.evaluate_roofline_spec(e2e_base)
+        e2e_unabs_spec = copy.deepcopy(e2e_base)
+        e2e_unabs_spec["serving_config"]["mla_absorb_prefill"] = False
+        e2e_unabs = api_mod.evaluate_roofline_spec(e2e_unabs_spec)
+        self.assertEqual(
+            e2e_default.native_result["summary"]["total_flops"],
+            e2e_unabs.native_result["summary"]["total_flops"],
+        )
+        self.assertIn(
+            "MLA: KV Up Proj",
+            {
+                op.operator
+                for op in e2e_default.raw_outputs[0][0].op_descriptors
+            },
+        )
+
+        e2e_abs_spec = copy.deepcopy(e2e_base)
+        e2e_abs_spec["serving_config"]["mla_absorb_prefill"] = True
+        e2e_abs = api_mod.evaluate_roofline_spec(e2e_abs_spec)
+        self.assertIn(
+            "MLA: Q Absorb W_UK",
+            {op.operator
+             for op in e2e_abs.raw_outputs[0][0].op_descriptors},
+        )
+        self.assertGreater(
+            e2e_abs.native_result["summary"]["total_flops"],
+            e2e_unabs.native_result["summary"]["total_flops"],
+        )
+        self.assertGreater(
+            e2e_abs.native_result["summary"]["total_hbm_bytes"],
+            e2e_unabs.native_result["summary"]["total_hbm_bytes"],
+        )
+
+        e2e_mc_spec = copy.deepcopy(e2e_base)
+        e2e_mc_spec["backend_options"] = {
+            "analytic_roofline": {
+                "modeling_conventions": {
+                    "mla_prefill_weight_absorption": True,
+                }
+            }
+        }
+        e2e_mc = api_mod.evaluate_roofline_spec(e2e_mc_spec)
+        self.assertEqual(
+            e2e_mc.native_result["summary"]["total_flops"],
+            e2e_abs.native_result["summary"]["total_flops"],
+        )
+
+        # Model 2 mixed prefill+decode: default keeps absorbed decode + unabsorbed prefill,
+        # while mla_absorb_prefill=True switches prefill to absorbed too.
+        m2_default_spec = fixtures.glm52_spec(use_tpu_object=False)
+        m2_default_spec["serving_config"]["mla_absorb_decode"] = True
+        m2_wl = sched_mod.ServingWorkload(
+            isl=8192,
+            osl=1024,
+            max_num_batched_tokens=2048,
+            max_num_seqs=64,
+        )
+        sol_m2_default = sched_mod._solve_model2(m2_default_spec,
+                                                 m2_wl,
+                                                 running=32.0,
+                                                 pp_deg=1)
+        m2_abs_pre_spec = copy.deepcopy(m2_default_spec)
+        m2_abs_pre_spec["serving_config"]["mla_absorb_prefill"] = True
+        sol_m2_abs_pre = sched_mod._solve_model2(m2_abs_pre_spec,
+                                                 m2_wl,
+                                                 running=32.0,
+                                                 pp_deg=1)
+        self.assertGreater(sol_m2_abs_pre["step_ms"],
+                           sol_m2_default["step_ms"])
+        pre_pass_cfg = {
+            "tokens": int(round(sol_m2_default["prefill_tokens"])),
+            "kv_prefix": m2_wl.isl // 2,
+            "context_len": m2_wl.isl + m2_wl.osl,
+            "batch": 1,
+        }
+        dec_pass_cfg = {
+            "tokens": 32,
+            "kv_prefix": m2_wl.isl,
+            "context_len": m2_wl.isl + m2_wl.osl,
+            "batch": 32,
+        }
+        _, pre_default_outs, _ = sched_mod.op_table.evaluate_pass_components(
+            sched_mod.op_table._prepare_cell_pass_spec(
+                m2_default_spec,
+                "prefill",
+                pre_pass_cfg,
+                "unfused",
+                cell_batch_is_per_engine=True,
+            ))
+        _, dec_default_outs, _ = sched_mod.op_table.evaluate_pass_components(
+            sched_mod.op_table._prepare_cell_pass_spec(
+                m2_default_spec,
+                "decode",
+                dec_pass_cfg,
+                "unfused",
+                cell_batch_is_per_engine=True,
+            ))
+        _, pre_abs_outs, _ = sched_mod.op_table.evaluate_pass_components(
+            sched_mod.op_table._prepare_cell_pass_spec(
+                m2_abs_pre_spec,
+                "prefill",
+                pre_pass_cfg,
+                "unfused",
+                cell_batch_is_per_engine=True,
+            ))
+        pre_default_ops = {
+            op.operator
+            for co, _ in pre_default_outs
+            for op in co.op_descriptors
+        }
+        dec_default_ops = {
+            op.operator
+            for co, _ in dec_default_outs
+            for op in co.op_descriptors
+        }
+        pre_abs_ops = {
+            op.operator
+            for co, _ in pre_abs_outs
+            for op in co.op_descriptors
+        }
+        self.assertIn("MLA: KV Up Proj", pre_default_ops)
+        self.assertNotIn("MLA: Q Absorb W_UK", pre_default_ops)
+        self.assertIn("MLA: Q Absorb W_UK", dec_default_ops)
+        self.assertIn("MLA: Q Absorb W_UK", pre_abs_ops)
+        self.assertNotIn("MLA: KV Up Proj", pre_abs_ops)
+
+    def test_mla_decode_weight_absorption_activation_hbm_delta(self) -> None:
+        """Verifies MLA decode activation HBM scales with mla_weight_absorption=True vs False."""
+        base_params = {
+            "B": 128,
+            "Attn_DP": 1,
+            "S": 1024,
+            "S_q": 1,
+            "L": 1,
+            "D": 7168,
+            "D_cq": 1536,
+            "D_c": 512,
+            "D_nope": 128,
+            "D_rope": 64,
+            "D_v": 96,
+            "H_q": 128,
+            "TP": 1,
+            "bytes_act": 2,
+            "bytes_weight": 1,
+            "bytes_weight_read": 1,
+            "bytes_kv": 1,
+            "use_fp8_gemm": True,
+        }
+        for label, extra_params in (
+            ("tp1_dp1", {}),
+            ("tp4_dp2_sq2", {
+                "TP": 4,
+                "Attn_DP": 2,
+                "S_q": 2
+            }),
+        ):
+            params = {**base_params, **extra_params}
+            outs = {}
+            for absorbed in (True, False):
+                wl = resolve_input_spec({
+                    "regime":
+                    "decode",
+                    "hardware_preset":
+                    "tpu_v7x",
+                    "parameters":
+                    params,
+                    "components": [{
+                        "id": "mla",
+                        "component": "attention/mla",
+                        "layer_count": "1",
+                    }],
+                    "modeling_conventions": {
+                        "mla_weight_absorption": absorbed,
+                    },
+                })
+                comp_cfg, ctx = wl.component_contexts[0]
+                outs[absorbed] = invoke_component(comp_cfg["component"], ctx)
+
+            abs_act = [
+                m for m in outs[True].memory_terms
+                if m.tensor_class == "activation"
+            ][0].bytes_transferred
+            unabs_act = [
+                m for m in outs[False].memory_terms
+                if m.tensor_class == "activation"
+            ][0].bytes_transferred
+            expected_delta = (
+                2 * (params["B"] / params["Attn_DP"]) * params["S_q"] *
+                (params["H_q"] *
+                 (params["D_c"] - params["D_nope"] - params["D_rope"]) /
+                 params["TP"] - params["D_c"]) * params["bytes_act"])
+            with self.subTest(case=label):
+                self.assertLess(unabs_act, abs_act)
+                self.assertAlmostEqual(
+                    abs_act - unabs_act,
+                    expected_delta,
+                    delta=1.0,
+                )
+                self.assertLess(
+                    outs[False].total_hbm_bytes,
+                    outs[True].total_hbm_bytes,
+                )
+                self.assertAlmostEqual(
+                    outs[True].total_hbm_bytes - outs[False].total_hbm_bytes,
+                    expected_delta,
+                    delta=1.0,
+                )
+
+        with self.assertRaises(ValueError):
+            parse_modeling_conventions(
+                {"mla_prefill_weight_absorption": "false"})
+
+    def test_retired_and_moved_conventions_rejected_and_count_56(self) -> None:
+        """Rejects retired/moved convention keys and verifies 56 keys remain."""
         mc = conventions_mod.ModelingConventions
         logical_keys = {
             f.name
@@ -1016,7 +1668,7 @@ class ConventionsTest(unittest.TestCase):
                 "recompute_offloaded_to_host",
             )
         } | {"recompute"}
-        self.assertEqual(len(logical_keys), 53)
+        self.assertEqual(len(logical_keys), 56)
 
         moved_expectations = {
             "peak_bf16_tflops_per_chip": (
@@ -1999,6 +2651,325 @@ class ConventionsTest(unittest.TestCase):
                 }
                 with self.assertRaises(ValueError):
                     api_mod.evaluate_roofline_spec(bad_spec)
+
+    def test_hierarchical_ep_d2d_and_ici_factors_across_ep_degrees(
+            self) -> None:
+        """Verifies ICI-first (default) vs D2D-first (opt-in) EP factors across EP=2..32."""
+        raw_vol = 24.0 * 1e9  # 24 GB per layer
+        c_share = 2.0
+        bw_link = 100.0
+        num_axes = 2.0
+        bidir = 1.0
+        chip_ici_bw = bw_link * bidir * num_axes  # 200 GB/s unshared per chip
+        bw_d2d = 600.0
+
+        conv_ici = parse_modeling_conventions({
+            "pricing_model":
+            "first_principles_roofline",
+        })
+        conv_ici_explicit = parse_modeling_conventions({
+            "pricing_model":
+            "first_principles_roofline",
+            "ep_hierarchical_order":
+            "ici_first",
+        })
+        conv_d2d = parse_modeling_conventions({
+            "pricing_model":
+            "first_principles_roofline",
+            "ep_hierarchical_order":
+            "d2d_first",
+        })
+        self.assertEqual(conv_ici.ep_hierarchical_order, "ici_first")
+        self.assertEqual(conv_ici_explicit.ep_hierarchical_order, "ici_first")
+        self.assertEqual(conv_d2d.ep_hierarchical_order, "d2d_first")
+        self.assertEqual(
+            conv_ici_explicit.to_summary_dict()["ep_hierarchical_order"],
+            "ici_first")
+        self.assertEqual(conv_d2d.to_summary_dict()["ep_hierarchical_order"],
+                         "d2d_first")
+
+        for ep in (2, 4, 8, 16, 32):
+            n_chips = ep / c_share
+            symbols: dict[str, float | int] = {
+                "EP": ep,
+                "VOL": raw_vol,
+                "BW_ICI": bw_link,
+                "BW_D2D": bw_d2d,
+                "ICI_AXES": num_axes,
+                "ICI_DIRECTIONS_PER_AXIS": bidir,
+                "ICI_LINK_SHARING": c_share,
+            }
+            for ctype in ("AllGather", "ReduceScatter"):
+                with self.subTest(ep=ep, collective=ctype):
+                    term_d2d = evaluate_comm_term(
+                        CommTerm(
+                            name=f"EP {ctype}",
+                            collective_type=ctype,
+                            axis="EP",
+                            volume_formula="VOL",
+                        ),
+                        symbols,
+                        conv_d2d,
+                    )
+                    expected_eff_bytes = raw_vol * (ep - 1.0) / ep
+                    expected_d2d_first_ns = raw_vol * (
+                        ((n_chips - 1.0) / n_chips) / chip_ici_bw +
+                        ((c_share - 1.0) / ep) / bw_d2d)
+                    self._assert_close(term_d2d.effective_comm_bytes,
+                                       expected_eff_bytes,
+                                       rel_tol=1e-12)
+                    self._assert_close(term_d2d.bandwidth_time_ns,
+                                       expected_d2d_first_ns,
+                                       rel_tol=1e-12)
+
+                    term_ici = evaluate_comm_term(
+                        CommTerm(
+                            name=f"EP {ctype}",
+                            collective_type=ctype,
+                            axis="EP",
+                            volume_formula="VOL",
+                        ),
+                        symbols,
+                        conv_ici,
+                    )
+                    expected_ici_first_ns = raw_vol * (
+                        ((n_chips - 1.0) / ep) / (chip_ici_bw / c_share) +
+                        ((c_share - 1.0) / c_share) / bw_d2d)
+                    self._assert_close(term_ici.effective_comm_bytes,
+                                       expected_eff_bytes,
+                                       rel_tol=1e-12)
+                    self._assert_close(term_ici.bandwidth_time_ns,
+                                       expected_ici_first_ns,
+                                       rel_tol=1e-12)
+                    if ep == 2:
+                        # Single chip (n_chips=1): zero ICI traffic, 0.5 D2D factor in both orders.
+                        self._assert_close(term_d2d.bandwidth_time_ns,
+                                           raw_vol * 0.5 / bw_d2d,
+                                           rel_tol=1e-12)
+                        self._assert_close(term_d2d.bandwidth_time_ns,
+                                           term_ici.bandwidth_time_ns,
+                                           rel_tol=1e-12)
+                    else:
+                        # Multi-chip: D2D-first avoids moving half the full tensor over D2D.
+                        self.assertLess(term_d2d.bandwidth_time_ns,
+                                        term_ici.bandwidth_time_ns)
+
+        # Exact Qwen3.5 prefill_8k_dp_8ep_8 analytical identity under opt-in d2d_first
+        # (24 GB * 60 layers = 5700.0 ms) vs default ici_first (6600.0 ms).
+        qwen_sym: dict[str, float | int] = {
+            "EP": 8,
+            "VOL": 24.0 * 1e9,
+            "BW_ICI": 100.0,
+            "BW_D2D": 600.0,
+            "ICI_AXES": 2.0,
+            "ICI_DIRECTIONS_PER_AXIS": 1.0,
+            "ICI_LINK_SHARING": 2.0,
+        }
+        qwen_term_d2d = evaluate_comm_term(
+            CommTerm(
+                name="Qwen3.5 EP AllGather (d2d_first)",
+                collective_type="AllGather",
+                axis="EP",
+                volume_formula="VOL",
+                num_calls=60.0,
+            ),
+            qwen_sym,
+            conv_d2d,
+        )
+        self._assert_close(qwen_term_d2d.bandwidth_time_ns / 1e6,
+                           5700.0,
+                           rel_tol=1e-12)
+        qwen_term_ici = evaluate_comm_term(
+            CommTerm(
+                name="Qwen3.5 EP AllGather (ici_first default)",
+                collective_type="AllGather",
+                axis="EP",
+                volume_formula="VOL",
+                num_calls=60.0,
+            ),
+            qwen_sym,
+            conv_ici,
+        )
+        self._assert_close(qwen_term_ici.bandwidth_time_ns / 1e6,
+                           6600.0,
+                           rel_tol=1e-12)
+
+        # AllReduce doubles both stages (2 * (EP - 1) / EP total volume) under both orders
+        for order_label, order_conv in (("ici_first", conv_ici), ("d2d_first",
+                                                                  conv_d2d)):
+            with self.subTest(allreduce_order=order_label):
+                ar_term = evaluate_comm_term(
+                    CommTerm(
+                        name=f"EP AllReduce ({order_label})",
+                        collective_type="AllReduce",
+                        axis="EP",
+                        volume_formula="VOL",
+                    ),
+                    qwen_sym,
+                    order_conv,
+                )
+                ag_single = evaluate_comm_term(
+                    CommTerm(
+                        name=f"EP AllGather ({order_label})",
+                        collective_type="AllGather",
+                        axis="EP",
+                        volume_formula="VOL",
+                    ),
+                    qwen_sym,
+                    order_conv,
+                )
+                self._assert_close(ar_term.effective_comm_bytes,
+                                   2.0 * ag_single.effective_comm_bytes,
+                                   rel_tol=1e-12)
+                self._assert_close(ar_term.bandwidth_time_ns,
+                                   2.0 * ag_single.bandwidth_time_ns,
+                                   rel_tol=1e-12)
+
+        # AllToAll is invariant to ep_hierarchical_order and preserves shared per-core ICI BW
+        a2a_d2d = evaluate_comm_term(
+            CommTerm(
+                name="EP AllToAll",
+                collective_type="AllToAll",
+                axis="EP",
+                volume_formula="VOL",
+            ),
+            qwen_sym,
+            conv_d2d,
+        )
+        a2a_ici = evaluate_comm_term(
+            CommTerm(
+                name="EP AllToAll",
+                collective_type="AllToAll",
+                axis="EP",
+                volume_formula="VOL",
+            ),
+            qwen_sym,
+            conv_ici,
+        )
+        # Bisection AllToAll over 4 chips (side=2 open mesh => bisect=0.5, ici_share=2 => 1/100) + D2D (1/8)/600
+        expected_a2a_ns = (24.0 * 1e9) * (1.0 / 100.0 + (1.0 / 8.0) / 600.0)
+        self._assert_close(a2a_d2d.bandwidth_time_ns,
+                           expected_a2a_ns,
+                           rel_tol=1e-12)
+        self._assert_close(a2a_d2d.bandwidth_time_ns,
+                           a2a_ici.bandwidth_time_ns,
+                           rel_tol=1e-12)
+
+        # Non-2 core sharing (c_share=4, EP=16, n_chips=4) preserves (EP-1)/EP volume
+        c4_sym: dict[str, float | int] = {
+            "EP": 16,
+            "VOL": raw_vol,
+            "BW_ICI": 100.0,
+            "BW_D2D": 600.0,
+            "ICI_AXES": 2.0,
+            "ICI_DIRECTIONS_PER_AXIS": 1.0,
+            "ICI_LINK_SHARING": 4.0,
+        }
+        c4_term = evaluate_comm_term(
+            CommTerm(
+                name="EP AllGather c4",
+                collective_type="AllGather",
+                axis="EP",
+                volume_formula="VOL",
+            ),
+            c4_sym,
+            conv_d2d,
+        )
+        self._assert_close(c4_term.effective_comm_bytes,
+                           raw_vol * 15.0 / 16.0,
+                           rel_tol=1e-12)
+        self._assert_close(c4_term.bandwidth_time_ns,
+                           raw_vol * ((3.0 / 4.0) / 200.0 +
+                                      (3.0 / 16.0) / 600.0),
+                           rel_tol=1e-12)
+
+        # Single-core preset without BW_D2D or ICI_LINK_SHARING falls back cleanly
+        single_core_sym: dict[str, float | int] = {
+            "EP": 8,
+            "VOL": raw_vol,
+            "BW_ICI": 100.0,
+            "ICI_AXES": 2.0,
+            "ICI_DIRECTIONS_PER_AXIS": 1.0,
+        }
+        sc_term = evaluate_comm_term(
+            CommTerm(
+                name="EP AllGather single-core",
+                collective_type="AllGather",
+                axis="EP",
+                volume_formula="VOL",
+            ),
+            single_core_sym,
+            conv_d2d,
+        )
+        self._assert_close(sc_term.effective_comm_bytes,
+                           raw_vol * 7.0 / 8.0,
+                           rel_tol=1e-12)
+        self._assert_close(sc_term.bandwidth_time_ns,
+                           raw_vol * (7.0 / 8.0) / 200.0,
+                           rel_tol=1e-12)
+
+        # Invalid ep_hierarchical_order raises ValueError
+        for bad_order in ("bad_order", "", None, 123, True):
+            with self.subTest(bad_ep_hierarchical_order=bad_order):
+                with self.assertRaises(ValueError):
+                    parse_modeling_conventions(
+                        {"ep_hierarchical_order": bad_order})
+
+        # End-to-end RooflineCallSpec plumbing via backend_options.analytic_roofline.conventions
+        base_params, base_comps = fixtures.get_arch_fixture("qwen3_5_397b")
+        call_spec_base: dict[str, Any] = {
+            "backend": "analytic_roofline",
+            "model": "custom",
+            "model_overrides": {
+                "name": "qwen3_5_397b",
+                **base_params,
+            },
+            "components": base_comps,
+            "hardware": "v7x_2x2x1",
+            "hw_overrides": {
+                "ici_bw_gbs_per_link": 100.0,
+                "d2d_bw_gbs": 600.0,
+            },
+            "regime": "decode",
+            "parallelism": {
+                "tp": 1,
+                "ep": 8,
+                "dp": 1,
+                "attn_dp": 8,
+                "ep_comm": "ag",
+            },
+            "serving_config": {
+                "batch_size": 512,
+                "context_len": 1024,
+                "weight_dtype": "fp8",
+                "kv_dtype": "fp8",
+                "use_fp8_gemm": True,
+                "ep_dispatch_dtype": "fp8",
+                "ep_combine_dtype": "bf16",
+            },
+            "backend_options": {
+                "analytic_roofline": {
+                    "conventions": {
+                        "pricing_model": "first_principles_roofline",
+                        "ep_dispatch_collective": "all_gather",
+                        "comm_compute_overlap": "none",
+                    }
+                }
+            },
+        }
+        ir_ici = evaluate_to_roofline_ir(call_spec_base)
+        call_spec_d2d = copy.deepcopy(call_spec_base)
+        call_spec_d2d["backend_options"]["analytic_roofline"]["conventions"][
+            "ep_hierarchical_order"] = "d2d_first"
+        ir_d2d = evaluate_to_roofline_ir(call_spec_d2d)
+        self._assert_close(ir_ici["summary"]["total_comm_time_ms"],
+                           1.7301504,
+                           rel_tol=1e-4)
+        self._assert_close(ir_d2d["summary"]["total_comm_time_ms"],
+                           1.4942208,
+                           rel_tol=1e-4)
+        self.assertLess(ir_d2d["summary"]["total_comm_time_ms"],
+                        ir_ici["summary"]["total_comm_time_ms"])
 
 
 if __name__ == "__main__":

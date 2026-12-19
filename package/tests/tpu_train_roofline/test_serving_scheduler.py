@@ -398,6 +398,168 @@ class ServingSchedulerTest(unittest.TestCase):
                 self.assertTrue(any(ct["time_ns"] > 0.0 for ct in ep_terms))
                 self.assertTrue(all(ct["time_ns"] == 0.0 for ct in tp_terms))
 
+    def test_model2_merged_op_unit_and_bound_follow_dominant_regime(
+            self) -> None:
+        """Model 2 _merge_component_ops re-derives unit/bound_by across decode+prefill."""
+        mla_spec = {
+            "backend":
+            "analytic_roofline",
+            "model":
+            "custom",
+            "model_overrides": {
+                "name": "mla_probe",
+                "hidden_dim": 7168,
+                "num_layers": 1,
+                "num_q_heads": 128,
+                "kv_compressed_dim": 512,
+                "q_lora_rank": 1536,
+                "qk_nope_head_dim": 128,
+                "qk_rope_head_dim": 64,
+                "v_head_dim": 128,
+                "vocab_size": 129280,
+            },
+            "components": [{
+                "id": "attn",
+                "component": "attention/mla",
+                "layer_count": "1",
+            }],
+            "hardware":
+            "v7x_2x2x1",
+            "regime":
+            "decode",
+            "parallelism": {
+                "tp": 1,
+                "dp": 8,
+                "ep": 1,
+            },
+            "serving_config": {
+                "batch_size": 64,
+                "prompt_len": 8192,
+                "context_len": 8192,
+                "weight_dtype": "fp8",
+                "kv_dtype": "fp8",
+                "use_fp8_gemm": True,
+            },
+            "backend_options": {
+                "analytic_roofline": {
+                    "conventions": {
+                        "attention_matmul_dtype": "fp8",
+                        "include_lm_head": False,
+                        "count_norm_ops": False,
+                    }
+                }
+            },
+        }
+        res_pre = sched_mod.evaluate_serving_schedule(
+            mla_spec,
+            {
+                "isl": 8192,
+                "osl": 16,
+                "mnbt": 8192,
+                "concurrency": 64
+            },
+            concurrencies=[64],
+            roofline_model="2",
+        )
+        pt_pre = res_pre["models"]["model2"]["points"][0]
+        self.assertTrue(pt_pre["feasible"])
+        self.assertEqual(pt_pre["step_bound"], "VPU")
+
+        res_dec = sched_mod.evaluate_serving_schedule(
+            mla_spec,
+            {
+                "isl": 256,
+                "osl": 8192,
+                "mnbt": 8192,
+                "concurrency": 512
+            },
+            concurrencies=[512],
+            roofline_model="2",
+        )
+        pt_dec = res_dec["models"]["model2"]["points"][0]
+        self.assertTrue(pt_dec["feasible"])
+        self.assertEqual(pt_dec["step_bound"], "MXU")
+
+        # Also verify GDN Model 2 merged dominant unit: MXU under default chunked
+        # prefill vs VPU under opt-in gdn_non_chunked_prefill=True (and VPU in
+        # decode-heavy regime where decode GDN recurrence dominates).
+        gdn_spec = {
+            "backend":
+            "analytic_roofline",
+            "model":
+            "custom",
+            "model_overrides": {
+                "name": "gdn_probe",
+                "hidden_dim": 4096,
+                "num_layers": 1,
+                "linear_num_key_heads": 16,
+                "linear_num_value_heads": 64,
+                "linear_key_head_dim": 128,
+                "linear_value_head_dim": 128,
+                "linear_conv_kernel_dim": 4,
+                "vocab_size": 248320,
+            },
+            "components": [{
+                "id": "gdn",
+                "component": "attention/gdn",
+                "layer_count": "1",
+            }],
+            "hardware":
+            "v7x_2x2x1",
+            "regime":
+            "decode",
+            "parallelism": {
+                "tp": 1,
+                "dp": 8,
+                "ep": 1,
+            },
+            "serving_config": {
+                "batch_size": 64,
+                "prompt_len": 8192,
+                "context_len": 8192,
+                "weight_dtype": "fp8",
+                "kv_dtype": "fp8",
+                "use_fp8_gemm": True,
+            },
+            "backend_options": {
+                "analytic_roofline": {
+                    "conventions": {
+                        "linear_attention_state_dtype": "bf16",
+                        "include_lm_head": False,
+                        "count_norm_ops": False,
+                    }
+                }
+            },
+        }
+        gdn_chunked = sched_mod.evaluate_serving_schedule(
+            gdn_spec,
+            {
+                "isl": 8192,
+                "osl": 16,
+                "mnbt": 8192,
+                "concurrency": 64
+            },
+            concurrencies=[64],
+            roofline_model="2",
+        )["models"]["model2"]["points"][0]
+        self.assertTrue(gdn_chunked["feasible"])
+        self.assertEqual(gdn_chunked["step_bound"], "MXU")
+
+        gdn_spec["serving_config"]["gdn_non_chunked_prefill"] = True
+        gdn_non_chunked = sched_mod.evaluate_serving_schedule(
+            gdn_spec,
+            {
+                "isl": 8192,
+                "osl": 16,
+                "mnbt": 8192,
+                "concurrency": 64
+            },
+            concurrencies=[64],
+            roofline_model="2",
+        )["models"]["model2"]["points"][0]
+        self.assertTrue(gdn_non_chunked["feasible"])
+        self.assertEqual(gdn_non_chunked["step_bound"], "VPU")
+
 
 if __name__ == "__main__":
     unittest.main()

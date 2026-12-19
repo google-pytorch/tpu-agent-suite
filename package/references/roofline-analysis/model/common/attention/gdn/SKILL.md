@@ -106,6 +106,16 @@ attention output. Evaluated differently depending on the execution regime:
 
 #### A. Prefill Mode (Chunk-wise Forward)
 
+> **Note (Chunked Prefill Default vs. Opt-In Non-Chunked Serving Prefill):**
+> The chunk-wise (`C = 64`) derivation below applies to chunked parallel-scan
+> execution, which is used by default in `tpu-train-roofline` for both
+> `attention/gdn` `compute_training` and `compute_prefill`
+> (`gdn_non_chunked_prefill = false`, pricing the `4x` state-scan MXU FLOPs).
+> Callers evaluating a non-chunked per-token serving prefill kernel may opt in
+> via `gdn_non_chunked_prefill = true` (which prices `compute_prefill` with the
+> decode-style 3-matmul `6x` MXU + per-token VPU state decay, add, delta, beta
+> scaling/gate, and Q/K L2 normalization kernel).
+
 Operates chunk-by-chunk using chunk size `C` (typically `C = 64`).
 
 *   **FLOPS**:

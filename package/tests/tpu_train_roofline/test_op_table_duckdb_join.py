@@ -28,14 +28,15 @@ from package.tests.tpu_train_roofline.fixtures import glm52_spec
 
 _IMPORT_GUARD = RooflineImportGuard()
 cli_mod: Any = None
+fusion_mod: Any = None
 op_table_mod: Any = None
 presets_mod: Any = None
 
 
 def setUpModule() -> None:
-    global cli_mod, op_table_mod, presets_mod
-    cli_mod, op_table_mod, presets_mod = _IMPORT_GUARD.enter(
-        "cli", "op_table", "presets")
+    global cli_mod, fusion_mod, op_table_mod, presets_mod
+    cli_mod, fusion_mod, op_table_mod, presets_mod = _IMPORT_GUARD.enter(
+        "cli", "core.fusion", "op_table", "presets")
 
 
 def tearDownModule() -> None:
@@ -815,6 +816,79 @@ class OpTableAndSqlJoinTest(unittest.TestCase):
                 self.assertAlmostEqual(duck_ranked[0][1],
                                        ranked[0][1],
                                        places=6)
+
+    def test_chunked_prefill_multipass_dominant_unit_and_bound_parity(
+            self) -> None:
+        """Chunked prefill aggregates mxu_ms/vpu_ms across passes in op_table and fusion."""
+        gqa_spec = {
+            "backend":
+            "analytic_roofline",
+            "model":
+            "custom",
+            "model_overrides": {
+                "name": "gqa_probe",
+                "hidden_dim": 4096,
+                "num_layers": 1,
+                "num_q_heads": 32,
+                "num_kv_heads": 8,
+                "head_dim": 160,
+                "vocab_size": 128256,
+            },
+            "components": [{
+                "id": "attn",
+                "component": "attention/gqa",
+                "layer_count": "1",
+            }],
+            "hardware":
+            "v7x_2x2x1",
+            "regime":
+            "prefill",
+            "parallelism": {
+                "tp": 8,
+                "dp": 1,
+                "ep": 1,
+            },
+            "serving_config": {
+                "batch_size": 1,
+                "prompt_len": 1024,
+                "context_len": 1024,
+                "max_num_batched_tokens": 64,
+                "weight_dtype": "fp8",
+                "kv_dtype": "fp8",
+                "use_fp8_gemm": True,
+            },
+            "backend_options": {
+                "analytic_roofline": {
+                    "conventions": {
+                        "attention_matmul_dtype": "fp8",
+                        "attention_low_contraction_half_rate": True,
+                        "include_lm_head": False,
+                        "count_norm_ops": False,
+                    }
+                }
+            },
+        }
+        rt = [
+            r for r in op_table_mod.build_op_table(gqa_spec)["rows"]
+            if r["op_id"] == "attention/gqa::flash_attn"
+        ][0]
+        og = fusion_mod.build_op_graph(gqa_spec)
+        pass_units = []
+        for lk_map in og.cells["prefill"].pass_layer_graphs:
+            lg = next(iter(lk_map.values()))
+            node = lg.nodes[lg.op_id_to_idx["attention/gqa::flash_attn"]]
+            pass_units.append(node.unit)
+        rf = [
+            r for r in fusion_mod.evaluate_fusion_groups(og, []).rows
+            if r["op_id"] == "attention/gqa::flash_attn"
+        ][0]
+        self.assertGreater(rt["passes"], 1)
+        self.assertEqual(pass_units[0], "mxu")
+        self.assertEqual(pass_units[-1], "vpu")
+        self.assertEqual(rt["unit"], "vpu")
+        self.assertEqual(rt["bound_by"], "VPU")
+        self.assertEqual(rt["bound_by"], rf["bound_by"])
+        self.assertEqual(rt["unit"], rf["unit"])
 
 
 if __name__ == "__main__":

@@ -43,7 +43,10 @@ DIRECT_HW_SYMBOL_KEYS: frozenset[str] = frozenset({
     "BW_D2D",
     "BW_ICI_FLAT",
     "ICI_LATENCY_US",
+    "DCN_LATENCY_US",
     "ICI_LINK_SHARING",
+    "ICI_TORUS_MIN_AXIS",
+    "ICI_SLICE_CHIPS",
     "devices_per_chip",
     "tensor_cores_per_chip",
 })
@@ -51,6 +54,7 @@ DIRECT_HW_SYMBOL_KEYS: frozenset[str] = frozenset({
 _NON_NEGATIVE_HW_SYMBOLS: frozenset[str] = frozenset({
     "Peak_MXU_FP8",
     "ICI_LATENCY_US",
+    "DCN_LATENCY_US",
 })
 
 

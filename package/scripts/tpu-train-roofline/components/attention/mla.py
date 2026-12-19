@@ -104,36 +104,11 @@ def _mla_cp_collectives(ctx: ComponentContext) -> list[CommTerm]:
     return cp_comms
 
 
-def compute_prefill(ctx: ComponentContext) -> ComponentOutput:
-    """Prefill: Supports S_q != S_kv chunked prefill, sparse K_idx, PCP, and DCP."""
-    tok_sym = ctx.active_tok_sym()
-    tok_expr = ctx.active_tok_expr()
-    kv_res_div = ctx.cp_kv_res_div()
-    cp_comms = _mla_cp_collectives(ctx)
-    kv_pref = float(ctx.sym("kv_prefix", 0.0))
-    sparse_gathered = (ctx.has_sparse_mla and
-                       ctx.conventions.sparse_attention_strategy == "gathered")
-
-    # Standard unchunked prefill preserves exact legacy formula string
-    is_standard_unchunked = (tok_sym == "S" and kv_pref == 0.0
-                             and not sparse_gathered
-                             and float(ctx.sym("PCP", 1.0)) <= 1.0)
-    if is_standard_unchunked:
-        causal_mult = "0.5 * " if ctx.conventions.causal_attention else ""
-        s_attn_expr = "S"
-        c_dim_av = "S"
-    else:
-        causal_mult = ""
-        if ctx.conventions.causal_attention:
-            base_attn = ("(kv_prefix + 0.5 * S_q)" if
-                         (kv_pref > 0.0 or tok_sym == "S_q") else "(0.5 * S)")
-        else:
-            base_attn = "S"
-        s_attn_expr = (f"min({base_attn}, K_idx)"
-                       if sparse_gathered else base_attn)
-        c_dim_av = (f"{s_attn_expr} / DCP"
-                    if float(ctx.sym("DCP", 1.0)) > 1.0 else s_attn_expr)
-
+def _mla_serving_projection_setup(
+    ctx: ComponentContext,
+    tok_expr: str,
+) -> tuple[str, ComputeTerm, ComputeTerm]:
+    """Builds shared MLA serving parameter count and Q/KV down & Q projection terms."""
     has_q_lora = float(ctx.sym("D_cq", 0.0)) > 0.0
     if has_q_lora:
         param_elems = (
@@ -147,17 +122,14 @@ def compute_prefill(ctx: ComponentContext) -> ComponentOutput:
             op_kind="matmul",
             contraction_dim_formula="D",
         )
-        up_proj_terms = [
-            ComputeTerm(
-                name="MLA Q & KV Up-Projections (W_UQ, W_QR, W_UK, W_UV)",
-                formula=(
-                    f"2 * (B / Attn_DP) * {tok_expr} * (D_cq * H_q * (D_nope +"
-                    " D_rope) + D_c * H_q * (D_nope + D_v)) / TP"),
-                pipe=ctx.proj_compute_pipe,
-                op_kind="matmul",
-                contraction_dim_formula="D_c",
-            ),
-        ]
+        q_proj_term = ComputeTerm(
+            name="MLA Q Up-Projection (W_UQ, W_QR)",
+            formula=(f"2 * (B / Attn_DP) * {tok_expr} * D_cq * H_q * (D_nope +"
+                     " D_rope) / TP"),
+            pipe=ctx.proj_compute_pipe,
+            op_kind="matmul",
+            contraction_dim_formula="D_cq",
+        )
     else:
         param_elems = (
             "(D * (D_c + D_rope) + (D * H_q * (D_nope + D_rope) + D_c * H_q *"
@@ -169,30 +141,162 @@ def compute_prefill(ctx: ComponentContext) -> ComponentOutput:
             op_kind="matmul",
             contraction_dim_formula="D",
         )
-        up_proj_terms = [
+        q_proj_term = ComputeTerm(
+            name="MLA Query Projection (W_Q)",
+            formula=(
+                f"2 * (B / Attn_DP) * {tok_expr} * D * H_q * (D_nope + D_rope)"
+                " / TP"),
+            pipe=ctx.proj_compute_pipe,
+            op_kind="matmul",
+            contraction_dim_formula="D",
+        )
+    return param_elems, down_proj_term, q_proj_term
+
+
+def _mla_serving_compute_terms(
+    ctx: ComponentContext,
+    tok_expr: str,
+    down_proj_term: ComputeTerm,
+    q_proj_term: ComputeTerm,
+    s_attn_expr: str,
+    c_dim_av: str,
+    causal_mult: str = "",
+    *,
+    absorbed: bool = True,
+) -> list[ComputeTerm]:
+    """Builds absorbed or unabsorbed MLA compute terms for serving."""
+    rope_score_term = ComputeTerm(
+        name="MLA Decoupled RoPE Score Matmul (Q_rope @ K_rope^T)",
+        formula=(f"{causal_mult}2 * (B / Attn_DP) * {tok_expr} * {s_attn_expr}"
+                 " * H_q * D_rope / TP"),
+        pipe=ctx.attn_compute_pipe,
+        op_kind="attention",
+        contraction_dim_formula="D_rope",
+    )
+    out_proj_term = ComputeTerm(
+        name="MLA Output Projection (W_O)",
+        formula=f"2 * (B / Attn_DP) * {tok_expr} * H_q * D_v * D / TP",
+        pipe=ctx.proj_compute_pipe,
+        op_kind="matmul",
+        contraction_dim_formula="H_q * D_v / TP",
+    )
+    if absorbed:
+        mid_terms = [
             ComputeTerm(
-                name="MLA Query Projection (W_Q)",
-                formula=(
-                    f"2 * (B / Attn_DP) * {tok_expr} * D * H_q * (D_nope +"
-                    " D_rope) / TP"),
+                name="MLA Weight Absorption (Q_nope @ W_UK^T)",
+                formula=(f"2 * (B / Attn_DP) * {tok_expr} * H_q * D_c *"
+                         " D_nope / TP"),
                 pipe=ctx.proj_compute_pipe,
                 op_kind="matmul",
-                contraction_dim_formula="D",
+                contraction_dim_formula="D_nope",
             ),
             ComputeTerm(
-                name="MLA KV Up-Projections (W_UK, W_UV)",
+                name="MLA Weight Absorption (Context_c @ W_UV)",
                 formula=(
-                    f"2 * (B / Attn_DP) * {tok_expr} * D_c * H_q * (D_nope +"
-                    " D_v) / TP"),
+                    f"2 * (B / Attn_DP) * {tok_expr} * H_q * D_c * D_v / TP"),
                 pipe=ctx.proj_compute_pipe,
                 op_kind="matmul",
                 contraction_dim_formula="D_c",
             ),
+            ComputeTerm(
+                name="MLA Absorbed Latent Score Matmul (Q_absorbed @ C_KV^T)",
+                formula=(f"{causal_mult}2 * (B / Attn_DP) * {tok_expr} *"
+                         f" {s_attn_expr} * H_q * D_c / TP"),
+                pipe=ctx.attn_compute_pipe,
+                op_kind="attention",
+                contraction_dim_formula="D_c",
+            ),
+            rope_score_term,
+            ComputeTerm(
+                name="MLA Absorbed Latent Value Matmul (A @ C_KV)",
+                formula=(f"{causal_mult}2 * (B / Attn_DP) * {tok_expr} *"
+                         f" {s_attn_expr} * H_q * D_c / TP"),
+                pipe=ctx.av_compute_pipe,
+                op_kind="attention",
+                contraction_dim_formula=c_dim_av,
+            ),
         ]
+    else:
+        mid_terms = [
+            ComputeTerm(
+                name="MLA KV Up-Projections (W_UK, W_UV)",
+                formula=(f"2 * (B / Attn_DP) * {tok_expr} * D_c * H_q *"
+                         " (D_nope + D_v) / TP"),
+                pipe=ctx.proj_compute_pipe,
+                op_kind="matmul",
+                contraction_dim_formula="D_c",
+            ),
+            ComputeTerm(
+                name="MLA FlashAttention Nope Score Matmul (Q_nope @ K_nope^T)",
+                formula=(f"{causal_mult}2 * (B / Attn_DP) * {tok_expr} *"
+                         f" {s_attn_expr} * H_q * D_nope / TP"),
+                pipe=ctx.attn_compute_pipe,
+                op_kind="attention",
+                contraction_dim_formula="D_nope",
+            ),
+            rope_score_term,
+            ComputeTerm(
+                name="MLA FlashAttention Value Matmul (A @ V)",
+                formula=(f"{causal_mult}2 * (B / Attn_DP) * {tok_expr} *"
+                         f" {s_attn_expr} * H_q * D_v / TP"),
+                pipe=ctx.av_compute_pipe,
+                op_kind="attention",
+                contraction_dim_formula=c_dim_av,
+            ),
+        ]
+    return [down_proj_term, q_proj_term, *mid_terms, out_proj_term]
 
+
+def compute_prefill(ctx: ComponentContext) -> ComponentOutput:
+    """Prefill: Honors mla_prefill_weight_absorption, chunked prefill (S_q != S_kv), sparse K_idx, PCP, and DCP."""
+    tok_sym = ctx.active_tok_sym()
+    tok_expr = ctx.active_tok_expr()
+    kv_res_div = ctx.cp_kv_res_div()
+    cp_comms = _mla_cp_collectives(ctx)
+    kv_pref = float(ctx.sym("kv_prefix", 0.0))
+    sparse_gathered = (ctx.has_sparse_mla and
+                       ctx.conventions.sparse_attention_strategy == "gathered")
+
+    # Standard unchunked prefill preserves exact legacy formula string
+    is_standard_unchunked = (tok_sym == "S" and kv_pref == 0.0
+                             and not sparse_gathered
+                             and float(ctx.sym("PCP", 1.0)) <= 1.0
+                             and float(ctx.sym("DCP", 1.0)) <= 1.0)
+    if is_standard_unchunked:
+        causal_mult = "0.5 * " if ctx.conventions.causal_attention else ""
+        s_attn_expr = "S"
+        c_dim_av = "0.5 * S" if ctx.conventions.causal_attention else "S"
+    else:
+        causal_mult = ""
+        if ctx.conventions.causal_attention:
+            base_attn = ("(kv_prefix + 0.5 * S_q)" if
+                         (kv_pref > 0.0 or tok_sym == "S_q") else "(0.5 * S)")
+        else:
+            base_attn = "S"
+        s_attn_expr = (f"min({base_attn}, K_idx)"
+                       if sparse_gathered else base_attn)
+        c_dim_av = (f"{s_attn_expr} / DCP"
+                    if float(ctx.sym("DCP", 1.0)) > 1.0 else s_attn_expr)
+
+    param_elems, down_proj_term, q_proj_term = (_mla_serving_projection_setup(
+        ctx, tok_expr))
+    absorbed = bool(ctx.conventions.mla_prefill_weight_absorption)
+    compute_terms = _mla_serving_compute_terms(
+        ctx,
+        tok_expr,
+        down_proj_term,
+        q_proj_term,
+        s_attn_expr=s_attn_expr,
+        c_dim_av=c_dim_av,
+        causal_mult=causal_mult,
+        absorbed=absorbed,
+    )
+
+    weight_read_name = ("MLA Projection & Absorption Weights Read"
+                        if absorbed else "MLA Projection Weights Read")
     mem_terms = [
         MemoryTerm(
-            name="MLA Projection Weights Read",
+            name=weight_read_name,
             formula=f"{param_elems} * bytes_weight_read",
             dtype=ctx.weight_read_dtype,
             tensor_class="weight",
@@ -219,12 +323,19 @@ def compute_prefill(ctx: ComponentContext) -> ComponentOutput:
                 op_kind="attention",
             ))
 
+    # Absorbed prefill charges D + D_cq + D_c + H_q * (D_c + D_rope + D_v) / TP
+    # (accounting for the c_kv write and per-head Q_rope/K_rope traffic alongside
+    # D_c + D_v), whereas absorbed decode charges D + D_cq + H_q * (D_c + D_v) / TP
+    # because compressed c_kv + k_rope stay in the KV-cache path without an
+    # extra activation round-trip.
+    act_head_dims = ("D_c + D_rope + D_v"
+                     if absorbed else "D_nope + D_rope + D_v")
     mem_terms.append(
         MemoryTerm(
             name="MLA Per-Kernel Intermediate Activations Read/Write",
-            formula=
-            (f"2 * (B / Attn_DP) * {tok_expr} * (D + D_cq + D_c + H_q * (D_nope +"
-             " D_rope + D_v) / TP) * bytes_act"),
+            formula=(
+                f"2 * (B / Attn_DP) * {tok_expr} * (D + D_cq + D_c + H_q *"
+                f" ({act_head_dims}) / TP) * bytes_act"),
             dtype=ctx.act_dtype,
             tensor_class="activation",
             op_kind="matmul",
@@ -240,35 +351,7 @@ def compute_prefill(ctx: ComponentContext) -> ComponentOutput:
         category=DEFAULT_CATEGORY,
         regime="prefill",
         layer_count_formula=ctx.layer_count_formula,
-        compute_terms=[
-            down_proj_term,
-            *up_proj_terms,
-            ComputeTerm(
-                name="MLA FlashAttention Score Matmul (Q @ K^T)",
-                formula=
-                (f"{causal_mult}2 * (B / Attn_DP) * {tok_expr} * {s_attn_expr} * H_q * (D_nope +"
-                 " D_rope) / TP"),
-                pipe=ctx.attn_compute_pipe,
-                op_kind="attention",
-                contraction_dim_formula="D_nope + D_rope",
-            ),
-            ComputeTerm(
-                name="MLA FlashAttention Value Matmul (A @ V)",
-                formula=
-                (f"{causal_mult}2 * (B / Attn_DP) * {tok_expr} * {s_attn_expr} * H_q * D_v / TP"
-                 ),
-                pipe=ctx.av_compute_pipe,
-                op_kind="attention",
-                contraction_dim_formula=c_dim_av,
-            ),
-            ComputeTerm(
-                name="MLA Output Projection (W_O)",
-                formula=f"2 * (B / Attn_DP) * {tok_expr} * H_q * D_v * D / TP",
-                pipe=ctx.proj_compute_pipe,
-                op_kind="matmul",
-                contraction_dim_formula="H_q * D_v / TP",
-            ),
-        ],
+        compute_terms=compute_terms,
         memory_terms=mem_terms,
         comm_terms=comm_terms,
         weight_bytes_formula=f"{param_elems} * bytes_weight / FSDP",
@@ -304,121 +387,19 @@ def compute_decode(ctx: ComponentContext) -> ComponentOutput:
     s_fetch = "min(S, S_q * K_idx)" if sparse_gathered else "S"
     c_dim_av = f"({s_scan}){dcp_div}" if dcp_div else s_scan
 
-    has_q_lora = float(ctx.sym("D_cq", 0.0)) > 0.0
-    if has_q_lora:
-        param_elems = (
-            "(D * (D_cq + D_c + D_rope) + (D_cq * H_q * (D_nope + D_rope) +"
-            " D_c * H_q * (D_nope + D_v) + H_q * D_v * D) / TP)")
-        decode_down_term = ComputeTerm(
-            name="MLA Q & KV Down-Projections (W_DQ, W_DKV, W_KR)",
-            formula=(
-                f"2 * (B / Attn_DP) * {tok_expr} * D * (D_cq + D_c + D_rope)"),
-            pipe=ctx.proj_compute_pipe,
-            op_kind="matmul",
-            contraction_dim_formula="D",
-        )
-        decode_q_term = ComputeTerm(
-            name="MLA Q Up-Projection (W_UQ, W_QR)",
-            formula=(f"2 * (B / Attn_DP) * {tok_expr} * D_cq * H_q * (D_nope +"
-                     " D_rope) / TP"),
-            pipe=ctx.proj_compute_pipe,
-            op_kind="matmul",
-            contraction_dim_formula="D_cq",
-        )
-    else:
-        param_elems = (
-            "(D * (D_c + D_rope) + (D * H_q * (D_nope + D_rope) + D_c * H_q *"
-            " (D_nope + D_v) + H_q * D_v * D) / TP)")
-        decode_down_term = ComputeTerm(
-            name="MLA KV Down-Projections (W_DKV, W_KR)",
-            formula=f"2 * (B / Attn_DP) * {tok_expr} * D * (D_c + D_rope)",
-            pipe=ctx.proj_compute_pipe,
-            op_kind="matmul",
-            contraction_dim_formula="D",
-        )
-        decode_q_term = ComputeTerm(
-            name="MLA Query Projection (W_Q)",
-            formula=(
-                f"2 * (B / Attn_DP) * {tok_expr} * D * H_q * (D_nope + D_rope)"
-                " / TP"),
-            pipe=ctx.proj_compute_pipe,
-            op_kind="matmul",
-            contraction_dim_formula="D",
-        )
+    param_elems, decode_down_term, decode_q_term = (
+        _mla_serving_projection_setup(ctx, tok_expr))
 
-    if ctx.conventions.mla_weight_absorption:
-        compute_terms = [
-            decode_down_term,
-            decode_q_term,
-            ComputeTerm(
-                name="MLA Weight Absorption (Q_nope @ W_UK^T)",
-                formula=(
-                    f"2 * (B / Attn_DP) * {tok_expr} * H_q * D_c * D_nope / TP"
-                ),
-                pipe=ctx.proj_compute_pipe,
-                op_kind="matmul",
-                contraction_dim_formula="D_nope",
-            ),
-            ComputeTerm(
-                name="MLA Weight Absorption (Context_c @ W_UV)",
-                formula=(
-                    f"2 * (B / Attn_DP) * {tok_expr} * H_q * D_c * D_v / TP"),
-                pipe=ctx.proj_compute_pipe,
-                op_kind="matmul",
-                contraction_dim_formula="D_c",
-            ),
-            ComputeTerm(
-                name="MLA Absorbed Latent Score Matmul (Q_absorbed @ C_KV^T)",
-                formula=
-                (f"2 * (B / Attn_DP) * {tok_expr} * {s_scan} * H_q * D_c / TP"
-                 ),
-                pipe=ctx.attn_compute_pipe,
-                op_kind="attention",
-                contraction_dim_formula="D_c",
-            ),
-            ComputeTerm(
-                name="MLA Decoupled RoPE Score Matmul (Q_rope @ K_rope^T)",
-                formula=
-                (f"2 * (B / Attn_DP) * {tok_expr} * {s_scan} * H_q * D_rope / TP"
-                 ),
-                pipe=ctx.attn_compute_pipe,
-                op_kind="attention",
-                contraction_dim_formula="D_rope",
-            ),
-            ComputeTerm(
-                name="MLA Absorbed Latent Value Matmul (A @ C_KV)",
-                formula=
-                (f"2 * (B / Attn_DP) * {tok_expr} * {s_scan} * H_q * D_c / TP"
-                 ),
-                pipe=ctx.av_compute_pipe,
-                op_kind="attention",
-                contraction_dim_formula=c_dim_av,
-            ),
-            ComputeTerm(
-                name="MLA Output Projection (W_O)",
-                formula=f"2 * (B / Attn_DP) * {tok_expr} * H_q * D_v * D / TP",
-                pipe=ctx.proj_compute_pipe,
-                op_kind="matmul",
-                contraction_dim_formula="H_q * D_v / TP",
-            ),
-        ]
-    else:
-        compute_terms = [
-            ComputeTerm(
-                name="MLA Unabsorbed Projections",
-                formula=f"2 * (B / Attn_DP) * {tok_expr} * {param_elems}",
-                pipe=ctx.proj_compute_pipe,
-                op_kind="matmul",
-            ),
-            ComputeTerm(
-                name="MLA Unabsorbed Score & Value Matmuls",
-                formula=
-                (f"2 * (B / Attn_DP) * {tok_expr} * {s_scan} * H_q * (D_nope + D_rope + D_v) /"
-                 " TP"),
-                pipe=ctx.attn_compute_pipe,
-                op_kind="attention",
-            ),
-        ]
+    absorbed = bool(ctx.conventions.mla_weight_absorption)
+    compute_terms = _mla_serving_compute_terms(
+        ctx,
+        tok_expr,
+        decode_down_term,
+        decode_q_term,
+        s_attn_expr=s_scan,
+        c_dim_av=c_dim_av,
+        absorbed=absorbed,
+    )
 
     if (not sparse_gathered and not kv_res_div
             and ctx.kv_write_dtype == ctx.kv_dtype and tok_expr == "S_q"):
@@ -434,6 +415,14 @@ def compute_decode(ctx: ComponentContext) -> ComponentOutput:
     comm_terms.extend(
         ctx.tp_collectives("MLA Output", f"(B / Attn_DP) * {tok_expr} * D"))
 
+    weight_read_name = ("MLA Projection & Absorption Weights Read"
+                        if absorbed else "MLA Projection Weights Read")
+    # Absorbed decode charges D + D_cq + H_q * (D_c + D_v) / TP because
+    # compressed c_kv + k_rope stay in the KV-cache path without an extra
+    # activation round-trip, unlike absorbed prefill's
+    # D + D_cq + D_c + H_q * (D_c + D_rope + D_v) / TP.
+    decode_act_expr = ("(D + D_cq + H_q * (D_c + D_v) / TP)" if absorbed else
+                       "(D + D_cq + D_c + H_q * (D_nope + D_rope + D_v) / TP)")
     out = ComponentOutput(
         component_id=COMPONENT_ID,
         name=ctx.instance_name or "Multi-Head Latent Attention (Decode)",
@@ -443,7 +432,7 @@ def compute_decode(ctx: ComponentContext) -> ComponentOutput:
         compute_terms=compute_terms,
         memory_terms=[
             MemoryTerm(
-                name="MLA Projection & Absorption Weights Read",
+                name=weight_read_name,
                 formula=f"{param_elems} * bytes_weight_read",
                 dtype=ctx.weight_read_dtype,
                 tensor_class="weight",
@@ -458,9 +447,9 @@ def compute_decode(ctx: ComponentContext) -> ComponentOutput:
             ),
             MemoryTerm(
                 name="MLA Per-Kernel Intermediate Activations Read/Write",
-                formula=
-                (f"2 * (B / Attn_DP) * {tok_expr} * (D + D_cq + H_q * (D_c + D_v) /"
-                 " TP) * bytes_act"),
+                formula=(
+                    f"2 * (B / Attn_DP) * {tok_expr} * {decode_act_expr} *"
+                    " bytes_act"),
                 dtype=ctx.act_dtype,
                 tensor_class="activation",
                 op_kind="matmul",
@@ -534,10 +523,10 @@ def _build_mla_op_descriptors(
         s_scan_raw = min(s_total, k_idx) if sparse_gathered else s_total
         kv_fetch_tok = min(s_total, s_q *
                            k_idx) if sparse_gathered else s_total
-    s_scan = max(1.0, s_scan_raw / (dcp if dcp > 1.0 else 1.0))
+    s_scan = max(0.0, s_scan_raw / (dcp if dcp > 1.0 else 1.0))
 
-    absorbed = regime == "decode" and bool(
-        ctx.conventions.mla_weight_absorption)
+    absorbed = bool(ctx.conventions.mla_prefill_weight_absorption if regime ==
+                    "prefill" else ctx.conventions.mla_weight_absorption)
     comm_ops = make_comm_ops_from_terms(evaluated.comm_terms,
                                         component_id=COMPONENT_ID)
     post_flash_tokens = ("Merge", "LSE", "Partial Output", "ReduceScatter")

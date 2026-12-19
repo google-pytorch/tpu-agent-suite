@@ -242,6 +242,7 @@ or as natural-language prose in a Markdown document:
 | `causal_attention` | `false` | `model_overrides.causal_attention = false` **and** `training_config.causal_attention = false` |
 | `linear_attention_state_dtype` | dtype | `model_overrides.linear_state_dtype` |
 | `linear_attention_output_gate` | `false` | `model_overrides.linear_use_gate = false` |
+| `gdn_non_chunked_prefill` | bool | `serving_config.gdn_non_chunked_prefill` (or `backend_options.analytic_roofline.conventions.gdn_non_chunked_prefill`; defaults to `false` chunked `4x` MXU scan, `true` opts into non-chunked per-token `6x` MXU + VPU recurrence) |
 | `recompute` | `{"policy": "custom", "saved_on_device": [...], "offloaded_to_host": [...]}` | `training_config.remat_policy = "custom"`, `training_config.tensors_on_device = saved_on_device`, `training_config.tensors_to_offload = offloaded_to_host` |
 | `recompute` | `{"policy": "<named>"}` | `training_config.remat_policy = "<named>"` |
 | `recompute_ffn_down_projection` | bool | `training_config.remat_full_ffn = <bool>` |
@@ -265,13 +266,15 @@ or as natural-language prose in a Markdown document:
 | `moe_permute_fused_in_vmem` | bool | `training_config.vmem_fused_moe_roofline = <bool>` (training) / `serving_config.vmem_fused_moe_roofline = <bool>` (decode, prefill) |
 | `prompt_len` | integer | `serving_config.prompt_len` (workload input, not `conventions`) |
 | `kv_page_block_tokens` | integer | retired in engine; omit (no field needed) |
-| `mla_weight_absorption` | bool | `serving_config.mla_absorb_decode = <bool>` |
+| `mla_weight_absorption` | bool | `serving_config.mla_absorb_decode = <bool>` (decode, default `true`) |
+| `mla_prefill_weight_absorption` | bool | `serving_config.mla_absorb_prefill = <bool>` (prefill, default `false`) |
 | `attention_av_dtype` | dtype | `serving_config.attn_av_dtype` |
 | `attention_matmul_dtype` | `"activation"` or dtype | `serving_config.attn_matmul_dtype = "activation"` (or specified dtype) |
 | `tp_logits_all_gather` | bool | `serving_config.lmhead_logits_allgather = <bool>` |
 | `kv_head_dim_sharded_over_tp` | bool | `serving_config.kv_head_dim_sharded = <bool>` |
 | `tp_activation_sharding` | `"sequence_parallel"` | `parallelism.activation_partitioned = true` |
 | `ep_dispatch_collective` | `"all_gather"` / `"all_to_all"` / `"hierarchical_ag"` | `parallelism.ep_comm = "ag"` / `"a2a"` / `"hierarchical_ag"` |
+| `ep_hierarchical_order` | `"ici_first"` (default) / `"d2d_first"` (opt-in) | `backend_options.analytic_roofline.conventions.ep_hierarchical_order` |
 | `pcp_kv_strategy` | `"ring"` / `"allgather"` | `serving_config.pcp_kv_strategy` (or `parallelism.pcp_kv_strategy`) |
 | `dcp_indexer_gather` | `"two_ag"` / `"single_ag"` | `serving_config.dcp_indexer_gather` |
 | `sparse_attention_strategy` | `"gathered"` / `"masked_dense"` | `serving_config.sparse_attention_strategy` |
@@ -280,6 +283,10 @@ or as natural-language prose in a Markdown document:
 | `moe_router_allgather` | bool | `serving_config.moe_router_allgather` |
 | `moe_read_all_experts_in_decode` | bool | `serving_config.moe_read_all_experts_in_decode` (also accepted via `model_overrides` / `parallelism`; default `false`; set `true` to charge all `E / EP` local routed experts, i.e. `active_e = E`, in decode weight reads instead of `min(E, max(K, (B/DP)*S_q*K))`) |
 | `router_dtype` | dtype | `serving_config.router_dtype` (defaults to `"bf16"` MXU pipe) |
+
+- **ASSUMPTION (`ep_hierarchical_order` on multi-core chips, e.g. TPU7x `c_share = 2`)**:
+  - `"ici_first"` (**default**): Dual-core packages have separate per-core HBM stacks, so each core moves `(n_chips - 1) / EP` over shared per-core ICI (equivalently one consolidated chip-copy `(n_chips - 1) / n_chips` over unshared `chip_ici_bw`) plus `(c_share - 1) / c_share` D2D fan-out, consistent with `fsdp_core_to_core_phase` and matching benchmarks that state an ICI-then-D2D schedule.
+  - `"d2d_first"` (**opt-in**): Idealized model where intra-chip D2D gathers `1 / EP` shards across cores (`(c_share - 1) / EP`) and inter-chip ICI delivers `(n_chips - 1) / n_chips` over unshared `chip_ici_bw` with zero post-ICI D2D broadcast (assumes hardware/ICI multicast into both HBM stacks).
 
 ## 5. Declarative `fusion_groups`, `fusion_policy` & MIP Op-DAG Export
 
