@@ -2560,6 +2560,53 @@ class CalculateSpeedupTest(unittest.TestCase):
                 res.verification_errors,
             )
 
+    def test_singular_cell_wrapper_json(self) -> None:
+        """Unwraps singular `cell: {...}` raw JSON in both parsers while enforcing status and shape."""
+        self.assertEqual(
+            speedup_mod._extract_summary_cells({"cell": "isl8192_osl1024_c1"}),
+            (None, None))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def _put(name: str, cell: dict, **outer) -> Path:
+                p = root / name
+                p.write_text(json.dumps(dict(cell=cell, **outer)),
+                             encoding="utf-8")
+                return p
+
+            rep = dict(output_tokens_per_s=193.25, completed=16, failed=0)
+            ok_c = dict(cell="isl8192_osl1024_c1",
+                        status="ok",
+                        replicates=[rep])
+            ok = _put("b.json", ok_c, job_id="j-b")
+            loaded = speedup_mod.load_runs_from_path(ok)
+            self.assertEqual([(r.regime, r.concurrency, r.output_tps)
+                              for r in loaded], [("8k/1k", 1, 193.25)])
+            parsed = speedup_mod._parse_raw_json(ok, "8k/1k", 1)
+            self.assertIsNone(parsed.error)
+            assert parsed.metrics is not None
+            self.assertEqual(
+                (parsed.detected_regime, parsed.detected_concurrency,
+                 parsed.metrics.output_tps), ("8k/1k", 1, 193.25))
+
+            bad = [
+                (_put("outer.json", ok_c,
+                      status="failed"), "'outer.json' has status 'failed'"),
+                (_put(
+                    "bad_8k1k_c1.json",
+                    dict(isl=1024,
+                         osl=128,
+                         concurrency=1,
+                         status="ok",
+                         replicates=[rep])),
+                 "'bad_8k1k_c1.json' has no cell matching 8k/1k c=1"),
+            ]
+            for path, needle in bad:
+                self.assertEqual(speedup_mod.load_runs_from_path(path), [])
+                self.assertIn(
+                    needle,
+                    speedup_mod._parse_raw_json(path, "8k/1k", 1).error or "")
+
 
 if __name__ == "__main__":
     unittest.main()

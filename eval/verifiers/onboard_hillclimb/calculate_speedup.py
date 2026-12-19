@@ -802,8 +802,11 @@ def load_runs_from_path(
             ]
 
         if isinstance(data, dict):
-            if isinstance(data.get("cells"), list):
-                for cell in data["cells"]:
+            summary_cells, outer_err = _extract_summary_cells(data)
+            if outer_err is not None:
+                return []
+            if summary_cells is not None:
+                for cell in summary_cells:
                     if not isinstance(cell, dict):
                         continue
                     completed, total_failed, health_err = _check_cell_health(
@@ -1428,8 +1431,21 @@ def _check_cell_health(
     return completed, total_failed, None
 
 
+def _extract_summary_cells(
+        data: dict[str, Any]) -> tuple[list[Any] | None, str | None]:
+    """Extracts serving-summary cells from `cells: [...]` or singular `cell: {...}`."""
+    if isinstance(data.get("cells"), list):
+        return data["cells"], None
+    if isinstance(data.get("cell"), dict):
+        outer_err = _cell_status_error(data)
+        if outer_err is not None:
+            return None, outer_err
+        return [data["cell"]], None
+    return None, None
+
+
 def _select_serving_summary_cell(
-    data: dict[str, Any],
+    cells: list[Any],
     raw_path: Path,
     expected_regime: str,
     expected_concurrency: int,
@@ -1437,7 +1453,7 @@ def _select_serving_summary_cell(
     """Selects a unique (regime, concurrency) cell from serving_benchmark summary.json."""
     target_regime = normalize_regime_name(expected_regime)
     matches: list[tuple[dict[str, Any], str | None, int | None]] = []
-    for item in data.get("cells", []):
+    for item in cells:
         if not isinstance(item, dict):
             continue
         cell_regime, cell_conc = _infer_cell_regime_and_concurrency(item)
@@ -1486,10 +1502,14 @@ def _parse_raw_json(
         return RawBenchmarkParseResult(error=(
             f"Raw output '{raw_path.name}' is a summary/comparison file, "
             "not a raw benchmark output"))
-    if isinstance(data.get("cells"), list):
+    summary_cells, outer_err = _extract_summary_cells(data)
+    if outer_err is not None:
+        return RawBenchmarkParseResult(
+            error=f"Raw output '{raw_path.name}' {outer_err}")
+    if summary_cells is not None:
         record, detected_regime, detected_conc, label, select_err = (
             _select_serving_summary_cell(
-                data,
+                summary_cells,
                 raw_path,
                 expected_regime=expected_regime,
                 expected_concurrency=expected_concurrency,
