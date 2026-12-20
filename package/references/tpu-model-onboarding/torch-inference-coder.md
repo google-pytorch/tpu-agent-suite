@@ -474,10 +474,11 @@ If the vLLM engine is requested:
     same image skips most of compiling; image folders unused for
     `compile_cache_max_age_days` (default 14) are removed. When the profile
     sets `compile_cache_url`, both torch_tpu roots point at that `gs://`
-    folder instead, shared by every Job. A build patched
-    with `apply_vllm_patch.sh` keeps the image key, so `serve_vllm.sh` moves
-    those caches to sibling `-patch-<key>` folders by itself; don't set them
-    in `launch_vllm.sh`. It also raises vLLM's GPU-sized timeouts for TPU
+    folder instead, shared by every Job. A build patched with
+    `apply_vllm_patch.sh` keeps the image key, so `serve_vllm.sh` moves local
+    caches to sibling `-patch-<key>` folders and `gs://` caches to child
+    `/patch-<key>` folders inside the configured prefix by itself; don't set
+    them in `launch_vllm.sh`. It also raises vLLM's GPU-sized timeouts for TPU
     compilation (`VLLM_ENGINE_READY_TIMEOUT_S=3600`,
     `VLLM_ENGINE_ITERATION_TIMEOUT_S=1800`,
     `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=1800`, and

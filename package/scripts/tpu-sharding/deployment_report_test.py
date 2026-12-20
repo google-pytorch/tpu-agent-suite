@@ -328,6 +328,87 @@ class ManifestNotesTest(unittest.TestCase):
         self.assertEqual(out["checkpoint"], dep["checkpoint"])
         self.assertEqual(out["tensor_parallel_size"], 4)
 
+    def test_apply_change_merges_dep_env_patches_and_keeps_json_flags(self):
+        dep = {
+            "model_id": "/model",
+            "tensor_parallel_size": 4,
+            "speculative_config":
+            '{"method": "mtp", "num_speculative_tokens": 2}',
+            "env": {
+                "EXISTING_ENV": "1"
+            },
+            "vllm_patches": ["base.patch"],
+        }
+        base = deployment.baseline(dep)
+        self.assertIn("--speculative-config", base["vllm_args"])
+        change = dict(
+            base,
+            env=dict(base["env"], NEW_ENV="2"),
+            patches=list(base["patches"]) + ["extra.patch"],
+        )
+        out = deployment.apply_change(dep, change, base)
+        self.assertEqual(out["speculative_config"], dep["speculative_config"])
+        self.assertEqual(out["env"], {"EXISTING_ENV": "1", "NEW_ENV": "2"})
+        self.assertEqual(out["vllm_patches"], ["base.patch", "extra.patch"])
+
+    def test_apply_change_preserves_recipe_env_override_and_patch_order(self):
+        dep = {
+            "model_id": "/model",
+            "env": {
+                "X": "1",
+                "KEEP": "a",
+            },
+            "vllm_patches": ["first.patch", "second.patch"],
+        }
+        base = deployment.baseline(dep)
+        base["env"]["X"] = "2"  # recipe overrides manifest env key
+        base["env"]["RECIPE_ONLY"] = "r"  # recipe-only env key, not in dep
+        base["patches"].append("recipe_only.patch")  # recipe-only patch
+        unchanged = dict(
+            base,
+            env=dict(base["env"]),
+            patches=list(base["patches"]),
+        )
+        out = deployment.apply_change(dep, unchanged, base)
+        self.assertEqual(out["env"], {"KEEP": "a", "X": "2"})
+        self.assertEqual(out["vllm_patches"], ["first.patch", "second.patch"])
+
+        reordered = dict(
+            base,
+            patches=[
+                "pre.patch", "recipe_only.patch", "second.patch", "first.patch"
+            ],
+        )
+        out_patches = deployment.apply_change(dep, reordered, base)
+        self.assertEqual(
+            out_patches["vllm_patches"],
+            ["pre.patch", "second.patch", "first.patch"],
+        )
+
+        # A candidate that changes a recipe-only env key keeps the new value.
+        retuned = dict(base, env=dict(base["env"], RECIPE_ONLY="r2"))
+        out_env = deployment.apply_change(dep, retuned, base)
+        self.assertEqual(out_env["env"], {
+            "KEEP": "a",
+            "RECIPE_ONLY": "r2",
+            "X": "2"
+        })
+
+    def test_apply_change_drops_cleared_env_and_patches(self):
+        dep = {
+            "model_id": "/model",
+            "env": {
+                "X": "1"
+            },
+            "vllm_patches": ["first.patch"],
+        }
+        base = deployment.baseline(dep)
+        out = deployment.apply_change(dep, dict(base, env={}, patches=[]),
+                                      base)
+        self.assertNotIn("env", out)
+        self.assertNotIn("vllm_patches", out)
+        self.assertEqual(out["model_id"], "/model")
+
 
 if __name__ == "__main__":
     unittest.main()

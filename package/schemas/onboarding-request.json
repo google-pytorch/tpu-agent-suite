@@ -95,7 +95,10 @@
       }
     },
     "handback": {
-      "type": "object",
+      "type": [
+        "object",
+        "null"
+      ],
       "additionalProperties": false,
       "description": "Wakes an onboarding that returned serve_pending, sent with that onboarding's run_id so its prepared deployment is already under its work directory. It carries what the serving that ran elsewhere produced, as onboarding's own files: the verification report, the server left running, the benchmark. A failure is a launch onboarding fixes the recipe for and prepares again; run_here is for a deployment nothing else could serve, which onboarding then deploys itself.",
       "properties": {

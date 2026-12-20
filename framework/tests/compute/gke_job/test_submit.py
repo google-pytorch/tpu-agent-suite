@@ -101,7 +101,7 @@ class TestGkeJobParams(unittest.TestCase):
             ("hf_cache_pvc", "a" * 254),
             ("compile_cache_max_age_days", -1),
             ("compile_cache_url", "/cache"),
-            # A bare bucket: a patched build's -patch-<key> would name another.
+            # A bare bucket: the caches would sit at the bucket's root.
             ("compile_cache_url", "gs://b/"),
             ("job_name_prefix", "___"),
             ("job_name_prefix",

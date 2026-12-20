@@ -23,6 +23,7 @@ import json
 import os
 import pathlib
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -39,6 +40,9 @@ TIMEOUT_ENVS = ("VLLM_ENGINE_READY_TIMEOUT_S",
 LLO_ENVS = ("LIBTPU_INIT_ARGS", "VLLM_PROFILE_LLO")
 PROFILER_ENVS = ("USE_PHASED_PROFILER", "PYTHON_TRACER_LEVEL",
                  "VLLM_PROFILE_MAX_ITERATIONS")
+CACHE_ENVS = ("VLLM_CACHE_ROOT",
+              "TORCH_TPU_INTERNAL_TIER3_COMPILATION_CACHE_ROOT",
+              "TORCH_TPU_TIER3_COMPILATION_CACHE_ROOT")
 LLO_ON = "--xla_xprof_register_llo_debug_info=true"
 
 # Answers every `-c` probe serve_vllm.sh makes as the build in
@@ -48,6 +52,7 @@ case "$*" in
   *profile_files_server*) [ -n "$STUB_REAL_FILES_PY" ] && exec "$STUB_REAL_FILES_PY" "$@"; exec sleep 30 ;;
   *server_env.json*) [ -n "$STUB_REAL_PY" ] && exec "$STUB_REAL_PY" "$@"; exit 0 ;;
   *distributed_timeout_seconds*) [ "$STUB_HAS_DIST_FLAG" = 1 ] ;;
+  *vllm_torchtpu*) [ -n "$STUB_PATCH_PKG" ] && echo "VLLM_TORCHTPU_PKG=$STUB_PATCH_PKG"; exit 0 ;;
   *"- worker-0.svc"*) echo "2002:db8::1" ;;
   *) exit 0 ;;
 esac
@@ -55,7 +60,7 @@ esac
 STUB_VLLM = """#!/bin/bash
 {
   for arg in "$@"; do printf 'ARG %s\\n' "$arg"; done
-  env | grep -E '^(VLLM_(ENGINE|EXECUTE|HTTP_TIMEOUT_KEEP_ALIVE)|LIBTPU_INIT_ARGS=|RAY_ADDRESS=|USE_PHASED_PROFILER=|PYTHON_TRACER_LEVEL=|TORCH_TPU_(SLICEBUILDER_ADDRESSES|DP_MASTER_PORT)=)' | sed 's/^/ENV /'
+  env | grep -E '^(VLLM_(ENGINE|EXECUTE|HTTP_TIMEOUT_KEEP_ALIVE|CACHE_ROOT=)|TORCH_TPU_(INTERNAL_)?TIER3_COMPILATION_CACHE_ROOT=|LIBTPU_INIT_ARGS=|RAY_ADDRESS=|USE_PHASED_PROFILER=|PYTHON_TRACER_LEVEL=|TORCH_TPU_(SLICEBUILDER_ADDRESSES|DP_MASTER_PORT)=)' | sed 's/^/ENV /'
 } > "$STUB_OUT"
 """
 # Logs each patch it is given, and fails the one named in STUB_BAD_PATCH as
@@ -106,8 +111,9 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
                 os.remove(p)
         full_env = {
             k: v
-            for k, v in os.environ.items() if k not in TIMEOUT_ENVS +
-            LLO_ENVS + PROFILER_ENVS and k != "VLLM_DISTRIBUTED_TIMEOUT_S"
+            for k, v in os.environ.items()
+            if k not in TIMEOUT_ENVS + LLO_ENVS + PROFILER_ENVS +
+            CACHE_ENVS and k != "VLLM_DISTRIBUTED_TIMEOUT_S"
             and not k.startswith(("TPU_", "RAY_", "TORCH_TPU_"))
         }
         full_env.update({
@@ -672,6 +678,36 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
         finally:
             stop_file.write_text("done", encoding="utf-8")
             proc.wait(timeout=10)
+
+    def test_patched_compile_caches_preserve_gcs_prefix(self):
+        pkg_dir = os.path.join(self.dir, "fake_vllm_torchtpu")
+        os.makedirs(pkg_dir)
+        pathlib.Path(pkg_dir,
+                     ".tpu_agent_suite_patches").write_text("01-rpa.patch\n",
+                                                            encoding="utf-8")
+        _, envs, stderr = self._serve(
+            STUB_PATCH_PKG=pkg_dir,
+            VLLM_CACHE_ROOT="/hf-cache/compile-cache/v7x/img/vllm/",
+            TORCH_TPU_TIER3_COMPILATION_CACHE_ROOT=
+            "gs://my-bucket/agent-prefix/compile-cache//",
+            TORCH_TPU_INTERNAL_TIER3_COMPILATION_CACHE_ROOT="gs://my-bucket",
+        )
+        vllm_cache = envs["VLLM_CACHE_ROOT"]
+        m = re.search(
+            r"^/hf-cache/compile-cache/v7x/img/vllm-(patch-[0-9a-f]{12})$",
+            vllm_cache,
+        )
+        self.assertIsNotNone(m, vllm_cache)
+        key = m.group(1)
+        self.assertEqual(
+            envs["TORCH_TPU_TIER3_COMPILATION_CACHE_ROOT"],
+            f"gs://my-bucket/agent-prefix/compile-cache/{key}",
+        )
+        self.assertEqual(
+            envs["TORCH_TPU_INTERNAL_TIER3_COMPILATION_CACHE_ROOT"],
+            f"gs://my-bucket/{key}",
+        )
+        self.assertIn(f"compile caches keyed with {key}", stderr)
 
 
 if __name__ == "__main__":

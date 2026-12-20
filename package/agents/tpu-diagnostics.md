@@ -376,7 +376,12 @@ submitted yourself -- captures that succeeded, captures that failed, and
 anything you started to serve a workload -- with `job cancel --job-id <id>`,
 and stop every port-forward you opened. A job you leave behind keeps holding
 chips the caller's next step needs, and nothing else knows it is yours. Say in
-`summary` which jobs you cancelled.
+`summary` which jobs you cancelled. Stop a background process with
+`kill <pid>`, using the PID you recorded when you started it
+(`port-forward --background` prints it; for your own `cmd &`, save `$!`).
+Only if you lost the PID, and `pkill` exists (some containers lack `procps`),
+use `pkill -f '[p]attern'`: a plain `pkill -f` pattern that appears in your own
+command line kills your own shell (exit 144).
 
 ## How to report
 

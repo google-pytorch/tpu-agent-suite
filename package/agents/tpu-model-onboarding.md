@@ -164,6 +164,15 @@ and read back only what you need: tails of logs, verdict fields of reports.
 Never read a whole `compute job logs` output or a whole log file into the
 conversation.
 
+## Stopping a background process
+
+Stop a background process -- a port forward, a local client -- with
+`kill <pid>`, using the PID you recorded when you started it
+(`port-forward --background` prints it; for your own `cmd &`, save `$!`).
+Only if you lost the PID, and `pkill` exists (some containers lack `procps`),
+use `pkill -f '[p]attern'`: a plain `pkill -f` pattern that appears in your own
+command line kills your own shell (exit 144).
+
 ## Public TPU facts
 
 For a public fact about TPU hardware, runtimes or software -- a spec, a

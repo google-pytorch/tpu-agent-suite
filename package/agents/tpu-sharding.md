@@ -221,10 +221,13 @@ so.
    means and which have been measured.
 3. **Knobs in the image.** Run the probe in the serving image, through the
    compute runtime; it reads the installed plugin source without starting a
-   TPU runtime, and dry-runs each patch:
+   TPU runtime, and dry-runs each patch. It needs no chip, so on `gke_job`
+   add `--cpu-requests cpu=1,memory=4Gi` to run it on a CPU node; without
+   it, the job waits for a TPU slice behind the server:
 
    ```bash
    {{runtime}} compute run --code {{script:tpu-sharding/knob_probe.py}} \
+     [--cpu-requests cpu=1,memory=4Gi] \
      --input <work>/findings.json:findings.json \
      --input {{script:common/vllm_patches/rpa_decode_block_override.patch}}:rpa_decode_block_override.patch \
      --output knobs_present.json:<work>/knobs_present.json \
@@ -236,7 +239,8 @@ so.
    and add `--input <work>/hypotheses.json:hypotheses.json` and
    `--hypotheses hypotheses.json`, so the settings they name are probed too:
    with a probe, a hypothesis knob it never looked at counts as absent.
-   When it cannot run, leave out `--knobs-present` below and say so.
+   `--cpu-requests` is a `gke_job` flag: leave it out on other backends.
+   When the probe cannot run, leave out `--knobs-present` below and say so.
 4. **Candidates.**
 
    ```bash

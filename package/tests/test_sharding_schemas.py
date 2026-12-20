@@ -274,6 +274,30 @@ class ShardingResultContractTest(unittest.TestCase):
         start = dict(planned["start"], unexpected=1)
         self.assertTrue(self._problems(dict(planned, start=start)))
 
+    def test_knobs_present_path_is_optional_string(self):
+        proposed = next(e for e in self.schema["examples"]
+                        if e["status"] == "proposed")
+        self.assertEqual(
+            self._problems(
+                dict(proposed,
+                     knobs_present_path="/runs/r/artifacts/knobs_present.json")
+            ), [])
+        self.assertTrue(self._problems(dict(proposed, knobs_present_path=123)))
+
+    def test_knob_probe_runs_on_a_cpu_node(self):
+        """The probe needs no chip; without a CPU request it queues for one.
+
+        `--cpu-requests` is a gke_job flag, so the command marks it optional
+        and the text says to leave it out on other backends.
+        """
+        text = " ".join(
+            (_PACKAGE_ROOT / "agents" / "tpu-sharding.md").read_text().split())
+        self.assertIn(
+            "knob_probe.py}} \\ [--cpu-requests cpu=1,memory=4Gi] \\", text)
+        self.assertIn(
+            "`--cpu-requests` is a `gke_job` flag: leave it out on other "
+            "backends.", text)
+
 
 if __name__ == "__main__":
     unittest.main()

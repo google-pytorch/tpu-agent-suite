@@ -56,15 +56,29 @@ RECORD_KEYS = frozenset((
     "vllm_patches_applied"))
 
 
+def _is_json_container(v: str) -> bool:
+    s = v.strip()
+    if not s or s[0] not in ("{", "["):
+        return False
+    try:
+        parsed = json.loads(s)
+        return isinstance(parsed, (dict, list))
+    except ValueError:
+        return False
+
+
 def _is_record(k: str, v: Any) -> bool:
     """A manifest entry that records something rather than sets a flag.
 
     Onboarding writes notes into the manifest (how it sized the server, what
-    it tried); a value with whitespace is prose, never a flag value.
+    it tried); a value with whitespace is prose, never a flag value, unless it
+    is a serialized JSON object/array (e.g. `speculative_config`,
+    `additional_config`).
     """
     if k in RECORD_KEYS or k.endswith(("_note", "_notes")):
         return True
-    return isinstance(v, str) and any(c.isspace() for c in v)
+    return (isinstance(v, str) and any(c.isspace() for c in v)
+            and not _is_json_container(v))
 
 
 # Flags kept as fields of the baseline rather than in `vllm_args`.
@@ -217,19 +231,31 @@ def apply_change(dep: dict[str, Any], change: dict[str, Any],
             out[key(f)] = int(change[field])
     for f, v in split_args(change.get("vllm_args") or []):
         out[key(f)] = True if v is None else _number(v)
-    env = {
+    dep_env = dep.get("env") or {}
+    base_env = base.get("env") or {}
+    change_env = change.get("env") or {}
+    merged_env = {
         k: v
-        for k, v in (change.get("env") or {}).items()
-        if (base.get("env") or {}).get(k) != v
+        for k, v in change_env.items() if k in dep_env or base_env.get(k) != v
     }
-    if env:
-        out["env"] = dict(sorted(env.items()))
-    patches = [
-        p for p in change.get("patches") or []
-        if p not in (base.get("patches") or [])
-    ]
-    if patches:
-        out["vllm_patches"] = patches
+    if merged_env:
+        out["env"] = dict(sorted(merged_env.items()))
+    else:
+        out.pop("env", None)
+    dep_patches = set(dep.get("vllm_patches") or [])
+    base_patches = set(base.get("patches") or [])
+    change_patches = list(change.get("patches") or [])
+    merged_patches = []
+    seen_patches: set[str] = set()
+    for p in change_patches:
+        if (p in dep_patches
+                or p not in base_patches) and p not in seen_patches:
+            merged_patches.append(p)
+            seen_patches.add(p)
+    if merged_patches:
+        out["vllm_patches"] = merged_patches
+    else:
+        out.pop("vllm_patches", None)
     return out
 
 

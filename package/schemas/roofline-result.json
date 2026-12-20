@@ -95,6 +95,11 @@
           "type": "string",
           "minLength": 1
         },
+        "topology": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional slice topology echoed from the request (e.g. 2x2x1)."
+        },
         "sources": {
           "type": "array",
           "items": {

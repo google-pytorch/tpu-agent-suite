@@ -436,6 +436,51 @@ class TestModelOnboardingSchemas(unittest.TestCase):
                     }],
                 }, schema))
 
+    def test_nullable_handback_and_endpoint_url(self):
+        req_schema = jsonio.load_json(_PACKAGE_ROOT / "schemas" /
+                                      "onboarding-request.json")
+        res_schema = jsonio.load_json(_PACKAGE_ROOT / "schemas" /
+                                      "onboarding-result.json")
+        self.assertEqual(
+            utils.validate_instance(
+                {
+                    "prompt": "Onboard model",
+                    "accelerator_type": "tpu7x",
+                    "handback": None,
+                }, req_schema), [])
+        self.assertEqual(
+            utils.validate_instance(
+                {
+                    "status": "serve_pending",
+                    "summary": "prepared",
+                    "endpoint_url": None,
+                }, res_schema), [])
+
+    def test_result_accepts_the_server_fields_agents_emit(self):
+        """Live runs return top-level port, files_port, and start_time."""
+        schema = jsonio.load_json(_PACKAGE_ROOT / "schemas" /
+                                  "onboarding-result.json")
+        base = {"status": "success", "summary": "served"}
+        flat = dict(base,
+                    job_id="serve-base",
+                    port=8000,
+                    files_port=8790,
+                    start_time="2026-11-29T07:20:11Z")
+        for payload in (flat, dict(base, start_time=None)):
+            self.assertEqual(utils.validate_instance(payload, schema), [],
+                             f"Should accept {payload}")
+        for payload in (
+                dict(base, port="8000"),
+                dict(base, files_port=0),
+                dict(base, server={
+                    "job_id": "j",
+                    "port": 8000
+                }),
+                dict(base, hostname="h"),
+        ):
+            self.assertTrue(utils.validate_instance(payload, schema),
+                            f"Should reject {payload}")
+
 
 if __name__ == "__main__":
     unittest.main()

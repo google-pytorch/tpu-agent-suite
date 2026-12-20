@@ -18,6 +18,10 @@ delegation hook enforces, and not by its `description` text, which only the
 model reads. `CONSTRAINTS` pins the first, so rewording a description passes
 and changing what is accepted fails here. The corpus tests hold every request
 the repo shows a caller to both the live schema and the pinned constraints.
+
+Agents also returned result `suggestions` entries shortened to bare keyword
+strings, or objects without `score`. kb-result.json keeps kb_lookup.py's object
+shape, and the agent document spells it out.
 """
 
 from __future__ import annotations
@@ -41,6 +45,8 @@ from framework import agent_contracts, compiler, jsonio, utils  # noqa: E402
 from framework.builder import package_discovery  # noqa: E402
 
 REQUEST = "schemas/kb-request.json"
+RESULT = "schemas/kb-result.json"
+AGENT = "agents/tpu-knowledge-base.md"
 
 # Keywords that annotate a schema without constraining an instance.
 ANNOTATIONS = frozenset({"description", "title", "examples"})
@@ -324,6 +330,41 @@ class TestKnowledgeBaseRequestSchema(unittest.TestCase):
                         live, utils.validate_instance(payload, CONSTRAINTS))
                 self.assertEqual(_hook_decision(self.request, payload), "deny")
                 self.assertEqual(_hook_decision(CONSTRAINTS, payload), "deny")
+
+
+class TestKnowledgeBaseSuggestions(unittest.TestCase):
+    """`suggestions` maps a missed key to kb_lookup.py's objects."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.schema = jsonio.load_json(_PACKAGE_ROOT / RESULT)
+        cls.base = cls.schema["examples"][0]
+
+    def _errors(self, suggestions: dict) -> list[str]:
+        return utils.validate_instance(
+            dict(self.base, suggestions=suggestions), self.schema)
+
+    def test_suggestions_are_kb_lookup_objects(self):
+        offered = {
+            "keyword": "hyper-connections",
+            "entry": "mhc",
+            "summary": "Manifold-constrained hyper-connections.",
+            "score": 21.7,
+        }
+        self.assertEqual(self._errors({}), [])
+        self.assertEqual(self._errors({"mhc": [offered]}), [])
+        for bad in ("hyper-connections", {
+                "keyword": "hyper-connections",
+                "entry": "mhc"
+        }):
+            with self.subTest(bad=bad):
+                self.assertTrue(self._errors({"mhc": [bad]}))
+
+    def test_agent_document_spells_out_the_object_shape(self):
+        text = " ".join((_PACKAGE_ROOT / AGENT).read_text().split())
+        self.assertIn('"score": <number>', text)
+        self.assertIn("`keyword`, `entry` and `score` are required", text)
+        self.assertIn("never shorten one to its keyword string", text)
 
 
 if __name__ == "__main__":

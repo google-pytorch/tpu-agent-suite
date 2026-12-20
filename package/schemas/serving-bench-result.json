@@ -451,6 +451,13 @@
             "type": "string",
             "minLength": 1,
             "description": "serve: the endpoint check's report (verify_inference.py)."
+          },
+          "start_time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional ISO-8601 timestamp when the server started serving."
           }
         }
       }

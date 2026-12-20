@@ -69,6 +69,10 @@
       "type": "string",
       "description": "candidates.json written by propose.py."
     },
+    "knobs_present_path": {
+      "type": "string",
+      "description": "Optional knobs_present.json recording which serving knobs exist in the target image."
+    },
     "target": {
       "type": "object",
       "description": "What the candidates were ranked for, copied from candidates.json: the target points, the phase, whether the user named it or it dominates the target points' time, and the estimated prefill share at each point.",

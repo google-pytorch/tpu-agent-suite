@@ -71,7 +71,13 @@ result:
   with it; if none fits, return the list and say no key was served.
   **Never treat `near` as an answer.** The same `suggestions` can come with
   a `cached` or `partial` result, for the keys that missed alongside ones
-  that matched.
+  that matched. Each `suggestions` value is a list of objects, exactly as
+  `kb_lookup.py` printed them:
+  `{"keyword": "<keyword>", "entry": "<row id>", "summary": "<text>", "score": <number>}`,
+  where `keyword`, `entry` and `score` are required. Copy the objects
+  verbatim: never shorten one to its keyword string, never drop `score`,
+  and return `{}` when the lookup offered none rather than writing entries
+  by hand.
 - `not_read` (only with `--no-crawl`) lists urls that are cited but were
   not read, and `status: cited-only` means every key was served that way.
   Name them and say nothing on them is established; do not read them.

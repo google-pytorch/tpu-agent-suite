@@ -120,6 +120,15 @@ class TestRooflineSchemas(unittest.TestCase):
         self.assertEqual(agent.get("produces"), RESULT)
         self.assertEqual(agent.get("delegates"), ["tpu-knowledge-base"])
 
+    def test_hardware_accepts_optional_topology(self):
+        modeled = next(e for e in self.result["examples"]
+                       if e["status"] == "modeled")
+        payload = dict(modeled,
+                       hardware=dict(modeled["hardware"], topology="2x2x1"))
+        self.assertEqual(self._result_errors(payload), [])
+        bad = dict(modeled, hardware=dict(modeled["hardware"], topology=""))
+        self.assertNotEqual(self._result_errors(bad), [])
+
 
 if __name__ == "__main__":
     unittest.main()

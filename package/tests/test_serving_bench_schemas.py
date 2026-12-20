@@ -479,6 +479,30 @@ class TestServingBenchSchemas(unittest.TestCase):
         self.assertIn("tpu-serving-bench", skills[0]["delegates"])
         package_checks.validate_delegation_graph(skills, agents, set())
 
+    def test_served_server_accepts_optional_start_time(self):
+        request_schema, result_schema = _load(REQUEST), _load(RESULT)
+        served = next(e for e in result_schema["examples"]
+                      if e["status"] == "served")
+        stop = _example(request_schema, "stop")
+        forwarded = {
+            k: v
+            for k, v in served["servers"][0].items() if k != "verification"
+        }
+        for name, payload, base_srv, schema, check in (
+            ("served result", served, served["servers"][0], result_schema,
+             _errors),
+            ("stop request", stop, forwarded, request_schema,
+             utils.validate_instance),
+        ):
+            with self.subTest(payload=name):
+                for val in ("2026-11-28T20:15:00Z", None):
+                    srv = dict(base_srv, start_time=val)
+                    self.assertEqual(
+                        check(dict(payload, servers=[srv]), schema), [])
+                bad = dict(base_srv, start_time=123)
+                self.assertNotEqual(
+                    check(dict(payload, servers=[bad]), schema), [])
+
 
 if __name__ == "__main__":
     unittest.main()

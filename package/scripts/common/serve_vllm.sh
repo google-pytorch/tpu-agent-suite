@@ -134,8 +134,10 @@ fi
 
 # apply_vllm_patch.sh patches the plugin in place, which changes compiled
 # programs but not the image the compile caches are keyed on: a patched build
-# gets sibling folders of its own, named for the patches it has. They stay in
-# the image's folder, so gke_job's compile-cache pruning removes them with it.
+# gets its own folder named for the patches it has. Local caches use a sibling
+# `-patch-<key>` folder inside the image's folder (so gke_job's compile-cache
+# pruning removes them with it); `gs://` URLs use a child `/patch-<key>` folder
+# so they stay inside the configured prefix and its IAM grant.
 PATCHES="$("$PY" -c 'import importlib.util, os; s = importlib.util.find_spec("vllm_torchtpu"); print("VLLM_TORCHTPU_PKG=" + list(s.submodule_search_locations)[0])' 2>/dev/null \
   | sed -n 's/^VLLM_TORCHTPU_PKG=//p' | tail -n 1 || true)/.tpu_agent_suite_patches"
 if [ -s "$PATCHES" ]; then
@@ -143,10 +145,15 @@ if [ -s "$PATCHES" ]; then
   for var in VLLM_CACHE_ROOT TORCH_TPU_INTERNAL_TIER3_COMPILATION_CACHE_ROOT \
     TORCH_TPU_TIER3_COMPILATION_CACHE_ROOT; do
     if [ -n "${!var:-}" ]; then
-      export "$var=${!var%/}-$KEY"
+      _val="${!var}"
+      while [[ "$_val" == */ ]]; do _val="${_val%/}"; done
+      case "$_val" in
+        gs://*) export "$var=$_val/$KEY" ;;
+        *) export "$var=$_val-$KEY" ;;
+      esac
     fi
   done
-  echo "serve_vllm: patched vllm_torchtpu; compile caches under *-$KEY" >&2
+  echo "serve_vllm: patched vllm_torchtpu; compile caches keyed with $KEY" >&2
 fi
 
 ARGS=("$@")

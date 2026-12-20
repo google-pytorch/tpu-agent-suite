@@ -204,8 +204,9 @@ def config_from_params(params: dict[str, Any]) -> GkeJobConfig:
     max_age = positive_int("compile_cache_max_age_days", max_age, 0)
     compile_cache_url = (params.get("compile_cache_url")
                          or "").strip().rstrip("/")
-    # A folder, not a bucket: serve_vllm.sh appends -patch-<key> to the root,
-    # which on a bare gs://bucket would name a different bucket.
+    # A folder, not a bare bucket, so the caches (and the /patch-<key> child
+    # folders serve_vllm.sh gives a patched build) stay under one prefix
+    # rather than at the bucket's root.
     if compile_cache_url and not re.fullmatch(r"gs://[^/]+/.+",
                                               compile_cache_url):
         raise base.ComputeConfigError(
