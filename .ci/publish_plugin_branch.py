@@ -37,7 +37,7 @@ REQUIRED_FILES_BY_HARNESS: dict[str, tuple[str, ...]] = {
 }
 
 BOT_NAME = "TPU Agent Suite Bot"
-BOT_EMAIL = "torchtpu-feedback@google.com"
+BOT_EMAIL = "tpu-agent-suite-feedback@google.com"
 
 
 def _ignore_junk(_src: str, names: list[str]) -> set[str]:
