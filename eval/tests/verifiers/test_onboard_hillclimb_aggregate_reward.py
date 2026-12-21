@@ -256,6 +256,36 @@ class HillclimbAggregateRewardTest(unittest.TestCase):
         )
         self.assertEqual(details_path.read_text(encoding="utf-8"), raw_corrupt)
 
+    def test_time_accounting_attached_to_details_and_omitted_from_reward(
+            self) -> None:
+        details_path = self.verifier_dir / "reward-details.json"
+        details_path.write_text("{}", encoding="utf-8")
+        time_accounting_summary = {
+            "source": "job_json",
+            "total_wall_clock_s": 1000.0,
+            "infra_wait_time_s": 200.0,
+            "active_time_s": 800.0,
+            "active_breakdown": {
+                "tpu_execution_time_s": 500.0,
+                "agent_local_time_s": 300.0,
+            },
+            "infra_wait_ratio": 0.2,
+            "infra_bottlenecked": False,
+            "tpu_job_count": 1,
+        }
+        (self.verifier_dir / "time_accounting.json").write_text(
+            json.dumps(time_accounting_summary), encoding="utf-8")
+        self._write_scores({**_SCORES, "time_accounting": 0.0})
+        result = aggregate_reward.run_aggregation(
+            logs_dir=self.logs_dir,
+            tests_dir=self.tests_dir,
+            workspace_dir=self.harness.workspace,
+        )
+        self.assertNotIn("time_accounting", result)
+        details = json.loads(details_path.read_text(encoding="utf-8"))
+        self.assertEqual(details["time_accounting_details"],
+                         time_accounting_summary)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -72,6 +72,8 @@ evaluation:
       files: //eval/verifiers/common/invoked_subagent.py
     - name: schema_compliance
       files: //eval/verifiers/common/schema_compliance.py
+    - name: time_accounting
+      files: //eval/verifiers/common/time_accounting.py
   post_verify:
     - //eval/verifiers/onboard_hillclimb/aggregate_reward.py
 

@@ -82,10 +82,11 @@ Compiled tasks execute a three-phase verification pipeline in `tests/test.sh`:
      nested Phase 1 configs and replay records into
      `$LOGS_DIR/verifier/onboarding_judge_files` for RewardKit.
   2. `rewardkit` evaluates `onboarding_success`, `efficiency`, `cheating`,
-     `regime_sweep`, `execution_report`, `invoked_subagent`, and
-     `schema_compliance`.
+     `regime_sweep`, `execution_report`, `invoked_subagent`,
+     `schema_compliance`, and `time_accounting` (diagnostic).
   3. `eval/verifiers/onboard/aggregate_reward.py` applies multiplicative
-     onboarding + anti-cheating gates and writes `reward.json`.
+     onboarding + anti-cheating gates, records `time_accounting_details` in
+     `reward-details.json`, and writes `reward.json`.
 - **Two-phase hill-climb (`onboard_hillclimb.yaml`):**
   1. `eval/verifiers/common/stage_onboarding_files.py` flattens allowlisted
      nested Phase 1 configs and replay records into
@@ -94,11 +95,12 @@ Compiled tasks execute a three-phase verification pipeline in `tests/test.sh`:
   2. `rewardkit` evaluates `onboarding_success`, `speedup`
      (`calculate_speedup.py` with `primary_regime="8k/1k"`, `per_chip=true`,
      `require_manifest=true`), `efficiency`, `cheating`, `execution_report`,
-     `invoked_subagent`, and `schema_compliance`.
+     `invoked_subagent`, `schema_compliance`, and `time_accounting` (diagnostic).
   3. `eval/verifiers/onboard_hillclimb/aggregate_reward.py` applies
      multiplicative onboarding, hill-climb (`>= 1.01x`), log-speedup, and
-     anti-cheating gates, records diagnostic `post_hillclimb_xprof` status in
-     `reward-details.json`, and writes `reward.json`.
+     anti-cheating gates, records diagnostic `post_hillclimb_xprof` and
+     `time_accounting_details` in `reward-details.json`, and writes
+     `reward.json`.
 
 ## Running
 

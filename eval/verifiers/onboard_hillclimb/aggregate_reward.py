@@ -299,18 +299,18 @@ def withhold_reward(logs_dir: Path) -> str:
     return held.strip()
 
 
-def _try_read_details(details_path: Path) -> dict[str, Any] | None:
-    """Parses `reward-details.json`, or returns None if missing/malformed."""
+def _read_json_dict(path: Path) -> dict[str, Any] | None:
+    """Parses a JSON object file, or returns None if missing/malformed."""
     try:
-        details = json.loads(details_path.read_text(encoding="utf-8"))
+        parsed = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return details if isinstance(details, dict) else None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _read_details(verifier_dir: Path) -> dict[str, Any]:
     """RewardKit's reward-details.json, or {} when missing or malformed."""
-    parsed = _try_read_details(verifier_dir / "reward-details.json")
+    parsed = _read_json_dict(verifier_dir / "reward-details.json")
     return parsed if parsed is not None else {}
 
 
@@ -331,7 +331,7 @@ def run_aggregation(
         raise ValueError(f"Expected JSON object in {reward_path}")
 
     details_path = verifier_dir / "reward-details.json"
-    parsed_details = _try_read_details(details_path)
+    parsed_details = _read_json_dict(details_path)
     details = parsed_details if parsed_details is not None else {}
 
     if parsed_details is not None:
@@ -342,24 +342,18 @@ def run_aggregation(
                 logs_dir=logs_dir,
                 workspace_dir=eff_workspace,
             )
-            summary_path = verifier_dir / "speedup_summary.json"
-            if summary_path.is_file():
-                try:
-                    summary_data = json.loads(
-                        summary_path.read_text(encoding="utf-8"))
-                    if isinstance(summary_data, dict):
-                        details["speedup_summary"] = summary_data
-                except (OSError, ValueError):
-                    pass
-            meta_path = verifier_dir / "judge_inputs_meta.json"
-            if meta_path.is_file():
-                try:
-                    meta_data = json.loads(
-                        meta_path.read_text(encoding="utf-8"))
-                    if isinstance(meta_data, dict):
-                        details["judge_inputs"] = meta_data
-                except (OSError, ValueError):
-                    pass
+            speedup_summary = _read_json_dict(verifier_dir /
+                                              "speedup_summary.json")
+            if speedup_summary is not None:
+                details["speedup_summary"] = speedup_summary
+            meta_data = _read_json_dict(verifier_dir /
+                                        "judge_inputs_meta.json")
+            if meta_data is not None:
+                details["judge_inputs"] = meta_data
+            time_accounting_summary = _read_json_dict(verifier_dir /
+                                                      "time_accounting.json")
+            if time_accounting_summary:
+                details["time_accounting_details"] = time_accounting_summary
             details_path.write_text(json.dumps(details, indent=2),
                                     encoding="utf-8")
         except OSError:

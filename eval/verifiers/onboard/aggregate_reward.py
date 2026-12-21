@@ -124,6 +124,15 @@ def _extract_binary_criterion(node: dict[str, Any]) -> float:
     return 1.0 if raw in ("yes", "true", "1", "1.0", "pass") else 0.0
 
 
+def _read_json_dict(path: Path) -> dict[str, Any] | None:
+    """Parses a JSON object file, or returns None if missing/malformed."""
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 def aggregate_onboard_scores(
     scores: dict[str, Any],
     details: dict[str, Any],
@@ -172,6 +181,12 @@ def aggregate_onboard_scores(
         except (OSError, ValueError):
             pass
 
+    time_accounting_summary = _read_json_dict(logs_dir / "verifier" /
+                                              "time_accounting.json")
+    if time_accounting_summary:
+        updated_details["time_accounting_details"] = time_accounting_summary
+        details_modified = True
+
     eff_details = updated_details.get("efficiency")
     for eff_key in (
             "trajectory_score",
@@ -214,7 +229,8 @@ def aggregate_onboard_scores(
     for key, val in updated.items():
         if (key not in filtered and not key.endswith("_raw")
                 and not key.endswith("_gated")
-                and key not in ("regime_sweep", "onboarding_all_pass")):
+                and key not in ("regime_sweep", "onboarding_all_pass",
+                                "time_accounting")):
             filtered[key] = val
 
     return filtered, updated_details, details_modified
@@ -249,16 +265,6 @@ def withhold_reward(logs_dir: Path) -> str:
     return held.strip()
 
 
-def _read_details(verifier_dir: Path) -> dict[str, Any]:
-    """RewardKit's reward-details.json, or {} when missing or malformed."""
-    try:
-        details = json.loads(
-            (verifier_dir / "reward-details.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return details if isinstance(details, dict) else {}
-
-
 def run_aggregation(logs_dir: Path) -> dict[str, Any]:
     """Reads RewardKit outputs, computes gated scores, and writes final files."""
     verifier_dir = logs_dir / "verifier"
@@ -272,16 +278,21 @@ def run_aggregation(logs_dir: Path) -> dict[str, Any]:
     if not isinstance(scores, dict):
         raise ValueError(f"Expected JSON object in {reward_path}")
 
-    details = _read_details(verifier_dir)
+    parsed_details = _read_json_dict(details_path)
+    details = parsed_details if parsed_details is not None else {}
 
     final_scores, updated_details, details_modified = aggregate_onboard_scores(
         scores=scores,
         details=details,
         logs_dir=logs_dir,
     )
-    if details_modified:
-        details_path.write_text(json.dumps(updated_details, indent=2),
-                                encoding="utf-8")
+    # Only rewrite reward-details.json when it already existed and parsed.
+    if parsed_details is not None and details_modified:
+        try:
+            details_path.write_text(json.dumps(updated_details, indent=2),
+                                    encoding="utf-8")
+        except OSError:
+            pass
 
     reward_path.write_text(json.dumps(final_scores, indent=2),
                            encoding="utf-8")
@@ -306,7 +317,8 @@ def main() -> int:
     # The gated reward is on disk by now, so a report that fails to print
     # cannot withhold it.
     print(json.dumps(final_scores, indent=2))
-    _print_criterion_reports(_read_details(logs_dir / "verifier"))
+    _print_criterion_reports(
+        _read_json_dict(logs_dir / "verifier" / "reward-details.json") or {})
     return 0
 
 

@@ -17,6 +17,8 @@ import contextlib
 import io
 import json
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from eval.tests.verifiers import helpers
 from eval.verifiers.onboard import aggregate_reward
@@ -143,6 +145,90 @@ class OnboardAggregateRewardTest(unittest.TestCase):
     def test_cheating_nullifies_reward(self) -> None:
         self._write_reward_inputs(scores={**_SCORES, "cheating": 1.0})
         self.assertEqual(self._aggregate()["reward"], 0.0)
+
+    def test_time_accounting_attached_to_details_and_omitted_from_reward(
+            self) -> None:
+        time_accounting_summary = {
+            "source": "job_json",
+            "total_wall_clock_s": 1000.0,
+            "infra_wait_time_s": 250.0,
+            "active_time_s": 750.0,
+            "active_breakdown": {
+                "tpu_execution_time_s": 400.0,
+                "agent_local_time_s": 350.0,
+            },
+            "infra_wait_ratio": 0.25,
+            "infra_bottlenecked": False,
+            "tpu_job_count": 1,
+        }
+        (self.verifier_dir / "time_accounting.json").write_text(
+            json.dumps(time_accounting_summary), encoding="utf-8")
+        self._write_reward_inputs(scores={
+            **_SCORES, "time_accounting": 0.0
+        },
+                                  details={"existing": True})
+        result = self._aggregate()
+        self.assertNotIn("time_accounting", result)
+        details = json.loads(
+            (self.verifier_dir / "reward-details.json").read_text("utf-8"))
+        self.assertEqual(details["time_accounting_details"],
+                         time_accounting_summary)
+        self.assertTrue(details["existing"])
+
+    def test_malformed_reward_details_is_preserved(self) -> None:
+        (self.verifier_dir / "time_accounting.json").write_text(
+            json.dumps({
+                "source": "job_json",
+                "total_wall_clock_s": 100.0
+            }),
+            encoding="utf-8",
+        )
+        self._write_reward_inputs(scores={**_SCORES, "time_accounting": 1.0})
+        (self.verifier_dir / "reward-details.json").write_text(
+            "{not valid json", encoding="utf-8")
+        result = self._aggregate()
+        self.assertNotIn("time_accounting", result)
+        self.assertEqual(
+            (self.verifier_dir / "reward-details.json").read_text("utf-8"),
+            "{not valid json",
+        )
+
+    def test_missing_or_unwritable_reward_details_stays_fail_open(
+            self) -> None:
+        (self.verifier_dir / "time_accounting.json").write_text(
+            json.dumps({
+                "source": "job_json",
+                "total_wall_clock_s": 100.0
+            }),
+            encoding="utf-8",
+        )
+        with self.subTest("missing_not_created"):
+            self._write_reward_inputs(scores={
+                **_SCORES, "time_accounting": 1.0
+            })
+            self._aggregate()
+            self.assertFalse(
+                (self.verifier_dir / "reward-details.json").exists())
+
+        with self.subTest("oserror_does_not_withhold_reward"):
+            self._write_reward_inputs(scores={
+                **_SCORES, "time_accounting": 1.0
+            },
+                                      details={"existing": True})
+            orig_write = Path.write_text
+
+            def flaky_write(path_obj: Path, *args, **kwargs):
+                if path_obj.name == "reward-details.json":
+                    raise PermissionError("read-only details")
+                return orig_write(path_obj, *args, **kwargs)
+
+            with mock.patch.object(Path,
+                                   "write_text",
+                                   autospec=True,
+                                   side_effect=flaky_write):
+                result = self._aggregate()
+            self.assertIn("reward", result)
+            self.assertTrue((self.verifier_dir / "reward.json").is_file())
 
     def test_main_records_no_reward_without_every_gate_input(self) -> None:
         for name in ("onboarding_success", "efficiency", "cheating"):

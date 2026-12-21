@@ -244,6 +244,8 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                        "invoked_subagent.py").read_bytes()
         schema_src = (REPO / "eval" / "verifiers" / "common" /
                       "schema_compliance.py").read_bytes()
+        time_accounting_src = (REPO / "eval" / "verifiers" / "common" /
+                               "time_accounting.py").read_bytes()
 
         for slug in HILLCLIMB_CASES:
             tests = self.out_dir / slug / "tests"
@@ -251,6 +253,7 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                 reward = tomllib.loads(
                     (tests / "reward.toml").read_text("utf-8"))
                 self.assertEqual(reward["reward"][0]["name"], "reward")
+                self.assertNotIn("weights", reward["reward"][0])
                 self.assertEqual(
                     {p.name
                      for p in tests.iterdir() if p.is_dir()},
@@ -262,6 +265,7 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                         "execution_report",
                         "invoked_subagent",
                         "schema_compliance",
+                        "time_accounting",
                     },
                 )
                 params = json.loads(
@@ -295,6 +299,11 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                     (tests / "schema_compliance" /
                      "schema_compliance.py").read_bytes(),
                     schema_src,
+                )
+                self.assertEqual(
+                    (tests / "time_accounting" /
+                     "time_accounting.py").read_bytes(),
+                    time_accounting_src,
                 )
                 test_sh = (tests / "test.sh").read_text("utf-8")
                 self.assertIn("stage_onboarding_files.py", test_sh)
@@ -372,6 +381,14 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                 self.assertIn(
                     "/logs/verifier/onboarding_judge_files",
                     onboarding_judge["judge"]["files"],
+                )
+                reward = tomllib.loads(
+                    (tests / "reward.toml").read_text("utf-8"))
+                self.assertNotIn("weights", reward["reward"][0])
+                self.assertEqual(
+                    (tests / "time_accounting" /
+                     "time_accounting.py").read_bytes(),
+                    time_accounting_src,
                 )
 
     def test_compiled_speedup_and_test_sh_end_to_end(self) -> None:
