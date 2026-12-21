@@ -102,9 +102,8 @@ families:
       v5: sha256:4caeb1b93ef9db088b0274f7b77e1b61429721a59ebca46425f8a59595348512
   cset:
     current: v1
-    description: CSET benchmark suite LLM expectations
-    source_paths:
-    - eval/suites/cset
+    description: CSET/CSAT benchmark LLM expectations (dataset hosted externally)
+    source_paths: []
     history:
       v1: initial
     inputs_sha256:

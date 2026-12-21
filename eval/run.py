@@ -244,8 +244,8 @@ def compile_suite_if_needed(suite: Path) -> Path:
     suites/knowledgebase/tpu_knowledge_qa.yaml -> .datasets/knowledgebase/tpu_knowledge_qa/.
 
     A suite directory compiles every YAML directly inside it into one dataset,
-    one task per case: suites/cset/tpu_knowledge_qa/csat002.yaml ->
-    .datasets/cset/tpu_knowledge_qa/csat002/.
+    one task per case: suites/nightly-functional/preflight.yaml ->
+    .datasets/nightly-functional/preflight-ambiguous-name/.
 
     Every call clears the target folder and compiles the whole suite fresh.
 
@@ -2313,7 +2313,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=
         ("YAML evaluation suite to run, by path, by name under eval/suites/, or "
          "by the name the suite declares. "
-         "A directory of task YAMLs (e.g. cset/tpu_knowledge_qa) is one dataset. "
+         "A directory of task YAMLs (e.g. nightly-functional) is one dataset. "
          "Automatically compiled to eval/.datasets/ on demand."),
     )
     parser.add_argument(

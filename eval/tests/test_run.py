@@ -3226,16 +3226,31 @@ class TestRunSuiteOption(unittest.TestCase):
     def test_available_suites(self) -> None:
         suites = available_suites().split(", ")
         self.assertIn("knowledgebase/tpu_knowledge_qa", suites)
-        # A directory of task files is listed once, not once per task.
-        self.assertIn("cset/tpu_knowledge_qa", suites)
-        self.assertNotIn("cset/tpu_knowledge_qa/csat002", suites)
+        self.assertIn("nightly-functional", suites)
+
+        # A directory of single-case task files is listed once, not per task.
+        mock_suites_root = self.temp_dir / "suites"
+        task_dir = mock_suites_root / "group" / "qa"
+        task_dir.mkdir(parents=True)
+        for name in ("task_a", "task_b"):
+            (task_dir / f"{name}.yaml").write_text(
+                "suite_name: group\n"
+                "evaluation:\n"
+                "  cases:\n"
+                f"    - name: {name}\n",
+                encoding="utf-8",
+            )
+        with patch.object(_RUN_MOD, "SUITES_DIR", mock_suites_root):
+            mock_suites = available_suites().split(", ")
+        self.assertIn("group/qa", mock_suites)
+        self.assertNotIn("group/qa/task_a", mock_suites)
 
     def test_resolve_suite_directory(self) -> None:
-        resolved = suite_index.resolve_suite("cset/tpu_knowledge_qa",
-                                             SUITES_DIR, _RUN_MOD.REPO_ROOT)
+        resolved = suite_index.resolve_suite("nightly-functional", SUITES_DIR,
+                                             _RUN_MOD.REPO_ROOT)
         self.assertTrue(resolved.is_dir())
         self.assertEqual(resolved,
-                         (SUITES_DIR / "cset" / "tpu_knowledge_qa").resolve())
+                         (SUITES_DIR / "nightly-functional").resolve())
 
     def test_resolve_suite_bare_name(self) -> None:
         resolved = suite_index.resolve_suite("knowledgebase/tpu_knowledge_qa",
@@ -3405,19 +3420,34 @@ class TestRunSuiteOption(unittest.TestCase):
             target_dir = compile_suite_if_needed(suite_yaml)
         self.assertEqual(target_dir, mock_dot_datasets / "Primary-Suite")
 
-    def test_cset_task_files_compile_to_harbor_dataset(self) -> None:
+    def test_task_file_directory_compiles_to_harbor_dataset(self) -> None:
+        mock_suites_root = self.temp_dir / "suites"
+        task_dir = mock_suites_root / "group" / "qa"
+        task_dir.mkdir(parents=True)
+        for name in ("task_a", "task_b"):
+            (task_dir / f"{name}.yaml").write_text(
+                "version: '1.0'\n"
+                "suite_name: group\n"
+                "environment:\n"
+                "  base_image: python:3.12-slim\n"
+                "evaluation:\n"
+                "  judge_model: vertex_ai/gemini-4-neon\n"
+                "  cases:\n"
+                f"    - name: {name}\n"
+                f"      prompt: Answer {name}.\n"
+                "      expectations:\n"
+                f"        - Mentions {name}.\n",
+                encoding="utf-8",
+            )
         mock_dot_datasets = self.temp_dir / ".datasets"
-        with patch.object(_RUN_MOD, "DOT_DATASETS_DIR", mock_dot_datasets):
+        with patch.object(_RUN_MOD, "SUITES_DIR", mock_suites_root), \
+             patch.object(_RUN_MOD, "DOT_DATASETS_DIR", mock_dot_datasets):
             target = compile_suite_if_needed(
-                suite_index.resolve_suite("cset/tpu_knowledge_qa", SUITES_DIR,
-                                          _RUN_MOD.REPO_ROOT))
-        self.assertEqual(target,
-                         mock_dot_datasets / "cset" / "tpu_knowledge_qa")
+                suite_index.resolve_suite("group/qa", mock_suites_root,
+                                          self.temp_dir))
+        self.assertEqual(target, mock_dot_datasets / "group" / "qa")
         tasks = sorted(p.parent.name for p in target.glob("*/task.toml"))
-        self.assertEqual(
-            tasks,
-            sorted(p.stem for p in (SUITES_DIR / "cset" /
-                                    "tpu_knowledge_qa").glob("*.yaml")))
+        self.assertEqual(tasks, ["task_a", "task_b"])
 
     def test_require_dataset_error_message_mentions_suite(self) -> None:
         config = {"job_name": "test"}
@@ -4462,12 +4492,12 @@ class TestRunSuiteAndSitecustomizeProvenance(unittest.TestCase):
         self.assertEqual(info_kb["verifier_family"], "knowledgebase")
 
         # Recursive suite directory
-        cset_dir = _RUN_MOD._resolve_suite_spec_path("cset")
-        self.assertIsNotNone(cset_dir)
-        self.assertTrue(cset_dir.is_dir())
-        info_cset = _RUN_MOD._resolve_and_check_run_verifier(
+        jaxbench_dir = _RUN_MOD._resolve_suite_spec_path("kernel/jaxbench")
+        self.assertIsNotNone(jaxbench_dir)
+        self.assertTrue(jaxbench_dir.is_dir())
+        info_jaxbench = _RUN_MOD._resolve_and_check_run_verifier(
             args=SimpleNamespace(
-                suite="cset",
+                suite="kernel/jaxbench",
                 dataset=None,
                 verifier_family=None,
                 verifier_version=None,
@@ -4476,8 +4506,8 @@ class TestRunSuiteAndSitecustomizeProvenance(unittest.TestCase):
             harbor_args=[],
             tasks=[],
         )
-        self.assertIsNotNone(info_cset)
-        self.assertEqual(info_cset["verifier_family"], "cset")
+        self.assertIsNotNone(info_jaxbench)
+        self.assertEqual(info_jaxbench["verifier_family"], "jaxbench")
 
         # Explicit YAML verifier_family overrides filename heuristics
         with tempfile.TemporaryDirectory() as tmp:
