@@ -325,6 +325,8 @@ class TestJobNamingCI(unittest.TestCase):
             (None, ["ask-xprof-remote"], "knowledgebase"),
             (None, ["hosted-xprof"], "knowledgebase"),
             (None, ["xprof-capture"], "knowledgebase"),
+            (None, ["ask-v6e-hbm"], "knowledgebase"),
+            (None, ["pallas"], "knowledgebase"),
             ("knowledgebase/tpu_knowledge_qa", None, "knowledgebase"),
             (None, ["tpu-knowledge-base/custom-q"], "knowledgebase"),
             # XProf markers

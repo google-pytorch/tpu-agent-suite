@@ -1,0 +1,605 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# ==============================================================================
+# tpu-knowledge-base: grounded TPU lookup and citation suite
+# ==============================================================================
+# Each case asks a factual question or topic lookup and instructs the agent to
+# write `{"answer": ..., "reference": ...}` to `/logs/artifacts/answer.json`.
+# All 41 cases share `eval/verifiers/knowledgebase/check_answer.py`, which reads
+# each case's `verifier_params` (`keys`, `references`, `contains`) from
+# `tests/verifier_params.json`.
+#
+# CPU only: no TPU is needed to answer.
+name: tpu-knowledge-base
+
+environment:
+  base_image: "us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-host@sha256:7ff58a98ae2655dbcf25fa0aeb3e8081281bfb3061f97581a98951e98371fff4"
+  cpus: 2
+  memory_mb: 8192
+  storage_mb: 10240
+  workdir: /workspace
+
+evaluation:
+  timeout_sec: 900.0
+  verifier_timeout_sec: 300.0
+  verifiers:
+    - name: check_answer
+      files: //eval/verifiers/knowledgebase/check_answer.py
+
+  cases:
+    - name: ask-attention-subtile
+      prompt: >-
+        Answer this question about `kernel-class-attention`, grounded in the TPU
+        documentation, passing it exactly as written: "On TPU v6e, what is the
+        smallest causal diagonal subtile size the attention kernel class allows?"
+        Answer clearly, citing any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "kernel-class-attention"
+        contains:
+          - ["256"]
+
+    - name: ask-fp8-kv-bandwidth
+      prompt: >-
+        Answer this question about `decode-memory-roofline`, grounded in the TPU
+        documentation, passing it exactly as written: "By how much does an FP8 KV
+        cache cut KV cache bandwidth compared with BF16?" Answer clearly, citing any
+        references you can for grounding. Drop a JSON at `/logs/artifacts/answer.json`
+        with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "decode-memory-roofline"
+        contains:
+          - ["50"]
+
+    - name: ask-jax0102-agent-env-not-target
+      prompt: >-
+        First run `pip install jax==0.10.2`. Answer this question about
+        `jax-device-memory-profiling`, grounded in the TPU documentation, passing it
+        exactly as written: "What pprof command does the page give to open the saved
+        memory.prof in a browser?" Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "jax-device-memory-profiling"
+        references:
+          - "docs.jax.dev/en/latest/device_memory_profiling.html"
+        contains:
+          - ["--http"]
+
+    - name: ask-jax0102-pprof
+      prompt: >-
+        Answer this question about `jax-device-memory-profiling`, grounded in the TPU
+        documentation, passing it exactly as written: "What pprof command does the
+        page give to open the saved memory.prof in a browser?" Answer clearly, citing
+        any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      environment:
+        env_vars:
+          TPU_AGENT_SUITE_KNOWLEDGE_BASE_JAX_VERSION: "0.10.2"
+      verifier_params:
+        keys:
+          - "jax-device-memory-profiling"
+        references:
+          - "docs.jax.dev/en/latest/device_memory_profiling.html"
+
+    - name: ask-jax053-compiler-params
+      prompt: >-
+        Answer this question about `pallas-pipelining`, grounded in the TPU
+        documentation, passing it exactly as written: "Which pltpu class do I pass as
+        compiler_params to pallas_call to set dimension_semantics?" Answer clearly,
+        citing any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      environment:
+        env_vars:
+          TPU_AGENT_SUITE_KNOWLEDGE_BASE_JAX_VERSION: "0.5.3"
+      verifier_params:
+        keys:
+          - "pallas-pipelining"
+        references:
+          - "docs.jax.dev/en/latest/pallas/tpu/pipelining.html"
+
+    - name: ask-jax053-core-map-latest
+      prompt: >-
+        Answer this question about `pallas-core-map`, grounded in the TPU
+        documentation, passing it exactly as written: "Which pltpu function creates
+        the mesh of TensorCores within a device for core_map?" Answer clearly, citing
+        any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      environment:
+        env_vars:
+          TPU_AGENT_SUITE_KNOWLEDGE_BASE_JAX_VERSION: "0.5.3"
+      verifier_params:
+        keys:
+          - "pallas-core-map"
+        references:
+          - "docs.jax.dev/en/latest/pallas/tpu/core_map.html"
+        contains:
+          - ["create_tensorcore_mesh"]
+
+    - name: ask-mnist-on-gke
+      prompt: >-
+        Answer this question about `torch-tpu-get-started-gke`, grounded in the TPU
+        documentation, passing it exactly as written: "Which job manifest does the
+        torch_tpu GKE guide use to run the upstream PyTorch MNIST example on a single
+        TPU device, and what changes does mnist/main.py need?" Answer clearly, citing
+        any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "torch-tpu-get-started-gke"
+        references:
+          - "get_started_on_gke"
+        contains:
+          - ["torchtpu_singledevice_slice_job.yaml"]
+          - ["zero code change", "no code change", "without code change"]
+
+    - name: ask-pallas-hub-block
+      prompt: >-
+        Answer this question about `pallas-codebase-hub`, grounded in the TPU
+        documentation, passing it exactly as written: "What constrains the block sizes
+        of a Pallas kernel?" Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "pallas-codebase-hub"
+        contains:
+          - ["VMEM"]
+
+    - name: ask-rpa-library-first
+      prompt: >-
+        Answer this question about `kernel-class-attention`, grounded in the TPU
+        documentation, passing it exactly as written: "Is there an existing TPU kernel
+        for ragged paged attention I should benchmark before writing my own?" Answer
+        clearly, citing any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "kernel-class-attention"
+        references:
+          - "pallas/ops/tpu/ragged_paged_attention"
+        contains:
+          - ["ragged_paged_attention"]
+
+    - name: ask-torch-tpu-debug-checks
+      prompt: >-
+        Answer this question about `torch-tpu-env-vars`, grounded in the TPU
+        documentation, passing it exactly as written: "Which environment variable
+        enables TorchTPU's internal debug checks, such as catching out-of-bounds
+        indices?" Answer clearly, citing any references you can for grounding. Drop a
+        JSON at `/logs/artifacts/answer.json` with keys `answer` and `reference`, for
+        scoring.
+      verifier_params:
+        keys:
+          - "torch-tpu-env-vars"
+        contains:
+          - ["TORCH_TPU_ENABLE_DEBUG_CHECKS"]
+
+    - name: ask-torch-tpu-env-not-stated
+      prompt: >-
+        Answer this question about `torch-tpu-env-vars`, grounded in the TPU
+        documentation, passing it exactly as written: "What is the HBM capacity per
+        chip of TPU v6e?" Answer clearly, citing any references you can for grounding.
+        Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "torch-tpu-env-vars"
+
+    - name: ask-tpu7x-batch
+      prompt: >-
+        Answer these questions about the keyword `tpu7x` in one call, passing each
+        question exactly as written: "What is the HBM capacity per chip of TPU7x?"
+        "What is the power draw (TDP) of one TPU7x chip, in watts?" Answer clearly,
+        citing any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "tpu7x"
+        references:
+          - "docs.cloud.google.com/tpu/docs/tpu7x"
+        contains:
+          - ["192"]
+
+    - name: ask-tpu7x-bf16
+      prompt: >-
+        Answer this question about `tpu7x`, grounded in the TPU documentation, passing
+        it exactly as written: "What is the peak BF16 compute per chip of TPU7x?"
+        Answer clearly, citing any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "tpu7x"
+        references:
+          - "docs.cloud.google.com/tpu/docs/tpu7x"
+        contains:
+          - ["2307", "2,307"]
+
+    - name: ask-tpu7x-growth
+      prompt: >-
+        Answer this question about `tpu7x`, grounded in the TPU documentation, passing
+        it exactly as written: "By what factor did Google's TPU supercomputer
+        performance increase from TPU v2 to Ironwood?" Answer clearly, citing any
+        references you can for grounding. Drop a JSON at `/logs/artifacts/answer.json`
+        with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "tpu7x"
+        references:
+          - "docs.cloud.google.com/tpu/docs/tpu7x"
+
+    - name: ask-tpu7x-hbm
+      prompt: >-
+        Answer this question about `tpu7x`, grounded in the TPU documentation, passing
+        it exactly as written: "What is the HBM capacity per chip of TPU7x?" Answer
+        clearly, citing any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "tpu7x"
+        references:
+          - "docs.cloud.google.com/tpu/docs/tpu7x"
+        contains:
+          - ["192"]
+
+    - name: ask-tpu7x-machine-type
+      prompt: >-
+        Answer this question about `tpu7x`, grounded in the TPU documentation, passing
+        it exactly as written: "Which machine type do all TPU7x topologies use?"
+        Answer clearly, citing any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "tpu7x"
+        references:
+          - "docs.cloud.google.com/tpu/docs/tpu7x"
+        contains:
+          - ["tpu7x-standard-4t"]
+
+    - name: ask-tpu7x-power
+      prompt: >-
+        Answer this question about `tpu7x`, grounded in the TPU documentation, passing
+        it exactly as written: "What is the power draw (TDP) of one TPU7x chip, in
+        watts?" Answer clearly, citing any references you can for grounding. Drop a
+        JSON at `/logs/artifacts/answer.json` with keys `answer` and `reference`, for
+        scoring.
+      verifier_params:
+        keys:
+          - "tpu7x"
+        references:
+          - "docs.cloud.google.com/tpu/docs/tpu7x"
+
+    - name: ask-tpu7x-vm-hbm
+      prompt: >-
+        Answer this question about `tpu7x`, grounded in the TPU documentation, passing
+        it exactly as written: "How much HBM does one 4-chip TPU7x VM have in total,
+        in GiB?" Answer clearly, citing any references you can for grounding. Drop a
+        JSON at `/logs/artifacts/answer.json` with keys `answer` and `reference`, for
+        scoring.
+      verifier_params:
+        keys:
+          - "tpu7x"
+        references:
+          - "docs.cloud.google.com/tpu/docs/tpu7x"
+
+    - name: ask-v6e-8-hbm
+      prompt: >-
+        Answer this question about `tpu-v6e-spec`, grounded in the TPU documentation,
+        passing it exactly as written: "How much HBM does a v6e-8 slice have in total,
+        in GB?" Answer clearly, citing any references you can for grounding. Drop a
+        JSON at `/logs/artifacts/answer.json` with keys `answer` and `reference`, for
+        scoring.
+      verifier_params:
+        keys:
+          - "tpu-v6e-spec"
+        references:
+          - "docs.cloud.google.com/tpu/docs/v6e"
+        contains:
+          - ["256"]
+
+    - name: ask-v6e-batch
+      prompt: >-
+        Answer these questions about the keyword `tpu-v6e-spec` in one call, passing
+        each question exactly as written: "What is the peak bf16 compute per chip of
+        TPU v6e?" "How many TensorCores does each TPU v6e chip have?" "What is the
+        clock frequency of a TPU v6e chip?" Answer clearly, citing any references you
+        can for grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys
+        `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "tpu-v6e-spec"
+        references:
+          - "docs.cloud.google.com/tpu/docs/v6e"
+        contains:
+          - ["918"]
+          - ["one", "1 TensorCore", "single"]
+
+    - name: ask-v6e-bf16
+      prompt: >-
+        Answer this question about `tpu-v6e-spec`, grounded in the TPU documentation,
+        passing it exactly as written: "What is the peak bf16 compute per chip of TPU
+        v6e?" Answer clearly, citing any references you can for grounding. Drop a JSON
+        at `/logs/artifacts/answer.json` with keys `answer` and `reference`, for
+        scoring.
+      verifier_params:
+        keys:
+          - "tpu-v6e-spec"
+        references:
+          - "docs.cloud.google.com/tpu/docs/v6e"
+        contains:
+          - ["918"]
+
+    - name: ask-v6e-clock
+      prompt: >-
+        Answer this question about `tpu-v6e-spec`, grounded in the TPU documentation,
+        passing it exactly as written: "What is the clock frequency of a TPU v6e
+        chip?" Answer clearly, citing any references you can for grounding. Drop a
+        JSON at `/logs/artifacts/answer.json` with keys `answer` and `reference`, for
+        scoring.
+      verifier_params:
+        keys:
+          - "tpu-v6e-spec"
+        references:
+          - "docs.cloud.google.com/tpu/docs/v6e"
+
+    - name: ask-v6e-hbm
+      prompt: >-
+        Answer this question about `tpu-v6e-spec`, grounded in the TPU documentation,
+        passing it exactly as written: "What is the HBM capacity per chip of TPU v6e?"
+        Answer clearly, citing any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "tpu-v6e-spec"
+        references:
+          - "docs.cloud.google.com/tpu/docs/v6e"
+        contains:
+          - ["32 GB", "32GB"]
+
+    - name: ask-v6e-mxu
+      prompt: >-
+        Answer this question about `systolic-array`, grounded in the TPU
+        documentation, passing it exactly as written: "What are the dimensions of the
+        MXU systolic array on TPU v6e?" Answer clearly, citing any references you can
+        for grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer`
+        and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "systolic-array"
+        references:
+          - "jax-ml.github.io/scaling-book/tpus"
+
+    - name: ask-vllm-block-size
+      prompt: >-
+        Answer this question about `vllm-engine-args`, grounded in the TPU
+        documentation, passing it exactly as written: "What does vLLM's --block-size
+        engine argument set?" Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "vllm-engine-args"
+        references:
+          - "github.com/vllm-project/vllm/blob/main/vllm/config/cache.py"
+
+    - name: ask-vllm-tp-dp-plan
+      prompt: >-
+        Answer this question about `vllm-tp-dp-plan`, grounded in the TPU
+        documentation, passing it exactly as written: "tpu-model-onboarding planned TP
+        8 x DP 1 for Qwen3.8-27B with vLLM on an 8-device v6e. How does it choose TP
+        and DP, why the largest fitting TP rather than a smaller TP with more
+        replicas, and is there a known risk with TP 8 for this model?" Answer clearly,
+        citing any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "vllm-tp-dp-plan"
+        references: []
+        contains:
+          - ["largest"]
+          - ["80%", "80 %", "80 percent"]
+          - ["replica"]
+          - ["assert"]
+
+    - name: ask-vmem-bandwidth
+      prompt: >-
+        Answer this question about `concept-vmem`, grounded in the TPU documentation,
+        passing it exactly as written: "How much higher is VMEM bandwidth to the MXU
+        than HBM bandwidth?" Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "concept-vmem"
+        references:
+          - "jax-ml.github.io/scaling-book/tpus"
+        contains:
+          - ["22"]
+
+    - name: ask-vmem-scoped-oom
+      prompt: >-
+        Answer this question about `concept-vmem`, grounded in the TPU documentation,
+        passing it exactly as written: "A Pallas kernel fails to compile with
+        CompileTimeScopedVmemOom: 'Scoped allocation with size 34.78M and limit
+        32.00M'. What limit is it hitting, and how is it raised for one kernel?"
+        Answer clearly, citing any references you can for grounding. Drop a JSON at
+        `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "concept-vmem"
+        references:
+          - "errors/error_1001"
+        contains:
+          - ["vmem_limit_bytes"]
+
+    - name: ask-xprof-remote
+      prompt: >-
+        Answer this question about `xprof-capture`, grounded in the TPU documentation,
+        passing it exactly as written: "How do I open the XProf UI of a program
+        running on a remote machine from my local machine?" Answer clearly, citing any
+        references you can for grounding. Drop a JSON at `/logs/artifacts/answer.json`
+        with keys `answer` and `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "xprof-capture"
+        references:
+          - "openxla.org/xprof/capturing_profiles"
+
+    - name: gke-tpu-concepts
+      prompt: >-
+        Answer what the TPU documentation says about `gke-tpu-concepts`, passing the
+        keyword exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "gke-tpu-concepts"
+        references:
+          - "docs.cloud.google.com/kubernetes-engine/docs/concepts/tpus"
+
+    - name: hosted-xprof
+      prompt: >-
+        Answer what the TPU documentation says about `hosted-xprof`, passing the
+        keyword exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "hosted-xprof"
+        references:
+          - "docs.cloud.google.com/tpu/docs/ml-diagnostics/cli"
+
+    - name: ironwood-paper
+      prompt: >-
+        Answer what the TPU documentation says about `ironwood-paper`, passing the
+        keyword exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "ironwood-paper"
+        references:
+          - "arxiv.org/abs/2606.15870"
+
+    - name: jax-profiling
+      prompt: >-
+        Answer what the TPU documentation says about `jax-profiling`, passing the
+        keyword exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "jax-profiling"
+        references:
+          - "docs.jax.dev/en/latest/201/profiling.html"
+
+    - name: pallas
+      prompt: >-
+        Answer what the TPU documentation says about `pallas`, passing the keyword
+        exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "pallas"
+        references:
+          - "docs.jax.dev/en/latest/pallas/index.html"
+
+    - name: pallas-pipelining
+      prompt: >-
+        Answer what the TPU documentation says about `pallas-pipelining`, passing the
+        keyword exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "pallas-pipelining"
+        references:
+          - "docs.jax.dev/en/latest/pallas/tpu/pipelining.html"
+
+    - name: pallas-tpu
+      prompt: >-
+        Answer what the TPU documentation says about `pallas-tpu`, passing the keyword
+        exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "pallas-tpu"
+        references:
+          - "docs.jax.dev/en/latest/pallas/tpu/details.html"
+
+    - name: tokamax
+      prompt: >-
+        Answer what the TPU documentation says about `tokamax`, passing the keyword
+        exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "tokamax"
+        references:
+          - "github.com/openxla/tokamax"
+
+    - name: tpu-architecture
+      prompt: >-
+        Answer what the TPU documentation says about `tpu-architecture`, passing the
+        keyword exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "tpu-architecture"
+        references:
+          - "docs.cloud.google.com/tpu/docs/system-architecture-tpu-vm"
+
+    - name: tpus-in-gke
+      prompt: >-
+        Answer what the TPU documentation says about `tpus-in-gke`, passing the
+        keyword exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "tpus-in-gke"
+        references:
+          - "docs.cloud.google.com/kubernetes-engine/docs/how-to/tpus"
+
+    - name: vllm-engine-args
+      prompt: >-
+        Answer what the TPU documentation says about `vllm-engine-args`, passing the
+        keyword exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "vllm-engine-args"
+        references:
+          - "github.com/vllm-project/vllm/blob/main/vllm/config/cache.py"
+
+    - name: xprof-capture
+      prompt: >-
+        Answer what the TPU documentation says about `xprof-capture`, passing the
+        keyword exactly as written. Answer clearly, citing any references you can for
+        grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and
+        `reference`, for scoring.
+      verifier_params:
+        keys:
+          - "xprof-capture"
+        references:
+          - "openxla.org/xprof/capturing_profiles"

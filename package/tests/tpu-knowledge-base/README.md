@@ -19,7 +19,7 @@ sensible for a test and wasteful nonsense for a caller with a question.
 | | what it asks | how to run |
 | --- | --- | --- |
 | unit tests | does each piece behave | `make test-package` |
-| Harbor suite | is a generated entry *correct* | `eval/run.py -c claude-code/agent-suite --dataset tpu-knowledge-base` |
+| Harbor suite | is a generated entry *correct* | `eval/run.py -c claude-code/agent-suite --suite tpu-knowledge-base` |
 | variability | is it *reliably* right | `python3 tests/check_stability.py <keyword>` |
 
 Two surfaces, not three. The unit tests are offline, deterministic and run on

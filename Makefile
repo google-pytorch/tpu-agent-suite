@@ -154,6 +154,7 @@ test-eval:
 	$(PYTHON) -m unittest discover -s eval/verifiers/onboard_hillclimb -p "*_test.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_job_naming.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_kb_blackout.py" -v
+	$(PYTHON) -m unittest discover -s eval/tests -p "test_knowledge_base_datasets.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_installer_staging.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_staging.py" -v
 	$(PYTHON) -m unittest discover -s eval/tests -p "test_kb_blackout_leak_probe.py" -v

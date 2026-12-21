@@ -1,1 +1,0 @@
-Answer what the TPU documentation says about `pallas`, passing the keyword exactly as written. Answer clearly, citing any references you can for grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.

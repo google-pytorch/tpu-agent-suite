@@ -1,1 +1,0 @@
-Answer this question about `tpu7x`, grounded in the TPU documentation, passing it exactly as written: "What is the peak BF16 compute per chip of TPU7x?" Answer clearly, citing any references you can for grounding. Drop a JSON at `/logs/artifacts/answer.json` with keys `answer` and `reference`, for scoring.

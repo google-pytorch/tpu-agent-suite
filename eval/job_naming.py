@@ -22,6 +22,7 @@ Used consistently by:
 from __future__ import annotations
 
 import fnmatch
+import functools
 import glob
 import hashlib
 import json
@@ -215,6 +216,26 @@ _TPU_INFERENCE_VLLM_RE = re.compile(
 _CSET_WORD_RE = re.compile(r"(?<![a-z0-9])cset(?![a-z0-9])")
 
 
+@functools.lru_cache(maxsize=8)
+def _load_kb_suite_case_names(suite_path: str,
+                              mtime_ns: int) -> frozenset[str]:
+    """Return lowercased case names from the tpu-knowledge-base suite YAML."""
+    del mtime_ns  # cache-invalidation key only
+    try:
+        data = yaml.safe_load(Path(suite_path).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return frozenset()
+    if not isinstance(data, dict):
+        return frozenset()
+    evaluation = data.get("evaluation")
+    cases = evaluation.get("cases") if isinstance(evaluation, dict) else None
+    if not isinstance(cases, list):
+        return frozenset()
+    return frozenset(
+        str(case["name"]).strip().lower() for case in cases
+        if isinstance(case, dict) and case.get("name"))
+
+
 def _is_tpu_knowledge_base_task(
     task_spec: str,
     repo_root: Path | None = None,
@@ -225,11 +246,19 @@ def _is_tpu_knowledge_base_task(
     slug = clean.rsplit("/", 1)[-1]
     if slug in _KNOWLEDGEBASE_BARE_TASKS:
         return True
-    if ("/" not in clean or clean.startswith("tpu-knowledge-base/")):
+    if "/" not in clean or clean.startswith("tpu-knowledge-base/"):
         if slug and not slug.startswith("."):
             eff_root = repo_root or REPO_ROOT
-            return (eff_root / "eval" / "datasets" / "tpu-knowledge-base" /
-                    slug).is_dir()
+            if (eff_root / "eval" / "datasets" / "tpu-knowledge-base" /
+                    slug).is_dir():
+                return True
+            suite_path = (eff_root / "eval" / "suites" / "tpu-knowledge-base" /
+                          "tpu-knowledge-base.yaml")
+            try:
+                mtime_ns = suite_path.stat().st_mtime_ns
+            except OSError:
+                return False
+            return slug in _load_kb_suite_case_names(str(suite_path), mtime_ns)
     return False
 
 
