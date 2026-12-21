@@ -190,19 +190,6 @@ An eval run starts several **trials** at once against a shared GKE cluster, name
 - Cases in `eval/suites/nightly-functional/` (`--suite nightly-functional`) run nightly under both `claude-code/agent-suite-remote` and `agy/agent-suite-remote` (tasks must pass both). PRs automatically run `smoke-check` when `package/`, `framework/`, or `eval/` changes.
 - `xprof-*` routing tasks bake public `openxla/xprof` demo profiles into the task image and touch no TPU hardware — rewards grade accuracy against the `xprof` CLI output while recording specialist delegation alongside.
 
-## Verifier Versioning
-
-Evaluation runs resolve the verifier family and version from
-[`verifiers/versions.yaml`](verifiers/versions.yaml) along with the live
-scoring-input digest into Harbor job/trial metadata (non-blocking if live files
-differ from the last release).
-
-```bash
-# Optionally inspect drift or bump a family when cutting a verifier release
-eval/.venv/bin/python -m eval.job_naming --check-verifier-versions
-eval/.venv/bin/python -m eval.job_naming --bump-version <family>
-```
-
 ## Cluster & Kueue Configuration
 
 Public configs under `eval/configs/` intentionally leave GCP project, cluster, and image variables unset so you point them at your own resources (see [`env_example.txt`](env_example.txt)):

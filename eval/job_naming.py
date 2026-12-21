@@ -151,7 +151,8 @@ def format_regraded_job_name(
 
 def load_verifier_versions(
     versions_path: Path | None = None, ) -> dict[str, Any]:
-    """Load the checked-in ``eval/verifiers/versions.yaml`` registry."""
+    """Load a ``versions.yaml`` registry, falling back to a minimal ``v1`` default when absent."""
+    # TODO: Remove or replace versions.yaml registry plumbing once grader versioning is finalized.
     path = versions_path or DEFAULT_VERSIONS_PATH
     if not path.is_file():
         return {
@@ -825,6 +826,9 @@ def bump_verifier_version(
 ) -> dict[str, Any]:
     """Bump ``family`` current version, record git commit in history, and refresh inputs_sha256."""
     path = versions_path or DEFAULT_VERSIONS_PATH
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Verifier versions registry not found: {path}")
     registry = load_verifier_versions(versions_path=path)
     families = registry.get("families") if isinstance(registry.get("families"),
                                                       dict) else {}
@@ -893,6 +897,9 @@ def refresh_verifier_versions(
 ) -> dict[str, Any]:
     """Update ``inputs_sha256[current]`` in ``versions.yaml`` for all families."""
     path = versions_path or DEFAULT_VERSIONS_PATH
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Verifier versions registry not found: {path}")
     registry = load_verifier_versions(versions_path=path)
     families = registry.get("families") if isinstance(registry.get("families"),
                                                       dict) else {}
@@ -1652,6 +1659,12 @@ def _cli(argv: Sequence[str] | None = None) -> int:
         "Explicit commit SHA when using --bump-version (defaults to git rev-parse HEAD).",
     )
     args = parser.parse_args(argv)
+    if not args.versions_path.is_file():
+        print(
+            f"Error: Verifier versions registry not found: {args.versions_path}",
+            file=sys.stderr,
+        )
+        return 1
 
     for fam in args.bump_families:
         bump_verifier_version(

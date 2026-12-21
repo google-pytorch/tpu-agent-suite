@@ -4466,11 +4466,31 @@ class TestSitecustomizeExcludeDuplicateRunArtifacts(unittest.TestCase):
         self.assertEqual(trial._artifact_handler.artifacts[0].exclude, [])
 
 
+def _patch_synthetic_versions_yaml(
+        test_case: unittest.TestCase,
+        families: tuple[str, ...] = ("default", ),
+) -> Path:
+    tmp = test_case.enterContext(tempfile.TemporaryDirectory())
+    vpath = Path(tmp) / "versions.yaml"
+    lines = ["version: 1", "families:"]
+    for fam in families:
+        lines.append(f"  {fam}: {{current: v2, history: {{v2: abc1234}}}}")
+    vpath.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    test_case.enterContext(
+        patch.object(_RUN_MOD, "DEFAULT_VERSIONS_PATH", vpath))
+    return vpath
+
+
 class TestRunSuiteAndSitecustomizeProvenance(unittest.TestCase):
     """Tests for suite verifier routing, env clearing, and upload-time provenance."""
 
     def test_suite_resolution_reads_verifier_family_across_forms(self) -> None:
         from types import SimpleNamespace
+
+        _patch_synthetic_versions_yaml(
+            self,
+            ("default", "knowledgebase", "jaxbench", "onboarding_routing"),
+        )
 
         # Suffixless built-in suite path
         kb_path = _RUN_MOD._resolve_suite_spec_path(
@@ -4490,6 +4510,7 @@ class TestRunSuiteAndSitecustomizeProvenance(unittest.TestCase):
         )
         self.assertIsNotNone(info_kb)
         self.assertEqual(info_kb["verifier_family"], "knowledgebase")
+        self.assertEqual(info_kb["verifier_version"], "v2")
 
         # Recursive suite directory
         jaxbench_dir = _RUN_MOD._resolve_suite_spec_path("kernel/jaxbench")
@@ -4976,8 +4997,24 @@ class TestNoSharedKnowledgeBaseCache(unittest.TestCase):
 
 class TestRunVerifierFailSoftSafeguards(unittest.TestCase):
 
+    def test_implicit_verifier_resolution_skips_when_versions_yaml_absent(
+            self) -> None:
+        args = _RUN_MOD.build_parser().parse_args(["-c", "dummy.yaml"])
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(
+            patch.object(_RUN_MOD, "DEFAULT_VERSIONS_PATH",
+                         Path(tmp) / "versions.yaml"))
+        res = _RUN_MOD._resolve_and_check_run_verifier(
+            config={},
+            args=args,
+            harbor_args=[],
+            tasks=["some-task"],
+        )
+        self.assertIsNone(res)
+
     def test_implicit_verifier_resolution_fails_soft_when_registry_errors(
             self) -> None:
+        _patch_synthetic_versions_yaml(self)
         args = _RUN_MOD.build_parser().parse_args(["-c", "dummy.yaml"])
         with patch.object(
                 _RUN_MOD,
@@ -5015,6 +5052,7 @@ class TestRunVerifierFailSoftSafeguards(unittest.TestCase):
 
     def test_explicit_unknown_family_fails_fast_and_version_warns(
             self) -> None:
+        _patch_synthetic_versions_yaml(self, ("default", "onboarding_routing"))
         args_bad_fam = _RUN_MOD.build_parser().parse_args([
             "-c",
             "dummy.yaml",
@@ -5051,6 +5089,7 @@ class TestRunVerifierFailSoftSafeguards(unittest.TestCase):
 
     def test_resolves_family_from_config_datasets_without_cli_tasks(
             self) -> None:
+        _patch_synthetic_versions_yaml(self, ("default", "cset"))
         args = _RUN_MOD.build_parser().parse_args(["-c", "dummy.yaml"])
         info = _RUN_MOD._resolve_and_check_run_verifier(
             config={

@@ -11,13 +11,15 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Harbor-free tests for eval/job_naming.py & eval/verifiers/versions.yaml.
+"""Harbor-free tests for eval/job_naming.py.
 
 Designed to run in standard CI (`make test-eval`) using only Python stdlib + PyYAML.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -36,22 +38,35 @@ from eval import job_naming  # noqa: E402
 class TestJobNamingCI(unittest.TestCase):
 
     def test_versions_registry_loads_and_has_valid_families(self) -> None:
-        reg = job_naming.load_verifier_versions()
-        self.assertIn("families", reg)
-        families = reg["families"]
-        self.assertIn("default", families)
-        for fam_name, fam_cfg in families.items():
-            cur = fam_cfg.get("current")
-            self.assertTrue(cur, f"Family '{fam_name}' missing 'current'")
-            history = fam_cfg.get("history") or {}
-            self.assertIn(
-                cur, history,
-                f"Family '{fam_name}' current '{cur}' missing from history")
-            info = job_naming.resolve_verifier_info(family=fam_name,
-                                                    version=None)
-            self.assertEqual(info["verifier_family"], fam_name)
-            self.assertEqual(info["verifier_version"], cur)
-            self.assertTrue(info["verifier_digest"].startswith("sha256:"))
+        self.assertIn("default",
+                      job_naming.load_verifier_versions()["families"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tests_dir = root / "eval" / "datasets" / "sample-suite" / "case-a" / "tests"
+            tests_dir.mkdir(parents=True)
+            (tests_dir / "test.sh").write_text("#!/bin/bash\necho ok\n",
+                                               encoding="utf-8")
+            vpath = root / "versions.yaml"
+            vpath.write_text(
+                "version: 1\nfamilies:\n"
+                "  default: {current: v1, source_paths: ['eval/datasets/sample-suite/*/tests'], history: {v1: initial}}\n"
+                "  sample_fam: {current: v2, source_paths: ['eval/datasets/sample-suite/*/tests'], history: {v1: initial, v2: abc1234}}\n",
+                encoding="utf-8",
+            )
+            reg = job_naming.load_verifier_versions(versions_path=vpath)
+            for fam_name, fam_cfg in reg["families"].items():
+                cur = fam_cfg["current"]
+                self.assertIn(cur, fam_cfg["history"])
+                info = job_naming.resolve_verifier_info(family=fam_name,
+                                                        version=None,
+                                                        versions_path=vpath,
+                                                        repo_root=root)
+                self.assertEqual(info["verifier_family"], fam_name)
+                self.assertEqual(info["verifier_version"], cur)
+                self.assertEqual(info["verifier_commit"],
+                                 fam_cfg["history"][cur])
+                self.assertTrue(info["verifier_digest"].startswith("sha256:"))
 
     def test_naming_and_stamp_job_verifier_provenance(self) -> None:
         self.assertEqual(job_naming.normalize_version_tag("V02"), "v2")
@@ -684,8 +699,17 @@ class TestJobNamingCI(unittest.TestCase):
             self.assertEqual(job_res["started_at"], "2026-11-10T00:00:00Z")
             self.assertTrue((job_dir / "verifier_metadata.json").is_file())
 
-            single_fam = job_naming.check_version_drift(family="xprof")
-            self.assertEqual([d["family"] for d in single_fam], ["xprof"])
+            vpath = Path(tmp) / "versions.yaml"
+            vpath.write_text(
+                "version: 1\nfamilies:\n"
+                "  sample_fam: {current: v1, source_paths: [], history: {v1: initial}, inputs_sha256: {v1: 'sha256:0000'}}\n"
+                "  other_fam: {current: v1, source_paths: [], history: {v1: initial}, inputs_sha256: {v1: 'sha256:1111'}}\n",
+                encoding="utf-8",
+            )
+            single_fam = job_naming.check_version_drift(family="sample_fam",
+                                                        versions_path=vpath,
+                                                        repo_root=Path(tmp))
+            self.assertEqual([d["family"] for d in single_fam], ["sample_fam"])
             self.assertIn("drifted", single_fam[0])
 
     def test_stamp_trial_verifier_provenance_standalone_and_preserved_trials(
@@ -925,8 +949,7 @@ class TestJobNamingCI(unittest.TestCase):
             self.assertEqual(onb_vmeta["verifier_family"], "onboard")
             self.assertEqual(onb_vmeta["verifier_version"], "v1")
 
-    def test_resolve_verifier_family_mixed_task_names_and_onboard_versions(
-        self, ) -> None:
+    def test_resolve_verifier_family_mixed_task_names(self) -> None:
         self.assertEqual(
             job_naming.resolve_verifier_family(
                 None,
@@ -948,19 +971,25 @@ class TestJobNamingCI(unittest.TestCase):
             ),
             "knowledgebase",
         )
-        registry = job_naming.load_verifier_versions()
-        onboard = registry["families"]["onboard"]
-        self.assertEqual(onboard["current"], "v2")
-        self.assertIn("eval/datasets/onboarding/*/tests",
-                      onboard["source_paths"])
-        self.assertEqual(
-            onboard["inputs_sha256"]["v1"],
-            "sha256:0a4e22aa78073ea33e04bb26defe18d4cc3ff190b743b8a52690a2ecadac14ca",
-        )
-        self.assertIn("v2", onboard["inputs_sha256"])
-        self.assertIn("flag_optimization", registry["families"])
-        self.assertEqual(registry["families"]["flag_optimization"]["current"],
-                         "v1")
+
+    def test_missing_versions_file_blocks_mutations_and_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "versions.yaml"
+            self.assertIn(
+                "default",
+                job_naming.load_verifier_versions(
+                    versions_path=missing)["families"],
+            )
+            with self.assertRaises(FileNotFoundError):
+                job_naming.bump_verifier_version("default",
+                                                 versions_path=missing)
+            with self.assertRaises(FileNotFoundError):
+                job_naming.refresh_verifier_versions(versions_path=missing)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = job_naming._cli(["--versions-path", str(missing)])
+            self.assertEqual(rc, 1)
+            self.assertFalse(missing.exists())
 
 
 if __name__ == "__main__":

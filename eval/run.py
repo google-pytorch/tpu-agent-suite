@@ -48,8 +48,9 @@ from typing import Any, Sequence
 import yaml
 
 from eval.agents.installer_staging import collect_task_environment_answers
-from eval.job_naming import (check_version_drift, load_verifier_versions,
-                             resolve_verifier_family, resolve_verifier_info,
+from eval.job_naming import (DEFAULT_VERSIONS_PATH, check_version_drift,
+                             load_verifier_versions, resolve_verifier_family,
+                             resolve_verifier_info,
                              stamp_job_verifier_provenance)
 from eval.mount_advisor import (DEFAULT_AGENT_PERSONA, MountUpdates,
                                 SkillMountAdvisor)
@@ -2440,15 +2441,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--verifier-version",
         type=str,
         default=None,
-        help=
-        "Verifier version tag matching eval/verifiers/versions.yaml (defaults to active current version).",
+        help="Explicit verifier version tag override (e.g. 'v2').",
     )
     parser.add_argument(
         "--verifier-family",
         type=str,
         default=None,
-        help=
-        "Explicit verifier family override matching eval/verifiers/versions.yaml.",
+        help="Explicit verifier family override.",
     )
     return parser
 
@@ -2549,7 +2548,7 @@ def _resolve_and_check_run_verifier(
     harbor_args: Sequence[str],
     tasks: Sequence[str],
 ) -> dict[str, Any] | None:
-    """Resolve shared verifier version/family and check versions.yaml drift."""
+    """Resolve shared verifier version/family when a registry or explicit flags are present."""
     if not _is_verification_enabled(config, harbor_args):
         print(
             "==> [Verifier] Verification disabled; skipping version/digest stamping."
@@ -2559,6 +2558,10 @@ def _resolve_and_check_run_verifier(
     requested_ver = getattr(args, "verifier_version", None)
     requested_family = getattr(args, "verifier_family", None)
     explicit_request = bool(requested_ver or requested_family)
+    has_registry = DEFAULT_VERSIONS_PATH.is_file()
+    if not has_registry and not explicit_request:
+        return None
+
     target_hint = getattr(args, "suite", None) or getattr(
         args, "dataset", None)
     config_targets: list[str] = [str(t) for t in (tasks or ())]
@@ -2580,7 +2583,8 @@ def _resolve_and_check_run_verifier(
         v_info = resolve_verifier_info(
             family=v_family,
             version=requested_ver,
-            strict_family=bool(requested_family),
+            versions_path=DEFAULT_VERSIONS_PATH,
+            strict_family=bool(requested_family and has_registry),
         )
     except Exception as exc:
         if explicit_request:
@@ -2592,31 +2596,35 @@ def _resolve_and_check_run_verifier(
         )
         return None
 
-    try:
-        registry = load_verifier_versions()
-        families = registry.get("families") if isinstance(
-            registry.get("families"), dict) else {}
-        fam_entry = families.get(v_info["verifier_family"]) or {}
-        if requested_ver and isinstance(fam_entry,
-                                        dict) and fam_entry.get("current"):
-            active_cur = str(fam_entry["current"])
-            if v_info["verifier_version"] != active_cur:
-                print(
-                    f"Warning: Specified --verifier-version '{v_info['verifier_version']}' "
-                    f"differs from versions.yaml current='{active_cur}' for family "
-                    f"'{v_info['verifier_family']}'.",
-                    file=sys.stderr,
-                )
-        for item in check_version_drift(family=v_info["verifier_family"]):
-            if item.get("drifted"):
-                print(
-                    f"==> [Verifier] info: live scoring inputs for family "
-                    f"'{v_info['verifier_family']}' differ from released "
-                    f"'{item.get('current_version')}' in eval/verifiers/versions.yaml; "
-                    "stamping live digest.")
-                break
-    except Exception:
-        pass
+    if has_registry:
+        try:
+            registry = load_verifier_versions(
+                versions_path=DEFAULT_VERSIONS_PATH)
+            families = registry.get("families") if isinstance(
+                registry.get("families"), dict) else {}
+            fam_entry = families.get(v_info["verifier_family"]) or {}
+            if requested_ver and isinstance(fam_entry,
+                                            dict) and fam_entry.get("current"):
+                active_cur = str(fam_entry["current"])
+                if v_info["verifier_version"] != active_cur:
+                    print(
+                        f"Warning: Specified --verifier-version '{v_info['verifier_version']}' "
+                        f"differs from versions.yaml current='{active_cur}' for family "
+                        f"'{v_info['verifier_family']}'.",
+                        file=sys.stderr,
+                    )
+            for item in check_version_drift(
+                    family=v_info["verifier_family"],
+                    versions_path=DEFAULT_VERSIONS_PATH):
+                if item.get("drifted"):
+                    print(
+                        f"==> [Verifier] info: live scoring inputs for family "
+                        f"'{v_info['verifier_family']}' differ from released "
+                        f"'{item.get('current_version')}' in eval/verifiers/versions.yaml; "
+                        "stamping live digest.")
+                    break
+        except Exception:
+            pass
 
     sha_short = str(v_info.get("family_inputs_sha256") or "")[:19]
     print(f"==> [Verifier] family={v_info['verifier_family']} "
