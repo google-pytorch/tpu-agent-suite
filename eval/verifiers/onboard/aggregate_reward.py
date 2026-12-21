@@ -154,21 +154,20 @@ def aggregate_onboard_scores(
     if steps_node is not None and _is_number(steps_node.get("raw")):
         updated["regimes_measured_judge"] = int(steps_node["raw"])
 
-    sweep_file = logs_dir / "verifier" / "regime_sweep_summary.json"
-    if sweep_file.is_file():
+    sweep_data = _read_json_dict(logs_dir / "verifier" /
+                                 "regime_sweep_summary.json")
+    if sweep_data is not None:
         try:
-            sweep_data = json.loads(sweep_file.read_text(encoding="utf-8"))
-            if isinstance(sweep_data, dict):
-                for metric in (
-                        "regime_coverage",
-                        "peak_tps_1k_1k",
-                        "peak_tps_1k_8k",
-                        "peak_tps_8k_1k",
-                ):
-                    updated[metric] = float(sweep_data.get(metric, 0.0))
-                updated_details["regime_sweep_details"] = sweep_data
-                details_modified = True
-        except (OSError, ValueError):
+            for metric in (
+                    "regime_coverage",
+                    "peak_tps_1k_1k",
+                    "peak_tps_1k_8k",
+                    "peak_tps_8k_1k",
+            ):
+                updated[metric] = float(sweep_data.get(metric, 0.0))
+            updated_details["regime_sweep_details"] = sweep_data
+            details_modified = True
+        except (TypeError, ValueError):
             pass
 
     meta_file = logs_dir / "verifier" / "judge_inputs_meta.json"
@@ -185,6 +184,12 @@ def aggregate_onboard_scores(
                                               "time_accounting.json")
     if time_accounting_summary:
         updated_details["time_accounting_details"] = time_accounting_summary
+        details_modified = True
+
+    subagent_stats_summary = _read_json_dict(logs_dir / "verifier" /
+                                             "subagent_stats.json")
+    if subagent_stats_summary:
+        updated_details["subagent_stats_details"] = subagent_stats_summary
         details_modified = True
 
     eff_details = updated_details.get("efficiency")
@@ -230,7 +235,7 @@ def aggregate_onboard_scores(
         if (key not in filtered and not key.endswith("_raw")
                 and not key.endswith("_gated")
                 and key not in ("regime_sweep", "onboarding_all_pass",
-                                "time_accounting")):
+                                "time_accounting", "subagent_stats")):
             filtered[key] = val
 
     return filtered, updated_details, details_modified

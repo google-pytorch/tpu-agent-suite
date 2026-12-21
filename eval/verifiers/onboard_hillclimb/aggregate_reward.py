@@ -354,6 +354,10 @@ def run_aggregation(
                                                       "time_accounting.json")
             if time_accounting_summary:
                 details["time_accounting_details"] = time_accounting_summary
+            subagent_stats_summary = _read_json_dict(verifier_dir /
+                                                     "subagent_stats.json")
+            if subagent_stats_summary:
+                details["subagent_stats_details"] = subagent_stats_summary
             details_path.write_text(json.dumps(details, indent=2),
                                     encoding="utf-8")
         except OSError:

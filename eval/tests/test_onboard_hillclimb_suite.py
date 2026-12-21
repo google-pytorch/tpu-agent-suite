@@ -246,6 +246,8 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                       "schema_compliance.py").read_bytes()
         time_accounting_src = (REPO / "eval" / "verifiers" / "common" /
                                "time_accounting.py").read_bytes()
+        subagent_stats_src = (REPO / "eval" / "verifiers" / "common" /
+                              "subagent_stats.py").read_bytes()
 
         for slug in HILLCLIMB_CASES:
             tests = self.out_dir / slug / "tests"
@@ -266,6 +268,7 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                         "invoked_subagent",
                         "schema_compliance",
                         "time_accounting",
+                        "subagent_stats",
                     },
                 )
                 params = json.loads(
@@ -304,6 +307,11 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                     (tests / "time_accounting" /
                      "time_accounting.py").read_bytes(),
                     time_accounting_src,
+                )
+                self.assertEqual(
+                    (tests / "subagent_stats" /
+                     "subagent_stats.py").read_bytes(),
+                    subagent_stats_src,
                 )
                 test_sh = (tests / "test.sh").read_text("utf-8")
                 self.assertIn("stage_onboarding_files.py", test_sh)
@@ -389,6 +397,11 @@ class OnboardHillclimbSuiteTest(unittest.TestCase):
                     (tests / "time_accounting" /
                      "time_accounting.py").read_bytes(),
                     time_accounting_src,
+                )
+                self.assertEqual(
+                    (tests / "subagent_stats" /
+                     "subagent_stats.py").read_bytes(),
+                    subagent_stats_src,
                 )
 
     def test_compiled_speedup_and_test_sh_end_to_end(self) -> None:

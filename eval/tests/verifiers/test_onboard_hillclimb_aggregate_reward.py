@@ -286,6 +286,27 @@ class HillclimbAggregateRewardTest(unittest.TestCase):
         self.assertEqual(details["time_accounting_details"],
                          time_accounting_summary)
 
+    def test_embeds_subagent_stats_in_reward_details(self) -> None:
+        details_path = self.verifier_dir / "reward-details.json"
+        details_path.write_text("{}", encoding="utf-8")
+        stats_payload = {
+            "source": "trajectory",
+            "totals": {
+                "invocation_count": 1
+            }
+        }
+        (self.verifier_dir / "subagent_stats.json").write_text(
+            json.dumps(stats_payload), encoding="utf-8")
+        self._write_scores({**_SCORES, "subagent_stats": 1.0})
+        result = aggregate_reward.run_aggregation(
+            logs_dir=self.logs_dir,
+            tests_dir=self.tests_dir,
+            workspace_dir=self.harness.workspace,
+        )
+        self.assertNotIn("subagent_stats", result)
+        details = json.loads(details_path.read_text(encoding="utf-8"))
+        self.assertEqual(details["subagent_stats_details"], stats_payload)
+
 
 if __name__ == "__main__":
     unittest.main()

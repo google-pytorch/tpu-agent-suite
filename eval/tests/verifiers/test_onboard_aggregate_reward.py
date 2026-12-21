@@ -230,6 +230,30 @@ class OnboardAggregateRewardTest(unittest.TestCase):
             self.assertIn("reward", result)
             self.assertTrue((self.verifier_dir / "reward.json").is_file())
 
+    def test_embeds_subagent_stats_and_excludes_criterion_from_reward(
+            self) -> None:
+        stats_payload = {
+            "source": "trajectory",
+            "totals": {
+                "invocation_count": 2
+            }
+        }
+        self._write_reward_inputs(
+            scores={
+                **_SCORES, "subagent_stats": 1.0
+            },
+            details={},
+        )
+        (self.verifier_dir / "subagent_stats.json").write_text(
+            json.dumps(stats_payload), encoding="utf-8")
+
+        result = self._aggregate()
+
+        self.assertNotIn("subagent_stats", result)
+        details = json.loads(
+            (self.verifier_dir / "reward-details.json").read_text("utf-8"))
+        self.assertEqual(details["subagent_stats_details"], stats_payload)
+
     def test_main_records_no_reward_without_every_gate_input(self) -> None:
         for name in ("onboarding_success", "efficiency", "cheating"):
             for scores in (
