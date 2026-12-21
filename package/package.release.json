@@ -1,6 +1,6 @@
 {
   "name": "tpu-agent-suite",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "display_name": "TPU agent suite",
   "description": "TPU agent suite package for onboarding, optimizing, profiling, and benchmarking PyTorch models on Cloud TPUs.",
   "author": "Accelerator Agents Team",

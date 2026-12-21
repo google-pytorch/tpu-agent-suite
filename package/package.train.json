@@ -1,6 +1,6 @@
 {
   "name": "tpu-agent-suite-train",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "display_name": "TPU agent suite train",
   "description": "Experimental training optimization and workload troubleshooting build of tpu-agent-suite",
   "author": "Accelerator Agents Team",

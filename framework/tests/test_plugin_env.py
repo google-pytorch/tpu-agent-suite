@@ -826,7 +826,7 @@ class TestPluginEnv(helpers.CompilerTestCase):
         (bundle / "tpu-agent-suite-build.json").write_text(
             json.dumps({
                 "source": "tpu-agent-suite",
-                "version": "0.7.0",
+                "version": utils.TPU_AGENT_SUITE_VERSION,
                 "harness": "antigravity"
             }),
             encoding="utf-8",
@@ -1005,7 +1005,7 @@ class TestPluginEnv(helpers.CompilerTestCase):
         (bundle / "tpu-agent-suite-build.json").write_text(
             json.dumps({
                 "source": "tpu-agent-suite",
-                "version": "0.7.0",
+                "version": utils.TPU_AGENT_SUITE_VERSION,
                 "harness": "antigravity"
             }),
             encoding="utf-8",
@@ -1123,7 +1123,7 @@ class TestPluginEnv(helpers.CompilerTestCase):
             "--harness",
             "antigravity",
             "--package",
-            "tpu-agent-suite@0.7.0",
+            f"tpu-agent-suite@{utils.TPU_AGENT_SUITE_VERSION}",
             "--hook",
             "session-run-init",
             "--event",
