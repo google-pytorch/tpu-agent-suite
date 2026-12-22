@@ -38,7 +38,7 @@ scripts:
   - scripts/common/tpu_slots.py
   - scripts/common/vllm_patches/apply_vllm_patch.sh
   - scripts/tpu-sharding/deployment.py
-  - scripts/tpu-sharding/hc_flags_adapter.py
+  - scripts/tpu-sharding/hc_candidate_adapter.py
   - scripts/tpu-sharding/stack_recipe.py
   - scripts/tpu-model-onboarding/health_probe.py
   - scripts/tpu-model-onboarding/verify_inference.py
@@ -90,9 +90,10 @@ Write everything under `{{runs}}/<run_id>/artifacts/tpu-serving-bench/<label>/`.
   cells: the patch does not fit that image, an input error. The request is
   still `measured`, unless that arm is the baseline: then it is `failed`.
 - `eval`: `evaluated` with `arms` (each with `score`, `stderr`, `n`,
-  `eval_cmd`, `job_ids`, `source` and its `plugin`, `patches`, or `candidate_id`), `gate`,
-  `gate_pp`, `delta_pp` (null on a baseline-only eval) and `report`. An arm with `patch.exit` 4 or a
-  failing baseline arm makes it `failed`.
+  `eval_cmd`, `job_ids`, `source` and its `plugin` or `patches`; never `candidate_id` — Hillclimber
+  campaigns run `hc accuracy submit` instead), `gate`, `gate_pp`, `delta_pp` (null on a
+  baseline-only eval) and `report`. An arm with `patch.exit` 4 or a failing baseline arm makes it
+  `failed`.
 - `serve`: `served` with one handle per arm in `servers`, each left running
   with its slot held.
 - `stop`: `stopped` with the job ids cancelled.

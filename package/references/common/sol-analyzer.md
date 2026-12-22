@@ -8,7 +8,6 @@ scripts:
   - scripts/sol_analyzer/e2e_gaps.py
   - scripts/sol_analyzer/e2e_sweep.py
   - scripts/sol_analyzer/expr.py
-  - scripts/sol_analyzer/gap_ledger.py
   - scripts/sol_analyzer/hf_blocks.py
   - scripts/sol_analyzer/hf_model.py
   - scripts/sol_analyzer/hlo_collectives.py
@@ -20,7 +19,6 @@ scripts:
   - scripts/sol_analyzer/tpu_op_match.py
   - scripts/sol_analyzer/wire_proto.py
   - scripts/sol_analyzer/xprof_reader.py
-  - scripts/tpu-agent/_hook_utils.py
 ---
 
 # Deterministic Roofline & Attribution Contract (`sol_analyzer`)
@@ -112,17 +110,3 @@ Key flags & outputs:
   - `recommended_route`: generic route kind (`"kernel"`, `"code"`, or `"config"`).
     Callers map `"kernel"` to `tpu-pallas` (or `tpu-kernel-development`) and
     `"code"` to `tpu-code-arm`.
-
-## 3. Campaign Gap Closure Ledger (`--gap_ledger`)
-
-Every `--e2e_gaps --json_out` run refreshes `e2e_gap_closure.{json,md}` in the
-enclosing `artifacts/` directory (preserving any prior `--action` notes). To
-regenerate explicitly or attach op-level action notes:
-
-```bash
-python3 {{script:sol_analyzer/cli.py}} --gap_ledger \
-  --scan_dir <run_artifacts_dir> \
-  [--gap_pass baseline=<path1.json> --gap_pass post_hc=<path2.json>] \
-  [--action <op_key>="<short note of what attacked/closed this op>"] \
-  --out_dir <run_artifacts_dir>
-```

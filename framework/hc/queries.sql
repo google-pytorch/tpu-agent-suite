@@ -28,6 +28,20 @@ JOIN Candidates c ON c.id = j.candidate
 WHERE c.campaign_id = :campaign_id AND j.status = :status
 ORDER BY j.rowid ASC;
 
+-- name: list_round_dispatched_jobs
+SELECT j.*
+FROM Jobs j
+JOIN Candidates c ON c.id = j.candidate
+WHERE c.campaign_id = :campaign_id
+  AND j.round = :round_id
+  AND j.status = :status
+ORDER BY j.rowid ASC;
+
+-- name: get_round_by_id
+SELECT *
+FROM Rounds
+WHERE id = :id;
+
 -- name: update_job_status
 UPDATE Jobs
 SET status = :status
@@ -286,21 +300,13 @@ WHERE sm.subject = :candidate_id
 ORDER BY d.id DESC;
 
 -- name: get_latest_settled_accuracy
-SELECT passed_accuracy
+SELECT job_id, passed_accuracy
 FROM Jobs
 WHERE candidate = :candidate_id
   AND kind = :kind
   AND status = :status
   AND passed_accuracy IS NOT NULL
 ORDER BY rowid DESC
-LIMIT 1;
-
--- name: has_dispatched_e2e_or_accuracy_job
-SELECT 1
-FROM Jobs
-WHERE candidate = :candidate_id
-  AND kind IN (:e2e_kind, :accuracy_kind)
-  AND status = :status
 LIMIT 1;
 
 -- name: has_paired_champion_e2e_in_flight
@@ -317,9 +323,10 @@ WHERE cj.candidate = :candidate_id
 LIMIT 1;
 
 -- name: has_dispatched_job_by_kind
-SELECT 1
+SELECT job_id
 FROM Jobs
 WHERE candidate = :candidate_id AND kind = :kind AND status = :status
+ORDER BY rowid ASC
 LIMIT 1;
 
 -- name: get_protocol_by_id
@@ -396,26 +403,6 @@ WHERE candidate = :candidate_id
   AND status != :failed_status
   AND trial IS NOT NULL
 ORDER BY rowid ASC;
-
--- name: get_qualifying_round_e2e_win
-SELECT d.id
-FROM Decisions d
-JOIN Measurements sm ON sm.id = d.subject_measurement
-JOIN Measurements rm ON rm.id = d.reference_measurement
-WHERE d.round = :round_id
-  AND d.is_e2e = 1
-  AND sm.subject = :candidate_id
-  AND d.verdict = :win_verdict
-  AND (
-      d.reference_measurement = :current_baseline_id
-      OR (
-          rm.subject = :champion_id
-          AND rm.protocol = :protocol_id
-          AND rm.trial = sm.trial
-      )
-  )
-ORDER BY d.id DESC
-LIMIT 1;
 
 -- name: get_campaign_job
 SELECT j.*, p.compute_profile AS compute_profile

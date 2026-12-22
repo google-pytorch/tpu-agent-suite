@@ -39,6 +39,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 from typing import Any, Mapping, Sequence
 
@@ -954,16 +955,40 @@ _COMMANDS = ("serve-vllm", "serve-sglang", "eval-vllm", "run-microbenchmark")
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Dispatch `serve-vllm`, `serve-sglang`, `eval-vllm`, or `run-microbenchmark`."""
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(
-        description="Hillclimber target-side job runner")
+        description="Hillclimber target-side job runner",
+        allow_abbrev=False,
+    )
     parser.add_argument("--workdir", type=Path, default=Path.cwd())
-    sub = parser.add_subparsers(dest="cmd", required=False)
-    for name in _COMMANDS:
-        sub.add_parser(name).add_argument("extra", nargs=argparse.REMAINDER)
-    args = parser.parse_args(argv)
+    parser.add_argument("cmd", nargs="?", choices=_COMMANDS)
+
+    # Split at the first subcommand (skipping a `--workdir <val>` value) so
+    # pre-subcommand args are strictly validated with `parse_args()` while
+    # post-subcommand flags (including leading `--port` without `--`) are
+    # forwarded verbatim instead of tripping `argparse.REMAINDER`.
+    split_at: int | None = None
+    i = 0
+    while i < len(raw_argv):
+        tok = raw_argv[i]
+        if tok == "--":
+            break
+        if tok == "--workdir":
+            i += 2
+            continue
+        if tok in _COMMANDS:
+            split_at = i
+            break
+        i += 1
+
+    if split_at is not None:
+        args = parser.parse_args(raw_argv[:split_at + 1])
+        extra = raw_argv[split_at + 1:]
+    else:
+        args = parser.parse_args(raw_argv)
+        extra = []
     workdir = args.workdir.resolve()
     cmd = args.cmd
-    extra = list(getattr(args, "extra", None) or [])
     if cmd is None:
         ctx = _load_json_dict(workdir / CONTEXT_FILENAME, required=True)
         cmd = str(ctx.get("runner_mode") or "").strip()

@@ -348,7 +348,7 @@ class TestJobArtifactsCli(test_jobs_ops.LocalHcJobsTestCase):
         summary_bytes = json.dumps({
             "status": "ok",
             "scores": {
-                "exact_match,custom-extract": 0.72
+                "mmlu_pro/exact_match,custom-extract": 0.72
             },
         }).encode("utf-8")
 
@@ -388,7 +388,7 @@ class TestJobArtifactsCli(test_jobs_ops.LocalHcJobsTestCase):
         self.assertEqual(rc, 0, self._last_stderr)
         self.assertEqual(
             json.loads(json.loads(out)["content"])["scores"]
-            ["exact_match,custom-extract"], 0.72)
+            ["mmlu_pro/exact_match,custom-extract"], 0.72)
         with db.open_db() as conn:
             row = db.exec_query(conn,
                                 "get_campaign_job",

@@ -60,6 +60,7 @@
     "measurement_cells": {
       "type": "array",
       "minItems": 1,
+      "description": "Evaluation grid cells; weights must be > 0 and sum to 1.0. For workload_kind='inference', set topology, prefill, decode, concurrency, and weight (omit training fields); for 'training', set topology, sequence_length, global_batch_size, and weight (omit inference fields).",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -72,10 +73,12 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 65536,
-            "pattern": "\\S"
+            "pattern": "\\S",
+            "description": "TPU slice topology string (e.g. '2x2x1', '2x2x2')."
           },
           "weight": {
-            "type": "number"
+            "type": "number",
+            "description": "Positive cell weight used in weighted geometric mean; all cell weights must sum to 1.0."
           },
           "prefill": {
             "type": [
@@ -128,18 +131,21 @@
     },
     "min_win_percentage": {
       "type": "number",
-      "minimum": 0.0
+      "minimum": 0.0,
+      "description": "Minimum weighted geometric mean improvement in percent (e.g. 2.0 for +2%) required for a Win verdict; must be >= noise_floor_percentage."
     },
     "max_cell_regression_percentage": {
       "type": [
         "number",
         "null"
       ],
-      "minimum": 0.0
+      "minimum": 0.0,
+      "description": "Optional maximum allowed per-cell regression in percent (e.g. 1.5); exceeding it yields an Invalid verdict."
     },
     "noise_floor_percentage": {
       "type": "number",
-      "minimum": 0.0
+      "minimum": 0.0,
+      "description": "Measurement noise band in percent (e.g. 0.5); must be <= min_win_percentage. Gains strictly between noise_floor_percentage and min_win_percentage yield Viable."
     },
     "max_rounds": {
       "type": [
@@ -162,6 +168,7 @@
       ]
     },
     "accuracy_gate": {
+      "description": "Required on the main E2E protocol (null allowed on microbenchmark protocols). When is_relative=true, checks '(score - relative_to) <comparator> threshold' in native metric units (e.g. comparator='gte', threshold=-0.015 for a 1.5pp max drop on [0,1] mmlu_pro), with relative_to omitted/null at campaign open and anchored automatically by campaign set-baseline.",
       "oneOf": [
         {
           "type": "null"
@@ -180,26 +187,31 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 65536,
-              "pattern": "\\S"
+              "pattern": "\\S",
+              "description": "Exact accuracy metric key; for inference (lm_eval / eval_recipe.sh) must use '<task>/<metric>[,<filter>]' format with no whitespace (e.g. 'mmlu_pro/exact_match,custom-extract')."
             },
             "comparator": {
               "type": "string",
               "enum": [
                 "gte",
                 "lte"
-              ]
+              ],
+              "description": "'gte' (>=) for higher-is-better metrics (e.g. accuracy); 'lte' (<=) for lower-is-better metrics (e.g. perplexity)."
             },
             "threshold": {
-              "type": "number"
+              "type": "number",
+              "description": "Gate bound in native metric units: signed additive delta when is_relative=true (e.g. -0.015 for 1.5pp drop on [0,1] accuracy), or absolute bound when is_relative=false."
             },
             "is_relative": {
-              "type": "boolean"
+              "type": "boolean",
+              "description": "True to gate (score - relative_to) against threshold; false to gate absolute score against threshold."
             },
             "relative_to": {
               "type": [
                 "number",
                 "null"
-              ]
+              ],
+              "description": "Baseline anchor score when is_relative=true; omit or set null at campaign open so campaign set-baseline populates it. Must be null when is_relative=false."
             }
           }
         }
@@ -216,7 +228,8 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 65536,
-          "pattern": "\\S"
+          "pattern": "\\S",
+          "description": "Container image reference (should be digest-pinned, e.g. '<registry>/<repo>@sha256:<digest>')."
         },
         "microbenchmark_target": {
           "type": [
@@ -225,32 +238,36 @@
           ],
           "minLength": 1,
           "maxLength": 65536,
-          "pattern": "\\S"
+          "pattern": "\\S",
+          "description": "Microbenchmark protocols only (must be null on main E2E protocol): workspace-relative .json steps plan or .py script."
         },
         "base_server_args": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "Strictly locked campaign-invariant server CLI flags prepended before candidate __flags.json server_args; candidates cannot override or drop them. Put tunable baseline flags (TP/DP/EP, --max-num-seqs, --gpu-memory-utilization, --kv-cache-dtype, explorable --quantization) in --initial-flags instead. target_runner.py already supplies the model path, --served-model-name, and --port."
         },
         "base_client_args": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "Extra serving_benchmark.py flags appended after hc's auto-synthesized '--engine <engine> --model <target_model> --isl-osl <shapes> --concurrency <concs> --replicates <min_replicates>' (derived from measurement_cells and min_replicates). Put only extra workload flags here (e.g. '--prompts-per-concurrency 4 --seed 42 --trust-remote-code' or null for defaults; ignoring EOS is already default); omit --isl-osl, --concurrency, --replicates, --base-url, --output-dir, and --resume-cells."
         },
         "base_eval_args": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "Optional extra lm_eval CLI flags parsed with shlex.split (quote JSON values inside the string, e.g. \"--model_args '{\\\"enable_thinking\\\":false}' --seed 42\", or use k=v form '--model_args num_concurrent=16'). Forbids --tasks/-t, --limit/-L, --model, --output_path/-o, and model=/base_url= inside --model_args."
         },
         "eval_recipe_args": {
           "type": [
             "string",
             "null"
           ],
-          "description": "Optional KEY=VALUE overrides for eval_recipe.sh. Allowed keys: EVAL_TASKS, EVAL_LIMIT, SERVER_WAIT_TIMEOUT_S, LM_EVAL_VERSION, EVAL_COORD_PORT (SERVED_MODEL_NAME and SERVER_PORT are derived automatically)."
+          "description": "Optional space-separated KEY=VALUE overrides for eval_recipe.sh. Allowed keys: EVAL_TASKS, EVAL_LIMIT ('full' or positive int), SERVER_WAIT_TIMEOUT_S, LM_EVAL_VERSION, EVAL_COORD_PORT (SERVED_MODEL_NAME and SERVER_PORT are derived automatically)."
         }
       }
     }

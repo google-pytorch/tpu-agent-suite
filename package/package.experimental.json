@@ -31,23 +31,9 @@
       "timeout": 15,
       "on_failure": "allow",
       "visibility": "external",
-      "description": "Blocks premature exit in hill-climb sessions when open ranked gaps remain, up to 2 nudges.",
+      "description": "Blocks premature exit in active hc hill-climb sessions when an open round or open hypotheses remain, up to 2 nudges.",
       "action_level": {
         "effect": "read",
-        "scope": "session",
-        "approval": "never"
-      }
-    },
-    {
-      "name": "emit-sol-gap-ledger",
-      "event": "SessionEnd",
-      "action": "script:scripts/tpu-agent/emit_gap_ledger.py",
-      "timeout": 5,
-      "on_failure": "allow",
-      "visibility": "external",
-      "description": "Refreshes e2e_gap_closure.{json,md} in the run artifacts directory when sol_e2e_gaps*.json passes exist.",
-      "action_level": {
-        "effect": "write",
         "scope": "session",
         "approval": "never"
       }

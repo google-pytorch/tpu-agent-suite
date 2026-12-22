@@ -639,6 +639,64 @@ class TestTargetRunner(unittest.TestCase):
         self.assertIn("--enable-expert-parallel", ok_args)
         self.assertIn("--max-num-seqs", ok_args)
 
+    def test_main_forwards_leading_flags_without_double_dash(self) -> None:
+        # Regression: argparse.REMAINDER rejected leading `--flag` args without
+        # `--` (e.g. `target_runner.py serve-vllm --port 8000` as emitted into
+        # vllm_server_cmd.txt by `eval_args`), while pre-subcommand unknown
+        # flags must still be rejected cleanly.
+        resolved_wd = self.workdir.resolve()
+        cases = (
+            (["serve-vllm", "--port", "8000"], "serve",
+             (Path.cwd().resolve(), "vllm", ["--port", "8000"])),
+            (["--workdir",
+              str(self.workdir), "serve-vllm", "--port",
+              "8123"], "serve", (resolved_wd, "vllm", ["--port", "8123"])),
+            ([f"--workdir={self.workdir}", "serve-vllm", "--port",
+              "8123"], "serve", (resolved_wd, "vllm", ["--port", "8123"])),
+            ([
+                "--workdir",
+                str(self.workdir), "serve-vllm", "--", "--port", "8123"
+            ], "serve", (resolved_wd, "vllm", ["--port", "8123"])),
+            ([
+                "--workdir",
+                str(self.workdir), "serve-sglang", "--port", "30000",
+                "--tp-size", "8"
+            ], "serve", (resolved_wd, "sglang",
+                         ["--port", "30000", "--tp-size", "8"])),
+            ([
+                "--workdir",
+                str(self.workdir), "eval-vllm", "--extra", "1",
+                "SERVER_PORT=8123"
+            ], "run_eval", (resolved_wd, ["--extra", "1",
+                                          "SERVER_PORT=8123"])),
+            ([
+                "--workdir",
+                str(self.workdir), "run-microbenchmark", "--repeats", "2"
+            ], "run_microbenchmark", (resolved_wd, ["--repeats", "2"])),
+        )
+        for argv, fn_name, expected_args in cases:
+            with (
+                    self.subTest(argv=argv),
+                    mock.patch.object(target_runner, fn_name, return_value=0)
+                    as mocked,
+            ):
+                self.assertEqual(target_runner.main(argv), 0)
+                mocked.assert_called_once_with(*expected_args)
+
+        # Unknown flags with or without a subcommand still error cleanly.
+        for bad_argv in (
+            ["--unknown-flag"],
+            ["--bogus", "serve-vllm", "--port", "8000"],
+            ["--bogus", "serve-vllm", "--", "--port", "8000"],
+        ):
+            with (
+                    self.subTest(bad_argv=bad_argv),
+                    contextlib.redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit) as cm,
+            ):
+                target_runner.main(bad_argv)
+            self.assertEqual(cm.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

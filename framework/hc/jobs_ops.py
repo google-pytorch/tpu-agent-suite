@@ -174,7 +174,16 @@ def _staged_job_dir(campaign_id: int) -> tempfile.TemporaryDirectory[str]:
     """Create a temporary staging directory under protected `campaigns/<id>/staged_inputs/`."""
     staged_root = paths.get_campaign_root(campaign_id) / "staged_inputs"
     staged_root.mkdir(parents=True, exist_ok=True)
-    return tempfile.TemporaryDirectory(dir=staged_root)
+    tmp_dir = tempfile.TemporaryDirectory(dir=staged_root)
+    try:
+        # Match kube_gate_setup.sh (`chmod 0750 /root`): TemporaryDirectory
+        # hardcodes 0o700, which blocks `kube-gate` (member of group `agent`)
+        # from reading `--from-file` staged inputs under Harbor gke_job/gke_pod.
+        Path(tmp_dir.name).chmod(0o750)
+    except BaseException:
+        tmp_dir.cleanup()
+        raise
+    return tmp_dir
 
 
 def _single_job_topology(
@@ -274,6 +283,19 @@ def resolve_e2e_trial_reference(
     return current_baseline_id
 
 
+def _resolve_settled_trial_round(
+        jmeta: Sequence[Mapping[str, Any]]) -> int | None:
+    """Return the round ID of the newest Succeeded job in `jmeta` (falling back to newest row with a round)."""
+    for row in reversed(jmeta):
+        if (row["status"] == constants.JobStatus.SUCCEEDED.value
+                and row["round"] is not None):
+            return int(row["round"])
+    for row in reversed(jmeta):
+        if row["round"] is not None:
+            return int(row["round"])
+    return None
+
+
 def _emit_decisions_for_settled_trial(
     conn: Any,
     *,
@@ -332,8 +354,21 @@ def _emit_decisions_for_settled_trial(
             )
             if subj_m is None:
                 continue
-            dec_round = (open_round_id if open_round_id is not None else
-                         (jmeta[0]["round"] if jmeta else None))
+            job_round_id = _resolve_settled_trial_round(jmeta)
+            if job_round_id is not None:
+                rnd_row = db.exec_query(
+                    conn,
+                    "get_round_by_id",
+                    id=job_round_id,
+                ).fetchone()
+                # Never compare a late-settling closed-round E2E job against a
+                # newer round's promoted champion/baseline.
+                if (rnd_row is not None and str(
+                        rnd_row["state"]) != constants.RoundState.OPEN.value
+                        and int(rnd_row["current_champion"]) != champion_id):
+                    continue
+            dec_round = (job_round_id
+                         if job_round_id is not None else open_round_id)
             decisions.record_decision_if_needed(
                 conn,
                 campaign_id=campaign_id,
@@ -370,8 +405,9 @@ def _emit_decisions_for_settled_trial(
                  for r in jmeta if r["baseline_candidate"] is not None),
                 None,
             )
-            dec_round = (open_round_id if open_round_id is not None else
-                         (jmeta[0]["round"] if jmeta else None))
+            job_round_id = _resolve_settled_trial_round(jmeta)
+            dec_round = (job_round_id
+                         if job_round_id is not None else open_round_id)
 
             ref_mid_micro: int | None = None
             if explicit_b_mid is not None:
@@ -958,6 +994,9 @@ def settle_campaign_jobs(
     return settled_job_ids
 
 
+_FINISHED_BACKEND_STATUSES = frozenset({"COMPLETED", "FAILED"})
+
+
 def _cancel_live_job(
     *,
     campaign_id: int,
@@ -966,13 +1005,18 @@ def _cancel_live_job(
     profile: str,
     job_id: str,
     package: str | None = None,
+    preserve_done: bool = False,
 ) -> str | None:
-    """Cancel one live sweep wrapper or runtime job; return terminal status or None if absent."""
+    """Cancel one live sweep wrapper or runtime job; return terminal status, `'Done'`, or None."""
     if sweep_runner.is_sweep_job_id(job_id):
         sweep_dir = paths.get_campaign_sweeps_dir(campaign_id) / job_id
-        return sweep_runner.cancel_sweep_wrapper(sweep_dir)
-    if compute_jobs.JobRecord.load(job_id) is None:
+        return sweep_runner.cancel_sweep_wrapper(sweep_dir,
+                                                 preserve_done=preserve_done)
+    rec = compute_jobs.JobRecord.load(job_id)
+    if rec is None:
         return None
+    if preserve_done and rec.status in _FINISHED_BACKEND_STATUSES:
+        return sweep_runner.SWEEP_ALREADY_DONE
     c_proc = run_runtime_compute(
         workspace=workspace,
         run_id=run_id,
@@ -980,6 +1024,11 @@ def _cancel_live_job(
         package=package,
         subargs=["job", "cancel", "--job-id", job_id, "--json"],
     )
+    if preserve_done:
+        rec_after = compute_jobs.JobRecord.load(job_id)
+        if (rec_after is not None
+                and rec_after.status in _FINISHED_BACKEND_STATUSES):
+            return sweep_runner.SWEEP_ALREADY_DONE
     return (constants.JobStatus.CANCELLED.value
             if c_proc.returncode == 0 else constants.JobStatus.UNKNOWN.value)
 
@@ -990,19 +1039,27 @@ def cancel_live_jobs(
     workspace: Path,
     run_id: str,
     telem: telemetry.TelemetryBuffer,
+    *,
+    round_id: int | None = None,
+    package: str | None = None,
 ) -> list[str]:
-    """Best-effort live cancellation of `Dispatched` runtime jobs & sweep wrappers."""
-    rows = db.exec_query(
+    """Best-effort live cancellation of `Dispatched` runtime jobs & sweep wrappers.
+
+    Any job or sweep that already finished before cancellation landed is
+    settled rather than overwritten as `Cancelled`.
+    """
+    rows = campaign_ops._list_dispatched_job_rows(  # pylint: disable=protected-access
         conn,
-        "list_dispatched_jobs",
-        campaign_id=campaign_id,
-        status=constants.JobStatus.DISPATCHED.value,
-    ).fetchall()
+        campaign_id,
+        round_id=round_id,
+    )
     cancelled_ids: list[str] = []
+    settled_ids: list[str] = []
+    affected_trials: list[tuple[str, int, str]] = []
 
     for jrow in rows:
         job_id = str(jrow["job_id"])
-        protocol_row, _ = campaign_ops.load_protocol_and_cells(
+        protocol_row, protocol_cells = campaign_ops.load_protocol_and_cells(
             conn, int(jrow["protocol"]))
         profile = str(protocol_row["compute_profile"])
 
@@ -1012,8 +1069,38 @@ def cancel_live_jobs(
             run_id=run_id,
             profile=profile,
             job_id=job_id,
+            package=package,
+            preserve_done=True,
         )
         if final_status is None:
+            continue
+        if final_status == sweep_runner.SWEEP_ALREADY_DONE:
+            if sweep_runner.is_sweep_job_id(job_id):
+                _settle_sweep_job(
+                    conn,
+                    jrow=jrow,
+                    campaign_id=campaign_id,
+                    protocol_row=protocol_row,
+                    protocol_cells=protocol_cells,
+                    telem=telem,
+                    settled_job_ids=settled_ids,
+                    affected_trials=affected_trials,
+                )
+            else:
+                _settle_single_job(
+                    conn,
+                    jrow=jrow,
+                    campaign_id=campaign_id,
+                    workspace=workspace,
+                    run_id=run_id,
+                    package=package,
+                    protocol_row=protocol_row,
+                    protocol_cells=protocol_cells,
+                    telem=telem,
+                    settled_job_ids=settled_ids,
+                    affected_trials=affected_trials,
+                )
+            telem.flush()
             continue
 
         with db.transaction(conn):
@@ -1034,6 +1121,23 @@ def cancel_live_jobs(
             to_status=final_status,
             elapsed_s=None,
         )
+        telem.flush()
+
+    if affected_trials:
+        campaign_row = db.exec_query(conn,
+                                     "get_campaign_by_id",
+                                     id=campaign_id).fetchone()
+        if campaign_row is not None:
+            for trial_key, protocol_id, kind in affected_trials:
+                _emit_decisions_for_settled_trial(
+                    conn,
+                    campaign_row=campaign_row,
+                    trial=trial_key,
+                    protocol_id=protocol_id,
+                    kind=kind,
+                    telem=telem,
+                )
+            telem.flush()
     return cancelled_ids
 
 
@@ -1222,6 +1326,50 @@ def _verify_single_e2e_round_trial(
             f"in round {round_id}; pass --trial {allowed} to add replicates")
 
 
+def _verify_accuracy_submission_eligible(
+    conn: Any,
+    *,
+    campaign_id: int,
+    candidate_id: int,
+) -> Mapping[str, Any]:
+    """Refuse accuracy submission on Abandoned/Superseded, in-flight, or already-evaluated candidates."""
+    row = candidate_ops.get_campaign_candidate(conn, campaign_id, candidate_id)
+    if row["abandoned_reason"] is not None:
+        raise constants.InvalidStateError(
+            f"cannot submit accuracy for Abandoned candidate {candidate_id}")
+    if row["superseded_by"] is not None:
+        raise constants.InvalidStateError(
+            f"cannot submit accuracy for Superseded candidate {candidate_id}")
+    in_flight = db.exec_query(
+        conn,
+        "has_dispatched_job_by_kind",
+        candidate_id=candidate_id,
+        kind=constants.JobKind.ACCURACY.value,
+        status=constants.JobStatus.DISPATCHED.value,
+    ).fetchone()
+    if in_flight is not None:
+        raise constants.InvalidStateError(
+            f"candidate {candidate_id} already has a Dispatched Accuracy job "
+            f"({in_flight['job_id']}); wait for it to settle before submitting another"
+        )
+    settled = db.exec_query(
+        conn,
+        "get_latest_settled_accuracy",
+        candidate_id=candidate_id,
+        kind=constants.JobKind.ACCURACY.value,
+        status=constants.JobStatus.SUCCEEDED.value,
+    ).fetchone()
+    if settled is not None:
+        verdict_label = (constants.AccuracyState.PASSED.value
+                         if bool(settled["passed_accuracy"]) else
+                         constants.AccuracyState.FAILED.value)
+        raise constants.InvalidStateError(
+            f"candidate {candidate_id} already has a settled Accuracy evaluation "
+            f"({settled['job_id']}: {verdict_label}); propose a new candidate "
+            f"instead of re-running accuracy")
+    return row
+
+
 def _best_effort_cancel_unrecorded_job(
     *,
     campaign_id: int,
@@ -1305,6 +1453,12 @@ def _record_dispatched_job(
                     candidate_id=candidate_id,
                     round_id=round_id,
                     trial=trial,
+                )
+            elif kind == constants.JobKind.ACCURACY.value:
+                _verify_accuracy_submission_eligible(
+                    conn,
+                    campaign_id=campaign_id,
+                    candidate_id=candidate_id,
                 )
             db.exec_query(
                 conn,
@@ -1723,34 +1877,17 @@ def submit_accuracy(
     initial_id = int(campaign["initial_version"])
     protocol_id = int(campaign["protocol"])
 
-    if state == constants.CampaignState.UNANCHORED.value:
-        if candidate_id != initial_id:
-            raise constants.InvalidStateError(
-                f"accuracy submit refused for candidate {candidate_id} when campaign is {state}"
-            )
-    elif candidate_id != initial_id:
-        cur_base_id = campaign["current_baseline"]
-        if cur_base_id is None:
-            raise constants.InvalidStateError(
-                "campaign has no current_baseline")
-        win_dec = db.exec_query(
-            conn,
-            "get_qualifying_round_e2e_win",
-            round_id=round_id,
-            candidate_id=candidate_id,
-            win_verdict=constants.DecisionVerdict.WIN.value,
-            current_baseline_id=int(cur_base_id),
-            champion_id=int(campaign["champion"]),
-            protocol_id=protocol_id,
-        ).fetchone()
-        if win_dec is None:
-            raise constants.InvalidStateError(
-                f"accuracy submit requires candidate {candidate_id} to have a settled "
-                f"is_e2e=True Win Decision in open round {round_id} against current_baseline "
-                f"or a co-temporal champion measurement")
+    if (state == constants.CampaignState.UNANCHORED.value
+            and candidate_id != initial_id):
+        raise constants.InvalidStateError(
+            f"accuracy submit refused for candidate {candidate_id} when campaign is {state}"
+        )
 
-    cand_row = candidate_ops.get_campaign_candidate(conn, campaign_id,
-                                                    candidate_id)
+    cand_row = _verify_accuracy_submission_eligible(
+        conn,
+        campaign_id=campaign_id,
+        candidate_id=candidate_id,
+    )
     protocol_row, protocol_cells = campaign_ops.load_protocol_and_cells(
         conn, protocol_id)
     assert int(protocol_row["has_accuracy_gate"]) == 1

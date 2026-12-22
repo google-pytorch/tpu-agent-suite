@@ -19,6 +19,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import stat
 import subprocess
 import threading
 import time
@@ -87,7 +88,9 @@ def install_local_hc_test_package(home: Path) -> Path:
     eval_sh = pkg_root / "scripts/accuracy-check/eval_recipe.sh"
     eval_sh.parent.mkdir(parents=True, exist_ok=True)
     eval_sh.write_text(
-        "#!/usr/bin/env bash\nset -euo pipefail\nmkdir -p eval_out/sub\n"
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        'if [ "${HC_TEST_SLEEP_S:-0}" != "0" ]; then sleep "${HC_TEST_SLEEP_S}"; fi\n'
+        "mkdir -p eval_out/sub\n"
         'printf \'{"results":{"mmlu_pro":{"exact_match,custom-extract":%s}}}\\n\' "${HC_TEST_ACC:-0.85}" > eval_out/sub/results_0.json\n',
         encoding="utf-8",
     )
@@ -185,10 +188,6 @@ class LocalHcJobsTestCase(_helpers.HcCliTestCase):
             time.sleep(0.1)
         self.fail("jobs did not settle before timeout")
 
-
-class TestJobsOps(LocalHcJobsTestCase):
-    """Focused tests for submission, pooling, `job logs`, and settlement edge cases."""
-
     def _open_anchored_round_with_c2(self,
                                      *,
                                      micro: bool = False
@@ -216,6 +215,10 @@ class TestJobsOps(LocalHcJobsTestCase):
             0,
         )
         return json.loads(out_e2e), json.loads(out_acc)["job_id"]
+
+
+class TestJobsOps(LocalHcJobsTestCase):
+    """Focused tests for submission, pooling, `job logs`, and settlement edge cases."""
 
     def test_job_logs_topology_and_microbenchmark_ab(self) -> None:
         self.assertEqual(
@@ -354,14 +357,22 @@ class TestJobsOps(LocalHcJobsTestCase):
     def test_e2e_replicate_pooling_env_mismatch_and_accuracy_gate(
             self) -> None:
         self._open_anchored_round_with_c2()
-        self.assertNotEqual(
-            self._run_hc("accuracy", "submit", "--candidate", "2")[0], 0)
+        # Accuracy may be submitted before (or in parallel with) E2E benchmarking.
+        rc_acc2, out_acc2 = self._run_hc("accuracy", "submit", "--candidate",
+                                         "2")
+        self.assertEqual(rc_acc2, 0)
 
         with mock.patch.dict(os.environ, {"HC_TEST_REPS": "1"}):
             self.assertEqual(
                 self._run_hc("e2e-benchmark", "submit", "--candidate", "2",
                              "--trial", "t_c2")[0], 0)
         self._wait_all_settled()
+        with db.open_db() as conn:
+            acc = conn.execute(
+                "SELECT passed_accuracy FROM Jobs WHERE job_id = ?",
+                (json.loads(out_acc2)["job_id"], )).fetchone()
+            self.assertEqual(acc["passed_accuracy"], 1)
+
         self.assertNotEqual(
             self._run_hc("e2e-benchmark", "submit", "--candidate", "2",
                          "--trial", "t_shop")[0], 0)
@@ -386,15 +397,259 @@ class TestJobsOps(LocalHcJobsTestCase):
                              "--trial", "t_c2")[0], 0)
         self._wait_all_settled()
 
-        rc_acc2, out_acc2 = self._run_hc("accuracy", "submit", "--candidate",
-                                         "2")
-        self.assertEqual(rc_acc2, 0)
+        # Round close succeeds once both the earlier accuracy pass and E2E Win settled.
+        rc_close, out_close = self._run_hc("round", "close", "2")
+        self.assertEqual(rc_close, 0)
+        self.assertEqual(json.loads(out_close)["outcome"], "Progressed")
+
+    def test_accuracy_submit_guards_and_preconditions(self) -> None:
+        self._open_anchored_round_with_c2()
+        for idx, extra in ((3, ()), (4, ("--supersedes", "3")), (5, ()), (6,
+                                                                          ())):
+            wid, wt = self._prepare_wt("1")
+            (wt / "model.py").write_text(f"X = {idx}\n", encoding="utf-8")
+            self.assertEqual(
+                self._run_hc("candidate", "propose", "--worktree", wid, *extra,
+                             "--innovation", f"c{idx}", "--short-innovation",
+                             f"c{idx}")[0],
+                0,
+            )
+        self.assertEqual(
+            self._run_hc("candidate", "abandon", "4", "dropped")[0], 0)
+
+        # Duplicate concurrent Dispatched accuracy job on the same candidate is refused.
+        with mock.patch.dict(os.environ, {"HC_TEST_SLEEP_S": "30"}):
+            rc_first, out_first = self._run_hc("accuracy", "submit",
+                                               "--candidate", "2")
+            self.assertEqual(rc_first, 0)
+            first_id = json.loads(out_first)["job_id"]
+            rc_dup, _ = self._run_hc("accuracy", "submit", "--candidate", "2")
+            self.assertNotEqual(rc_dup, 0)
+            self.assertIn(first_id, self._last_stderr)
+
+        # TOCTOU guard inside _record_dispatched_job cancels unrecorded job on conflict.
+        cancelled: list[str] = []
+        with db.open_db() as conn, mock.patch.object(
+                jobs_ops,
+                "_cancel_live_job",
+                side_effect=lambda **kw: cancelled.append(kw["job_id"]) or
+                "Cancelled",
+        ):
+            telem = telemetry.TelemetryBuffer(run_id=self.run_id,
+                                              campaign_id=1)
+            for cid, jid in ((2, "job-20261118000021-aaaaaa"),
+                             (4, "job-20261118000022-bbbbbb")):
+                with self.assertRaises(constants.InvalidStateError):
+                    jobs_ops._record_dispatched_job(
+                        conn,
+                        telem=telem,
+                        run_id=self.run_id,
+                        workspace=self.workspace,
+                        profile="local_hc",
+                        package=PACKAGE_TAG,
+                        campaign_id=1,
+                        round_id=1,
+                        job_id=jid,
+                        kind="Accuracy",
+                        candidate_id=cid,
+                        protocol_id=1,
+                        trial=None,
+                        patch_sha="sha",
+                    )
+        self.assertEqual(
+            cancelled,
+            ["job-20261118000021-aaaaaa", "job-20261118000022-bbbbbb"],
+        )
+
+        # Infra Failed allows retry; settled Accuracy_Passed and Accuracy_Failed
+        # both refuse re-submission (no accuracy-shopping).
+        with db.open_db() as conn, db.transaction(conn):
+            conn.execute(
+                "INSERT INTO Jobs (job_id, round, candidate, protocol, kind, status) "
+                "VALUES ('j_c5_infra_fail', 1, 5, 1, 'Accuracy', 'Failed')")
+        self.assertEqual(
+            self._run_hc("accuracy", "submit", "--candidate", "5")[0], 0)
+        self.assertEqual(self._run_hc("round", "close")[0], 0)
+        self.assertEqual(self._run_hc("round", "open")[0], 0)
+        # Re-submitting c2 after its prior job was cancelled succeeds and fails gate.
+        with mock.patch.dict(os.environ, {"HC_TEST_ACC": "0.10"}):
+            self.assertEqual(
+                self._run_hc("accuracy", "submit", "--candidate", "2")[0], 0)
         self._wait_all_settled()
+        # Seed a round-2 passing accuracy row for c5 to test Accuracy_Passed refusal.
+        with db.open_db() as conn, db.transaction(conn):
+            conn.execute(
+                "INSERT OR REPLACE INTO Jobs "
+                "(job_id, round, candidate, protocol, kind, accuracy_value, passed_accuracy, status) "
+                "VALUES ('j_c5_pass', 2, 5, 1, 'Accuracy', 0.85, 1, 'Succeeded')"
+            )
+
+        # Refusal matrix across Superseded, Abandoned, Accuracy_Failed, Accuracy_Passed,
+        # no-Open-round, Blocked, and Closed (using untouched c6 for lifecycle states).
+        refusals = (
+            ("superseded", lambda: None, "3", "Superseded"),
+            ("abandoned", lambda: None, "4", "Abandoned"),
+            ("accuracy_failed", lambda: None, "2", "Accuracy_Failed"),
+            ("accuracy_passed", lambda: None, "5", "Accuracy_Passed"),
+            ("no_open_round",
+             lambda: self.assertEqual(self._run_hc("round", "close")[0], 0),
+             "6", "no open round"),
+            ("blocked", lambda: (
+                self.assertEqual(self._run_hc("round", "open")[0], 0),
+                self.assertEqual(
+                    self._run_hc("campaign", "block", "hold")[0], 0),
+            ), "6", "Blocked"),
+            ("closed", lambda: (
+                self.assertEqual(self._run_hc("campaign", "unblock")[0], 0),
+                self.assertEqual(self._run_hc("campaign", "close")[0], 0),
+            ), "6", "Closed"),
+        )
+        for label, prep, cid, err_sub in refusals:
+            with self.subTest(refusal=label):
+                prep()
+                rc, _ = self._run_hc("accuracy", "submit", "--candidate", cid)
+                self.assertNotEqual(rc, 0)
+                self.assertIn(err_sub, self._last_stderr)
+
+    def test_cancel_preserves_finished_jobs_and_sweeps(self) -> None:
+        self._open_anchored_round_with_c2()
+        with mock.patch.dict(os.environ, {"HC_TEST_ACC": "0.10"}):
+            rc_acc, out_acc = self._run_hc("accuracy", "submit", "--candidate",
+                                           "2")
+        self.assertEqual(rc_acc, 0)
+        acc_id = json.loads(out_acc)["job_id"]
+
+        # Wait for local process to reach COMPLETED without settling DB, then
+        # verify cancel_live_jobs settles it instead of marking Cancelled.
+        deadline = time.monotonic() + 10.0
+        reached = False
+        while time.monotonic() < deadline:
+            rec = compute_jobs.JobRecord.load(acc_id)
+            if rec is not None and rec.status == "COMPLETED":
+                reached = True
+                break
+            jobs_ops.run_runtime_compute(
+                workspace=self.workspace,
+                run_id=self.run_id,
+                profile="tpu-v6e-8",
+                package=PACKAGE_TAG,
+                subargs=["job", "status", "--job-id", acc_id, "--json"],
+            )
+            time.sleep(0.05)
+        if not reached:
+            self.fail(f"accuracy job {acc_id} did not reach COMPLETED in 10s")
+
         with db.open_db() as conn:
-            acc = conn.execute(
-                "SELECT passed_accuracy FROM Jobs WHERE job_id = ?",
-                (json.loads(out_acc2)["job_id"], )).fetchone()
-            self.assertEqual(acc["passed_accuracy"], 1)
+            c_ids = jobs_ops.cancel_live_jobs(
+                conn,
+                1,
+                self.workspace,
+                self.run_id,
+                telemetry.TelemetryBuffer(run_id=self.run_id, campaign_id=1),
+                package=PACKAGE_TAG,
+            )
+            self.assertNotIn(acc_id, c_ids)
+            acc_row = conn.execute(
+                "SELECT status, passed_accuracy FROM Jobs WHERE job_id = ?",
+                (acc_id, ),
+            ).fetchone()
+            self.assertEqual((acc_row["status"], acc_row["passed_accuracy"]),
+                             ("Succeeded", 0))
+
+        # Direct sweep_runner.cancel_sweep_wrapper check on finished `wrapper_done.json`.
+        sdir = self.base / "done_sweep"
+        sdir.mkdir()
+        jsonio.write_json(sdir / sweep_runner.WRAPPER_META_FILE, {
+            "pid": 999999999,
+            "sweep_job_id": "sweep-done-1",
+        })
+        jsonio.write_json(
+            sdir / sweep_runner.WRAPPER_SPEC_FILE, {
+                "campaign_id": 1,
+                "run_id": self.run_id,
+                "workspace": str(self.workspace),
+                "bench_dir": str(sdir / "bench"),
+            })
+        jsonio.write_json(sdir / sweep_runner.WRAPPER_DONE_FILE,
+                          {"exit_code": 0})
+        with mock.patch.object(sweep_runner,
+                               "is_wrapper_alive",
+                               return_value=False):
+            self.assertEqual(
+                sweep_runner.cancel_sweep_wrapper(sdir, preserve_done=True),
+                sweep_runner.SWEEP_ALREADY_DONE,
+            )
+            self.assertEqual(sweep_runner.cancel_sweep_wrapper(sdir),
+                             "Cancelled")
+
+        # Exercise cancel_live_jobs directly on a Dispatched E2E sweep whose
+        # wrapper_done.json has already landed (without prior settle_campaign_jobs).
+        rc_sw, out_sw = self._run_hc("e2e-benchmark", "submit", "--candidate",
+                                     "2", "--trial", "e2e-cancel-settle")
+        self.assertEqual(rc_sw, 0, msg=self._last_stderr)
+        sweep_id = json.loads(out_sw)["job_id"]
+        done_marker = (paths.get_campaign_sweeps_dir(1) / sweep_id /
+                       sweep_runner.WRAPPER_DONE_FILE)
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline and not done_marker.is_file():
+            time.sleep(0.05)
+        if not done_marker.is_file():
+            self.fail(
+                f"sweep {sweep_id} did not write wrapper_done.json in 15s")
+        with db.open_db() as conn:
+            c_sw_ids = jobs_ops.cancel_live_jobs(
+                conn,
+                1,
+                self.workspace,
+                self.run_id,
+                telemetry.TelemetryBuffer(run_id=self.run_id, campaign_id=1),
+                package=PACKAGE_TAG,
+            )
+            self.assertNotIn(sweep_id, c_sw_ids)
+            sw_row = conn.execute(
+                "SELECT status, measurement FROM Jobs WHERE job_id = ?",
+                (sweep_id, ),
+            ).fetchone()
+            self.assertEqual(sw_row["status"], "Succeeded")
+            self.assertIsNotNone(sw_row["measurement"])
+
+    def test_close_campaign_settles_finished_e2e_job_before_closing(
+            self) -> None:
+        self._open_anchored_round_with_c2()
+        rc_sub, out_sub = self._run_hc("e2e-benchmark", "submit",
+                                       "--candidate", "2", "--trial",
+                                       "e2e-close-settle")
+        self.assertEqual(rc_sub, 0, msg=self._last_stderr)
+        sweep_id = json.loads(out_sub)["job_id"]
+        done_marker = (paths.get_campaign_sweeps_dir(1) / sweep_id /
+                       sweep_runner.WRAPPER_DONE_FILE)
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline and not done_marker.is_file():
+            time.sleep(0.05)
+        if not done_marker.is_file():
+            self.fail(
+                f"sweep {sweep_id} did not write wrapper_done.json in 15s")
+
+        # Close directly without polling/settling first: close_campaign must
+        # settle the finished sweep and record its Measurement + Win Decision.
+        rc_close, out_close = self._run_hc("campaign", "close")
+        self.assertEqual(rc_close, 0, msg=self._last_stderr)
+        close_doc = json.loads(out_close)
+        self.assertEqual(close_doc["state"], "Closed")
+        self.assertNotIn(sweep_id, close_doc["cancelled_jobs"])
+        with db.open_db() as conn:
+            jrow = conn.execute(
+                "SELECT status, measurement FROM Jobs WHERE job_id = ?",
+                (sweep_id, ),
+            ).fetchone()
+            self.assertEqual(jrow["status"], "Succeeded")
+            self.assertIsNotNone(jrow["measurement"])
+            drow = conn.execute(
+                "SELECT verdict FROM Decisions WHERE subject_measurement = ?",
+                (int(jrow["measurement"]), ),
+            ).fetchone()
+            self.assertIsNotNone(drow)
+            self.assertEqual(drow["verdict"], "Win")
 
     def test_close_cancellation_tamper_and_symlink_settlement(self) -> None:
         self.assertEqual(
@@ -778,6 +1033,14 @@ class TestJobsOps(LocalHcJobsTestCase):
         self.assertEqual(ctx["base_eval_args"], base_eval)
         self.assertEqual(ctx["eval_recipe_args"], eval_recipe)
         self.assertTrue(any(i.endswith(":__hc_context.json") for i in inputs))
+
+    def test_staged_job_dir_is_group_traversable(self) -> None:
+        with jobs_ops._staged_job_dir(campaign_id=1) as tmp_stage:
+            stage_path = Path(tmp_stage)
+            self.assertEqual(stage_path.parent,
+                             paths.get_campaign_root(1) / "staged_inputs")
+            self.assertEqual(stat.S_IMODE(stage_path.stat().st_mode), 0o750)
+        self.assertFalse(stage_path.exists())
 
     def test_profile_hardware_key_pool_and_non_pool(self):
         env_data = {

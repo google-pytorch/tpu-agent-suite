@@ -236,6 +236,9 @@ class LocalDriver(base.ComputeDriver):
                 **os.environ,
                 "TPU_AGENT_SUITE_SKIP_AUTO_VENV": "1",
             },
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             start_new_session=True,
             cwd=str(record.directory),
         )

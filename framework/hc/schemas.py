@@ -212,6 +212,9 @@ def validate_campaign_config(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_LM_EVAL_METRIC_RE = re.compile(r"^[^\s/,]+/[^\s/,]+(,[^\s/,]+)?$")
+
+
 def validate_protocol_config(
     raw: dict[str, Any],
     *,
@@ -281,6 +284,14 @@ def validate_protocol_config(
                 "Protocol Config.accuracy_gate is required on the main E2E protocol"
             )
     else:
+        metric = str(gate["metric"]).strip()
+        if is_inference and not _LM_EVAL_METRIC_RE.match(metric):
+            raise constants.ValidationError(
+                "Protocol Config.accuracy_gate.metric must use "
+                "'<task>/<metric>[,<filter>]' format with no whitespace "
+                "(e.g. 'mmlu_pro/exact_match,custom-extract'), "
+                f"got {metric!r}")
+        gate["metric"] = metric
         gate.setdefault("relative_to", None)
         if not gate["is_relative"] and gate["relative_to"] is not None:
             raise constants.ValidationError(

@@ -32,7 +32,20 @@
         "config",
         "limit"
       ],
-      "description": "eval"
+      "additionalProperties": {},
+      "properties": {
+        "arms": {
+          "items": {
+            "additionalProperties": {},
+            "properties": {
+              "candidate_id": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "description": "eval (non-hc only; arms must not carry candidate_id — use hc accuracy submit instead)"
     },
     {
       "required": [
@@ -124,7 +137,7 @@
     "arms": {
       "type": "array",
       "minItems": 1,
-      "description": "bench, serve and eval: the servers to run, each with an optional container image (required and digest-pinned for `plugin` and `candidate_id` arms, and digest-pinned on every arm when there are two or more container arms; omitted when `isolated_container_jobs` is `false`) and optional plugin ref, registry patches, or Hillclimber `candidate_id`. A bench marks exactly one `baseline: true`; the others are compared with it. An eval has the baseline and the stack, the stack alone (with a recorded baseline or `baseline` object), or the baseline alone to record one.",
+      "description": "bench, serve and eval: the servers to run, each with an optional container image (required and digest-pinned for `plugin` and `candidate_id` arms, and digest-pinned on every arm when there are two or more container arms; omitted when `isolated_container_jobs` is `false`) and optional plugin ref, registry patches, or (on `bench` and `serve` only, never `eval`) Hillclimber `candidate_id`. A bench marks exactly one `baseline: true`; the others are compared with it. An eval has the baseline and the stack, the stack alone (with a recorded baseline or `baseline` object), or the baseline alone to record one.",
       "oneOf": [
         {
           "items": {

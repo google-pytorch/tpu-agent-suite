@@ -102,7 +102,7 @@ def get_latest_settled_accuracy(
     conn: sqlite3.Connection,
     candidate_id: int,
 ) -> bool | None:
-    """Return latest non-Null `passed_accuracy` on succeeded `Accuracy` jobs for `candidate_id`."""
+    """Return settled accuracy result for `candidate_id` (`False` if any settled run failed)."""
     row = db.exec_query(
         conn,
         "get_latest_settled_accuracy",
@@ -115,19 +115,18 @@ def get_latest_settled_accuracy(
     return bool(row["passed_accuracy"])
 
 
-def has_e2e_or_accuracy_in_flight(
+def has_e2e_in_flight(
     conn: sqlite3.Connection,
     *,
     candidate_id: int,
     champion_candidate_id: int | None,
 ) -> bool:
-    """Return True if candidate has Dispatched E2E/Accuracy or paired champion E2E job."""
+    """Return True if candidate has a Dispatched E2E job or paired champion E2E job."""
     own_row = db.exec_query(
         conn,
-        "has_dispatched_e2e_or_accuracy_job",
+        "has_dispatched_job_by_kind",
         candidate_id=candidate_id,
-        e2e_kind=constants.JobKind.E2E_BENCHMARK.value,
-        accuracy_kind=constants.JobKind.ACCURACY.value,
+        kind=constants.JobKind.E2E_BENCHMARK.value,
         status=constants.JobStatus.DISPATCHED.value,
     ).fetchone()
     if own_row is not None:
@@ -149,18 +148,65 @@ def has_e2e_or_accuracy_in_flight(
     return False
 
 
+def has_accuracy_in_flight(
+    conn: sqlite3.Connection,
+    *,
+    candidate_id: int,
+) -> bool:
+    """Return True if candidate has a Dispatched Accuracy job."""
+    return (db.exec_query(
+        conn,
+        "has_dispatched_job_by_kind",
+        candidate_id=candidate_id,
+        kind=constants.JobKind.ACCURACY.value,
+        status=constants.JobStatus.DISPATCHED.value,
+    ).fetchone() is not None)
+
+
+def has_e2e_or_accuracy_in_flight(
+    conn: sqlite3.Connection,
+    *,
+    candidate_id: int,
+    champion_candidate_id: int | None,
+) -> bool:
+    """Return True if candidate has Dispatched E2E/Accuracy or paired champion E2E job."""
+    return (has_e2e_in_flight(
+        conn,
+        candidate_id=candidate_id,
+        champion_candidate_id=champion_candidate_id,
+    ) or has_accuracy_in_flight(conn, candidate_id=candidate_id))
+
+
+def compute_accuracy_state(
+    conn: sqlite3.Connection,
+    *,
+    candidate_id: int,
+) -> constants.AccuracyState:
+    """Compute baseline-independent `AccuracyState` for `candidate_id`."""
+    if has_accuracy_in_flight(conn, candidate_id=candidate_id):
+        return constants.AccuracyState.IN_FLIGHT
+    acc = get_latest_settled_accuracy(conn, candidate_id)
+    if acc is True:
+        return constants.AccuracyState.PASSED
+    if acc is False:
+        return constants.AccuracyState.FAILED
+    return constants.AccuracyState.UNCHECKED
+
+
 def compute_candidate_state_and_prior_decisions(
     conn: sqlite3.Connection,
     *,
     campaign_row: Mapping[str, Any],
     candidate_row: Mapping[str, Any],
     baseline_measurement_override: int | None = None,
-) -> tuple[constants.CandidateState, int]:
-    """Compute `(state, prior_decisions_count)` in strict top-to-bottom precedence order."""
+) -> tuple[constants.BenchmarkState, constants.AccuracyState, int]:
+    """Compute `(benchmark_state, accuracy_state, prior_decisions_count)`."""
     campaign_id = int(campaign_row["id"])
     cand_id = int(candidate_row["id"])
     cand_sha = str(candidate_row["sha"])
     main_protocol_id = int(campaign_row["protocol"])
+
+    accuracy_state = compute_accuracy_state(conn, candidate_id=cand_id)
 
     b_row, explicit_override = resolve_reference_baseline(
         conn, campaign_row, baseline_measurement_override)
@@ -216,54 +262,43 @@ def compute_candidate_state_and_prior_decisions(
         ).fetchone()
         if b_cand_row is not None and git_ops.is_ancestor(
                 campaign_id, cand_sha, str(b_cand_row["sha"])):
-            return constants.CandidateState.PROMOTED, prior_decisions_count
+            return (constants.BenchmarkState.PROMOTED, accuracy_state,
+                    prior_decisions_count)
 
     # 2. Superseded.
     if candidate_row["superseded_by"] is not None:
-        return constants.CandidateState.SUPERSEDED, prior_decisions_count
+        return (constants.BenchmarkState.SUPERSEDED, accuracy_state,
+                prior_decisions_count)
 
     # 3. Abandoned.
     if candidate_row["abandoned_reason"] is not None:
-        return constants.CandidateState.ABANDONED, prior_decisions_count
+        return (constants.BenchmarkState.ABANDONED, accuracy_state,
+                prior_decisions_count)
 
-    # 4. E2E_In_Flight.
+    # 4. E2E_In_Flight (E2E jobs only; Accuracy in-flight is tracked independently).
     champ_for_flight = (b_subj_id if b_subj_id is not None else
                         (int(campaign_row["champion"])
                          if campaign_row["champion"] is not None else None))
-    if has_e2e_or_accuracy_in_flight(
+    if has_e2e_in_flight(
             conn,
             candidate_id=cand_id,
             champion_candidate_id=champ_for_flight,
     ):
-        return constants.CandidateState.E2E_IN_FLIGHT, prior_decisions_count
+        return (constants.BenchmarkState.E2E_IN_FLIGHT, accuracy_state,
+                prior_decisions_count)
 
     # 5. E2E decision ladder against B.
     if latest_e2e_dec is not None:
         verdict = constants.DecisionVerdict(latest_e2e_dec["verdict"])
         if verdict == constants.DecisionVerdict.WIN:
-            main_protocol = db.exec_query(
-                conn,
-                "get_protocol_by_id",
-                id=main_protocol_id,
-            ).fetchone()
-            assert main_protocol is not None and int(
-                main_protocol["has_accuracy_gate"]
-            ) == 1, (
-                f"main E2E protocol {main_protocol_id} must configure an accuracy_gate"
-            )
-            acc = get_latest_settled_accuracy(conn, cand_id)
-            if acc is True:
-                return (constants.CandidateState.E2E_PASSED,
-                        prior_decisions_count)
-            if acc is False:
-                return (constants.CandidateState.E2E_ACCURACY_FAILED,
-                        prior_decisions_count)
-            return (constants.CandidateState.E2E_PENDING_ACCURACY,
+            return (constants.BenchmarkState.E2E_WIN, accuracy_state,
                     prior_decisions_count)
         if verdict == constants.DecisionVerdict.VIABLE:
-            return constants.CandidateState.E2E_VIABLE, prior_decisions_count
+            return (constants.BenchmarkState.E2E_VIABLE, accuracy_state,
+                    prior_decisions_count)
         # Per spec, Neutral, Loss, and Invalid verdicts map to E2E_Regressed.
-        return constants.CandidateState.E2E_REGRESSED, prior_decisions_count
+        return (constants.BenchmarkState.E2E_REGRESSED, accuracy_state,
+                prior_decisions_count)
 
     # 6. Microbenchmark_In_Flight.
     micro_flight = db.exec_query(
@@ -274,8 +309,8 @@ def compute_candidate_state_and_prior_decisions(
         status=constants.JobStatus.DISPATCHED.value,
     ).fetchone()
     if micro_flight is not None:
-        return (constants.CandidateState.MICROBENCHMARK_IN_FLIGHT,
-                prior_decisions_count)
+        return (constants.BenchmarkState.MICROBENCHMARK_IN_FLIGHT,
+                accuracy_state, prior_decisions_count)
 
     # 7. Microbench_Passed / Microbench_Regressed.
     if latest_micro_dec is not None:
@@ -284,10 +319,11 @@ def compute_candidate_state_and_prior_decisions(
                 constants.DecisionVerdict.WIN,
                 constants.DecisionVerdict.VIABLE,
         ):
-            return (constants.CandidateState.MICROBENCH_PASSED,
+            return (constants.BenchmarkState.MICROBENCH_PASSED, accuracy_state,
                     prior_decisions_count)
-        return (constants.CandidateState.MICROBENCH_REGRESSED,
+        return (constants.BenchmarkState.MICROBENCH_REGRESSED, accuracy_state,
                 prior_decisions_count)
 
-    # 8. Untested.
-    return constants.CandidateState.UNTESTED, prior_decisions_count
+    # 8. Unbenchmarked.
+    return (constants.BenchmarkState.UNBENCHMARKED, accuracy_state,
+            prior_decisions_count)

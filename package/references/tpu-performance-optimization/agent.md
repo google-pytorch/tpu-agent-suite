@@ -160,7 +160,7 @@ Do not query for an op until this step is complete.
 
    Do **not** pass `sol_context` for forward-bench twin traces (1 layer per layer kind, multiple
    shapes in one profile): `sol_analyzer --e2e_gaps` expects separate **served** prefill and
-   decode XProf sessions of the full model (which `hill-climb.md` Step 6 sends). Pass
+   decode XProf sessions of the full model (which `hill-climb.md` Step 1b sends). Pass
    `sol_context` (e.g. `{"hf_config": "<path/to/config.json>", "hardware": "<chip>=<topology>", "tp": <tp>, "dp": <dp>, "ep": <ep>}`)
    only when the traces are separate served prefill and decode captures of the full model and the
    HF `config.json` and serving sharding are known. On `reported`, check every parquet exists and
@@ -369,12 +369,15 @@ one**, and say which regime every number belongs to.
      {{runtime}} hc candidate search --run-id <run_id>
      ```
 
-     `hc candidate search` returns each candidate's `hypotheses` list and computed `CandidateState`
-     (`Promoted` for wins; `E2E_Regressed`, `Microbench_Regressed`, or `E2E_Accuracy_Failed` for
-     losses; `Abandoned` or `Superseded` for retired attempts; plus `Untested` / `*_In_Flight` /
-     `*_Passed` / `E2E_Viable`). When you need the verdict and reason for a specific candidate,
-     query `{{runtime}} hc decision search --run-id <run_id> --candidate <id>` (bare `hc decision
-     search` returns measurement IDs without candidate IDs). Match prior hypotheses, candidates,
+     `hc candidate search` returns each candidate's `hypotheses` list and orthogonal derived states:
+     `benchmark_state` (`Promoted` for wins; `E2E_Regressed` or `Microbench_Regressed` for perf
+     losses; `Abandoned` or `Superseded` for retired attempts; plus `Unbenchmarked` / `*_In_Flight`
+     / `E2E_Win` / `E2E_Viable` / `Microbench_Passed`) and `accuracy_state` (`Accuracy_In_Flight` /
+     `Accuracy_Passed` / `Accuracy_Failed` / `Accuracy_Unchecked`; note that `Accuracy_Failed` still
+     counts as a losing attempt even when `benchmark_state` is `E2E_Win`). When you need the verdict
+     and reason for a specific candidate, query
+     `{{runtime}} hc decision search --run-id <run_id> --candidate <id>` (bare `hc decision search`
+     returns measurement IDs without candidate IDs). Match prior hypotheses, candidates,
      and decisions by target op / relayout edge and lever mechanism so promoted, open, refuted, and
      losing attempts are marked accurately.
 

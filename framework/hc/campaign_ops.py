@@ -36,32 +36,54 @@ SEALED_MANIFEST_FILENAME = "manifest.json"
 IMPORTED_BASELINE_TRIAL = "imported_baseline"
 
 
+def _list_dispatched_job_rows(
+    conn: sqlite3.Connection,
+    campaign_id: int,
+    *,
+    round_id: int | None = None,
+) -> list[sqlite3.Row]:
+    if round_id is not None:
+        return db.exec_query(
+            conn,
+            "list_round_dispatched_jobs",
+            campaign_id=campaign_id,
+            round_id=round_id,
+            status=constants.JobStatus.DISPATCHED.value,
+        ).fetchall()
+    return db.exec_query(
+        conn,
+        "list_dispatched_jobs",
+        campaign_id=campaign_id,
+        status=constants.JobStatus.DISPATCHED.value,
+    ).fetchall()
+
+
 def cancel_dispatched_jobs(
     conn: sqlite3.Connection,
     campaign_id: int,
     workspace: Path,
     run_id: str,
     telem: telemetry.TelemetryBuffer,
+    *,
+    round_id: int | None = None,
+    package: str | None = None,
 ) -> list[str]:
-    """Cancel remaining `Dispatched` jobs for `campaign_id` on campaign close."""
+    """Cancel remaining `Dispatched` jobs for `campaign_id` (optionally scoped to `round_id`)."""
     from framework.hc import jobs_ops
 
-    rows = db.exec_query(
-        conn,
-        "list_dispatched_jobs",
-        campaign_id=campaign_id,
-        status=constants.JobStatus.DISPATCHED.value,
-    ).fetchall()
+    rows = _list_dispatched_job_rows(conn, campaign_id, round_id=round_id)
     if not rows:
         return []
-    handled_ids = jobs_ops.cancel_live_jobs(conn, campaign_id, workspace,
-                                            run_id, telem)
-    rows = db.exec_query(
+    handled_ids = jobs_ops.cancel_live_jobs(
         conn,
-        "list_dispatched_jobs",
-        campaign_id=campaign_id,
-        status=constants.JobStatus.DISPATCHED.value,
-    ).fetchall()
+        campaign_id,
+        workspace,
+        run_id,
+        telem,
+        round_id=round_id,
+        package=package,
+    )
+    rows = _list_dispatched_job_rows(conn, campaign_id, round_id=round_id)
     if rows:
         with db.transaction(conn):
             for row in rows:
@@ -1022,6 +1044,7 @@ def finalize_campaign_close(
     telem: telemetry.TelemetryBuffer,
     round_id: int | None = None,
     closed_at: str | None = None,
+    package: str | None = None,
 ) -> tuple[str, list[str]]:
     """Mark `Campaigns` Closed first (unless already closed), cancel live jobs, and emit telemetry."""
     if closed_at is None:
@@ -1039,8 +1062,12 @@ def finalize_campaign_close(
     # Flush committed close (and any prior round.closed / hypothesis.promoted)
     # before live cancellation so a cancellation failure cannot discard them.
     telem.flush()
-    cancelled_jobs = cancel_dispatched_jobs(conn, campaign_id, workspace,
-                                            run_id, telem)
+    cancelled_jobs = cancel_dispatched_jobs(conn,
+                                            campaign_id,
+                                            workspace,
+                                            run_id,
+                                            telem,
+                                            package=package)
     return closed_at, cancelled_jobs
 
 
@@ -1049,13 +1076,25 @@ def close_campaign(
     *,
     run_id: str,
     workspace: Path,
+    package: str | None = None,
     abort: bool,
     telem: telemetry.TelemetryBuffer,
 ) -> dict[str, Any]:
     """Implement `runtime.py hc campaign close [--abort]`."""
+    from framework.hc import jobs_ops
+
     campaign = get_campaign_for_run(conn, run_id)
     campaign_id = int(campaign["id"])
     bind_telemetry(conn, telem, campaign_id)
+
+    jobs_ops.settle_campaign_jobs(
+        conn,
+        campaign_id=campaign_id,
+        workspace=workspace,
+        run_id=run_id,
+        package=package,
+        telem=telem,
+    )
 
     close_reason = (constants.CloseReason.ABORTED.value
                     if abort else constants.CloseReason.MANUAL.value)
@@ -1066,6 +1105,7 @@ def close_campaign(
         run_id=run_id,
         close_reason=close_reason,
         telem=telem,
+        package=package,
     )
     return {
         "campaign_id": campaign_id,

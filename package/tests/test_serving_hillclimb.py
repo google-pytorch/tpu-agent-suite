@@ -188,8 +188,8 @@ class TestServingLaneClusterFailures(unittest.TestCase):
         for phrase in (
                 "except as **MTP and precision in one failed bundle** and"
                 " **Online FP8 out of HBM at warmup** below say.",
-                "with `gpu_memory_utilization` set to the retry's value in"
-                " each entry of its `deployments` list",
+                "commit it as an `hc` candidate overriding"
+                " `--gpu-memory-utilization` in `__flags.json`",
         ):
             self.assertIn(phrase, self.text)
 
@@ -201,26 +201,36 @@ class TestServingLaneClusterFailures(unittest.TestCase):
             " (never edit another measurement's plan) and compare only the"
             " target points' cells.", self.text)
 
-    def test_bundle_eval_never_scores_its_own_baseline(self):
+    def test_bundle_eval_uses_hc_accuracy_submit_and_anchored_baseline(self):
+        # During an hc campaign, Step 4.6 uses sealed `hc accuracy submit`
+        # (anchored at `campaign set-baseline`) instead of unsealed
+        # `tpu-serving-bench action: eval`, avoiding duplicate mmlu_pro runs.
         for phrase in (
-                "as `export A=1 B=2 && ` before its serve command",
-                "first send a baseline-only eval"
-                " (`label: serving-r<round>-baseline-accuracy`, only the"
-                " `baseline: true` arm",
-                "pass that baseline arm's `{score, stderr, n, eval_cmd,"
-                " source}` as the `baseline` object in"
-                " `serving-r<round>-bundle-accuracy`",
+                "never via `tpu-serving-bench action: eval`, and with no"
+                " separate baseline-only eval because `hc` already anchored"
+                " baseline accuracy at `campaign set-baseline`",
+                "`{{runtime}} hc accuracy submit --run-id <run_id>"
+                " --candidate <bundle_cid>`",
+                "Step 7 reuses this settled `Accuracy_Passed` evaluation"
+                " instead of running `mmlu_pro` a second time",
         ):
             self.assertIn(phrase, self.text)
         pkg = _HILL_CLIMB_MD.parents[2]
         bench_agent = " ".join((pkg / "agents/tpu-serving-bench.md").read_text(
             encoding="utf-8").split())
+        bench_ref = " ".join(
+            (pkg / "references/tpu-serving-bench/agent.md").read_text(
+                encoding="utf-8").split())
         accuracy_ref = " ".join(
             (pkg / "references/tpu-serving-bench/accuracy.md").read_text(
                 encoding="utf-8").split())
         self.assertIn("`baseline: true` arm alone to record a baseline score",
                       bench_agent)
         self.assertIn("For a baseline-only eval (no stack arm)", accuracy_ref)
+        self.assertIn(
+            "If `action` is `\"eval\"`, return `invalid_input` directing the"
+            " caller to `{{runtime}} hc accuracy submit --run-id <run_id>"
+            " --candidate <cid>`", bench_ref)
 
     def test_cluster_resends_are_capped_across_lane_runs(self):
         self.assertIn(
@@ -232,17 +242,15 @@ class TestServingLaneClusterFailures(unittest.TestCase):
         # result that holds the arms that measured.
         for phrase in (
                 "`label: serving-r<round>` (wave 2: `serving-r<round>-w2`)",
-                "**companion request**, `label` the wave's label plus"
-                " `-<rank>`",
+                "single-arm request (`label` the wave's label plus `-<rank>`",
                 "Each re-send is its own request, labelled with the label of"
                 " the request it re-sends plus `-retry<n>`"
                 " (`serving-r<round>-retry1`, then `-retry2`), and saved as"
                 " its own request and result files",
                 "every label is unique in the run, so no request overwrites"
                 " another's result",
-                "each arm's read from the result that measured it",
-                "when no candidate is flags only, send only the companion"
-                " requests",
+                "reading each arm's `summary_json` from the result that"
+                " measured it",
         ):
             self.assertIn(phrase, self.text)
         self.assertNotIn("`label: serving-r<round>-<rank>`", self.text)
@@ -268,15 +276,12 @@ class TestServingLaneClusterFailures(unittest.TestCase):
 
     def test_no_five_candidate_budget_is_left(self):
         # The lane proposes at most 3 (step 1b); the pre-bundle wording of 5
-        # candidates and `1 + N` servers is gone from the doc and ledger.
+        # candidates and `1 + N` servers is gone.
         self.assertIn("tpu-sharding: up to 3 serving and layout candidates",
                       self.text)
+        self.assertIn("serving lane: <used>/3 server starts", self.text)
         self.assertNotIn("up to 5 serving", self.text)
         self.assertNotIn("did not fit the five", self.text)
-        ledger = (_HILL_CLIMB_MD.parent / "hill-climb" /
-                  "LEDGER-TEMPLATE.md").read_text()
-        self.assertNotIn("1 + N servers", ledger)
-        self.assertIn("lane total <used>/3", ledger)
 
     def test_startup_bisection_needs_an_engine_failure(self):
         self.assertIn(
@@ -333,14 +338,17 @@ class TestServingLaneBf16Parity(unittest.TestCase):
             "for the bundle, only after it beats `s-fast-stack-perf`",
             self.text)
 
-    def test_bundle_eval_uses_the_bundle_launch_and_its_own_label(self):
-        # In round 1 e2e/launch.sh does not exist yet, and step 7's label
-        # is `accuracy`.
+    def test_bundle_eval_uses_hc_accuracy_and_step6_skips_sealed_e2e_win(self):
+        # Step 4.6 routes bundle accuracy through `hc accuracy submit` (never
+        # stale recipes or `tpu-serving-bench action: eval`), and Step 6 skips
+        # re-running E2E when `<stack_cid>` already holds a sealed `E2E_Win`.
         self.assertIn(
-            "`label: serving-r<round>-bundle-accuracy`, with step 7's other"
-            " fields but the bundle's arm, `limit: 100`, and `vllm_server_cmd`"
-            " the full command the bundle was benched with", self.text)
-        self.assertIn("not `e2e/launch.sh`, which step 6 writes later",
+            "`{{runtime}} hc accuracy submit --run-id <run_id>"
+            " --candidate <bundle_cid>`", self.text)
+        self.assertIn("if `benchmark_state` is already `\"E2E_Win\"`",
+                      self.text)
+        self.assertIn("`E2E_Viable` or `E2E_Regressed`", self.text)
+        self.assertIn("`--trial e2e-r<round>` for both wave 1 and wave 2",
                       self.text)
 
     def test_bundle_without_a_benched_twin_is_judged_on_the_reference(self):
@@ -367,11 +375,12 @@ class TestServingLaneBf16Parity(unittest.TestCase):
         # The bundle's eval and needle report stay as the evidence for its
         # speculative members; the second check must not overwrite them.
         for phrase in (
-                "the eval as `label: serving-r<round>-drop-spec-accuracy`,"
-                " saved as `bench/serving-r<round>-drop-spec-accuracy.*.json`,"
-                " and the needle report as"
-                " `serving/<rank>-drop-spec/needle_report.json`.",
-                "save it as `bench/serving-r<round>-bundle-accuracy.*.json`",
+                "run sealed `hc accuracy submit --run-id <run_id>"
+                " --candidate <drop_spec_cid>` under a booked slot (instead"
+                " of `tpu-serving-bench action: eval`), and save its needle"
+                " report as `<work>/serving/<rank>-drop-spec/needle_report.json`.",
+                "`{{runtime}} hc accuracy submit --run-id <run_id>"
+                " --candidate <bundle_cid>`",
         ):
             self.assertIn(phrase, self.text)
 
@@ -397,8 +406,8 @@ class TestServingLaneBf16Parity(unittest.TestCase):
             "a candidate arm, a bisection step, an FP8 memory retry.",
             self.text)
         self.assertIn(
-            "bisection steps and FP8 memory retries, companion"
-            " requests included", self.text)
+            "captures, candidate arms, bisection steps, and FP8 memory retries",
+            self.text)
 
     def test_mixed_bundle_oom_goes_to_drop_speculative_after_one_retry(self):
         # Round 1: wave 1 takes 2 of the 3 starts. Retrying the bundle with
@@ -417,15 +426,15 @@ class TestServingLaneBf16Parity(unittest.TestCase):
 
     def test_retried_memory_utilization_reaches_the_kept_recipe(self):
         for phrase in (
-                "Launch it from a copy of the arm's `deployments_json` with"
-                " `gpu_memory_utilization` set to the retry's value in each"
-                " entry of its `deployments` list, saved as"
-                " `serving/<rank>-gmu085.deployments.json` (or `-gmu080`)",
-                "When the retried arm is kept, that copy is item 4's"
-                " `--deployments`, so the stack's recipe, step 6 and every"
-                " later round keep the lower value.",
-                "for an arm kept after an FP8 memory retry, the winner's"
-                " `deployments_json` is the retry's copy",
+                "set `--gpu-memory-utilization 0.85` (or `0.80`) in"
+                " `<worktree_path>/__flags.json`, and commit via"
+                " `hc candidate propose`",
+                "commit it as an `hc` candidate overriding"
+                " `--gpu-memory-utilization` in `__flags.json`",
+                "When the retried candidate is kept, its committed"
+                " `__flags.json` automatically carries the lower"
+                " `--gpu-memory-utilization` into Step 6, Step 7, and every"
+                " later round.",
         ):
             self.assertIn(phrase, self.text)
         # stack_recipe.py writes the copy's value over the source recipe's.
@@ -448,15 +457,14 @@ class TestServingLaneBf16Parity(unittest.TestCase):
 
     def test_main_request_puts_safe_twin_first_not_bundle_as_baseline(self):
         self.assertIn(
-            "Put `s-fast-stack-perf` first as `baseline: true` when it was"
+            "put `s-fast-stack-perf` first as `baseline: true` when it was"
             " proposed and is in the main request; otherwise, if"
-            " `s-fast-stack-bundle` is flags only alongside another"
-            " flags-only candidate, send `s-fast-stack-bundle` in its own"
-            " single-arm request (`label` the wave's label plus `-<rank>`,"
-            " `baseline: true`, same `server_args` and workload) so a bundle"
-            " failure cannot abort the other arms, and mark the first"
-            " remaining flags-only arm `baseline: true` only because the"
-            " request needs one", self.text)
+            " `s-fast-stack-bundle` rides alongside another candidate, send"
+            " `s-fast-stack-bundle` in its own single-arm request (`label` the"
+            " wave's label plus `-<rank>`, `baseline: true`, same"
+            " workload/plan) so a bundle failure cannot abort the other arms,"
+            " and mark the first remaining arm `baseline: true` only because"
+            " the request needs one", self.text)
         self.assertNotIn(
             "The first arm of the main request is `baseline: true` only"
             " because the request needs one", self.text)

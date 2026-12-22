@@ -199,7 +199,8 @@ this engine's procedure.
 When any arm specifies `candidate_id` (instead of `plugin` or `patches`):
 
 1. Check `{{runtime}} hc status --run-id <run_id>` before submitting any job; if `campaign_state`
-   is not `"Active"` or `"Unanchored"`, return `blocked` with that state.
+   is not `"Active"`, `"Unanchored"`, or `"Closed"`, return `blocked` with that state (read-only
+   `candidate_id` resolution works on `Closed` campaigns for post-climb verification).
 2. Resolve each `candidate_id` arm once:
 
    ```bash

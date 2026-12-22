@@ -44,6 +44,7 @@ WRAPPER_DONE_FILE = "wrapper_done.json"
 WRAPPER_CANCELLED_FILE = "wrapper_cancelled.json"
 WRAPPER_LOG_FILE = "wrapper.log"
 CLEANUP_LOCK_FILENAME = ".cleanup.lock"
+SWEEP_ALREADY_DONE = "Done"
 
 
 def new_sweep_job_id() -> str:
@@ -310,13 +311,24 @@ def _owned_servers_terminal(bench_dir: Path) -> bool:
     return True
 
 
-def cancel_sweep_wrapper(sweep_dir: Path) -> str:
-    """Terminate a detached sweep wrapper and clean up its child jobs; return `'Cancelled'` or `'Unknown'`."""
+def cancel_sweep_wrapper(sweep_dir: Path,
+                         *,
+                         preserve_done: bool = False) -> str:
+    """Terminate a detached sweep wrapper and clean up its child jobs.
+
+    Returns `'Cancelled'`, `'Unknown'`, or (when `preserve_done=True` and the
+    sweep finished writing `wrapper_done.json` before cancellation) `'Done'`.
+    """
     meta = jsonio.load_json_or_empty(sweep_dir / WRAPPER_META_FILE)
     spec = jsonio.load_json_or_empty(sweep_dir / WRAPPER_SPEC_FILE)
     alive = is_wrapper_alive(meta) if meta else False
     if alive is None:
         return "Unknown"
+    # Fast path: avoid taking the cleanup lock for an already-exited finished sweep.
+    if (preserve_done and not alive
+            and (sweep_dir / WRAPPER_DONE_FILE).is_file()
+            and not is_sweep_cancelled(sweep_dir)):
+        return SWEEP_ALREADY_DONE
 
     if alive:
         pid = int(meta["pid"])
@@ -341,6 +353,8 @@ def cancel_sweep_wrapper(sweep_dir: Path) -> str:
         with utils.path_lock(sweep_dir / CLEANUP_LOCK_FILENAME):
             if (sweep_dir / WRAPPER_CANCELLED_FILE).is_file():
                 return "Cancelled"
+            if preserve_done and (sweep_dir / WRAPPER_DONE_FILE).is_file():
+                return SWEEP_ALREADY_DONE
             cleaned = (run_inference_cleanup(spec, bench_dir)
                        and _owned_servers_terminal(bench_dir))
             if cleaned:

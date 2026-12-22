@@ -99,7 +99,7 @@ The central directory, shared by every workspace:
 │   ├── campaign.db                the SQLite coordination store across campaigns
 │   ├── logs/events_unscoped.jsonl rejections before a campaign is resolved
 │   ├── <campaign_id>/             each campaign's detached bare git repo, sealed scripts, sweeps, and logs/events.jsonl
-│   ├── sealed_jobs/<job_id>/      jobs hc.py submitted: their record, log, and write-once sealed/ outputs
+│   ├── sealed_jobs/<job_id>/      jobs runtime.py hc submitted: their record, log, and write-once sealed/ outputs
 │   └── runs/<run_id>/             per-run active_campaign_id pointers
 ├── sessions/<session_id>.json     which run each session used, and the context its hooks cached
 ├── sessions/workspaces/<hash>/    each workspace's `current_run_id` when installed as a zero-repo native plugin

@@ -304,13 +304,17 @@ def search_candidates(
     package: str | None = None,
     candidate_id: int | None = None,
     round_created: int | None = None,
-    state: str | None = None,
+    benchmark_state: str | None = None,
+    accuracy_state: str | None = None,
     baseline_measurement: int | None = None,
     diff_base: str | None = None,
     telem: telemetry.TelemetryBuffer,
 ) -> list[dict[str, Any]]:
     """Implement `runtime.py hc candidate search`."""
-    state_filter = _parse_opt_enum(constants.CandidateState, state, "state")
+    bench_filter = _parse_opt_enum(constants.BenchmarkState, benchmark_state,
+                                   "benchmark_state")
+    acc_filter = _parse_opt_enum(constants.AccuracyState, accuracy_state,
+                                 "accuracy_state")
     diff_base_enum = (_parse_opt_enum(constants.DiffBase, diff_base,
                                       "diff_base")
                       or constants.DiffBase.INITIAL)
@@ -356,23 +360,27 @@ def search_candidates(
                     conn, campaign, baseline_measurement)
             return []
 
-        matched: list[tuple[sqlite3.Row, constants.CandidateState, int]] = []
+        matched: list[tuple[sqlite3.Row, constants.BenchmarkState,
+                            constants.AccuracyState, int]] = []
         for row in rows:
-            c_state, prior_cnt = candidate_state.compute_candidate_state_and_prior_decisions(
-                conn,
-                campaign_row=campaign,
-                candidate_row=row,
-                baseline_measurement_override=baseline_measurement,
-            )
-            if state_filter is not None and c_state != state_filter:
+            b_state, a_state, prior_cnt = (
+                candidate_state.compute_candidate_state_and_prior_decisions(
+                    conn,
+                    campaign_row=campaign,
+                    candidate_row=row,
+                    baseline_measurement_override=baseline_measurement,
+                ))
+            if bench_filter is not None and b_state != bench_filter:
                 continue
-            matched.append((row, c_state, prior_cnt))
+            if acc_filter is not None and a_state != acc_filter:
+                continue
+            matched.append((row, b_state, a_state, prior_cnt))
 
         if not matched:
             return []
 
         broad = len(matched) > 1
-        ids_json = json.dumps([int(r["id"]) for r, _, _ in matched])
+        ids_json = json.dumps([int(r["id"]) for r, _, _, _ in matched])
         parents_by_cid = _group_rows(conn, "list_candidate_parents_for_ids",
                                      ids_json, "candidate_id")
         hyps_by_cid = _group_rows(conn,
@@ -389,7 +397,7 @@ def search_candidates(
                                                      base_cid)["sha"])
 
     results: list[dict[str, Any]] = []
-    for row, c_state, prior_cnt in matched:
+    for row, b_state, a_state, prior_cnt in matched:
         cid = int(row["id"])
         doc: dict[str, Any] = {
             "id":
@@ -414,7 +422,8 @@ def search_candidates(
         doc["superseded_by"] = row["superseded_by"]
         doc["abandoned_reason"] = (truncate_prose(row["abandoned_reason"])
                                    if broad else row["abandoned_reason"])
-        doc["state"] = c_state.value
+        doc["benchmark_state"] = b_state.value
+        doc["accuracy_state"] = a_state.value
         doc["prior_decisions_count"] = prior_cnt
 
         if candidate_id is not None and diff_base_sha is not None:

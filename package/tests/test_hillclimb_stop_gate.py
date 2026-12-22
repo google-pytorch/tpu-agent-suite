@@ -11,431 +11,241 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Tests for the hill-climb Stop gate hook and shared _hook_utils helpers."""
+"""Unit tests for the read-only `framework.hc`-backed hillclimb_stop_gate."""
 
 from __future__ import annotations
 
 import importlib.util
-import json
+import os
 import pathlib
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
-_HOOK_DIR = (pathlib.Path(__file__).resolve().parents[1] / "scripts" /
-             "tpu-agent")
-_SPEC = importlib.util.spec_from_file_location(
-    "hillclimb_stop_gate", _HOOK_DIR / "hillclimb_stop_gate.py")
-assert _SPEC is not None and _SPEC.loader is not None
-_GATE = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(_GATE)
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-_UTILS_SPEC = importlib.util.spec_from_file_location(
-    "_hook_utils", _HOOK_DIR / "_hook_utils.py")
-assert _UTILS_SPEC is not None and _UTILS_SPEC.loader is not None
-_UTILS = importlib.util.module_from_spec(_UTILS_SPEC)
-_UTILS_SPEC.loader.exec_module(_UTILS)
+_HOOK_PATH = (_REPO_ROOT / "package" / "scripts" / "tpu-agent" /
+              "hillclimb_stop_gate.py")
+_SPEC = importlib.util.spec_from_file_location("hillclimb_stop_gate",
+                                               _HOOK_PATH)
+assert _SPEC and _SPEC.loader
+gate = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(gate)
 
-
-def _write_gaps(path: pathlib.Path, *, continue_rec: bool,
-                gaps: list[dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({
-            "stopping_signal": {
-                "continue_recommended": continue_rec,
-            },
-            "ceilings": {
-                "achieved_pct_current_sol": 62.5,
-                "achieved_pct_target_sol": 50.8,
-            },
-            "e2e_biggest_gaps": gaps,
-        }),
-        encoding="utf-8",
-    )
+from framework.hc import db as hc_db  # noqa: E402
+from framework.hc import paths as hc_paths  # noqa: E402
 
 
-class HillclimbStopGateTest(unittest.TestCase):
+def _seed_campaign(
+    home: pathlib.Path,
+    *,
+    run_id: str,
+    state: str = "Active",
+    round_state: str | None = "Open",
+    add_open_hyp: bool = True,
+) -> int:
+    with mock.patch.dict(os.environ, {"TPU_AGENT_SUITE_HOME": str(home)}):
+        conn = hc_db.connect()
+        try:
+            with hc_db.transaction(conn):
+                pid = int(
+                    conn.execute(
+                        "INSERT INTO Protocols ("
+                        "workload_kind, compute_profile, primary_metric, "
+                        "primary_metric_unit, primary_metric_direction, "
+                        "primary_metric_statistic, min_replicates, "
+                        "min_win_percentage, noise_floor_percentage, "
+                        "has_accuracy_gate, exec_image) VALUES ("
+                        "'inference', 'p', 'output_tokens_per_s', 'tok/s', "
+                        "'higher_is_better', 'mean', 1, 1.0, 0.5, 0, "
+                        "'img@sha256:" + "0" * 64 + "')").lastrowid)
+                cid = int(
+                    conn.execute(
+                        "INSERT INTO Campaigns ("
+                        "name, owner, target_model, engine, accelerator, "
+                        "created_at, protocol, initial_version, state) VALUES ("
+                        "'c', 'o', 'm', 'vllm', 'tpu7x-8', "
+                        "'2026-12-16T00:00:00Z', ?, 0, ?)",
+                        (pid, state)).lastrowid)
+                cand_id = int(
+                    conn.execute(
+                        "INSERT INTO Candidates ("
+                        "campaign_id, sha, tree_sha, patch_sha, "
+                        "short_innovation, innovation) VALUES ("
+                        "?, 'a', 'b', 'c', 'init', 'init')",
+                        (cid, )).lastrowid)
+                conn.execute(
+                    "UPDATE Campaigns SET initial_version = ? WHERE id = ?",
+                    (cand_id, cid))
+                if round_state is not None:
+                    rid = int(
+                        conn.execute(
+                            "INSERT INTO Rounds ("
+                            "campaign, round_number, current_champion, state) "
+                            "VALUES (?, 1, ?, ?)",
+                            (cid, cand_id, round_state)).lastrowid)
+                    if add_open_hyp:
+                        hc_db.exec_query(
+                            conn,
+                            "insert_hypothesis",
+                            round_created=rid,
+                            lever_kind="kernel",
+                            target_scope="canonical_ops",
+                            short_claim="Fuse RMSNorm",
+                            state="Open",
+                            claim="Fuse RMSNorm",
+                        )
+            hc_paths.record_active_campaign(run_id, cid)
+            return cid
+        finally:
+            conn.close()
 
-    def _run_dir(self, home: pathlib.Path, run_id: str) -> pathlib.Path:
-        d = home / ".tpu-agent-suite" / "runs" / run_id / "artifacts"
-        d.mkdir(parents=True, exist_ok=True)
-        return d
 
-    def test_allows_error_stops_and_non_hillclimb_sessions(self):
-        with tempfile.TemporaryDirectory() as td:
-            home = pathlib.Path(td) / "home"
-            ws = pathlib.Path(td) / "ws"
-            state = pathlib.Path(td) / "state"
-            ws.mkdir()
-            state.mkdir()
+class TestHillclimbStopGate(unittest.TestCase):
+    """Read-only `framework.hc` Stop-gate behavior and cap tests."""
 
-            # Error stops belong to resume-after-quota.
-            res = _GATE.evaluate_stop(
-                {"termination": {
-                    "reason": "error",
-                    "error": "429"
-                }},
-                home_dir=home,
-                state_dir=state,
-            )
-            self.assertEqual(res["decision"], "allow")
-
-            # Generic `candidates/` dirs and read-only multi-trace gaps alone are allowed.
-            art = self._run_dir(home, "r-readonly")
-            (art / "candidates").mkdir()
-            _write_gaps(
-                art / "p1" / "sol_e2e_gaps.json",
-                continue_rec=True,
-                gaps=[{
-                    "rank": 1,
-                    "key": "gdn_prefill",
-                    "e2e_delta_pct": 8.1
-                }],
-            )
-            _write_gaps(
-                art / "p2" / "sol_e2e_gaps.json",
-                continue_rec=True,
-                gaps=[{
-                    "rank": 1,
-                    "key": "gdn_prefill",
-                    "e2e_delta_pct": 8.1
-                }],
-            )
-            payload = {
-                "context": {
-                    "run_id": "r-readonly",
-                    "workspace": str(ws)
-                }
-            }
-            self.assertEqual(
-                _GATE.evaluate_stop(payload, home_dir=home,
-                                    state_dir=state)["decision"],
-                "allow",
-            )
-
-            # Heuristics-only session WITHOUT sol_e2e_gaps.json must allow cleanly.
-            art_heur = self._run_dir(home, "r-heur-only")
-            (art_heur / "optimization-heuristics").mkdir()
-            self.assertEqual(
-                _GATE.evaluate_stop(
+    def test_allows_error_stops_and_runs_without_campaign(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp) / "home"
+            sdir = pathlib.Path(tmp) / "state"
+            sdir.mkdir()
+            r_active = "20261216T000000Z-000000000001"
+            _seed_campaign(home,
+                           run_id=r_active,
+                           state="Active",
+                           round_state="Open",
+                           add_open_hyp=True)
+            with mock.patch.dict(os.environ,
+                                 {"TPU_AGENT_SUITE_HOME": str(home)}):
+                for term in (
                     {
-                        "context": {
-                            "run_id": "r-heur-only",
-                            "workspace": str(ws),
-                        }
+                        "reason": "error"
                     },
-                    home_dir=home,
-                    state_dir=state,
-                )["decision"],
-                "allow",
-            )
+                    {
+                        "reason": "USER_CANCELED"
+                    },
+                    {
+                        "reason": "TERMINATION_REASON_USER_CANCELED"
+                    },
+                    {
+                        "reason": "TERMINATION_REASON_ERROR"
+                    },
+                    {
+                        "error": "quota exhausted"
+                    },
+                ):
+                    self.assertEqual(
+                        gate.evaluate_stop(
+                            {
+                                "termination": term,
+                                "context": {
+                                    "run_id": r_active,
+                                    "conversation_id": "conv-err",
+                                },
+                            },
+                            state_dir=sdir)["decision"],
+                        "allow",
+                        msg=f"term={term}",
+                    )
+                self.assertEqual(
+                    gate.evaluate_stop(
+                        {
+                            "context": {
+                                "run_id": "20261216T000000Z-000000000002"
+                            }
+                        },
+                        state_dir=sdir)["decision"],
+                    "allow",
+                )
 
-            # Active `optimization-heuristics/` round paired with sol_e2e_gaps
-            # (`continue_recommended=True`) triggers a retry.
-            (art / "optimization-heuristics").mkdir()
-            r_heur = _GATE.evaluate_stop(payload,
-                                         home_dir=home,
-                                         state_dir=state)
-            self.assertEqual(r_heur["decision"], "retry")
-            self.assertIn("hill-climb/<job-id>/ledger.md", r_heur["reason"])
-            self.assertNotIn("**Step:** blocked", r_heur["reason"])
+    def test_allows_closed_blocked_and_idle_campaigns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp) / "home"
+            sdir = pathlib.Path(tmp) / "state"
+            sdir.mkdir()
+            r_closed = "20261216T000000Z-000000000003"
+            r_blocked = "20261216T000000Z-000000000004"
+            r_idle = "20261216T000000Z-000000000005"
+            _seed_campaign(home, run_id=r_closed, state="Closed")
+            _seed_campaign(home, run_id=r_blocked, state="Blocked")
+            _seed_campaign(home,
+                           run_id=r_idle,
+                           state="Active",
+                           round_state="Progressed",
+                           add_open_hyp=False)
+            with mock.patch.dict(os.environ,
+                                 {"TPU_AGENT_SUITE_HOME": str(home)}):
+                for rid in (r_closed, r_blocked, r_idle):
+                    self.assertEqual(
+                        gate.evaluate_stop({"context": {
+                            "run_id": rid
+                        }},
+                                           state_dir=sdir)["decision"],
+                        "allow",
+                        msg=rid,
+                    )
 
-    def test_retries_active_tpu_sharding_round_with_open_gaps(self):
-        # The sharding round's artifact dir after the rename is `tpu-sharding`.
-        with tempfile.TemporaryDirectory() as td:
-            home = pathlib.Path(td) / "home"
-            ws = pathlib.Path(td) / "ws"
-            state = pathlib.Path(td) / "state"
-            ws.mkdir()
-            state.mkdir()
-            art = self._run_dir(home, "r-sharding")
-            _write_gaps(
-                art / "p1" / "sol_e2e_gaps.json",
-                continue_rec=True,
-                gaps=[{
-                    "rank": 1,
-                    "key": "gdn_prefill",
-                    "e2e_delta_pct": 8.1
-                }],
-            )
+    def test_nudges_active_campaign_up_to_cap_without_settling_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp) / "home"
+            sdir = pathlib.Path(tmp) / "state"
+            sdir.mkdir()
+            r_active = "20261216T000000Z-000000000006"
+            cid = _seed_campaign(home,
+                                 run_id=r_active,
+                                 state="Active",
+                                 round_state="Open",
+                                 add_open_hyp=True)
             payload = {
                 "context": {
-                    "run_id": "r-sharding",
-                    "workspace": str(ws)
-                }
-            }
-            self.assertEqual(
-                _GATE.evaluate_stop(payload, home_dir=home,
-                                    state_dir=state)["decision"], "allow")
-            (art / "tpu-sharding").mkdir()
-            self.assertEqual(
-                _GATE.evaluate_stop(payload, home_dir=home,
-                                    state_dir=state)["decision"], "retry")
-
-    def test_retries_hillclimb_without_ledger_then_caps_nudges(self):
-        with tempfile.TemporaryDirectory() as td:
-            home = pathlib.Path(td) / "home"
-            ws = pathlib.Path(td) / "ws"
-            state = pathlib.Path(td) / "state"
-            ws.mkdir()
-            state.mkdir()
-            art = self._run_dir(home, "r-hc")
-            (art / "hillclimb").mkdir()
-            payload = {
-                "context": {
-                    "run_id": "r-hc",
-                    "workspace": str(ws),
+                    "run_id": r_active,
                     "conversation_id": "conv-1",
                 }
             }
-            r1 = _GATE.evaluate_stop(payload, home_dir=home, state_dir=state)
+            with (
+                    mock.patch.dict(os.environ,
+                                    {"TPU_AGENT_SUITE_HOME": str(home)}),
+                    mock.patch(
+                        "framework.hc.jobs_ops.settle_campaign_jobs",
+                        side_effect=AssertionError("must not settle jobs")),
+            ):
+                r1 = gate.evaluate_stop(payload, state_dir=sdir)
+                r2 = gate.evaluate_stop(payload, state_dir=sdir)
+                r3 = gate.evaluate_stop(payload, state_dir=sdir)
             self.assertEqual(r1["decision"], "retry")
+            self.assertIn(f"campaign {cid}", r1["reason"])
+            self.assertIn("Fuse RMSNorm", r1["reason"])
+            self.assertIn("hc round close", r1["reason"])
             self.assertIn("nudge 1 of 2", r1["reason"])
-            # Without sol_e2e_gaps*.json present, reason must not mention sol_analyzer.
-            self.assertNotIn("sol_analyzer", r1["reason"])
-            self.assertIn("<MODEL_DIR>/hill-climb/<job-id>/ledger.md",
-                          r1["reason"])
-
-            r2 = _GATE.evaluate_stop(payload, home_dir=home, state_dir=state)
             self.assertEqual(r2["decision"], "retry")
             self.assertIn("nudge 2 of 2", r2["reason"])
-
-            r3 = _GATE.evaluate_stop(payload, home_dir=home, state_dir=state)
             self.assertEqual(r3["decision"], "allow")
 
-    def test_allows_only_genuine_blocked_reason_not_placeholders_or_done(self):
-        with tempfile.TemporaryDirectory() as td:
-            home = pathlib.Path(td) / "home"
-            ws = pathlib.Path(td) / "ws"
-            state = pathlib.Path(td) / "state"
-            ws.mkdir()
-            state.mkdir()
-            ledger = ws / ".work" / "model" / "hill-climb" / "j-1" / "ledger.md"
-            ledger.parent.mkdir(parents=True)
-            row = (
-                "## The list\n"
-                "| rank | gap | op / block | gap ms | e2e % | route | review | status | closed % | gain % | class + artifact | file |\n"
-                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-                "| 1 | moe_comm_in | all-gather | 100 | 20 | code | — | open | | | | g1.md |\n"
-            )
-            # Placeholder `Blocked: —`, `Blocked: none yet`, or `Step: done` must NOT bypass open rows.
-            for idx, now_block in enumerate([
-                    "## Now\n- **Step:** 4 gap 1\n- **Blocked:** —\n\n",
-                    "## Now\n- **Step:** 4 gap 1\n- **Blocked:** none yet\n\n",
-                    "## Now\n- **Step:** done\n- **Blocked:** none\n\n",
-            ]):
-                ledger.write_text("# hill-climb ledger\n\n" + now_block + row,
-                                  encoding="utf-8")
-                payload = {
-                    "context": {
-                        "run_id": f"r-ph-{idx}",
-                        "workspace": str(ws),
-                        "conversation_id": f"conv-ph-{idx}",
-                    }
-                }
-                res = _GATE.evaluate_stop(payload,
-                                          home_dir=home,
-                                          state_dir=state)
-                self.assertEqual(res["decision"], "retry")
-
-            # Genuine blocker reason allows exit cleanly.
-            ledger.write_text(
-                "# hill-climb ledger\n\n"
-                "## Now\n"
-                "- **Step:** blocked\n"
-                "- **Blocked:** cold-host quota exhausted\n\n" + row,
-                encoding="utf-8",
-            )
-            payload = {
-                "context": {
-                    "run_id": "r-blk",
-                    "workspace": str(ws),
-                    "conversation_id": "conv-blk",
-                }
-            }
-            res = _GATE.evaluate_stop(payload, home_dir=home, state_dir=state)
-            self.assertEqual(res["decision"], "allow")
-
-    def test_enforces_2pct_actionable_gap_threshold(self):
-        with tempfile.TemporaryDirectory() as td:
-            home = pathlib.Path(td) / "home"
-            ws = pathlib.Path(td) / "ws"
-            state = pathlib.Path(td) / "state"
-            ws.mkdir()
-            state.mkdir()
-            art = self._run_dir(home, "r-2pct")
-            _write_gaps(
-                art / "sol" / "sol_e2e_gaps.json",
-                continue_rec=True,
-                gaps=[
+            # Between rounds (no Open round, but Open hypotheses remain): still retries
+            # and advises `hc round open` rather than closing an open round.
+            r_between = "20261216T000000Z-000000000007"
+            _seed_campaign(home,
+                           run_id=r_between,
+                           state="Active",
+                           round_state="Progressed",
+                           add_open_hyp=True)
+            with mock.patch.dict(os.environ,
+                                 {"TPU_AGENT_SUITE_HOME": str(home)}):
+                rb = gate.evaluate_stop(
                     {
-                        "rank": 1,
-                        "key": "gdn_recurrence",
-                        "e2e_delta_pct": 2.7
+                        "context": {
+                            "run_id": r_between,
+                            "conversation_id": "conv-between",
+                        }
                     },
-                ],
-            )
-            ledger = ws / ".work" / "m" / "hill-climb" / "j-1" / "ledger.md"
-            ledger.parent.mkdir(parents=True)
-            ledger.write_text(
-                "## Now\n- **Step:** 4 gap 1\n- **Blocked:** —\n\n"
-                "## The list\n"
-                "| rank | gap | op / block | gap ms | e2e % | route | review | status | closed % | gain % | class + artifact | file |\n"
-                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-                "| 1 | moe_comm_in | ep | 20 | 12 | code | pass | ab | | | ceiling: hw floor | g1.md |\n",
-                encoding="utf-8",
-            )
-            payload = {
-                "context": {
-                    "run_id": "r-2pct",
-                    "workspace": str(ws),
-                    "conversation_id": "conv-2pct",
-                }
-            }
-            res = _GATE.evaluate_stop(payload, home_dir=home, state_dir=state)
-            self.assertEqual(res["decision"], "retry")
-            self.assertIn("gdn_recurrence", res["reason"])
-            self.assertIn(">= 2.0%", res["reason"])
-
-    def test_recognizes_terminal_class_column_and_strict_key_match(self):
-        with tempfile.TemporaryDirectory() as td:
-            home = pathlib.Path(td) / "home"
-            ws = pathlib.Path(td) / "ws"
-            state = pathlib.Path(td) / "state"
-            ws.mkdir()
-            state.mkdir()
-            art = self._run_dir(home, "r-cls")
-            _write_gaps(
-                art / "sol" / "sol_e2e_gaps.json",
-                continue_rec=True,
-                gaps=[
-                    {
-                        "rank": 1,
-                        "key": "gdn_attn_prefill",
-                        "e2e_delta_pct": 8.0
-                    },
-                    {
-                        "rank": 2,
-                        "key": "moe_comm_in",
-                        "e2e_delta_pct": 12.0
-                    },
-                ],
-            )
-            ledger = ws / ".work" / "m" / "j-1" / "hill-climb" / "ledger.md"
-            ledger.parent.mkdir(parents=True)
-            # Short key `attn` must NOT match `gdn_attn_prefill`, while
-            # `class + artifact` terminal prefix `ceiling:` closes `moe_comm_in`.
-            ledger.write_text(
-                "## Now\n- **Step:** 4 gap 1\n- **Blocked:** none\n\n"
-                "## The list\n"
-                "| rank | gap | op / block | gap ms | e2e % | route | review | status | closed % | gain % | class + artifact | file |\n"
-                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-                "| 1 | attn | attn | 10 | 5 | kernel | pass | done | | | refuted: no win | g1.md |\n"
-                "| 2 | moe_comm_in | ep | 20 | 12 | code | pass | ab | | | ceiling: hw floor | g2.md |\n",
-                encoding="utf-8",
-            )
-            payload = {"context": {"run_id": "r-cls", "workspace": str(ws)}}
-            res = _GATE.evaluate_stop(payload, home_dir=home, state_dir=state)
-            self.assertEqual(res["decision"], "retry")
-            self.assertIn("gdn_attn_prefill", res["reason"])
-            self.assertNotIn("moe_comm_in", res["reason"])
-
-            # Once `gdn_attn_prefill` itself has a terminal class, allow cleanly.
-            ledger.write_text(
-                ledger.read_text(encoding="utf-8") +
-                "| 3 | gdn_attn_prefill | gdn | 15 | 8 | kernel | pass | ab | | | floor: at SoL | g3.md |\n",
-                encoding="utf-8",
-            )
-            res2 = _GATE.evaluate_stop(payload, home_dir=home, state_dir=state)
-            self.assertEqual(res2["decision"], "allow")
-
-    def test_bounded_walk_prunes_git_dirs(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            git_ledger = root / ".git" / "hill-climb" / "ledger.md"
-            git_ledger.parent.mkdir(parents=True)
-            git_ledger.write_text("ignored", encoding="utf-8")
-            self.assertEqual(
-                list(_UTILS.iter_bounded_files(root, "ledger.md")), [])
-            self.assertFalse(_UTILS.has_bounded_dir(root, ("hill-climb", )))
-
-    def test_roofline_only_dir_allows_and_phase_keys_isolate_nudges(self):
-        with tempfile.TemporaryDirectory() as td:
-            home = pathlib.Path(td) / "home"
-            ws = pathlib.Path(td) / "ws"
-            state = pathlib.Path(td) / "state"
-            ws.mkdir()
-            state.mkdir()
-            art = self._run_dir(home, "r-phase")
-            (art / "hillclimb" / "roofline").mkdir(parents=True)
-            (art / "hillclimb" / "roofline" / "sol_e2e_sweep.json").write_text(
-                "{}", encoding="utf-8")
-            payload = {
-                "context": {
-                    "run_id": "r-phase",
-                    "workspace": str(ws),
-                    "conversation_id": "conv-phase",
-                }
-            }
-            # Phase-2a roofline alone before sol_e2e_gaps / ledger must allow.
-            self.assertEqual(
-                _GATE.evaluate_stop(payload, home_dir=home,
-                                    state_dir=state)["decision"],
-                "allow",
-            )
-            # Exhaust pre-SoL nudges on hill-climb/ without sol_e2e_gaps.json.
-            (art / "hill-climb").mkdir()
-            self.assertEqual(
-                _GATE.evaluate_stop(payload, home_dir=home,
-                                    state_dir=state)["decision"],
-                "retry",
-            )
-            self.assertEqual(
-                _GATE.evaluate_stop(payload, home_dir=home,
-                                    state_dir=state)["decision"],
-                "retry",
-            )
-            self.assertEqual(
-                _GATE.evaluate_stop(payload, home_dir=home,
-                                    state_dir=state)["decision"],
-                "allow",
-            )
-            # Once sol_e2e_gaps.json lands, post-SoL gate gets fresh nudges.
-            _write_gaps(
-                art / "tpu-diagnostics" / "sol_e2e_gaps.json",
-                continue_rec=True,
-                gaps=[{
-                    "rank": 1,
-                    "key": "moe_permute",
-                    "e2e_delta_pct": 8.44,
-                    "lever_hint": "code",
-                }],
-            )
-            res = _GATE.evaluate_stop(payload, home_dir=home, state_dir=state)
-            self.assertEqual(res["decision"], "retry")
-            self.assertIn("moe_permute", res["reason"])
-
-    def test_parses_alphanumeric_ranks_and_sol_gaps_section(self):
-        with tempfile.TemporaryDirectory() as td:
-            ledger = pathlib.Path(td) / "ledger.md"
-            ledger.write_text(
-                "## Now\n- **Step:** 4/6\n- **Blocked:** none\n\n"
-                "## The list\n"
-                "| rank | gap | op / block | status | class + artifact |\n"
-                "| --- | --- | --- | --- | --- |\n"
-                "| A | capacity | mns | win | win: +13% |\n"
-                "| A0 | skip_padded | moe | open | |\n\n"
-                "## sol_gaps (baseline)\n"
-                "| key | e2e % | route | status |\n"
-                "| --- | --- | --- | --- |\n"
-                "| moe_permute | 8.44 | code | open |\n",
-                encoding="utf-8",
-            )
-            parsed = _UTILS.parse_ledger_files([ledger])
-            self.assertTrue(parsed.found_any)
-            self.assertIn("capacity", parsed.terminal_keys)
-            self.assertIn("skip_padded", parsed.open_gaps)
-            self.assertIn("moe_permute", parsed.open_gaps)
+                    state_dir=sdir)
+            self.assertEqual(rb["decision"], "retry")
+            self.assertIn("Fuse RMSNorm", rb["reason"])
+            self.assertIn("hc round open", rb["reason"])
+            self.assertNotIn("closing the open round", rb["reason"])
 
 
 if __name__ == "__main__":

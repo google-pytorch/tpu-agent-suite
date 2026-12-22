@@ -154,22 +154,29 @@ class HypothesisState(enum.StrEnum):
     REFUTED = "Refuted"
 
 
-class CandidateState(enum.StrEnum):
-    """Derived lifecycle states of a candidate implementation."""
+class BenchmarkState(enum.StrEnum):
+    """Derived lifecycle and benchmarking states of a candidate."""
 
     PROMOTED = "Promoted"
     SUPERSEDED = "Superseded"
     ABANDONED = "Abandoned"
     E2E_IN_FLIGHT = "E2E_In_Flight"
-    E2E_PASSED = "E2E_Passed"
-    E2E_ACCURACY_FAILED = "E2E_Accuracy_Failed"
-    E2E_PENDING_ACCURACY = "E2E_Pending_Accuracy"
+    E2E_WIN = "E2E_Win"
     E2E_VIABLE = "E2E_Viable"
     E2E_REGRESSED = "E2E_Regressed"
     MICROBENCHMARK_IN_FLIGHT = "Microbenchmark_In_Flight"
     MICROBENCH_PASSED = "Microbench_Passed"
     MICROBENCH_REGRESSED = "Microbench_Regressed"
-    UNTESTED = "Untested"
+    UNBENCHMARKED = "Unbenchmarked"
+
+
+class AccuracyState(enum.StrEnum):
+    """Derived baseline-independent accuracy gate states of a candidate."""
+
+    IN_FLIGHT = "Accuracy_In_Flight"
+    PASSED = "Accuracy_Passed"
+    FAILED = "Accuracy_Failed"
+    UNCHECKED = "Accuracy_Unchecked"
 
 
 class JobKind(enum.StrEnum):

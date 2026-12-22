@@ -164,17 +164,47 @@ the evidence behind it, and `experiment.md` beside it is a readable view (a
 table of hypotheses with their status, then a timeline). Read `experiment.md`
 to see what a session tried and what it found.
 
-Compute jobs started by a run are tracked, and any still active when the
-session ends are cancelled by the package's `SessionEnd` hook -- or, for a
-session that was killed rather than ended, about two minutes later, or when
-the next session starts at the latest. Serving jobs
-submitted with `--serve` are exempt, so a service outlives the session that
-started it -- it keeps its accelerators until you stop it with `compute job
-cancel`, or clear the whole run with `compute job reap --include-serving`
-(cluster-level admission bounds like Kueue `declared_duration_minutes` still
-apply on top). To cancel or inspect a job manually, use the compute CLI
-documented in
+Compute jobs started by a run (including active hill-climbing serving sweeps)
+are tracked, and any still active when the session ends are cancelled by the
+package's `SessionEnd` hook -- or, for a session that was killed rather than
+ended, about two minutes later, or when the next session starts at the latest.
+Serving jobs submitted with `--serve` are exempt, so a service outlives the
+session that started it -- it keeps its accelerators until you stop it with
+`compute job cancel`, or clear the whole run with
+`compute job reap --include-serving` (cluster-level admission bounds like Kueue
+`declared_duration_minutes` still apply on top). To cancel or inspect a job
+manually, use the compute CLI documented in
 [`framework/compute/README.md`](https://github.com/google-pytorch/tpu-agent-suite/blob/main/framework/compute/README.md#command-reference).
+
+### Hill-climbing campaigns
+
+Iterative optimization campaigns (`tpu-agent` hill-climbing) store their
+campaign database, detached bare Git lineage repository, sealed evaluation
+scripts, and write-once job outputs under `~/.tpu-agent-suite/campaigns/`
+(protected from direct agent edits). Editable candidate checkouts live under
+`<workspace>/worktrees/wt-<N>/`, and final summaries (`FINAL.md`, exported
+patches) land in `~/.tpu-agent-suite/runs/<run_id>/artifacts/`.
+
+You can inspect or control the active campaign from a terminal with
+`runtime.py hc` (run from the campaign workspace so it finds the active run ID,
+or pass `--run-id <run_id>`):
+
+```bash
+# Substitute your installed package name if using e.g. tpu-agent-suite-experimental@<version>.
+RUNTIME=(python3 "$HOME/.tpu-agent-suite/packages/tpu-agent-suite@<version>/framework/runtime.py")
+"${RUNTIME[@]}" hc status
+"${RUNTIME[@]}" hc candidate search
+"${RUNTIME[@]}" hc decision search
+"${RUNTIME[@]}" hc job logs <job_id>
+"${RUNTIME[@]}" hc job artifacts <job_id>
+"${RUNTIME[@]}" hc campaign unblock          # resume a Blocked campaign
+"${RUNTIME[@]}" hc campaign close [--abort]  # cancel in-flight jobs and close
+```
+
+Running `"${RUNTIME[@]}" purge-data` removes stored runs, sessions, and
+`~/.tpu-agent-suite/campaigns/` after confirmation. See
+[`framework/hc/README.md`](https://github.com/google-pytorch/tpu-agent-suite/blob/main/framework/hc/README.md)
+for the complete CLI reference.
 
 ---
 

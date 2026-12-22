@@ -175,8 +175,9 @@ class TestRoundHypothesisCandidateAndReviewOps(_helpers.HcCliTestCase):
         for bad_cid in ("1", "2", "3"):
             self.assertNotEqual(
                 self._run_hc("candidate", "abandon", bad_cid, "nope")[0], 0)
-        self.assertEqual(
-            self._run_hc("candidate", "abandon", "4", "Timeout")[0], 0)
+        rc_ab, out_ab = self._run_hc("candidate", "abandon", "4", "Timeout")
+        self.assertEqual(rc_ab, 0)
+        self.assertEqual(json.loads(out_ab)["benchmark_state"], "Abandoned")
         wid_sup, _ = self._prepare_wt("2")
         self.assertNotEqual(
             self._run_hc("candidate", "propose", "--worktree", wid_sup,

@@ -25,10 +25,6 @@ Subcommands (selected via flags):
     prefill_heavy), run `tpu_hlo_dag` compiler-DAG attribution, combine by
     steady-state step mix (f_mix vs 1 - f_mix, with ragged decode ops weighted
     at 100%), and emit ranked `e2e_biggest_gaps` JSON.
-
-  --gap_ledger:
-    Aggregate one or more `sol_e2e_gaps*.json` passes (plus optional
-    `ledger.md` statuses and `--action` notes) into `e2e_gap_closure.{json,md}`.
 """
 
 from __future__ import annotations
@@ -47,15 +43,13 @@ if _SELF_DIR not in sys.path:
 import e2e_format  # noqa: E402
 import e2e_gaps  # noqa: E402
 import e2e_sweep  # noqa: E402
-import gap_ledger  # noqa: E402
 import hw_config  # noqa: E402
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=(
-        "Deterministic TPU E2E sharding/precision sweep (--e2e_sweep), "
-        "multi-phase XProf gap ranker (--e2e_gaps), and campaign gap closure "
-        "ledger (--gap_ledger)."))
+        "Deterministic TPU E2E sharding/precision sweep (--e2e_sweep) and "
+        "multi-phase XProf gap ranker (--e2e_gaps)."))
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument(
         "--e2e_sweep",
@@ -67,12 +61,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help=("Combine local prefill/decode/mixed .xplane.pb traces into "
               "ranked E2E gaps."),
-    )
-    mode.add_argument(
-        "--gap_ledger",
-        action="store_true",
-        help=("Aggregate multiple sol_e2e_gaps*.json passes into "
-              "e2e_gap_closure.{json,md}."),
     )
     p.add_argument(
         "--hf_config",
@@ -182,49 +170,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="Write structured JSON output to this path.",
     )
-    p.add_argument(
-        "--scan_dir",
-        action="append",
-        default=[],
-        help=("Artifact directory to scan for sol_e2e_gaps*.json passes "
-              "(--gap_ledger; repeatable)."),
-    )
-    p.add_argument(
-        "--gap_pass",
-        action="append",
-        default=[],
-        help=("Explicit pass `label=path/to/sol_e2e_gaps.json` in order "
-              "(--gap_ledger; repeatable)."),
-    )
-    p.add_argument(
-        "--action",
-        action="append",
-        default=[],
-        help=("Annotate an op attack `op_key=description` "
-              "(--gap_ledger; repeatable)."),
-    )
-    p.add_argument(
-        "--out_dir",
-        default="",
-        help=("Output directory for e2e_gap_closure.{json,md} "
-              "(--gap_ledger)."),
-    )
-    p.add_argument(
-        "--md_out",
-        default="",
-        help="Optional explicit Markdown output path (--gap_ledger).",
-    )
-    p.add_argument(
-        "--min_gap_pct",
-        type=float,
-        default=gap_ledger.DEFAULT_MIN_GAP_PCT,
-        help="Minimum E2E %% threshold for significant gaps (--gap_ledger).",
-    )
-    p.add_argument(
-        "--title",
-        default="",
-        help="Optional title for the gap closure ledger (--gap_ledger).",
-    )
     return p.parse_args(argv)
 
 
@@ -263,83 +208,8 @@ def _write_json(path: str, payload: dict[str, object]) -> None:
     print(f"wrote {path}")
 
 
-def _enclosing_artifacts_dir(json_out_path: str) -> pathlib.Path:
-    """Finds the enclosing `artifacts` root for auto-refreshing the ledger."""
-    p = pathlib.Path(json_out_path).resolve()
-    for parent in p.parents:
-        if parent.name == "artifacts":
-            return parent
-    return p.parent
-
-
-def _auto_refresh_gap_ledger(json_out_path: str) -> None:
-    """Best-effort refresh of `e2e_gap_closure.{json,md}` in the run root."""
-    if not json_out_path:
-        return
-    try:
-        artifacts_dir = _enclosing_artifacts_dir(json_out_path)
-        gap_ledger.refresh_run_gap_ledger(
-            [artifacts_dir],
-            out_dirs=[artifacts_dir],
-            force=False,
-        )
-    except Exception:  # noqa: BLE001 — never fail --e2e_gaps on ledger refresh.
-        pass
-
-
-def _run_gap_ledger(args: argparse.Namespace) -> int:
-    explicit_passes: list[tuple[str, pathlib.Path]] | None = None
-    if args.gap_pass:
-        explicit_passes = []
-        for idx, spec in enumerate(args.gap_pass, start=1):
-            if "=" in spec:
-                label, raw_path = spec.split("=", 1)
-            else:
-                label, raw_path = f"pass_{idx}", spec
-            explicit_passes.append((label.strip(), pathlib.Path(raw_path)))
-
-    scan_roots = [pathlib.Path(d) for d in args.scan_dir]
-    if not explicit_passes and not scan_roots:
-        print(
-            "ERROR: --gap_ledger requires --scan_dir or --gap_pass.",
-            file=sys.stderr,
-        )
-        return 2
-
-    actions: dict[str, list[str]] = {}
-    for raw in args.action:
-        if "=" not in raw:
-            continue
-        k, note = raw.split("=", 1)
-        actions.setdefault(k.strip(), []).append(note.strip())
-
-    out_dirs = [pathlib.Path(args.out_dir)] if args.out_dir else []
-    report = gap_ledger.refresh_run_gap_ledger(
-        scan_roots,
-        out_dirs=out_dirs,
-        explicit_passes=explicit_passes,
-        actions=actions or None,
-        min_gap_pct=args.min_gap_pct,
-        title=args.title,
-        json_path=args.json_out or None,
-        md_path=args.md_out or None,
-        force=True,
-    )
-    if report is None:
-        print(
-            "ERROR: no valid sol_e2e_gaps*.json passes found.",
-            file=sys.stderr,
-        )
-        return 2
-
-    print(gap_ledger.format_gap_ledger_text(report))
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    if args.gap_ledger:
-        return _run_gap_ledger(args)
 
     if not args.hf_config:
         print(
@@ -405,7 +275,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(e2e_format.format_e2e_gaps(report))
     _write_json(args.json_out, report.to_dict())
-    _auto_refresh_gap_ledger(args.json_out)
     return 0
 
 

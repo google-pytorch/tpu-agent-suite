@@ -38,8 +38,9 @@ scripts:
 # Claude Code through the skill-tools hook from the moment the skill is
 # invoked.
 #
-# `edit` is for the hill-climb's ledger: each step changes a few of its lines,
-# and rewriting the whole file every time risks dropping rows.
+# `edit` is for updating scratch notes and reports (e.g., per-gap notes,
+# campaign configs, FINAL.md); authoritative hill-climb state lives in
+# `runtime.py hc`.
 #
 # `ask` is here and nowhere else. This is the only level with a user listening:
 # a specialist runs with its caller blocked on its result, so a question from

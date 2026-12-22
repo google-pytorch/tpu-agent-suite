@@ -361,8 +361,22 @@ def close_round(
             telem=telem,
             round_id=round_id,
             closed_at=closed_at,
+            package=package,
         )
         campaign_state_out = constants.CampaignState.CLOSED.value
+    else:
+        # Flush committed round close before cancelling any leftover round jobs
+        # (e.g. a sibling E2E sweep or parallel Accuracy job on a barren close).
+        telem.flush()
+        cancelled_jobs = campaign_ops.cancel_dispatched_jobs(
+            conn,
+            campaign_id,
+            workspace,
+            run_id,
+            telem,
+            round_id=round_id,
+            package=package,
+        )
 
     return {
         "round_id":

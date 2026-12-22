@@ -393,9 +393,14 @@ def build_parser(prog: str = "runtime hc") -> HcArgumentParser:
                                type=parse_positive_int,
                                default=None,
                                help="Filter by creation round ID")
-    p_cand_search.add_argument("--state",
-                               default=None,
-                               help="Filter by derived candidate state")
+    p_cand_search.add_argument(
+        "--benchmark-state",
+        default=None,
+        help="Filter by derived candidate benchmark/lifecycle state")
+    p_cand_search.add_argument(
+        "--accuracy-state",
+        default=None,
+        help="Filter by derived candidate accuracy gate state")
     p_cand_search.add_argument(
         "--baseline-measurement",
         type=parse_positive_int,

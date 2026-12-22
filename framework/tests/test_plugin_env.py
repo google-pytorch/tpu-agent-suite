@@ -868,6 +868,11 @@ class TestPluginEnv(helpers.CompilerTestCase):
                 ["compute", "--package", "tpu-agent-suite@0.7.0", "preflight"],
                 (compute, "handle_compute_cli", 0),
             ),
+            (
+                "hc",
+                ["hc", "status", "--run-id", "20261218T000000Z-abcdef012345"],
+                (runtime.hc_cli, "main", 0),
+            ),
         ]
         for label, cli_argv, (mod, attr, ret) in argv_cases:
             with self.subTest(cmd=label):

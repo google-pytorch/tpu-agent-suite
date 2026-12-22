@@ -34,7 +34,7 @@ Path = pathlib.Path
 
 def make_protocol_cfg(*, is_micro: bool = False) -> dict[str, object]:
     gate = (None if is_micro else dict(
-        metric="exact_match,custom-extract",
+        metric="mmlu_pro/exact_match,custom-extract",
         comparator="gte",
         threshold=-0.015,
         is_relative=True,

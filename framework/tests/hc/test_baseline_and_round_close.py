@@ -24,8 +24,8 @@ import unittest
 from unittest import mock
 
 from framework import jsonio
-from framework.hc import (campaign_ops, constants, db, jobs_ops, paths,
-                          round_ops, telemetry)
+from framework.hc import (campaign_ops, constants, db, decisions, jobs_ops,
+                          paths, round_ops, telemetry)
 from framework.tests.hc import _helpers, test_jobs_ops
 
 
@@ -545,7 +545,7 @@ class TestBaselineAndRoundClose(test_jobs_ops.LocalHcJobsTestCase):
             {
                 "status": "ok",
                 "scores": {
-                    "exact_match,custom-extract": 0.75
+                    "mmlu_pro/exact_match,custom-extract": 0.75
                 },
             },
         )
@@ -555,6 +555,15 @@ class TestBaselineAndRoundClose(test_jobs_ops.LocalHcJobsTestCase):
                          "--accuracy-summary", str(acc_summary))[0],
             0,
         )
+        # Seed an earlier lower-scoring unanchored accuracy run on candidate 2 so
+        # set-baseline re-scores it as failed while anchoring on the newer 0.75 import;
+        # the anchored champion must still report Accuracy_Passed (not Accuracy_Failed).
+        with db.open_db() as conn, db.transaction(conn):
+            conn.execute(
+                "INSERT INTO Jobs (job_id, round, candidate, protocol, kind, "
+                "accuracy_value, passed_accuracy, status) "
+                "VALUES ('j_pre_anchor_low', NULL, 2, 2, 'Accuracy', 0.60, NULL, 'Succeeded')"
+            )
         rc_imp2, out_imp2 = self._run_hc("campaign", "set-baseline", "2",
                                          "--summary", str(good_summary),
                                          "--accuracy-summary",
@@ -562,6 +571,286 @@ class TestBaselineAndRoundClose(test_jobs_ops.LocalHcJobsTestCase):
         self.assertEqual(rc_imp2, 0, msg=self._last_stderr)
         self.assertAlmostEqual(
             json.loads(out_imp2)["accuracy_relative_to"], 0.75)
+        rc_cs, out_cs = self._run_hc("candidate", "search", "--id", "2")
+        self.assertEqual(rc_cs, 0, msg=self._last_stderr)
+        self.assertEqual(
+            json.loads(out_cs)["accuracy_state"], "Accuracy_Passed")
+
+    @staticmethod
+    def _seed_e2e_measurement(
+        conn,
+        *,
+        trial: str,
+        candidate: int,
+        value: float,
+        round_id: int | None = None,
+        job_id: str | None = None,
+    ) -> int:
+        with db.transaction(conn):
+            cur = conn.execute(
+                "INSERT INTO Measurements (trial, subject, protocol, env_image) "
+                "VALUES (?, ?, 1, 'img')",
+                (trial, candidate),
+            )
+            mid = int(cur.lastrowid)
+            conn.execute(
+                "INSERT INTO Measurement_Metrics "
+                "(measurement_id, cell_id, metric_name, value, n) "
+                "VALUES (?, 1, 'output_tokens_per_s', ?, 2)",
+                (mid, value),
+            )
+            if job_id is not None:
+                conn.execute(
+                    "INSERT INTO Jobs (job_id, round, candidate, protocol, trial, kind, "
+                    "measurement, status) VALUES "
+                    "(?, ?, ?, 1, ?, 'E2E_Benchmark', ?, 'Succeeded')",
+                    (job_id, round_id, candidate, trial, mid),
+                )
+        return mid
+
+    def _open_round_with_c2_and_c3(self) -> None:
+        proto_cfg = jsonio.load_json(self.proto_json)
+        proto_cfg["max_barren_rounds"] = 10
+        proto_cfg["max_rounds"] = 10
+        jsonio.write_json(self.proto_json, proto_cfg)
+        self._open_anchored_round_with_c2()
+        wid3, wt3 = self._prepare_wt("1")
+        jsonio.write_json(wt3 / "__flags.json",
+                          {"env": {
+                              "HC_TEST_TOK_S": "1060.0"
+                          }})
+        self.assertEqual(
+            self._run_hc("candidate", "propose", "--worktree", wid3,
+                         "--innovation", "c3", "--short-innovation", "c3")[0],
+            0,
+        )
+
+    def test_round_close_cancels_remaining_jobs_and_enforces_decoupled_matrix(
+            self) -> None:
+        self._open_round_with_c2_and_c3()
+
+        # Barren `round close` cancels still-Dispatched parallel Accuracy + E2E jobs.
+        with mock.patch.dict(os.environ, {"HC_TEST_SLEEP_S": "30"}):
+            rc_acc, out_acc = self._run_hc("accuracy", "submit", "--candidate",
+                                           "2")
+            rc_e2e, out_e2e = self._run_hc("e2e-benchmark", "submit",
+                                           "--candidate", "3")
+        self.assertEqual((rc_acc, rc_e2e), (0, 0))
+        acc_id, e2e_id = json.loads(out_acc)["job_id"], json.loads(
+            out_e2e)["job_id"]
+
+        rc_barren, out_barren = self._run_hc("round", "close")
+        self.assertEqual(rc_barren, 0, msg=self._last_stderr)
+        barren_doc = json.loads(out_barren)
+        self.assertEqual(
+            (barren_doc["outcome"], barren_doc["campaign_state"]),
+            ("Barren", "Active"),
+        )
+        self.assertIn(acc_id, barren_doc["cancelled_jobs"])
+        self.assertIn(e2e_id, barren_doc["cancelled_jobs"])
+        with db.open_db() as conn:
+            statuses = dict(
+                conn.execute(
+                    "SELECT job_id, status FROM Jobs WHERE job_id IN (?, ?)",
+                    (acc_id, e2e_id),
+                ).fetchall())
+            for jid in (acc_id, e2e_id):
+                self.assertNotEqual(statuses[jid], "Dispatched")
+
+            camp = conn.execute(
+                "SELECT * FROM Campaigns WHERE id = 1").fetchone()
+            cur_base = int(camp["current_baseline"])
+            p_row, p_cells = campaign_ops.load_protocol_and_cells(conn, 1)
+            telem = telemetry.TelemetryBuffer(run_id=self.run_id,
+                                              campaign_id=1)
+            win_mid = self._seed_e2e_measurement(conn,
+                                                 trial="c2_win",
+                                                 candidate=2,
+                                                 value=1050.0,
+                                                 round_id=1,
+                                                 job_id="j_c2_win")
+            decisions.record_decision_if_needed(
+                conn,
+                campaign_id=1,
+                round_id=1,
+                is_e2e=True,
+                subject_measurement_id=win_mid,
+                reference_measurement_id=cur_base,
+                protocol_row=p_row,
+                protocol_cells=p_cells,
+                telem=telem,
+            )
+
+            # Table-driven decoupled close matrix: (label, need_open, setup_fn, cand, expect_err, expect_out).
+            def _exec(sql: str, params: tuple = ()) -> None:
+                with db.transaction(conn):
+                    conn.execute(sql, params)
+
+            def _seed_viable_c3() -> None:
+                _exec(
+                    "UPDATE Jobs SET status = 'Cancelled' WHERE job_id = 'j_e2e1_pair'"
+                )
+                v_mid = self._seed_e2e_measurement(conn,
+                                                   trial="te3_viable",
+                                                   candidate=3,
+                                                   value=1012.0)
+                decisions.record_decision_if_needed(
+                    conn,
+                    campaign_id=1,
+                    round_id=5,
+                    is_e2e=True,
+                    subject_measurement_id=v_mid,
+                    reference_measurement_id=cur_base,
+                    protocol_row=p_row,
+                    protocol_cells=p_cells,
+                    telem=telem,
+                )
+
+            cases = (
+                ("win_acc_in_flight", True, lambda: _exec(
+                    "INSERT INTO Jobs (job_id, round, candidate, protocol, kind, status) "
+                    "VALUES ('j_acc_flight', 2, 2, 1, 'Accuracy', 'Dispatched')"
+                ), "2", True, None),
+                ("win_acc_unchecked", False, lambda: _exec(
+                    "UPDATE Jobs SET status = 'Failed' WHERE job_id = 'j_acc_flight'"
+                ), "2", False, "Barren"),
+                ("win_acc_failed", True, lambda: _exec(
+                    "INSERT INTO Jobs (job_id, round, candidate, protocol, kind, "
+                    "accuracy_value, passed_accuracy, status) VALUES "
+                    "('j_acc_fail', 3, 2, 1, 'Accuracy', 0.60, 0, 'Succeeded')"
+                ), "2", False, "Barren"),
+                ("unbenchmarked_acc_passed", True, lambda: _exec(
+                    "INSERT INTO Jobs (job_id, round, candidate, protocol, kind, "
+                    "accuracy_value, passed_accuracy, status) VALUES "
+                    "('j_acc3_pass', 4, 3, 1, 'Accuracy', 0.85, 1, 'Succeeded')"
+                ), "3", False, "Barren"),
+                ("e2e_own_in_flight_acc_passed", True, lambda: _exec(
+                    "INSERT INTO Jobs (job_id, round, candidate, protocol, trial, kind, status) "
+                    "VALUES ('j_e2e3_own', 5, 3, 1, 'te3_own', 'E2E_Benchmark', 'Dispatched')"
+                ), "3", True, None),
+                ("e2e_paired_in_flight_acc_passed", False, lambda: (
+                    _exec(
+                        "UPDATE Jobs SET status = 'Succeeded' WHERE job_id = 'j_e2e3_own'"
+                    ),
+                    _exec(
+                        "INSERT INTO Jobs (job_id, round, candidate, protocol, trial, kind, status) "
+                        "VALUES ('j_e2e1_pair', 5, 1, 1, 'te3_own', 'E2E_Benchmark', 'Dispatched')"
+                    ),
+                ), "3", True, None),
+                ("e2e_viable_acc_passed", False, _seed_viable_c3, "3", False,
+                 "Barren"),
+                ("win_acc_passed_progressed", True, lambda: _exec(
+                    "INSERT INTO Jobs (job_id, round, candidate, protocol, kind, "
+                    "accuracy_value, passed_accuracy, status) VALUES "
+                    "('j_acc2_pass', 6, 2, 1, 'Accuracy', 0.85, 1, 'Succeeded')"
+                ), "2", False, "Progressed"),
+            )
+            for label, need_open, setup_fn, cand, expect_err, expect_out in cases:
+                with self.subTest(case=label):
+                    if need_open:
+                        self.assertEqual(self._run_hc("round", "open")[0], 0)
+                    setup_fn()
+                    if expect_err:
+                        with mock.patch.object(jobs_ops,
+                                               "settle_campaign_jobs"):
+                            self.assertNotEqual(
+                                self._run_hc("round", "close", cand)[0], 0)
+                    else:
+                        rc, out = self._run_hc("round", "close", cand)
+                        self.assertEqual(rc, 0, msg=self._last_stderr)
+                        self.assertEqual(
+                            json.loads(out)["outcome"], expect_out)
+
+    def test_late_and_reused_trial_settlement_round_attribution(self) -> None:
+        self._open_round_with_c2_and_c3()
+        self.assertEqual(self._run_hc("round", "close")[0], 0)
+        self.assertEqual(self._run_hc("round", "open")[0], 0)
+        telem = telemetry.TelemetryBuffer(run_id=self.run_id, campaign_id=1)
+
+        with db.open_db() as conn:
+            # Late-settling closed-round E2E job stamps its original round (1), not open round (2).
+            late_mid = self._seed_e2e_measurement(conn,
+                                                  trial="late_r1",
+                                                  candidate=2,
+                                                  value=1050.0,
+                                                  round_id=1,
+                                                  job_id="j_late_r1")
+            camp = conn.execute(
+                "SELECT * FROM Campaigns WHERE id = 1").fetchone()
+            jobs_ops._emit_decisions_for_settled_trial(
+                conn,
+                campaign_row=camp,
+                trial="late_r1",
+                protocol_id=1,
+                kind="E2E_Benchmark",
+                telem=telem,
+            )
+            dec_late = conn.execute(
+                "SELECT round, verdict FROM Decisions WHERE subject_measurement = ?",
+                (late_mid, ),
+            ).fetchone()
+            self.assertEqual((int(dec_late["round"]), dec_late["verdict"]),
+                             (1, "Win"))
+
+            # Promote c2, open round 3: stale round-1 E2E trial is skipped against new champion,
+            # while reused trial with a round-1 Failed job + open-round Succeeded job emits Win.
+            with db.transaction(conn):
+                conn.execute(
+                    "INSERT INTO Jobs (job_id, round, candidate, protocol, kind, "
+                    "accuracy_value, passed_accuracy, status) VALUES "
+                    "('j_acc2_ok', 2, 2, 1, 'Accuracy', 0.85, 1, 'Succeeded')")
+            self.assertEqual(self._run_hc("round", "close", "2")[0], 0)
+            self.assertEqual(self._run_hc("round", "open")[0], 0)
+            camp_after = conn.execute(
+                "SELECT * FROM Campaigns WHERE id = 1").fetchone()
+
+            stale_mid = self._seed_e2e_measurement(conn,
+                                                   trial="stale_r1",
+                                                   candidate=3,
+                                                   value=1080.0,
+                                                   round_id=1,
+                                                   job_id="j_stale_r1")
+            with db.transaction(conn):
+                conn.execute(
+                    "INSERT INTO Jobs (job_id, round, candidate, protocol, trial, kind, "
+                    "measurement, status) VALUES "
+                    "('j_reused_r1_fail', 1, 3, 1, 'reused_tr', 'E2E_Benchmark', NULL, 'Failed')"
+                )
+            reused_mid = self._seed_e2e_measurement(conn,
+                                                    trial="reused_tr",
+                                                    candidate=3,
+                                                    value=1200.0,
+                                                    round_id=3,
+                                                    job_id="j_reused_r3_ok")
+
+            jobs_ops._emit_decisions_for_settled_trial(
+                conn,
+                campaign_row=camp_after,
+                trial="stale_r1",
+                protocol_id=1,
+                kind="E2E_Benchmark",
+                telem=telem,
+            )
+            self.assertIsNone(
+                conn.execute(
+                    "SELECT 1 FROM Decisions WHERE subject_measurement = ?",
+                    (stale_mid, ),
+                ).fetchone())
+            jobs_ops._emit_decisions_for_settled_trial(
+                conn,
+                campaign_row=camp_after,
+                trial="reused_tr",
+                protocol_id=1,
+                kind="E2E_Benchmark",
+                telem=telem,
+            )
+            dec_reused = conn.execute(
+                "SELECT round, verdict FROM Decisions WHERE subject_measurement = ?",
+                (reused_mid, ),
+            ).fetchone()
+            self.assertIsNotNone(dec_reused)
+            self.assertEqual((int(dec_reused["round"]), dec_reused["verdict"]),
+                             (3, "Win"))
 
 
 if __name__ == "__main__":

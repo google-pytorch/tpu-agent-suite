@@ -243,8 +243,12 @@ class TestStatusAndSearchCommands(_helpers.HcCliTestCase):
         cand3_init = self._parse_jsonl(
             self._run_hc("candidate", "search", "--id", "3", "--diff-base",
                          "initial")[1])[0]
-        self.assertEqual(cand3_champ["state"], "Untested")
+        self.assertEqual(
+            (cand3_champ["benchmark_state"], cand3_champ["accuracy_state"]),
+            ("Unbenchmarked", "Accuracy_Unchecked"),
+        )
         self.assertIn("+TILE_N = 512", str(cand3_champ["code_diff"]))
+        self.assertNotIn("state", cand3_champ)
         self.assertNotIn("+TILE_M = 256", str(cand3_champ["code_diff"]))
         self.assertIn("+TILE_M = 256", str(cand3_init["code_diff"]))
         self.assertIn("+TILE_N = 512", str(cand3_init["code_diff"]))
@@ -262,20 +266,81 @@ class TestStatusAndSearchCommands(_helpers.HcCliTestCase):
             self._run_hc("candidate", "search", "--id", "2",
                          "--baseline-measurement", "1")[1])[0]
         self.assertEqual(
-            (cand2_default["state"], cand2_default["prior_decisions_count"]),
-            ("Promoted", 1),
+            (cand2_default["benchmark_state"], cand2_default["accuracy_state"],
+             cand2_default["prior_decisions_count"]),
+            ("Promoted", "Accuracy_Unchecked", 1),
         )
         self.assertEqual(
-            (cand2_over["state"], cand2_over["prior_decisions_count"]),
-            ("E2E_Pending_Accuracy", 0),
+            (cand2_over["benchmark_state"], cand2_over["accuracy_state"],
+             cand2_over["prior_decisions_count"]),
+            ("E2E_Win", "Accuracy_Unchecked", 0),
         )
         self.assertEqual(
             [
                 c["id"] for c in self._parse_jsonl(
-                    self._run_hc("candidate", "search", "--state", "Untested")
-                    [1])
+                    self._run_hc("candidate", "search", "--benchmark-state",
+                                 "Unbenchmarked")[1])
             ],
             [3],
+        )
+        self.assertEqual(
+            [
+                c["id"] for c in self._parse_jsonl(
+                    self._run_hc("candidate", "search", "--benchmark-state",
+                                 "Unbenchmarked", "--accuracy-state",
+                                 "Accuracy_Unchecked")[1])
+            ],
+            [3],
+        )
+        self.assertEqual(
+            self._parse_jsonl(
+                self._run_hc("candidate", "search", "--accuracy-state",
+                             "Accuracy_Passed")[1]),
+            [],
+        )
+
+        # Non-empty --accuracy-state filters (Passed, Failed, In_Flight) and abandon contract.
+        with db.open_db() as conn:
+            with db.transaction(conn):
+                conn.execute(
+                    "INSERT INTO Jobs (job_id, round, candidate, protocol, kind, "
+                    "accuracy_value, passed_accuracy, status) VALUES "
+                    "('j_acc_c1', NULL, 1, 1, 'Accuracy', 0.85, 1, 'Succeeded'), "
+                    "('j_acc_c2', 1, 2, 1, 'Accuracy', 0.60, 0, 'Succeeded'), "
+                    "('j_acc_c3', 1, 3, 1, 'Accuracy', NULL, NULL, 'Dispatched')"
+                )
+        with mock.patch.object(jobs_ops, "settle_campaign_jobs"):
+            for acc_state, expected_ids in (
+                ("Accuracy_Passed", [1]),
+                ("Accuracy_Failed", [2]),
+                ("Accuracy_In_Flight", [3]),
+            ):
+                self.assertEqual(
+                    [
+                        c["id"] for c in self._parse_jsonl(
+                            self._run_hc("candidate", "search",
+                                         "--accuracy-state", acc_state)[1])
+                    ],
+                    expected_ids,
+                )
+            rc_ab, out_ab = self._run_hc("candidate", "abandon", "3", "test")
+            self.assertEqual(rc_ab, 0)
+            ab_doc = json.loads(out_ab)
+            self.assertEqual(ab_doc["benchmark_state"], "Abandoned")
+            self.assertNotIn("state", ab_doc)
+        with db.open_db() as conn:
+            with db.transaction(conn):
+                conn.execute(
+                    "DELETE FROM Jobs WHERE job_id IN ('j_acc_c1', 'j_acc_c2', 'j_acc_c3')"
+                )
+                conn.execute(
+                    "UPDATE Candidates SET abandoned_reason = NULL WHERE id = 3"
+                )
+
+        # Legacy `--state` flag on candidate search must exit 2 (INVALID_ARGS).
+        self.assertEqual(
+            self._run_hc("candidate", "search", "--state", "Unbenchmarked")[0],
+            2,
         )
 
         self.assertEqual(
@@ -296,6 +361,8 @@ class TestStatusAndSearchCommands(_helpers.HcCliTestCase):
                                "settle_campaign_jobs") as settle_mock:
             for bad_syntax in (
                 ("candidate", "search", "--diff-base", "champion"),
+                ("candidate", "search", "--benchmark-state", "Untested"),
+                ("candidate", "search", "--accuracy-state", "Passed"),
                 ("hypothesis", "search", "--target-canonical-op", "badformat"),
                 ("hypothesis", "search", "--target-relayout-edge",
                  "null->null"),
@@ -364,6 +431,20 @@ class TestStatusAndSearchCommands(_helpers.HcCliTestCase):
              snap["open_round_id"]),
             (1, 1),
         )
+
+        # Read-only candidate resolution (`status`, `get-protocol`, `candidate search`)
+        # continues to work after `campaign close` for post-climb verification sweeps.
+        self.assertEqual(self._run_hc("campaign", "close")[0], 0)
+        rc_cst, out_cst = self._run_hc("status")
+        rc_cpr, out_cpr = self._run_hc("campaign", "get-protocol")
+        rc_ccand, out_ccand = self._run_hc("candidate", "search", "--id", "2",
+                                           "--diff-base", "initial")
+        self.assertEqual((rc_cst, rc_cpr, rc_ccand), (0, 0, 0))
+        self.assertEqual(json.loads(out_cst)["campaign_state"], "Closed")
+        self.assertIn("execution_spec", json.loads(out_cpr))
+        closed_cand2 = self._parse_jsonl(out_ccand)[0]
+        self.assertEqual(closed_cand2["id"], 2)
+        self.assertIn("+TILE_M = 256", str(closed_cand2["code_diff"]))
 
 
 if __name__ == "__main__":

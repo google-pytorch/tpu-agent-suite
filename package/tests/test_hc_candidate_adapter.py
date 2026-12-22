@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Unit tests for scripts/tpu-sharding/hc_flags_adapter.py."""
+"""Unit tests for scripts/tpu-sharding/hc_candidate_adapter.py."""
 
 from __future__ import annotations
 
@@ -20,9 +20,11 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 for _p in (str(_REPO_ROOT), str(_REPO_ROOT / "package/scripts/tpu-sharding")):
@@ -30,9 +32,12 @@ for _p in (str(_REPO_ROOT), str(_REPO_ROOT / "package/scripts/tpu-sharding")):
         sys.path.insert(0, _p)
 
 import deployment  # noqa: E402
-import hc_flags_adapter as adapter  # noqa: E402
+import hc_candidate_adapter as adapter  # noqa: E402
 
 from framework.hc import schemas as hc_schemas  # noqa: E402
+
+_APPLIER = (_REPO_ROOT / "package" / "scripts" / "common" / "vllm_patches" /
+            "apply_vllm_patch.sh")
 
 
 def _run_cli(*argv: str) -> tuple[int, str]:
@@ -42,8 +47,8 @@ def _run_cli(*argv: str) -> tuple[int, str]:
     return rc, out.getvalue()
 
 
-class TestHcFlagsAdapter(unittest.TestCase):
-    """Round-trip translation and flag-policy checks for `hc_flags_adapter`."""
+class TestHcCandidateAdapter(unittest.TestCase):
+    """Round-trip translation, flag-policy, and patch tests for `hc_candidate_adapter`."""
 
     def test_to_deployment_renders_manifest_and_recipe(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -118,8 +123,7 @@ class TestHcFlagsAdapter(unittest.TestCase):
                 _run_cli("to-deployment", "--candidate-json", str(bad_cand),
                          "--out-dir", str(root / "bad_out"))[0], 2)
 
-    def test_apply_candidate_strips_locked_validates_policy_and_returns_patches(
-            self):
+    def test_apply_candidate_strips_locked_and_validates_policy(self):
         base_args = ('--max-model-len 10240 --enable_expert_parallel '
                      '--served-model-name glm --tokenizer-mode auto '
                      '--gpu-memory-utilization 0.90 '
@@ -155,7 +159,7 @@ class TestHcFlagsAdapter(unittest.TestCase):
                         "env": {
                             "VLLM_TPU_BUCKET_PADDING": "true"
                         },
-                        "patches": ["rpa.patch"],
+                        "patches": [],
                     },
                 }]
             }),
@@ -172,7 +176,7 @@ class TestHcFlagsAdapter(unittest.TestCase):
                                   "--protocol-json", str(proto_json))
             self.assertEqual(rc, 0)
             res = json.loads(stdout)
-            self.assertEqual(res["patches"], ["rpa.patch"])
+            self.assertEqual(res["patches"], [])
             written = json.loads(
                 (wt / "__flags.json").read_text(encoding="utf-8"))
             self.assertEqual(written["runtime_args"], ["--keep"])
@@ -274,6 +278,156 @@ class TestHcFlagsAdapter(unittest.TestCase):
                     adapter.AdapterError):
                 adapter.serving_change_to_flags(bad,
                                                 base_server_args=base_args)
+
+    def test_apply_candidate_applies_shipped_patches_and_strips_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pdir = root / "vllm_patches"
+            pdir.mkdir()
+            shutil.copy2(_APPLIER, pdir / "apply_vllm_patch.sh")
+            (pdir / "demo.patch").write_text(
+                "--- a/vllm_torchtpu/mod.py\n"
+                "+++ b/vllm_torchtpu/mod.py\n"
+                "@@ -1 +1 @@\n"
+                "-VAL = 1\n"
+                "+VAL = 2\n",
+                encoding="utf-8",
+            )
+            (pdir / "bad.patch").write_text(
+                "--- a/vllm_torchtpu/mod.py\n"
+                "+++ b/vllm_torchtpu/mod.py\n"
+                "@@ -1 +1 @@\n"
+                "-NO_SUCH_LINE = 99\n"
+                "+VAL = 3\n",
+                encoding="utf-8",
+            )
+            wt = root / "wt-1"
+            (wt / "vllm_torchtpu").mkdir(parents=True)
+            (wt / "vllm_torchtpu" / "mod.py").write_text("VAL = 1\n",
+                                                         encoding="utf-8")
+            cands = root / "cands.json"
+            cands.write_text(json.dumps({
+                "candidates": [{
+                    "cand_id": "p1",
+                    "serving_change": {
+                        "vllm_args": ["--max-num-seqs", "128"],
+                        "patches": ["scripts/common/vllm_patches/demo.patch"],
+                    },
+                }, {
+                    "cand_id": "p_bad",
+                    "serving_change": {
+                        "vllm_args": ["--max-num-seqs", "256"],
+                        "patches": ["bad.patch"],
+                    },
+                }, {
+                    "cand_id": "p_esc",
+                    "serving_change": {
+                        "vllm_args": [],
+                        "patches": ["../escape.patch"],
+                    },
+                }]
+            }),
+                             encoding="utf-8")
+
+            with mock.patch.object(adapter, "_DEFAULT_PATCHES_DIR", pdir):
+                rc, stdout = _run_cli("apply-candidate", "--worktree", str(wt),
+                                      "--serving-change", str(cands),
+                                      "--cand-id", "p1")
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(stdout)["patches"], ["demo.patch"])
+                self.assertEqual((wt / "vllm_torchtpu" /
+                                  "mod.py").read_text(encoding="utf-8"),
+                                 "VAL = 2\n")
+                self.assertFalse((wt / "vllm_torchtpu" /
+                                  ".tpu_agent_suite_patches").exists())
+
+                # Failing patch and path traversal both exit 2 without updating
+                # __flags.json or leaving the marker file.
+                for cid in ("p_bad", "p_esc"):
+                    rc, _ = _run_cli("apply-candidate",
+                                     "--worktree", str(wt), "--serving-change",
+                                     str(cands), "--cand-id", cid)
+                    self.assertEqual(rc, 2)
+                self.assertEqual(
+                    json.loads((wt / "__flags.json").read_text(
+                        encoding="utf-8"))["server_args"],
+                    ["--max-num-seqs", "128"])
+                self.assertFalse((wt / "vllm_torchtpu" /
+                                  ".tpu_agent_suite_patches").exists())
+
+    def test_deployments_false_and_no_flags_match_stack_recipe_rules(self):
+        dep_off = {
+            "model_id": "/m",
+            "engine": "vllm",
+            "port": 8000,
+            "enable_expert_parallel": False,
+            "enable_prefix_caching": False,
+            "async_scheduling": False,
+            "max_num_seqs": 128,
+        }
+        recipe = adapter.render_launch_recipe(dep_off)
+        self.assertNotIn("--enable-expert-parallel", recipe)
+        self.assertIn("--no-enable-prefix-caching", recipe)
+        self.assertIn("--no-async-scheduling", recipe)
+
+        dep_precedence = {
+            "model_id": "/m",
+            "engine": "vllm",
+            "port": 8000,
+            "no_async_scheduling": True,
+            "async_scheduling": True,
+            "no_enable_prefix_caching": True,
+            "enable_prefix_caching": False,
+        }
+        recipe_prec = adapter.render_launch_recipe(dep_precedence)
+        self.assertIn("--async-scheduling", recipe_prec)
+        self.assertNotIn("--no-async-scheduling", recipe_prec)
+        self.assertEqual(recipe_prec.count("--no-enable-prefix-caching"), 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wt = root / "wt-1"
+            wt.mkdir()
+            dep_path = root / "dep_off.json"
+            dep_path.write_text(json.dumps({"deployments": [dep_off]}),
+                                encoding="utf-8")
+            proto_locked_off = root / "proto_locked_off.json"
+            proto_locked_off.write_text(json.dumps(
+                {"base_server_args": "--no-enable-prefix-caching"}),
+                                        encoding="utf-8")
+            rc, _ = _run_cli("apply-candidate", "--worktree", str(wt),
+                             "--deployments", str(dep_path), "--protocol-json",
+                             str(proto_locked_off))
+            self.assertEqual(rc, 0)
+            written = json.loads(
+                (wt / "__flags.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                written["server_args"],
+                ["--max-num-seqs", "128", "--no-async-scheduling"])
+
+            # Polarity flip against locked --enable-prefix-caching must fail.
+            proto_locked_on = root / "proto_locked_on.json"
+            proto_locked_on.write_text(json.dumps(
+                {"base_server_args": "--enable-prefix-caching"}),
+                                       encoding="utf-8")
+            self.assertEqual(
+                _run_cli("apply-candidate", "--worktree", str(wt),
+                         "--deployments", str(dep_path), "--protocol-json",
+                         str(proto_locked_on))[0], 2)
+
+            # Positive flag beats stale `no_<flag>: true` in `--deployments`.
+            dep_prec_path = root / "dep_prec.json"
+            dep_prec_path.write_text(json.dumps(
+                {"deployments": [dep_precedence]}),
+                                     encoding="utf-8")
+            rc, _ = _run_cli("apply-candidate", "--worktree", str(wt),
+                             "--deployments", str(dep_prec_path))
+            self.assertEqual(rc, 0)
+            written_prec = json.loads(
+                (wt / "__flags.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                written_prec["server_args"],
+                ["--async-scheduling", "--no-enable-prefix-caching"])
 
 
 if __name__ == "__main__":

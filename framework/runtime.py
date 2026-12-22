@@ -495,6 +495,10 @@ def main(argv: list[str] | None = None) -> int:
             )
     try:
         if cmd == "hc":
+            # Re-exec into an already-ready managed host venv so hc subcommands
+            # that invoke compute/staging or jsonschema in-process use the same
+            # managed environment when invoked on bare python3.
+            plugin_env.maybe_reexec_in_host_venv(__file__, provision=False)
             return hc_cli.main(argv[1:], prog="runtime hc")
 
         if cmd == "start-run":

@@ -33,7 +33,7 @@ _BASE_PROTO_JSON = """{
     {"topology": "2x2x1", "weight": 0.6, "prefill": 1024, "decode": 1024, "concurrency": 64},
     {"topology": "2x2x1", "weight": 0.4, "prefill": 8192, "decode": 1024, "concurrency": 32}
   ],
-  "accuracy_gate": {"metric": "gsm8k", "comparator": "gte", "threshold": -0.01,
+  "accuracy_gate": {"metric": "gsm8k/exact_match,strict-match", "comparator": "gte", "threshold": -0.01,
                     "is_relative": true, "relative_to": null},
   "execution_spec": {"image": "img:1", "base_server_args": "--tp 4",
                      "base_client_args": "", "base_eval_args": "--num_fewshot 5"}
@@ -115,6 +115,11 @@ class TestSchemaValidation(unittest.TestCase):
                 _proto(workload_kind="training",
                        measurement_cells=[tcell]))["workload_kind"],
             "training")
+        self.assertEqual(
+            schemas.validate_protocol_config(
+                _proto(accuracy_gate=dict(_proto()["accuracy_gate"],
+                                          metric="gsm8k/exact_match")))
+            ["accuracy_gate"]["metric"], "gsm8k/exact_match")
 
         icell, espec = _proto()["measurement_cells"][0], _proto(
         )["execution_spec"]
@@ -123,6 +128,23 @@ class TestSchemaValidation(unittest.TestCase):
              "sum to 1.0"),
             (_proto(noise_floor_percentage=2.5), "noise_floor_percentage"),
             (_proto(accuracy_gate=None), "accuracy_gate"),
+            (_proto(accuracy_gate=dict(_proto()["accuracy_gate"],
+                                       metric="mmlu_pro")), "<task>/<metric>"),
+            (_proto(accuracy_gate=dict(_proto()["accuracy_gate"],
+                                       metric="mmlu_pro exact_match")),
+             "<task>/<metric>"),
+            (_proto(accuracy_gate=dict(_proto()["accuracy_gate"],
+                                       metric="exact_match,custom-extract")),
+             "<task>/<metric>"),
+            (_proto(accuracy_gate=dict(_proto()["accuracy_gate"],
+                                       metric="mmlu_pro/")),
+             "<task>/<metric>"),
+            (_proto(accuracy_gate=dict(_proto()["accuracy_gate"],
+                                       metric="mmlu_pro/,custom-extract")),
+             "<task>/<metric>"),
+            (_proto(accuracy_gate=dict(_proto()["accuracy_gate"],
+                                       metric="mmlu_pro/exact_match,")),
+             "<task>/<metric>"),
             (_proto(measurement_cells=[dict(icell, sequence_length=4096)]),
              "forbids training"),
             (_proto(workload_kind="training"), "sequence_length"),

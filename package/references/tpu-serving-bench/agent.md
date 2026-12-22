@@ -7,7 +7,7 @@ scripts:
 - scripts/common/tpu_slots.py
 - scripts/common/vllm_patches/apply_vllm_patch.sh
 - scripts/tpu-sharding/deployment.py
-- scripts/tpu-sharding/hc_flags_adapter.py
+- scripts/tpu-sharding/hc_candidate_adapter.py
 - scripts/tpu-sharding/stack_recipe.py
 - scripts/tpu-sharding/report.py
 - scripts/tpu-model-onboarding/health_probe.py
@@ -160,9 +160,13 @@ appended to its `exec bash serve_vllm.sh` line, and nothing else changed. Write
 
 When any arm specifies `candidate_id` (instead of `plugin`, `patches`, or loose `server_args`):
 
-1. Check `{{runtime}} hc status --run-id <run_id>` before submitting any job; if `campaign_state`
-   is not `"Active"` or `"Unanchored"`, return `blocked` with that state. Then fetch the sealed
-   protocol once:
+1. If `action` is `"eval"`, return `invalid_input` directing the caller to
+   `{{runtime}} hc accuracy submit --run-id <run_id> --candidate <cid>` (unsealed
+   `tpu-serving-bench action: eval` runs are not accepted by `hc` and would duplicate Step 7).
+   Otherwise check `{{runtime}} hc status --run-id <run_id>` before submitting any job; if
+   `campaign_state` is not `"Active"`, `"Unanchored"`, or `"Closed"`, return `blocked` with that
+   state (read-only `candidate_id` resolution works on `Closed` campaigns for post-climb
+   verification sweeps). Then fetch the sealed protocol once:
 
    ```bash
    {{runtime}} hc campaign get-protocol --run-id <run_id> > <out>/protocol.json
@@ -176,13 +180,13 @@ When any arm specifies `candidate_id` (instead of `plugin`, `patches`, or loose 
    ```
 
 3. If `code_diff` is non-empty, write it to `<out>/<arm>/candidate_<cid>.patch` and ship it as the
-   arm's `--patch` (on `bench`), through `serve` step 2's `vllm_patches.txt` + `--input` +
-   `apply_vllm_patch.sh` flow (on `serve`), or by prefixing `apply_vllm_patch.sh` (on `eval`).
+   arm's `--patch` (on `bench`) or through `serve` step 2's `vllm_patches.txt` + `--input` +
+   `apply_vllm_patch.sh` flow (on `serve`).
 4. Materialize a transient `<out>/<arm>/launch_vllm.sh` (and `deployments.json`) from `flags`
    without persisting a second authoritative stack recipe:
 
    ```bash
-   python3 {{script:tpu-sharding/hc_flags_adapter.py}} to-deployment \
+   python3 {{script:tpu-sharding/hc_candidate_adapter.py}} to-deployment \
      --candidate-json <out>/<arm>/candidate_<cid>.json \
      --protocol-json <out>/protocol.json \
      [--base-launch-recipe <launch recipe>] \
@@ -190,11 +194,9 @@ When any arm specifies `candidate_id` (instead of `plugin`, `patches`, or loose 
    ```
 
    Use `<out>/<arm>/launch_vllm.sh` as that arm's `--recipe` for `bench` / `serve` (multi-arm
-   sweeps, mid-round `serve`/`stop`, and `--keep-servers` profile captures). For `eval`, merge any
-   candidate `flags.env` exports and `flags.server_args` into `vllm_server_cmd` (or render from
-   `<out>/<arm>/launch_vllm.sh`) alongside prefixing `apply_vllm_patch.sh` for `code_diff`. Echo
-   `candidate_id` on each returned arm, server handle, and replay record. Legacy `plugin` and
-   `patches` arms continue to run unchanged.
+   sweeps, mid-round `serve`/`stop`, and `--keep-servers` profile captures). Echo `candidate_id` on
+   each returned arm, server handle, and replay record. Legacy `plugin` and `patches` arms continue
+   to run unchanged.
 
 ### bench
 
@@ -460,9 +462,16 @@ Per arm, one server left running:
 
 ### eval
 
-Follow {{reference:tpu-serving-bench/accuracy.md}}: one eval job per arm under
-`vllm_server_cmd`, on this section's slots and patches, and the 1.5pp gate. It takes no
-workload: of "The workload", only `hardware` applies.
+For non-`hc` / onboarding flows only: if any arm specifies `candidate_id` (or
+`{{runtime}} hc status --run-id <run_id>` reports an `"Active"` or `"Unanchored"` campaign for this
+run), return `invalid_input` directing the caller to
+`{{runtime}} hc accuracy submit --run-id <run_id> --candidate <cid>` instead. When
+`{{runtime}} hc status --run-id <run_id>` exits with `"no campaign is active"` (an ordinary
+onboarding or standalone run with no Hillclimber campaign), proceed with `eval` normally — do not
+treat that error as `blocked`. Otherwise follow
+{{reference:tpu-serving-bench/accuracy.md}}: one eval job per arm under `vllm_server_cmd`, on this
+section's slots and patches, and the 1.5pp gate. It takes no workload: of "The workload", only
+`hardware` applies.
 
 ### stop
 

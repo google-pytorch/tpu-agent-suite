@@ -11,12 +11,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Transient adapter between Hillclimber `__flags.json` and `tpu-sharding`.
+"""Adapter between Hillclimber candidates (`__flags.json` + patches) and `tpu-sharding`.
 
 Subcommands:
   to-deployment    Materialize transient `deployments.json` + `launch_vllm.sh`.
   apply-candidate  Write a `tpu-sharding` candidate into `<worktree>/__flags.json`
-                   (respecting locked `base_server_args`) and report any patches.
+                   (respecting locked `base_server_args`) and apply any shipped
+                   `vllm_patches/` inside `<worktree>`.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import os
 import pathlib
 import re
 import shlex
+import subprocess
 import sys
 from typing import Any, Mapping, Sequence
 
@@ -180,6 +182,24 @@ def flags_to_deployment(
     return dep
 
 
+def _manifest_cli_flags(
+        dep: Mapping[str, Any]) -> list[tuple[str, str | None]]:
+    """Resolve `dep` into CLI `(flag, value)` pairs using `stack_recipe` off/`DEFAULT_ON` rules."""
+    raw_dep = dict(dep)
+    flags = stack_recipe.manifest_flags(raw_dep)
+    neg = {f for f, v in flags.items() if f.startswith("--no-") and v is None}
+    pos_flags = {f: v for f, v in flags.items() if f not in neg}
+    asked = {"--" + f[5:] for f in neg if "--" + f[5:] not in pos_flags}
+    off = {
+        f
+        for f in stack_recipe.manifest_off(raw_dep) if f not in pos_flags
+    } | asked
+    no_at_end = {f for f in off if f in stack_recipe.DEFAULT_ON} | asked
+    out: list[tuple[str, str | None]] = list(pos_flags.items())
+    out.extend(("--no-" + f[2:], None) for f in sorted(no_at_end))
+    return out
+
+
 def render_launch_recipe(dep: Mapping[str, Any],
                          *,
                          base_launch_recipe: str | None = None) -> str:
@@ -194,7 +214,7 @@ def render_launch_recipe(dep: Mapping[str, Any],
         shlex.quote(str(dep.get("model_id") or "/model")), "--port",
         str(dep.get("port", 8000)), "--host", "0.0.0.0"
     ]
-    for f, v in stack_recipe.manifest_flags(dict(dep)).items():
+    for f, v in _manifest_cli_flags(dep):
         cmd.extend([f] if v is None else [f, shlex.quote(v)])
     lines.append(" ".join(cmd))
     return "\n".join(lines) + "\n"
@@ -287,7 +307,7 @@ def _load_change(args: argparse.Namespace) -> dict[str, Any]:
     if args.deployments:
         dep = deployment.load(args.deployments)
         vllm_args: list[str] = []
-        for f, v in stack_recipe.manifest_flags(dep).items():
+        for f, v in _manifest_cli_flags(dep):
             vllm_args.extend([f] if v is None else [f, v])
         return {
             "vllm_args": vllm_args,
@@ -314,6 +334,69 @@ def _load_change(args: argparse.Namespace) -> dict[str, Any]:
         else:
             raise AdapterError("multiple candidates; pass --cand-id")
     return doc["serving_change"] if "serving_change" in doc else doc
+
+
+_DEFAULT_PATCHES_DIR = (Path(__file__).resolve().parents[1] / "common" /
+                        "vllm_patches")
+_PATCH_PREFIX = "scripts/common/vllm_patches/"
+_PATCH_MARKER_REL = Path("vllm_torchtpu") / ".tpu_agent_suite_patches"
+
+
+def _resolve_shipped_patch(raw_entry: Any, patches_dir: Path) -> Path:
+    """Resolve one shipped patch name strictly inside `patches_dir`."""
+    if not isinstance(raw_entry, str) or not raw_entry.strip():
+        raise AdapterError(f"invalid patch entry {raw_entry!r}")
+    name = raw_entry.strip()
+    if name.startswith(_PATCH_PREFIX):
+        name = name[len(_PATCH_PREFIX):]
+    if ("/" in name or "\\" in name or name in (".", "..")
+            or not name.endswith((".patch", ".py"))):
+        raise AdapterError(f"unsupported or unsafe vLLM patch {raw_entry!r}")
+    root = patches_dir.resolve()
+    patch_path = patches_dir / name
+    if (patch_path.is_symlink() or not patch_path.is_file()
+            or patch_path.resolve().parent != root):
+        raise AdapterError(f"shipped vLLM patch not found: {raw_entry!r}")
+    return patch_path
+
+
+def apply_shipped_patches(
+    worktree: Path,
+    patches: Sequence[Any],
+    *,
+    patches_dir: Path | None = None,
+) -> list[str]:
+    """Apply shipped `vllm_patches/` inside `worktree` and strip cache marker."""
+    if not patches:
+        return []
+    pdir = _DEFAULT_PATCHES_DIR if patches_dir is None else Path(patches_dir)
+    resolved = [_resolve_shipped_patch(p, pdir) for p in patches]
+    applier = pdir / "apply_vllm_patch.sh"
+    if applier.is_symlink() or not applier.is_file():
+        raise AdapterError(f"patch applier not found: {applier}")
+    marker = worktree / _PATCH_MARKER_REL
+    applied: list[str] = []
+    try:
+        for patch_path in resolved:
+            proc = subprocess.run(
+                ["bash", str(applier),
+                 str(patch_path),
+                 str(worktree)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout
+                          or f"exit {proc.returncode}").strip()
+                raise AdapterError(
+                    f"patch {patch_path.name!r} failed (exit {proc.returncode}): {detail}"
+                )
+            applied.append(patch_path.name)
+    finally:
+        if marker.is_file() or marker.is_symlink():
+            marker.unlink(missing_ok=True)
+    return applied
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -380,6 +463,8 @@ def main(argv: list[str] | None = None) -> int:
                 change,
                 existing_flags=existing,
                 base_server_args=base_server_args)
+            raw_patches = list(change.get("patches") or [])
+            applied_patches = apply_shipped_patches(worktree, raw_patches)
             flags_path.write_text(
                 json.dumps(updated, indent=2, sort_keys=True) + "\n",
                 encoding="utf-8")
@@ -387,10 +472,10 @@ def main(argv: list[str] | None = None) -> int:
                 "flags_path": str(flags_path),
                 "server_args": updated.get("server_args", []),
                 "env": updated.get("env", {}),
-                "patches": list(change.get("patches") or []),
+                "patches": applied_patches,
             }
     except (AdapterError, OSError, ValueError) as exc:
-        print(f"hc_flags_adapter: {exc}", file=sys.stderr)
+        print(f"hc_candidate_adapter: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(res, indent=2, sort_keys=True))
     return 0

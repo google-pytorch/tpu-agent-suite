@@ -722,8 +722,7 @@ sessions for a Hugging Face decoder LLM and the request supplies `sol_context`
 (or an HF `config.json` with known sharding/workload), run
 `sol_analyzer --e2e_gaps` per {{reference:common/sol-analyzer.md}}.
 
-Save the JSON output to `<out_dir>/sol_e2e_gaps.json` (which also refreshes
-`e2e_gap_closure.{json,md}` in the enclosing `artifacts/` root), include it in
+Save the JSON output to `<out_dir>/sol_e2e_gaps.json`, include it in
 the relevant trace's `tool_outputs` (`tool: "sol_analyzer_e2e_gaps"`), and
 populate the top-level `sol_gaps` object in `profiling-result` — keeping
 `levers` strictly within its own schema fields. Map fields explicitly from

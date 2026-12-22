@@ -404,6 +404,6 @@ def abandon_candidate(
     )
     return {
         "candidate_id": candidate_id,
-        "state": constants.CandidateState.ABANDONED.value,
+        "benchmark_state": constants.BenchmarkState.ABANDONED.value,
         "abandoned_reason": reason,
     }

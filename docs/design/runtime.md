@@ -15,8 +15,9 @@ does.
 - Three callers use it: the harness, through **hooks**; agents, through
   commands in their instructions; and the user, through skills such as the
   trajectory export.
-- It offers five things: hook dispatch, runs, contract checks, compute and
-  trajectory export.
+- Its core areas include hook dispatch, runs, contract checks, compute,
+  guardrails, session journal, work items, hillclimber state management, and
+  trajectory export (see **What it offers** below).
 - A package configures it: the package's hooks, schemas and environment settings
   tell it what to check and where to run.
 
@@ -110,7 +111,7 @@ The runtime also provides seven built-in hooks that a package can enable in its
 | `start-run` | Creates the session's run and its `run_id`. |
 | `share-run` | Gives a starting subagent the session's `run_id` as context, on harnesses with a subagent start event (Codex). |
 | `validate-schema` | Checks that each delegation follows the package's delegation graph and that its request matches the callee's `accepts` schema, and checks each agent result against its `produces` schema. |
-| `reap-jobs` | When a session ends, cancels compute jobs that it left running. |
+| `reap-jobs` | When a session ends, cancels compute jobs and active hillclimber serving sweeps that it left running. |
 | `skill-tools` | Keeps the main conversation to the active skill's `tools` list. |
 | `track-background` | Records each background agent or command an agent launches, refuses a background delegation from an agent with no shell to wait with, and clears the record when the session ends. The stop gate reads the record to tell a pause from a finished subagent. |
 | `enforce-guardrails` | Enforces sealed token, USD, iteration, wall-clock, and optimization-scope/path guardrails on tool calls, records accepted optimization-arm iterations, tracks subagent transcripts for spend metering, and injects `HC_REVIEWER`/`HC_HUMAN_AUTHORED=0` actor exports into allowed `runtime.py ... hc` shell calls on harnesses supporting `PreToolUse` input rewrites (Claude Code, Antigravity, Codex). |
@@ -232,6 +233,31 @@ produced, the command fails even when the script itself exited successfully.
 
 Each backend is one driver module that registers itself, so adding a backend
 does not change the commands above.
+
+### Hillclimber
+
+Iterative optimization campaigns keep their coordination state in the protected
+`~/.tpu-agent-suite/campaigns/` store (`framework/hc/`), denied to agents where
+the harness supports path rules:
+
+- **SQLite coordination store (`campaign.db`).** Tracks campaigns, rounds,
+  hypotheses, candidates, qualitative reviews, pooled replicate measurements,
+  verdict decisions, and stopping rules (`TargetMet`, `Plateau`, `MaxRounds`).
+- **Detached Git lineage and worktrees.** `hc campaign open` snapshots the
+  baseline plugin source into a bare repository under
+  `campaigns/<campaign_id>/git/` and seals canonical serving, accuracy, and
+  microbenchmark scripts. Agents acquire isolated checkout slots under
+  `<workspace>/worktrees/wt-<N>/` with `hc candidate prepare` and commit
+  immutable candidates with `hc candidate propose` (combining code diffs and
+  tunable `__flags.json` overrides).
+- **Sealed evaluations.** `hc microbenchmark submit`, `hc e2e-benchmark submit`,
+  and `hc accuracy submit` execute the sealed scripts and settle write-once
+  outputs directly into `campaigns/sealed_jobs/<job_id>/sealed/`. Agents inspect
+  them through `hc job logs`, `hc job artifacts`, `hc measurement search`, and
+  `hc decision search`.
+
+The schema, state transitions, and full command reference live in
+[`framework/hc/README.md`](../../framework/hc/README.md).
 
 ### Trajectory export
 

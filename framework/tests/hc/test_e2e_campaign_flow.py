@@ -68,8 +68,8 @@ class TestEndToEndHillclimberCampaignFlow(test_jobs_ops.LocalHcJobsTestCase):
                  "1", "--innovation", "ATTN tile", "--short-innovation",
                  "ATTN tile")
 
+        # Dispatch E2E and accuracy in parallel before waiting for settlement.
         self._hc("e2e-benchmark", "submit", "--candidate", "2")
-        self._wait_no_dispatched_via_cli()
         self._hc("accuracy", "submit", "--candidate", "2")
         self._wait_no_dispatched_via_cli()
 
@@ -97,8 +97,12 @@ class TestEndToEndHillclimberCampaignFlow(test_jobs_ops.LocalHcJobsTestCase):
             if line.strip()
         ]
         self.assertEqual(
-            [(c["id"], c["state"]) for c in cands],
-            [(1, "Promoted"), (2, "Promoted")],
+            [(c["id"], c["benchmark_state"], c["accuracy_state"])
+             for c in cands],
+            [
+                (1, "Promoted", "Accuracy_Passed"),
+                (2, "Promoted", "Accuracy_Passed"),
+            ],
         )
 
         event_names = {

@@ -324,6 +324,17 @@ class TestServingBenchSchemas(unittest.TestCase):
                     dict(cand, server_args=["--enable-expert-parallel"])):
             self.assertNotEqual(
                 utils.validate_instance(dict(request, arms=[bad]), schema), [])
+        # `eval` forbids `candidate_id` on arms (hc campaigns use `hc accuracy submit`).
+        eval_req = _example(schema, "eval")
+        eval_base = {
+            k: v
+            for k, v in eval_req["arms"][0].items()
+            if k not in ("plugin", "patches")
+        }
+        self.assertNotEqual(
+            utils.validate_instance(
+                dict(eval_req, arms=[dict(eval_base, candidate_id=7)]),
+                schema), [])
         # Result arms and `servers[]` enforce the same exclusivity.
         measured = next(e for e in res_schema["examples"]
                         if e["status"] == "measured")
