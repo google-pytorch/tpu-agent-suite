@@ -184,8 +184,7 @@ class TestKernelRequestInlineSource(unittest.TestCase):
 
     def test_router_passes_pasted_text_verbatim(self):
         """tpu-agent sends the text once, untouched, and continues by path."""
-        skill = " ".join((PACKAGE_DIR / "skills" / "tpu-agent" /
-                          "SKILL.md").read_text().split())
+        skill = " ".join(_tpu_agent_text().split())
         self.assertIn("pass the text as `base_kernel_source`", skill)
         self.assertIn("Copy the text exactly as the user gave it", skill)
         self.assertIn("passes that path with the `slot`, never the text again",
@@ -327,8 +326,7 @@ class TestKernelRequestServingRound(unittest.TestCase):
         self.assertEqual(self._errors(), [])
 
     def test_the_orchestrator_is_told_to_pass_it(self):
-        text = (PACKAGE_DIR / "skills" / "tpu-agent" /
-                "SKILL.md").read_text(encoding="utf-8")
+        text = _tpu_agent_text()
         self.assertIn("`serving_round`", text)
         self.assertIn("is not a reason", text)
 
@@ -568,8 +566,7 @@ class TestKernelSlotRoundTrip(unittest.TestCase):
         self.assertIn("realpath -e <state.kernel.base_kernel_path>", worker)
 
     def test_router_keeps_one_spelling_per_kernel(self):
-        text = " ".join((PACKAGE_DIR / "skills" / "tpu-agent" /
-                         "SKILL.md").read_text().split())
+        text = " ".join(_tpu_agent_text().split())
         self.assertIn("in one spelling for the whole session", text)
 
     def test_request_takes_a_slot_back(self):
@@ -583,10 +580,6 @@ class TestKernelSlotRoundTrip(unittest.TestCase):
                 self.assertTrue(
                     utils.validate_instance(_request(slot=slot),
                                             self.request_schema))
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestKernelResultCarriesState(unittest.TestCase):
@@ -782,8 +775,7 @@ class TestKernelResultNoSpeedup(unittest.TestCase):
                 self.assertIn(phrase, text)
 
     def test_router_integrates_only_an_optimized_kernel(self):
-        skill = " ".join((PACKAGE_DIR / "skills" / "tpu-agent" /
-                          "SKILL.md").read_text().split())
+        skill = " ".join(_tpu_agent_text().split())
         self.assertIn(
             "Integrate a kernel only when tpu-kernel-development returns"
             " `optimized`", skill)
@@ -810,8 +802,36 @@ class TestNeedsInputStagingGate(unittest.TestCase):
                 self.assertIn(token, text)
 
 
+# tpu-agent's routes keep their details in references the skill reads when
+# the route applies; their rules are the skill's, wherever the text sits.
+_TPU_AGENT_PARTS = (("skills", "tpu-agent", "SKILL.md"),
+                    ("references", "tpu-agent", "after-a-profile.md"),
+                    ("references", "tpu-agent", "onboarding-handoff.md"),
+                    ("references", "tpu-agent", "profiling-requests.md"),
+                    ("references", "tpu-agent", "kernel-requests.md"))
+
+
+def _tpu_agent_text():
+    return "\n".join(
+        PACKAGE_DIR.joinpath(*parts).read_text() for parts in _TPU_AGENT_PARTS)
+
+
 def _flat(*parts):
     return " ".join((PACKAGE_DIR.joinpath(*parts)).read_text().split())
+
+
+# The kernel-worker's once-per-run setup lives in references it reads when a
+# phase has to run; its rules are the worker's, wherever the text sits.
+_WORKER_SETUP = ("setup-inputs.md", "setup-pytorch-port.md",
+                 "setup-references.md", "setup-harness.md",
+                 "harness-device-check.md")
+
+
+def _worker():
+    return " ".join([_flat("agents", "kernel-worker.md")] + [
+        _flat("references", "tpu-kernel-development", "kernel-worker", name)
+        for name in _WORKER_SETUP
+    ])
 
 
 class TestHarnessMatchesTheServedCall(unittest.TestCase):
@@ -841,7 +861,7 @@ class TestHarnessMatchesTheServedCall(unittest.TestCase):
         self.assertNotIn("(zeros, ones, random inputs)", text)
 
     def test_worker_treats_degenerate_inputs_as_a_validation_error(self):
-        text = _flat("agents", "kernel-worker.md")
+        text = _worker()
         self.assertIn("`DEGENERATE_INPUT` or `DEGENERATE_OUTPUT`", text)
         self.assertIn("Never pass it as a warning", text)
         template = (PACKAGE_DIR / "scripts" / "tpu-kernel-development" /
@@ -850,7 +870,7 @@ class TestHarnessMatchesTheServedCall(unittest.TestCase):
         self.assertIn("if idx == 0:", template)
 
     def test_worker_checks_device_time_against_device_time(self):
-        text = _flat("agents", "kernel-worker.md")
+        text = _worker()
         for phrase in ("scripts/tpu-kernel-development/check_device_time.py",
                        "--configs <j> --runs 20",
                        "**One such repair for the whole run**",
@@ -861,7 +881,7 @@ class TestHarnessMatchesTheServedCall(unittest.TestCase):
 
     def test_tpu_diagnostics_reads_the_harness_traces(self):
         """The worker captures; only tpu-diagnostics reads a trace."""
-        worker = _flat("agents", "kernel-worker.md")
+        worker = _worker()
         for phrase in ("You capture the traces, but you never read one",
                        "**stop here and return `awaiting_device_check`**",
                        "Phase 1 does not start until the comparison is done",
@@ -888,7 +908,7 @@ class TestHarnessMatchesTheServedCall(unittest.TestCase):
 
     def test_the_device_check_never_stops_a_run(self):
         """The band is uncalibrated: every layer reports a gap, none stops."""
-        worker = _flat("agents", "kernel-worker.md")
+        worker = _worker()
         for phrase in (
                 "**The check only reports. No verdict stops the run.**",
                 "`mismatch` when any case ended `too_fast` or `too_slow`",
@@ -925,7 +945,7 @@ class TestHarnessMatchesTheServedCall(unittest.TestCase):
         self.assertIn("no verdict stops", script)
 
     def test_the_checked_config_is_the_served_call(self):
-        worker = _flat("agents", "kernel-worker.md")
+        worker = _worker()
         for phrase in ("for case 0 that is config 0",
                        "never pick an edge case or a full-occupancy config",
                        "`SHAPES: differ` means the profiled config is not the "
@@ -944,7 +964,7 @@ class TestHarnessMatchesTheServedCall(unittest.TestCase):
         A ragged attention call runs three same-config kernels; capturing
         per case profiled config 0 three times.
         """
-        worker = _flat("agents", "kernel-worker.md")
+        worker = _worker()
         for phrase in ("**Capture once per config, not once per case.**",
                        "<work>/harness_check/profile_base_config<j>.py "
                        "--configs <j> --runs 20", "--trace-label config<j>",
@@ -967,7 +987,7 @@ class TestHarnessMatchesTheServedCall(unittest.TestCase):
         Capture keeps `repaired` from state.json; a repair only in the
         worker's head reset to false and could repeat without end.
         """
-        worker = _flat("agents", "kernel-worker.md")
+        worker = _worker()
         self.assertIn(
             'Write `"repaired": true` into `harness_device_check` in '
             "`<work>/state.json` first.", worker)
@@ -981,7 +1001,7 @@ class TestHarnessMatchesTheServedCall(unittest.TestCase):
 
     def test_a_rejected_harness_is_validated_again_on_retry(self):
         """A retry never skips the guard that rejected the harness."""
-        worker = _flat("agents", "kernel-worker.md")
+        worker = _worker()
         self.assertIn("Go to step 5 and validate it again, mock run included",
                       worker)
         self.assertIn("Never go straight to step 5b or Phase 1 from here.",
@@ -989,7 +1009,7 @@ class TestHarnessMatchesTheServedCall(unittest.TestCase):
         self.assertNotIn("Run step 5b, then continue from step 6.", worker)
 
     def test_unknown_shapes_cost_no_repair(self):
-        worker = _flat("agents", "kernel-worker.md")
+        worker = _worker()
         self.assertIn("`SHAPES: unknown` is not a difference", worker)
         self.assertIn("never spend the repair on it", worker)
 
@@ -1008,7 +1028,7 @@ class TestHarnessMatchesTheServedCall(unittest.TestCase):
             "record", fixer)
         self.assertNotIn("This is the only file you can touch", fixer)
         self.assertIn("A step 5b repair is not this case", fixer)
-        worker = _flat("agents", "kernel-worker.md")
+        worker = _worker()
         self.assertNotIn("It only ever edits `{get_inputs_path}`.", worker)
 
     def test_the_planner_reads_the_check_without_fusion_context(self):
@@ -1049,3 +1069,7 @@ class TestHarnessMatchesTheServedCall(unittest.TestCase):
         self.assertIn("device time in the harness", description)
         self.assertIn("never compared with the harness's wall-clock",
                       description)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -122,9 +122,7 @@ anywhere.
 ## Artifact root
 
 Your task request carries the session `run_id`, assigned at session start.
-Never invent one, and never allocate a second run mid-session. (Only when
-tpu-diagnostics is started directly, so no `run_id` reaches you, do you allocate
-exactly one yourself via `start-run`.)
+Never invent one, and never allocate a second run mid-session.
 
 Everything this session writes lives under that run's artifact root:
 

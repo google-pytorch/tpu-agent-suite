@@ -48,10 +48,25 @@ RESULT = "schemas/profiling-result.json"
 # Every instruction file that tells its agent how to call tpu-diagnostics.
 CALLERS = [
     "skills/tpu-agent/SKILL.md",
+    "references/tpu-agent/profiling-requests.md",
     "agents/tpu-sharding.md",
     "agents/tpu-kernel-development.md",
     "references/tpu-performance-optimization/agent.md",
 ]
+
+# tpu-agent's routes keep their details in references the skill reads when
+# the route applies; their rules are the skill's, wherever the text sits.
+_TPU_AGENT_PARTS = ("skills/tpu-agent/SKILL.md",
+                    "references/tpu-agent/after-a-profile.md",
+                    "references/tpu-agent/onboarding-handoff.md",
+                    "references/tpu-agent/profiling-requests.md",
+                    "references/tpu-agent/kernel-requests.md")
+
+
+def _tpu_agent_text() -> str:
+    return "\n".join((_PACKAGE_ROOT / rel).read_text(encoding="utf-8")
+                     for rel in _TPU_AGENT_PARTS)
+
 
 _JSON_BLOCK = re.compile(r"```json\n(.*?)\n\s*```", re.DOTALL)
 
@@ -334,9 +349,7 @@ class TestDiagnosticsSchemas(unittest.TestCase):
             })
 
     def test_tpu_agent_suite_and_profiler_use_the_launch_files(self):
-        tpu_agent_suite = _flat(
-            (_PACKAGE_ROOT /
-             "skills/tpu-agent/SKILL.md").read_text(encoding="utf-8"))
+        tpu_agent_suite = _flat(_tpu_agent_text())
         profiler = _flat(
             (_PACKAGE_ROOT /
              "agents/tpu-diagnostics.md").read_text(encoding="utf-8"))
@@ -724,10 +737,9 @@ class TestDiagnosticsSchemas(unittest.TestCase):
 
     def test_tpu_agent_suite_passes_every_artifact_as_typed_data(self):
         """Profiler and onboarding artifacts reach tpu-kernel-development unrewritten."""
-        text = (_PACKAGE_ROOT /
-                "skills/tpu-agent/SKILL.md").read_text(encoding="utf-8")
-        after = text.partition("\n## After a profile")[2]
-        section = _flat(after.partition("\n## ")[0])
+        # The section lives in the reference the skill points it to.
+        section = _flat((_PACKAGE_ROOT / "references/tpu-agent/"
+                         "after-a-profile.md").read_text(encoding="utf-8"))
         for phrase in ("copied verbatim from the result that produced it",
                        "`fusion_context`, from the `hot_ops` row",
                        "`served_calls`: one case per `hot_ops` row",
@@ -897,18 +909,16 @@ class TestDiagnosticsSchemas(unittest.TestCase):
 
     def test_routing_lines_defer_to_after_a_profile(self):
         """The ranking picks the specialist, not the wording of the ask."""
-        text = (_PACKAGE_ROOT /
-                "skills/tpu-agent/SKILL.md").read_text(encoding="utf-8")
+        text = _tpu_agent_text()
         for agent in ("tpu-diagnostics", "tpu-kernel-development"):
             with self.subTest(agent=agent):
                 self.assertIn("After a profile", _routing_line(text, agent))
 
     def test_tpu_agent_suite_routes_on_the_first_lever(self):
         """tpu-kernel-development goes first only if the top lever is a `kernel-block`."""
-        text = (_PACKAGE_ROOT /
-                "skills/tpu-agent/SKILL.md").read_text(encoding="utf-8")
-        after = text.partition("\n## After a profile")[2]
-        section = _flat(after.partition("\n## ")[0])
+        # The section lives in the reference the skill points it to.
+        section = _flat((_PACKAGE_ROOT / "references/tpu-agent/"
+                         "after-a-profile.md").read_text(encoding="utf-8"))
         for phrase in ("Route on the first lever",
                        "`source_file` as `base_kernel_path`",
                        "don't start with tpu-kernel-development",
@@ -961,8 +971,7 @@ class TestDiagnosticsSchemas(unittest.TestCase):
         self.assertNotIn("batched_rpa", bullet)
 
     def test_tpu_agent_asks_diagnostics_for_source_file_once(self):
-        text = _flat((_PACKAGE_ROOT /
-                      "skills/tpu-agent/SKILL.md").read_text(encoding="utf-8"))
+        text = _flat(_tpu_agent_text())
         for phrase in (
                 "Ask `tpu-diagnostics` once to introspect",
                 "stop and report its `summary`",
@@ -990,12 +999,13 @@ class TestDiagnosticsSchemas(unittest.TestCase):
                 "resolve",
                 "report it as missing",
             ),
-            "skills/tpu-agent/SKILL.md": (
+            "references/tpu-agent/after-a-profile.md": (
                 "Pass `source_file` exactly as given",
                 "Never ask an agent for a kernel's files by name from "
                 "documentation or a public-repo listing",
             ),
-            "agents/kernel-worker.md": (
+            "references/tpu-kernel-development/kernel-worker/setup-harness.md":
+            (
                 "If mock execution failed because an import of `base.py`'s own "
                 "package did not resolve",
                 "Stop before Phase 1 and return `invalid_input`",
@@ -1041,17 +1051,14 @@ class TestDiagnosticsSchemas(unittest.TestCase):
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
-        skill = _flat(
-            (_PACKAGE_ROOT /
-             "skills/tpu-agent/SKILL.md").read_text(encoding="utf-8"))
+        skill = _flat(_tpu_agent_text())
         self.assertIn(
             "`image` only when the server runs an image other than the "
             "compute profile's", skill)
 
     def test_tpu_agent_kernel_block_cases_do_not_overlap(self):
         """An in-image kernel goes to diagnostics, never to a reference."""
-        text = _flat((_PACKAGE_ROOT /
-                      "skills/tpu-agent/SKILL.md").read_text(encoding="utf-8"))
+        text = _flat(_tpu_agent_text())
         start = text.index("**Compiler-generated op, no kernel file**")
         compiler_case = text[start:text.index("**Custom call whose file", start
                                               )]

@@ -40,9 +40,7 @@ text to disk unchanged: transcription, not engineering.
 
 Your task request carries the session `run_id`, assigned at session start. It
 belongs to the whole session, not to tpu-kernel-development — never invent one, and never
-allocate a second run mid-session. (Only when tpu-kernel-development is started directly,
-so that no `run_id` reaches you, do you allocate exactly one yourself, via the
-`start-run` call the installed package contract describes.)
+allocate a second run mid-session.
 
 Every file this session produces lives under that run's artifact root, referred
 to throughout as `<artifacts>`, in a slot of tpu-kernel-development's own subdirectory —
@@ -172,11 +170,10 @@ checks catch the lost append that follows: step 4, when the other call's write
 lands before your read-back, and the ownership check at the top of every
 control-loop iteration, when it lands after.
 
-Never write session output anywhere else — in particular, never into a
-`workspace/` directory relative to your current working directory, and never
-into the installed package tree (`{{package}}`), which is read-only shipped
-content. Package-relative paths written as script or reference tokens name
-shipped files to read or execute, never output locations.
+Never write session output into a `workspace/` directory relative to your
+current working directory, or into the installed package tree (`{{package}}`),
+which is read-only shipped content. Package-relative paths written as script or
+reference tokens name shipped files to read or execute, never output locations.
 
 ## External state, isolated iterations
 
@@ -896,7 +893,7 @@ Once `state.iteration == state.max_iterations`:
     there instead, as described below).
 
     Cite the path to the best kernel (relative to the run's artifacts
-    directory, e.g. `artifacts/tpu-kernel-development/<slot>/iter<n>/kernel.py`) in
+    directory, e.g. `artifacts/tpu-kernel-development/<slot>/iter<n>/optimized.py`) in
     `best_kernel_artifact` and in `artifacts`. If `state.best_code_path`
     is missing or unreadable, that is a `failed` result with an `error_message`
     saying so.
@@ -939,10 +936,6 @@ Once `state.iteration == state.max_iterations`:
         `failed`, with `failure_reason` and `error_message`. Report
         `iterations` and `iterations_run` anyway: which iterations were
         attempted and how they died is the useful part of a failure.
-
-    Do not report `optimized` with the measurement fields or `artifacts`
-    left out. The runtime rejects that, deliberately: a result claiming a
-    kernel it cannot point at reads to the caller as one ready to use.
 
     Also carry back what the caller cannot see from a latency alone:
     `input_language` from `state.primary.language`, `baseline_verified` from

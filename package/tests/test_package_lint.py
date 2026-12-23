@@ -166,8 +166,14 @@ class TpuAgentSuiteOrchestrationInvariantsTest(unittest.TestCase):
 
     def setUp(self):
         raw = jsonio.load_json(PACKAGE_DIR / "package.release.json")
-        self.text = (PACKAGE_DIR / "skills" / raw["skills"][0] /
-                     "SKILL.md").read_text(encoding="utf-8")
+        # The skill and the references it reads for one route.
+        self.text = "\n".join(
+            [(PACKAGE_DIR / "skills" / raw["skills"][0] /
+              "SKILL.md").read_text(encoding="utf-8")] +
+            [(PACKAGE_DIR / "references" / "tpu-agent" /
+              name).read_text(encoding="utf-8")
+             for name in ("after-a-profile.md", "onboarding-handoff.md",
+                          "profiling-requests.md", "kernel-requests.md")])
 
     def test_staged_pipeline_forbids_mode_both(self):
         self.assertIn('do **NOT** pass `mode: "both"`', self.text)
