@@ -1,0 +1,102 @@
+{
+  "schema_rev": "2.1",
+  "captured_at": "2026-12-06T19:42:18Z",
+  "service": "agricoop-crop-advisor-serve",
+  "runtime": {
+    "stack": "agricoop-jax-infer",
+    "jax_release": "0.6.2",
+    "jaxlib_release": "0.6.2",
+    "xla_flags": "--xla_tpu_enable_async_collective_fusion=true --xla_tpu_enable_async_collective_fusion_fuse_all_reduce=true"
+  },
+  "hardware": {
+    "tpu_slice": "v7x-32",
+    "num_chips": 32,
+    "mesh_axes": { "data": 4, "tensor": 8 }
+  },
+  "model": {
+    "name": "Mistral Small 24B",
+    "checkpoint_uri": "gs://agricoop-ml-models/mistral-small-24b-instruct-2501/orbax-bf16-202611",
+    "dtype": "bfloat16",
+    "kv_cache_dtype": "bfloat16",
+    "max_seq_len": 4096
+  },
+  "workload": {
+    "prompt_dataset": "gs://agricoop-eval-prompts/crop-disease-field-queries-2026q4.jsonl",
+    "avg_prompt_tokens": 1408,
+    "avg_output_tokens": 256,
+    "requests_per_sweep_point": 1024
+  },
+  "batch_sweep": [
+    {
+      "batch_size": 16,
+      "per_replica_batch_size": 4,
+      "requests_succeeded": 1024,
+      "requests_failed": 0,
+      "requests_per_sec": 5.15,
+      "output_tok_per_sec": 1318.4,
+      "prefill_p50_ms": 84.2,
+      "ttft_p50_ms": 92.5,
+      "decode_p50_ms": 2907.0,
+      "per_token_latency_p50_ms": 11.4,
+      "per_token_latency_p99_ms": 24.8,
+      "decode_step_p50_breakdown_ms": { "device_compute": 5.9, "collectives": 3.1, "host_step_gap": 2.4 },
+      "mxu_util_pct": 14.2,
+      "hbm_bw_util_pct": 48.5
+    },
+    {
+      "batch_size": 32,
+      "per_replica_batch_size": 8,
+      "requests_succeeded": 1024,
+      "requests_failed": 0,
+      "requests_per_sec": 8.81,
+      "output_tok_per_sec": 2255.4,
+      "prefill_p50_ms": 118.6,
+      "ttft_p50_ms": 134.0,
+      "decode_p50_ms": 3366.0,
+      "per_token_latency_p50_ms": 13.2,
+      "per_token_latency_p99_ms": 38.6,
+      "decode_step_p50_breakdown_ms": { "device_compute": 6.4, "collectives": 3.5, "host_step_gap": 3.3 },
+      "mxu_util_pct": 23.8,
+      "hbm_bw_util_pct": 61.2
+    },
+    {
+      "batch_size": 64,
+      "per_replica_batch_size": 16,
+      "requests_succeeded": 1024,
+      "requests_failed": 0,
+      "requests_per_sec": 8.90,
+      "output_tok_per_sec": 2278.4,
+      "prefill_p50_ms": 214.0,
+      "ttft_p50_ms": 268.4,
+      "decode_p50_ms": 6655.5,
+      "per_token_latency_p50_ms": 26.1,
+      "per_token_latency_p99_ms": 118.4,
+      "decode_step_p50_breakdown_ms": { "device_compute": 8.6, "collectives": 6.2, "host_step_gap": 11.3 },
+      "mxu_util_pct": 24.4,
+      "hbm_bw_util_pct": 59.8
+    },
+    {
+      "batch_size": 128,
+      "per_replica_batch_size": 32,
+      "requests_succeeded": 1024,
+      "requests_failed": 0,
+      "requests_per_sec": 8.76,
+      "output_tok_per_sec": 2242.6,
+      "prefill_p50_ms": 438.5,
+      "ttft_p50_ms": 542.0,
+      "decode_p50_ms": 13617.0,
+      "per_token_latency_p50_ms": 53.4,
+      "per_token_latency_p99_ms": 246.2,
+      "decode_step_p50_breakdown_ms": { "device_compute": 12.4, "collectives": 11.8, "host_step_gap": 29.2 },
+      "mxu_util_pct": 23.1,
+      "hbm_bw_util_pct": 57.4
+    }
+  ],
+  "trace_top_ops_bs128": [
+    { "op": "tpu_stream_idle_gap", "share_pct": 46.8, "median_step_ms": 25.0 },
+    { "op": "pjit_decode_step/all_reduce.bf16", "share_pct": 22.1, "median_step_ms": 11.8 },
+    { "op": "pjit_decode_step/paged_kv_attn_dot", "share_pct": 14.4, "median_step_ms": 7.7 },
+    { "op": "pjit_decode_step/mlp_swiglu_dot", "share_pct": 8.8, "median_step_ms": 4.7 },
+    { "op": "host_callback_sample_route", "share_pct": 7.9, "median_step_ms": 4.2 }
+  ]
+}

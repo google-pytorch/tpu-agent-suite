@@ -1,0 +1,65 @@
+XProf Summary Export
+Run:             cairn_12b_nemo_lora_r32_v7x-8/2026_11_14_16_40_12
+Logdir:          gs://cairn-ml-us-central1/profiles/cairn_12b_nemo_lora_r32_v7x-8/plugins/profile/2026_11_14_16_40_12
+Capture window:  2026-11-14 16:40:12.10 UTC .. 16:40:41.70 UTC (29.60 s)
+Steps profiled:  120..139 (20 complete steps; status: OK, 0 dropped trace events)
+Runtime:         PyTorch 2.6.0 + torch_xla 2.6.0 (PJRT TPU)
+XLA module:      SyncTensorsGraph.482 (SPMD mesh 2x4: dp=2, tp=4)
+Accelerator:     TPU v7x (v7x-8, topology 2x2x1: 1 host VM, 4 physical chips, 8 logical TensorCores)
+HBM capacity:    192.0 GiB/chip (96.0 GiB/TensorCore; 768.0 GiB slice total)
+
+=== Overview Page: Performance Summary (Steps 120..139) ===
+Step time (ms):      mean 1480.0 | median 1474.2 | min 1438.6 | p90 1518.4
+Throughput:          0.676 steps/s | 32,768 tokens/step | 22,141 tokens/s
+Device duty cycle:   30.1% (TPU active: 446.0 ms/step; idle waiting on host/H2D: 1034.0 ms/step)
+FLOPs / MXU util:    13.2% (BF16 peak: 2,307 TFLOPS/chip, 9,228 TFLOPS slice)
+HBM BW utilization:  17.8% (slice mean across profiled window)
+Peak HBM usage:      max 22.6 GiB / 96.0 GiB per TensorCore (45.1 GiB / 192.0 GiB max chip)
+Bottleneck status:   HIGHLY INPUT-BOUND (67.3% of step time in H2D transfer + host input loading)
+
+=== Step-Time Breakdown (Mean per Step, Steps 120..139) ===
+Phase                                                 Time (ms)   Share (%)
+---------------------------------------------------------------------------
+Host-to-Device Transfer (PjRt::BufferFromHostBuffer)      824.0       55.7%
+Host Input Loading & Collation (DataLoader)               172.0       11.6%
+Device Compute (Compiled XLA HLO)                         382.0       25.8%
+Device Collective Comm (ICI)                               64.0        4.3%
+Host Step Dispatch & Graph Sync (torch_xla.sync)           38.0        2.6%
+---------------------------------------------------------------------------
+Total Mean Step Time                                     1480.0      100.0%
+
+=== Input Pipeline & Host-to-Device Summary (Steps 120..139) ===
+TransferToDevice calls/step:  160 (synchronous host->device copies across 8 TensorCores; 4 microbatches)
+H2D payload/step:             1027.5 MiB (1.00 GiB/step; effective H2D rate: 1.22 GiB/s; unpinned host memory)
+Top H2D tensor shapes:        float32[2,1,2048,2048] x 32 (1024.0 MiB); int64[2,2048] x 96 (3.0 MiB); float32[2,2048] x 32 (0.5 MiB)
+Host input breakdown:         GPTSFTDataset.__getitem__ 68.4 ms | GPTSFTDataset.collate_fn 103.6 ms
+
+=== Op & Stage Profile (Critical-Path Self Time per Step, Sorted by Share) ===
+Domain     Op / Stage                      Self (ms)  Share (%)  XLA / Trace Scope
+----------------------------------------------------------------------------------------------------------------------
+Host->TPU  PjRt::BufferFromHostBuffer          824.0      55.7%  xla::TransferToDevice (batch tensors + masks)
+Host CPU   DataLoader._next_data               172.0      11.6%  GPTSFTDataset.__getitem__ + GPTSFTDataset.collate_fn
+TPU HLO    dot / fusion (bwd)                  139.2       9.4%  decoder/layers/*/{linear_qkv,linear_proj,linear_fc1,linear_fc2} dX + lora_{a,b} dA/dB
+TPU HLO    dot / fusion (fwd)                   91.8       6.2%  decoder/layers/*/{linear_qkv,linear_proj,linear_fc1,linear_fc2} base + lora_{a,b} fwd
+TPU HLO    custom-call / fusion (bwd)           76.4       5.2%  flash_attention_bwd + rmsnorm_bwd + swiglu_bwd
+TPU HLO    all-reduce                           64.0       4.3%  ICI TP activation sync + DP lora_{a,b} grad all-reduce
+TPU HLO    custom-call / fusion (fwd)           49.8       3.4%  flash_attention_fwd + rmsnorm_fwd + swiglu_fwd + xent_loss
+Host CPU   SyncTensorsGraph / PjRt::Execute     38.0       2.6%  torch_xla.sync step dispatch & host launch
+TPU HLO    fusion (optimizer)                   15.4       1.0%  AdamW update (trainable lora_a / lora_b weights only)
+TPU HLO    copy / transpose / slice              9.4       0.6%  misc compiled XLA layout & elementwise fusions
+----------------------------------------------------------------------------------------------------------------------
+Total                                         1480.0     100.0%  (TPU active: 446.0 ms / 30.1%; Host+H2D: 1034.0 ms / 69.9%)
+
+=== Per-Chip / Per-TensorCore Utilization (v7x-8: 4 Physical Chips, 8 Logical TensorCores) ===
+Device   Chip    Core    Duty Cycle   MXU Util   HBM BW Util   Peak HBM (GiB / 96.0)
+------------------------------------------------------------------------------------
+TPU:0    chip_0  core_0       30.2%      13.3%         17.9%         22.6
+TPU:1    chip_0  core_1       30.0%      13.1%         17.7%         22.4
+TPU:2    chip_1  core_0       30.3%      13.4%         18.0%         22.6
+TPU:3    chip_1  core_1       30.1%      13.2%         17.8%         22.5
+TPU:4    chip_2  core_0       29.9%      13.0%         17.6%         22.4
+TPU:5    chip_2  core_1       30.1%      13.2%         17.8%         22.5
+TPU:6    chip_3  core_0       30.2%      13.3%         17.9%         22.6
+TPU:7    chip_3  core_1       30.0%      13.1%         17.7%         22.4
+------------------------------------------------------------------------------------
+Slice    4 chips 8 cores      30.1%      13.2%         17.8%   max 22.6/core (45.1/chip)

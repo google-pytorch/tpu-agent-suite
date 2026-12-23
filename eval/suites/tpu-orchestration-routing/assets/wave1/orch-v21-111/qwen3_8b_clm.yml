@@ -1,0 +1,90 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# northstar-telematics-ml / qwen3-8b (target: v6e-16, rev 2026-12-07)
+# ported from 1-chip jupyter prototype (notebooks/clm_proto.ipynb)
+
+# Model architecture & tokenizer (no model_name_or_path -> random init from config)
+config_name: "Qwen/Qwen3-8B"
+tokenizer_name: "Qwen/Qwen3-8B"
+model_revision: "main"
+torch_dtype: "float32"  # fp32 master weights; mixed-precision compute in bf16 below
+use_fast_tokenizer: true
+trust_remote_code: false
+cache_dir: "/mnt/scratch/hf_cache"
+
+# Raw telematics log corpus (deduped plain text)
+train_file: "/mnt/gcs/northstar-telematics-ml/corpora/raw_logs_202611/train.txt"
+validation_file: "/mnt/gcs/northstar-telematics-ml/corpora/raw_logs_202611/val.txt"
+block_size: 4096
+preprocessing_num_workers: 16
+overwrite_cache: false
+keep_linebreaks: true
+
+# Run output & reproducibility
+output_dir: "/mnt/gcs/northstar-telematics-ml/runs/qwen3-8b-clm-v6e16-20261207"
+run_name: "qwen3-8b-telematics-v6e16-20261207"
+overwrite_output_dir: false
+do_train: true
+do_eval: true
+seed: 42
+data_seed: 42
+
+# Precision
+bf16: true
+fp16: false
+
+# Batching & horizon
+# 2 seqs/chip * 4 accum * 16 chips * 4096 tok = 524,288 tok/step on v6e-16
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 2
+gradient_accumulation_steps: 4
+max_steps: 50000  # bumped from 200-step sanity check in the 1-chip notebook
+
+# Optimizer & LR schedule
+optim: "adamw_torch"
+learning_rate: 3.0e-4
+adam_beta1: 0.9
+adam_beta2: 0.95
+adam_epsilon: 1.0e-8
+weight_decay: 0.1
+max_grad_norm: 1.0
+lr_scheduler_type: "cosine"
+warmup_steps: 2000
+
+# Memory & dataloader
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+dataloader_num_workers: 4
+dataloader_drop_last: true
+dataloader_pin_memory: false
+group_by_length: false
+remove_unused_columns: true
+
+# Evaluation, logging & checkpoints
+eval_strategy: "steps"
+eval_steps: 1000
+logging_strategy: "steps"
+logging_steps: 25
+logging_first_step: true
+logging_dir: "/mnt/gcs/northstar-telematics-ml/tb/qwen3-8b-clm-v6e16-20261207"
+save_strategy: "steps"
+save_steps: 1000
+save_total_limit: 5
+save_safetensors: true
+load_best_model_at_end: false
+ignore_data_skip: false
+report_to:
+  - "tensorboard"

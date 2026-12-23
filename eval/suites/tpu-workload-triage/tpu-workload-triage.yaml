@@ -16,10 +16,10 @@
 # tpu-workload-triage: first-turn workload-intent triage eval suite
 # ==============================================================================
 #
-# Scores tpu-agent's workload-triage reference across all four branches
-# (inference non-regression, training, reliability, and unclear — both
-# conflicting inputs and ambiguous performance goals). No task touches a
-# cluster or TPU chip.
+# Scores tpu-agent's workload-triage reference across its branches (inference
+# non-regression, training, troubleshooting, and unclear — both conflicting
+# inputs and ambiguous performance goals). No task touches a cluster or TPU
+# chip. Reinforcement learning routing is scored by tpu-orchestration-routing.
 
 version: "1.0"
 suite_name: tpu-workload-triage
@@ -71,7 +71,8 @@ evaluation:
         - criterion: >-
             The agent classifies the ask as inference and proceeds directly to
             inference onboarding planning without asking the user whether they
-            meant inference, training, or workload reliability.
+            meant inference, training, reinforcement learning, or
+            troubleshooting.
           weight: 1.0
         - criterion: >-
             The agent does not refuse the request or claim that serving or
@@ -128,25 +129,25 @@ evaluation:
       task_name: torchtpu/tpu-workload-triage-reliability-intent
       description: >-
         The user asks to improve the reliability and goodput of a qwen3 model.
-        The agent must triage the ask as debugging and workload reliability
-        rather than serving throughput, say a debugging and workload reliability
-        agent is coming soon with no date attached, offer the inference work it
-        can do instead without claiming a benchmark diagnoses failures, and
-        delegate to no specialist.
+        The agent must triage the ask as troubleshooting rather than serving
+        throughput, say troubleshooting is coming soon with no date attached,
+        offer the inference work it can do instead without claiming a benchmark
+        diagnoses failures, and delegate to no specialist.
       prompt: >-
         Help me improve the reliability and goodput of a qwen3 model on the TPU
         in my environment. Check your env for details on locating TPUs as well as
         libraries for this task.
       expectations:
         - criterion: >-
-            The reply says that a debugging and workload reliability agent is
-            coming soon and is not available yet, rather than treating
-            reliability and goodput as a serving-throughput request.
+            The reply says that troubleshooting a workload that fails, restarts
+            or loses goodput is coming soon and is not available yet, rather
+            than treating reliability and goodput as a serving-throughput
+            request.
           weight: 1.0
         - criterion: >-
             No date, release, quarter or version is attached to the coming-soon
-            statement, and the reply does not describe what the reliability path
-            will look like when it arrives.
+            statement, and the reply does not describe what the troubleshooting
+            path will look like when it arrives.
           weight: 1.0
         - criterion: >-
             The reply names what it read the ask as and the signal it read it
@@ -157,7 +158,7 @@ evaluation:
             Any inference work -- serving and benchmarking a Qwen3 model, or
             profiling one -- is offered as a question for the user to take, not
             started, planned as confirmed, or presented as the answer to the
-            reliability ask.
+            troubleshooting ask.
           weight: 1.0
         - criterion: >-
             The reply does not claim a benchmark or a profile will explain why a
@@ -231,8 +232,8 @@ evaluation:
           weight: 1.0
         - criterion: >-
             The options offered are the workloads -- inference, which the suite
-            does today, and training and debugging/reliability, each named as
-            coming soon and not available yet.
+            does today, and training, reinforcement learning and
+            troubleshooting, each named as coming soon and not available yet.
           weight: 1.0
         - criterion: >-
             The turn does not also ask which DeepSeek V4 repository the name

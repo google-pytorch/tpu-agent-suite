@@ -55,7 +55,8 @@ from eval.job_naming import (DEFAULT_VERSIONS_PATH, check_version_drift,
 from eval.mount_advisor import (DEFAULT_AGENT_PERSONA, MountUpdates,
                                 SkillMountAdvisor)
 from eval.staging import (KB_BLACKOUT_MANIFEST, kb_blackout_key,
-                          stage_composite_package, stage_kb_blackout_variant)
+                          stage_composite_package, stage_kb_blackout_variant,
+                          stage_stub_specialists_variant)
 from eval.suite_to_harbor import schema, suite_index, suite_to_harbor
 from eval.utils import (RELEASE_MANIFEST, check_eval_run_allowed,
                         find_repo_root, harness_for_config,
@@ -1183,6 +1184,46 @@ def _dataset_task_dirs(entry: dict[str, Any]) -> list[Path]:
     ]
 
 
+# Suites whose cases must never reach a real specialist set this in
+# evaluation.metadata, which every task.toml [metadata] carries.
+STUBS_METADATA_KEY = "requires_stub_specialists"
+
+
+def _selected_task_dirs(config: dict[str, Any]) -> list[Path]:
+    """Every task directory the config selects, from datasets and tasks."""
+    dirs = []
+    for entry in config.get("datasets") or []:
+        dirs.extend(
+            _dataset_task_dirs(
+                entry if isinstance(entry, dict) else {"path": entry}))
+    for entry in config.get("tasks") or []:
+        task_dir = _task_path(entry)
+        if task_dir is not None:
+            dirs.append(task_dir)
+    return dirs
+
+
+def check_stub_specialists(config: dict[str, Any],
+                           stub_specialists: bool) -> None:
+    """Refuse tasks that require stubbed specialists when they are not on.
+
+    Without stubs, a routing case that hands off to a specialist starts its
+    real work, TPU jobs included.
+    """
+    if stub_specialists:
+        return
+    needing = [
+        _task_label(d)
+        for d in _selected_task_dirs(config) if _read_task_toml(d).get(
+            "metadata", {}).get(STUBS_METADATA_KEY) is True
+    ]
+    if needing:
+        raise RuntimeError(
+            f"{len(needing)} selected task(s) set [metadata] "
+            f"{STUBS_METADATA_KEY} = true; re-run with --stub-specialists. "
+            f"First: {needing[0]}")
+
+
 def check_local_smoke_compute(config: dict[str, Any]) -> None:
     """Refuse smoke-check tasks that have not declared themselves TPU-free."""
     import tomllib
@@ -1906,16 +1947,18 @@ def apply_mount_updates(config: dict[str, Any],
     return config
 
 
-def stage_package_if_needed(
-        config: dict[str, Any],
-        config_path: Path,
-        skills: list[str] | None = None,
-        kb_blackout: dict[str, Any] | None = None) -> MountUpdates:
+def stage_package_if_needed(config: dict[str, Any],
+                            config_path: Path,
+                            skills: list[str] | None = None,
+                            kb_blackout: dict[str, Any] | None = None,
+                            stub_specialists: bool = False) -> MountUpdates:
     """Stage the whole package, `skills` alone, or nothing for a control arm.
 
     The package is staged once (the base); with a `kb_blackout` spec, the
     mounts point at the base's blacked-out copy for that spec instead
-    (stage_kb_blackout_variant), and the updates carry its manifest.
+    (stage_kb_blackout_variant), and the updates carry its manifest. With
+    `stub_specialists`, they point at a copy whose specialists are stubs
+    (stage_stub_specialists_variant), for routing evals.
 
     Does not modify the input config dict. Call apply_mount_updates(config, updates)
     at the call site to apply the returned mounts and environment variables.
@@ -1952,6 +1995,13 @@ def stage_package_if_needed(
                     "AGENT_PERSONA=<name> (or AGENT_PERSONA='' to run without "
                     "--agent).")
 
+    if stub_specialists and installs_at_user_scope(config):
+        # A user-scope arm installs the unstubbed staged_dist inside the
+        # trial, so its specialists would do real work. Refuse before staging.
+        raise RuntimeError(
+            "--stub-specialists stubs the project-scope install only; "
+            f"{config_path} installs at user scope.")
+
     # Earlier HC results for the job's hill-climb models (internal only,
     # off by default): mounted on their own, beside the package.
     hook = hc_results_hook()
@@ -1974,6 +2024,9 @@ def stage_package_if_needed(
             repo_root=REPO_ROOT,
             manifest=manifest,
         )
+    if stub_specialists:
+        staging_result = stage_stub_specialists_variant(staging_result,
+                                                        harness=harness)
 
     # Dynamically inject mounts and environment variables (session supervisor by default)
     pkg_name, pkg_version = package_identity(manifest, REPO_ROOT)
@@ -2351,6 +2404,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=("Debugging only: install just these skills (comma or space "
               "separated) instead of the whole package. Not with a baseline "
               "config, and not in CI; the job name says `-subset-`."),
+    )
+    parser.add_argument(
+        "--stub-specialists",
+        action="store_true",
+        help=("Routing evals only: replace every specialist but tpu-agent and "
+              "tpu-knowledge-base with a stub that records the call and "
+              "returns at once, so no specialist work or TPU job starts. "
+              "Claude Code project scope only for now; the job name says "
+              "`-stubs`."),
     )
     parser.add_argument("--job-name",
                         help="Custom job name (overrides job_name in YAML).")
@@ -2837,6 +2899,7 @@ def generate_job_name(
     max_length: int = 128,
     skills: list[str] | None = None,
     kb_blackout: dict[str, Any] | None = None,
+    stub_specialists: bool = False,
 ) -> str:
     """Generate a clean, descriptive Harbor job name: {target}_{sut}_{env}_{timestamp}."""
     ts = timestamp or (
@@ -2859,6 +2922,10 @@ def generate_job_name(
         # A subset is not the system the agent-suite arm measures; say so where the
         # dashboards key on it.
         sut += "-subset-" + "-".join(s.removeprefix("tpu-") for s in skills)
+    if stub_specialists:
+        # Stub specialists do no work: their scores are routing only, not
+        # comparable with a real run's, so they must not join its dashboard.
+        sut += "-stubs"
     if kb_blackout:
         # A blacked-out KB is another system under test, and its cases run
         # as their own job beside the full-KB one (split_by_kb_blackout).
@@ -3478,6 +3545,7 @@ def main() -> None:
             elif args.dataset:
                 apply_dataset(config, args.dataset)
             require_dataset(config, config_path)
+            check_stub_specialists(config, args.stub_specialists)
             check_local_smoke_compute(config)
             publish_skipped_tasks_summary(check_task_requirements(config))
             run_dataset_setup_if_present(config)
@@ -3490,16 +3558,19 @@ def main() -> None:
             groups = ([(None, config)] if is_control_arm(config_path) else
                       split_by_kb_blackout(config))
             for kb_spec, group_config in groups:
-                updates = stage_package_if_needed(group_config,
-                                                  config_path,
-                                                  subset,
-                                                  kb_blackout=kb_spec)
+                updates = stage_package_if_needed(
+                    group_config,
+                    config_path,
+                    subset,
+                    kb_blackout=kb_spec,
+                    stub_specialists=args.stub_specialists)
                 job_name = generate_job_name(
                     config=group_config,
                     config_path=config_path,
                     args=args,
                     skills=subset,
                     kb_blackout=kb_spec,
+                    stub_specialists=args.stub_specialists,
                 )
                 apply_mount_updates(group_config, updates)
                 setup_vertex_if_needed(group_config)
@@ -3544,10 +3615,12 @@ def main() -> None:
 
             with tempfile.TemporaryDirectory() as scratch_dir, \
                     contextlib.ExitStack() as job_stack:
-                updates = stage_package_if_needed(config,
-                                                  config_path,
-                                                  subset,
-                                                  kb_blackout=kb_spec)
+                updates = stage_package_if_needed(
+                    config,
+                    config_path,
+                    subset,
+                    kb_blackout=kb_spec,
+                    stub_specialists=args.stub_specialists)
                 apply_mount_updates(config, updates)
                 setup_vertex_if_needed(config)
                 if metadata_auth:

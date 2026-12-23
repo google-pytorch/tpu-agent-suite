@@ -1,0 +1,57 @@
+2026-04-18 14:14:02,114 INFO wellops.main: Starting wellops server worker pid=4192 python=3.11.9 torch=2.6.0 torchtpu=0.4.2
+2026-04-18 14:14:02,240 INFO wellops.config: checkpoint_path=/mnt/checkpoints/wellops-base-2026-02 dtype=bfloat16 max_seq_len=32768 kv_block_size=128
+2026-04-18 14:14:02,489 INFO torchtpu.runtime: Initializing TorchTPU runtime device=tpu backend=xla cache_dir=/var/cache/torchtpu/xla_cache
+2026-04-18 14:14:05,712 INFO wellops.loader: Loading sharded safetensors weights from /mnt/checkpoints/wellops-base-2026-02
+2026-04-18 14:14:39,812 INFO wellops.loader: Loaded checkpoint /mnt/checkpoints/wellops-base-2026-02 in 34.10s
+2026-04-18 14:14:40,024 INFO torchtpu.kv_cache: Allocated paged KV cache pool blocks=2048 block_size=128 max_batched_tokens=32768
+2026-04-18 14:14:40,190 INFO torchtpu.compiler: Running warmup graph compilation for prefill buckets=[512, 1024, 2048, 4096]
+2026-04-18 14:14:44,205 INFO torchtpu.compiler: Warmup complete compiled_graphs=4 elapsed_ms=4015
+2026-04-18 14:14:44,540 INFO uvicorn.error: Application startup complete.
+2026-04-18 14:14:44,610 INFO uvicorn.error: Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)
+2026-04-18 14:15:00,012 INFO wellops.health: GET /healthz status=200 engine=ready latency_ms=2
+2026-04-18 14:15:08,402 INFO wellops.server: req_id=req_9a1c4f02 route=POST /v1/completions doc_type=well_log_note prompt_tokens=418 max_tokens=256
+2026-04-18 14:15:09,864 INFO wellops.server: req_id=req_9a1c4f02 status=200 prompt_tokens=418 generated_tokens=162 ttft_ms=74 latency_ms=1462 finish_reason=stop
+2026-04-18 14:15:15,014 INFO wellops.health: GET /healthz status=200 engine=ready latency_ms=2
+2026-04-18 14:15:21,110 INFO wellops.server: req_id=req_9a1c4f19 route=POST /v1/completions doc_type=well_log_note prompt_tokens=792 max_tokens=256
+2026-04-18 14:15:23,045 INFO wellops.server: req_id=req_9a1c4f19 status=200 prompt_tokens=792 generated_tokens=214 ttft_ms=91 latency_ms=1935 finish_reason=stop
+2026-04-18 14:15:30,011 INFO wellops.health: GET /healthz status=200 engine=ready latency_ms=3
+2026-04-18 14:15:34,620 INFO wellops.server: req_id=req_9a1c4f31 route=POST /v1/completions doc_type=well_log_note prompt_tokens=1180 max_tokens=384
+2026-04-18 14:15:36,988 INFO wellops.server: req_id=req_9a1c4f31 status=200 prompt_tokens=1180 generated_tokens=256 ttft_ms=112 latency_ms=2368 finish_reason=stop
+2026-04-18 14:15:42,205 INFO wellops.server: req_id=req_9a1c4f4c route=POST /v1/completions doc_type=well_log_note prompt_tokens=640 max_tokens=256
+2026-04-18 14:15:43,819 INFO wellops.server: req_id=req_9a1c4f4c status=200 prompt_tokens=640 generated_tokens=188 ttft_ms=82 latency_ms=1614 finish_reason=stop
+2026-04-18 14:15:45,015 INFO wellops.health: GET /healthz status=200 engine=ready latency_ms=2
+2026-04-18 14:15:52,090 INFO wellops.server: req_id=req_9a1c4f67 route=POST /v1/completions doc_type=well_log_note prompt_tokens=1520 max_tokens=384
+2026-04-18 14:15:54,912 INFO wellops.server: req_id=req_9a1c4f67 status=200 prompt_tokens=1520 generated_tokens=294 ttft_ms=138 latency_ms=2822 finish_reason=stop
+2026-04-18 14:16:00,012 INFO wellops.health: GET /healthz status=200 engine=ready latency_ms=2
+2026-04-18 14:16:04,310 INFO wellops.server: req_id=req_9a1c4f82 route=POST /v1/completions doc_type=well_log_note prompt_tokens=24832 max_tokens=512
+2026-04-18 14:16:04,328 WARNING torchtpu.compiler: Prefill bucket miss for prompt_tokens=24832 (padded_seq_len=32768 > warmup_max=4096); compiling graph on demand
+2026-04-18 14:16:06,810 WARNING wellops.engine: Long prefill in progress req_id=req_9a1c4f82 prompt_tokens=24832 elapsed_ms=2500 kv_blocks_used=194/2048
+2026-04-18 14:16:07,905 INFO wellops.server: req_id=req_9a1c4f9b route=POST /v1/completions doc_type=well_log_note prompt_tokens=28960 max_tokens=512 queued=true queue_depth=1
+2026-04-18 14:16:08,520 WARNING wellops.engine: Prefill still blocked req_id=req_9a1c4f82 prompt_tokens=24832 elapsed_ms=4210 decode_queue_stalled=true
+2026-04-18 14:16:10,412 WARNING torchtpu.runtime: High HBM pressure during prefill execution req_id=req_9a1c4f82 elapsed_ms=6102 waiting_requests=1
+2026-04-18 14:16:12,186 ERROR torchtpu.engine.runner: Unhandled exception during prefill execution req_id=req_9a1c4f82 prompt_tokens=24832 generated_tokens=0 elapsed_ms=7876
+Traceback (most recent call last):
+  File "/opt/wellops/server/engine.py", line 214, in _step_loop
+    outputs = self.runner.execute_prefill(batch)
+  File "/opt/venv/lib/python3.11/site-packages/torchtpu/engine/runner.py", line 387, in execute_prefill
+    logits = self.model_executor.forward(
+  File "/opt/venv/lib/python3.11/site-packages/torchtpu/engine/model_executor.py", line 168, in forward
+    hidden = self.model(input_ids=input_ids, positions=positions, kv_cache=kv_cache)
+  File "/opt/venv/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1736, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+  File "/opt/venv/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1747, in _call_impl
+    return forward_call(*args, **kwargs)
+  File "/opt/venv/lib/python3.11/site-packages/torchtpu/models/decoder.py", line 294, in forward
+    xm.mark_step()
+  File "/opt/venv/lib/python3.11/site-packages/torch_xla/core/xla_model.py", line 912, in mark_step
+    torch_xla._XLAC._xla_step_marker(
+RuntimeError: RESOURCE_EXHAUSTED: XLA HBM allocation failed during prefill execution (requested 6.42 GiB, available 1.84 GiB; prompt_tokens=24832, padded_seq_len=32768)
+2026-04-18 14:16:12,194 ERROR wellops.server: req_id=req_9a1c4f82 status=500 prompt_tokens=24832 generated_tokens=0 latency_ms=7884 error=RuntimeError
+2026-04-18 14:16:12,211 ERROR wellops.server: req_id=req_9a1c4f9b status=503 prompt_tokens=28960 generated_tokens=0 latency_ms=4306 error=engine_loop_terminated
+2026-04-18 14:16:12,240 CRITICAL wellops.engine: Engine background loop crashed (pid=4192); marking worker unhealthy
+2026-04-18 14:16:15,019 WARNING wellops.health: GET /healthz status=503 engine=unhealthy consecutive_failures=1 reason=engine_loop_terminated latency_ms=1
+2026-04-18 14:16:22,118 ERROR wellops.server: req_id=req_9a1c4fb0 route=POST /v1/completions doc_type=well_log_note status=503 prompt_tokens=510 generated_tokens=0 latency_ms=2 error=worker_unhealthy
+2026-04-18 14:16:30,017 WARNING wellops.health: GET /healthz status=503 engine=unhealthy consecutive_failures=2 reason=engine_loop_terminated latency_ms=1
+2026-04-18 14:16:30,095 ERROR uvicorn.error: Fatal worker error detected; initiating shutdown pid=4192
+2026-04-18 14:16:30,418 INFO uvicorn.error: Shutting down
+2026-04-18 14:16:30,892 ERROR wellops.main: Worker pid=4192 exited with code 1 (unrecovered HBM OOM during long-prompt prefill)

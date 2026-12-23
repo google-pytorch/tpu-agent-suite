@@ -1,0 +1,63 @@
+2026-12-04 09:12:01,104 INFO Launching MaxText training job: python3 -m MaxText.train src/MaxText/configs/base.yml run_name=mistral7b_soc_sft_1204
+2026-12-04 09:12:02,389 INFO Environment: Python 3.11.10, jax 0.4.35, jaxlib 0.4.35, libtpu 0.0.7, flax 0.10.2, optax 0.2.4
+2026-12-04 09:12:03,812 INFO TPU runtime initialized: platform=tpu, device_kind=TPU v6e, process_count=1, device_count=8, local_device_count=8
+2026-12-04 09:12:03,815 INFO Visible devices: [TpuDevice(id=0, process_index=0, coords=(0,0,0), core_on_chip=0), TpuDevice(id=1, process_index=0, coords=(1,0,0), core_on_chip=0), TpuDevice(id=2, process_index=0, coords=(0,1,0), core_on_chip=0), TpuDevice(id=3, process_index=0, coords=(1,1,0), core_on_chip=0), TpuDevice(id=4, process_index=0, coords=(0,2,0), core_on_chip=0), TpuDevice(id=5, process_index=0, coords=(1,2,0), core_on_chip=0), TpuDevice(id=6, process_index=0, coords=(0,3,0), core_on_chip=0), TpuDevice(id=7, process_index=0, coords=(1,3,0), core_on_chip=0)]
+2026-12-04 09:12:04,041 INFO Config: run_name=mistral7b_soc_sft_1204, base_output_directory=gs://soc-ml-artifacts-prod/maxtext/runs
+2026-12-04 09:12:04,042 INFO Config: model_name=mistral-7b, decoder_block=mistral, dtype=bfloat16, weight_dtype=float32, attention=flash
+2026-12-04 09:12:04,042 INFO Config: base_emb_dim=4096, base_mlp_dim=14336, base_num_query_heads=32, base_num_kv_heads=8, base_num_decoder_layers=32, head_dim=128, vocab_size=32000
+2026-12-04 09:12:04,043 INFO Config: per_device_batch_size=2.0, max_target_length=4096, packing=True, remat_policy=minimal
+2026-12-04 09:12:04,043 INFO Config: steps=2000, learning_rate=3.0e-05, warmup_steps_fraction=0.01, adam_b1=0.9, adam_b2=0.95, gradient_clipping_threshold=1.0
+2026-12-04 09:12:04,044 INFO Config: ici_data_parallelism=1, ici_fsdp_parallelism=8, ici_tensor_parallelism=1, dcn_data_parallelism=1, dcn_fsdp_parallelism=1, dcn_tensor_parallelism=1
+2026-12-04 09:12:04,044 INFO Config: dataset_type=grain, dataset_path=gs://soc-ml-datasets-prod/soc-alerts-sft/grain, grain_worker_count=8
+2026-12-04 09:12:04,045 INFO Config: enable_checkpointing=True, checkpoint_period=250, load_parameters_path=gs://soc-ml-artifacts-prod/checkpoints/mistral-7b-base/0/items
+2026-12-04 09:12:04,218 INFO Logical mesh shape: {'data': 1, 'fsdp': 8, 'tensor': 1}
+2026-12-04 09:12:05,103 INFO Initializing Grain data iterator from gs://soc-ml-datasets-prod/soc-alerts-sft/grain (shuffle_seed=42)
+2026-12-04 09:12:19,774 INFO Restored base parameters from gs://soc-ml-artifacts-prod/checkpoints/mistral-7b-base/0/items in 14.62s (7.24B params, FSDP-8 sharded)
+2026-12-04 09:12:20,011 INFO Orbax CheckpointManager initialized at gs://soc-ml-artifacts-prod/maxtext/runs/mistral7b_soc_sft_1204/checkpoints
+2026-12-04 09:12:20,145 INFO Compiling train_step for global batch shape (16, 4096)...
+2026-12-04 09:13:02,780 INFO Compiled train_step in 42.63s (HBM usage: 21.4 GiB / 31.2 GiB per device)
+2026-12-04 09:13:02,782 INFO Starting training loop at step 0 (target steps: 2000)
+2026-12-04 09:13:04,011 INFO completed step: 1, seconds: 1.229, steps/s: 0.814, TFLOP/s/device: 310.8, Tokens/s/device: 6665.6, total_weights: 64918, lr: 1.50e-06, raw_grad_norm: 1.44, loss: 2.418
+2026-12-04 09:13:05,204 INFO completed step: 2, seconds: 1.193, steps/s: 0.838, TFLOP/s/device: 320.2, Tokens/s/device: 6866.7, total_weights: 65104, lr: 3.00e-06, raw_grad_norm: 1.39, loss: 2.382
+2026-12-04 09:13:06,389 INFO completed step: 3, seconds: 1.185, steps/s: 0.844, TFLOP/s/device: 322.4, Tokens/s/device: 6913.1, total_weights: 64790, lr: 4.50e-06, raw_grad_norm: 1.35, loss: 2.341
+2026-12-04 09:13:07,577 INFO completed step: 4, seconds: 1.188, steps/s: 0.842, TFLOP/s/device: 321.5, Tokens/s/device: 6895.6, total_weights: 65012, lr: 6.00e-06, raw_grad_norm: 1.31, loss: 2.297
+2026-12-04 09:13:08,760 INFO completed step: 5, seconds: 1.183, steps/s: 0.845, TFLOP/s/device: 322.9, Tokens/s/device: 6924.8, total_weights: 65224, lr: 7.50e-06, raw_grad_norm: 1.28, loss: 2.256
+2026-12-04 09:13:09,949 INFO completed step: 6, seconds: 1.189, steps/s: 0.841, TFLOP/s/device: 321.3, Tokens/s/device: 6889.8, total_weights: 64886, lr: 9.00e-06, raw_grad_norm: 1.24, loss: 2.214
+2026-12-04 09:13:11,131 INFO completed step: 7, seconds: 1.182, steps/s: 0.846, TFLOP/s/device: 323.2, Tokens/s/device: 6930.6, total_weights: 65140, lr: 1.05e-05, raw_grad_norm: 1.21, loss: 2.179
+2026-12-04 09:13:12,316 INFO completed step: 8, seconds: 1.185, steps/s: 0.844, TFLOP/s/device: 322.4, Tokens/s/device: 6913.1, total_weights: 64962, lr: 1.20e-05, raw_grad_norm: 1.17, loss: 2.138
+2026-12-04 09:13:13,504 INFO completed step: 9, seconds: 1.188, steps/s: 0.842, TFLOP/s/device: 321.5, Tokens/s/device: 6895.6, total_weights: 65088, lr: 1.35e-05, raw_grad_norm: 1.15, loss: 2.102
+2026-12-04 09:13:14,687 INFO completed step: 10, seconds: 1.183, steps/s: 0.845, TFLOP/s/device: 322.9, Tokens/s/device: 6924.8, total_weights: 65196, lr: 1.50e-05, raw_grad_norm: 1.11, loss: 2.065
+2026-12-04 09:13:15,876 INFO completed step: 11, seconds: 1.189, steps/s: 0.841, TFLOP/s/device: 321.3, Tokens/s/device: 6889.8, total_weights: 64844, lr: 1.65e-05, raw_grad_norm: 1.09, loss: 2.031
+2026-12-04 09:13:17,058 INFO completed step: 12, seconds: 1.182, steps/s: 0.846, TFLOP/s/device: 323.2, Tokens/s/device: 6930.6, total_weights: 65072, lr: 1.80e-05, raw_grad_norm: 1.06, loss: 1.998
+2026-12-04 09:13:18,244 INFO completed step: 13, seconds: 1.186, steps/s: 0.843, TFLOP/s/device: 322.1, Tokens/s/device: 6907.3, total_weights: 65210, lr: 1.95e-05, raw_grad_norm: 1.04, loss: 1.964
+2026-12-04 09:13:19,431 INFO completed step: 14, seconds: 1.187, steps/s: 0.842, TFLOP/s/device: 321.8, Tokens/s/device: 6901.4, total_weights: 64928, lr: 2.10e-05, raw_grad_norm: 1.02, loss: 1.933
+2026-12-04 09:13:20,615 INFO completed step: 15, seconds: 1.184, steps/s: 0.845, TFLOP/s/device: 322.6, Tokens/s/device: 6918.9, total_weights: 65116, lr: 2.25e-05, raw_grad_norm: 0.99, loss: 1.901
+2026-12-04 09:13:21,802 INFO completed step: 16, seconds: 1.187, steps/s: 0.842, TFLOP/s/device: 321.8, Tokens/s/device: 6901.4, total_weights: 64870, lr: 2.40e-05, raw_grad_norm: 0.98, loss: 1.872
+2026-12-04 09:13:22,985 INFO completed step: 17, seconds: 1.183, steps/s: 0.845, TFLOP/s/device: 322.9, Tokens/s/device: 6924.8, total_weights: 65054, lr: 2.55e-05, raw_grad_norm: 0.96, loss: 1.844
+2026-12-04 09:13:24,174 INFO completed step: 18, seconds: 1.189, steps/s: 0.841, TFLOP/s/device: 321.3, Tokens/s/device: 6889.8, total_weights: 65180, lr: 2.70e-05, raw_grad_norm: 0.95, loss: 1.816
+2026-12-04 09:13:25,358 INFO completed step: 19, seconds: 1.184, steps/s: 0.845, TFLOP/s/device: 322.6, Tokens/s/device: 6918.9, total_weights: 64940, lr: 2.85e-05, raw_grad_norm: 0.94, loss: 1.789
+2026-12-04 09:13:26,547 INFO completed step: 20, seconds: 1.189, steps/s: 0.841, TFLOP/s/device: 321.3, Tokens/s/device: 6889.8, total_weights: 65092, lr: 3.00e-05, raw_grad_norm: 14.83, loss: 3.127
+2026-12-04 09:13:27,733 INFO completed step: 21, seconds: 1.186, steps/s: 0.843, TFLOP/s/device: 322.1, Tokens/s/device: 6907.3, total_weights: 65164, lr: 3.00e-05, raw_grad_norm: 189.64, loss: 18.942
+2026-12-04 09:13:28,921 INFO completed step: 22, seconds: 1.188, steps/s: 0.842, TFLOP/s/device: 321.5, Tokens/s/device: 6895.6, total_weights: 64898, lr: 3.00e-05, raw_grad_norm: inf, loss: nan
+2026-12-04 09:13:28,922 WARNING Non-finite loss detected at step 22 (loss=nan, raw_grad_norm=inf)
+2026-12-04 09:13:30,106 INFO completed step: 23, seconds: 1.185, steps/s: 0.844, TFLOP/s/device: 322.4, Tokens/s/device: 6913.1, total_weights: 65028, lr: 3.00e-05, raw_grad_norm: nan, loss: nan
+2026-12-04 09:13:30,107 WARNING Non-finite loss detected at step 23 (loss=nan, raw_grad_norm=nan)
+2026-12-04 09:13:31,294 INFO completed step: 24, seconds: 1.188, steps/s: 0.842, TFLOP/s/device: 321.5, Tokens/s/device: 6895.6, total_weights: 65148, lr: 3.00e-05, raw_grad_norm: nan, loss: nan
+2026-12-04 09:13:31,295 ERROR Non-finite training loss persisted for 3 consecutive steps starting at step 22 (loss=nan, raw_grad_norm=nan).
+2026-12-04 09:13:31,296 ERROR Aborting run mistral7b_soc_sft_1204 before next checkpoint to prevent saving corrupted weights.
+Traceback (most recent call last):
+  File "/opt/maxtext/src/MaxText/train.py", line 812, in <module>
+    app.run(main)
+  File "/opt/venv/lib/python3.11/site-packages/absl/app.py", line 308, in run
+    _run_main(main, args)
+  File "/opt/venv/lib/python3.11/site-packages/absl/app.py", line 254, in _run_main
+    sys.exit(main(argv))
+  File "/opt/maxtext/src/MaxText/train.py", line 803, in main
+    train_loop(config)
+  File "/opt/maxtext/src/MaxText/train.py", line 648, in train_loop
+    _check_finite_metrics(metrics, step, consecutive_nan_steps)
+  File "/opt/maxtext/src/MaxText/train.py", line 419, in _check_finite_metrics
+    raise FloatingPointError(
+FloatingPointError: Training diverged at step 22: non-finite loss (nan) persisted through step 24
+2026-12-04 09:13:31,562 INFO Shutting down TPU runtime and closing Orbax checkpoint manager.
+Command exited with non-zero status 1

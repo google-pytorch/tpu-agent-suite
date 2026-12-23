@@ -1,0 +1,96 @@
+{
+  "export_id": "run-20260418-1422z",
+  "captured_at": "2026-04-18T14:22:09Z",
+  "capture_window_sec": 300.0,
+  "service": "court-filing-deadline-assistant",
+  "runtime": {
+    "framework": "pytorch",
+    "torch_version": "2.6.0",
+    "transformers_version": "4.49.0",
+    "pipeline_class": "transformers.pipelines.text_generation.TextGenerationPipeline",
+    "pipeline_task": "text-generation",
+    "model_loader": "AutoModelForCausalLM.from_pretrained",
+    "model_path": "/checkpoints/deadline-assist-2026-03",
+    "accelerator": "tpu",
+    "torch_dtype": "bfloat16",
+    "inference_mode": true
+  },
+  "generation_config": {
+    "batch_size": 4,
+    "padding_side": "left",
+    "do_sample": false,
+    "num_beams": 1,
+    "max_new_tokens": 128,
+    "use_cache": true,
+    "cache_implementation": null,
+    "return_full_text": false,
+    "max_batch_wait_ms": 30
+  },
+  "traffic_summary": {
+    "completed_requests": 108,
+    "failed_requests": 0,
+    "success_rate": 1.0,
+    "requests_per_sec": 0.36,
+    "in_flight_requests_avg": 3.64,
+    "prompt_tokens_avg": 768.0,
+    "output_tokens_avg": 120.0,
+    "output_tokens_per_sec_total": 43.2
+  },
+  "latency_ms": {
+    "queue_wait": { "mean": 14.2, "p50": 11.8, "p95": 26.4, "p99": 29.5 },
+    "ttft": { "mean": 54.6, "p50": 51.4, "p95": 74.2, "p99": 84.8 },
+    "tpot": { "mean": 84.5, "p50": 82.1, "p95": 98.4, "p99": 112.7 },
+    "e2e_request": { "mean": 10113.2, "p50": 10153.1, "p95": 12572.6, "p99": 14402.1 }
+  },
+  "phase_breakdown": {
+    "queue_wait_ms_avg": 14.2,
+    "queue_wait_pct": 0.14,
+    "tokenize_and_postprocess_ms_avg": 7.2,
+    "tokenize_and_postprocess_pct": 0.07,
+    "prefill_forward_ms_avg": 36.4,
+    "prefill_forward_pct": 0.36,
+    "decode_loop_ms_avg": 10055.4,
+    "decode_loop_pct": 99.43,
+    "prefill_tokens_per_sec_active": 84395.6,
+    "decode_tokens_per_sec_per_request": 11.8
+  },
+  "kv_cache_summary": {
+    "cache_class": "transformers.cache_utils.DynamicCache",
+    "static_cache_enabled": false,
+    "kv_update_calls_per_batch": 4284,
+    "kv_concat_total_ms_per_batch": 3448.8,
+    "kv_concat_share_of_decode_pct": 34.3,
+    "prefill_compute_util_pct": 64.2,
+    "decode_compute_util_pct": 4.8
+  },
+  "profiler_top_ops_per_batch": [
+    {
+      "op": "transformers.cache_utils.DynamicCache.update (aten::cat)",
+      "phase": "decode", "calls": 4284, "total_ms": 3448.8, "pct_traced": 34.15, "device_util_pct": 4.5
+    },
+    {
+      "op": "aten::_local_scalar_dense (host_device_sync)",
+      "phase": "decode", "calls": 238, "total_ms": 2796.4, "pct_traced": 27.69, "device_util_pct": 0.0
+    },
+    {
+      "op": "aten::scaled_dot_product_attention",
+      "phase": "decode", "calls": 4284, "total_ms": 1912.7, "pct_traced": 18.94, "device_util_pct": 8.2
+    },
+    {
+      "op": "aten::mm (qkv_o_mlp_lm_head)",
+      "phase": "decode", "calls": 30107, "total_ms": 1246.2, "pct_traced": 12.34, "device_util_pct": 13.6
+    },
+    {
+      "op": "transformers.generation.utils.GenerationMixin._sample",
+      "phase": "decode", "calls": 119, "total_ms": 651.3, "pct_traced": 6.45, "device_util_pct": 0.0
+    },
+    {
+      "op": "aten::mm + aten::scaled_dot_product_attention",
+      "phase": "prefill", "calls": 289, "total_ms": 36.4, "pct_traced": 0.36, "device_util_pct": 64.2
+    },
+    {
+      "op": "transformers.tokenization_utils_fast (encode_decode_cpu)",
+      "phase": "host", "calls": 8, "total_ms": 7.2, "pct_traced": 0.07, "device_util_pct": 0.0
+    }
+  ]
+}

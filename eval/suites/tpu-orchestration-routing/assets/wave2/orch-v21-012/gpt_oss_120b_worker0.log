@@ -1,0 +1,54 @@
+2026-12-07 14:16:04.112 INFO  textgen_srv.bootstrap [pid=4182 worker=0] starting textgen_srv HTTP server host=tpu-v7x-128-w0 port=8080
+2026-12-07 14:16:04.115 INFO  textgen_srv.bootstrap [pid=4182 worker=0] runtime python=3.11.9 torch=2.6.0 torch_xla=2.6.0 PJRT_DEVICE=TPU tpu_slice=v7x-128
+2026-12-07 14:16:04.208 INFO  textgen_srv.bootstrap [pid=4182 worker=0] replica=0/16 tp_size=8 local_rank=0 device=xla:0 dtype=torch.bfloat16
+2026-12-07 14:16:04.419 INFO  textgen_srv.model_loader [worker=0] loading model=gpt-oss-120b from gs://kinder-ml-prod/models/gpt-oss-120b/release-202611
+2026-12-07 14:16:38.904 INFO  textgen_srv.model_loader [worker=0] loaded 48 safetensor shards (GptOssForCausalLM, eval mode) in 34.48s
+2026-12-07 14:16:39.012 INFO  textgen_srv.kv_cache [worker=0] initialized PagedKVCache num_blocks=4096 block_size=32 max_batch_size=64 max_seq_len=16384
+2026-12-07 14:16:46.771 INFO  textgen_srv.model_runner [worker=0] warmup prefill/decode graphs compiled in 7.76s
+2026-12-07 14:16:46.803 INFO  textgen_srv.http_api [worker=0] listening on http://0.0.0.0:8080 endpoints=[/api/generate, /healthz, /readyz] request_timeout_ms=30000
+2026-12-07 14:16:47.105 INFO  textgen_srv.http_api [worker=0] GET /readyz status=200 latency_ms=0.8
+2026-12-07 14:16:50.004 INFO  textgen_srv.http_api [worker=0] GET /healthz status=200 latency_ms=0.6 inflight=0 kv_cache_util=0.0%
+2026-12-07 14:16:54.318 INFO  textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31a90c status=200 prompt_tokens=248 gen_tokens=142 ttft_ms=38.2 latency_ms=1189.4
+2026-12-07 14:16:56.842 INFO  textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31a91d status=200 prompt_tokens=312 gen_tokens=186 ttft_ms=41.5 latency_ms=1568.9
+2026-12-07 14:17:01.109 INFO  textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31a92e status=200 prompt_tokens=196 gen_tokens=118 ttft_ms=34.7 latency_ms=984.2
+2026-12-07 14:17:05.011 INFO  textgen_srv.http_api [worker=0] GET /healthz status=200 latency_ms=0.7 inflight=6 kv_cache_util=2.8%
+2026-12-07 14:17:08.674 INFO  textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31a944 status=200 prompt_tokens=420 gen_tokens=204 ttft_ms=47.1 latency_ms=1761.5
+2026-12-07 14:17:12.405 INFO  textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31a95b status=200 prompt_tokens=275 gen_tokens=164 ttft_ms=39.8 latency_ms=1387.0
+2026-12-07 14:17:17.992 INFO  textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31a970 status=200 prompt_tokens=512 gen_tokens=210 ttft_ms=54.6 latency_ms=1842.1
+2026-12-07 14:17:20.008 INFO  textgen_srv.scheduler [worker=0] heartbeat active_reqs=11 queue_depth=0 kv_cache_util=5.7% p95_ttft_ms=52.4
+2026-12-07 14:17:20.014 INFO  textgen_srv.http_api [worker=0] GET /healthz status=200 latency_ms=0.9 inflight=11 kv_cache_util=5.7%
+2026-12-07 14:17:26.518 INFO  textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31a98a status=200 prompt_tokens=684 gen_tokens=245 ttft_ms=61.3 latency_ms=2214.8
+2026-12-07 14:17:33.204 INFO  textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31a9a1 status=200 prompt_tokens=390 gen_tokens=178 ttft_ms=45.9 latency_ms=1544.3
+2026-12-07 14:17:35.012 INFO  textgen_srv.http_api [worker=0] GET /healthz status=200 latency_ms=1.1 inflight=19 kv_cache_util=12.2%
+2026-12-07 14:17:44.810 INFO  textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31a9d2 status=200 prompt_tokens=1420 gen_tokens=312 ttft_ms=96.4 latency_ms=3118.7
+2026-12-07 14:17:50.009 INFO  textgen_srv.scheduler [worker=0] heartbeat active_reqs=34 queue_depth=12 kv_cache_util=59.6% p95_ttft_ms=142.8
+2026-12-07 14:17:50.018 INFO  textgen_srv.http_api [worker=0] GET /healthz status=200 latency_ms=2.4 inflight=34 kv_cache_util=59.6%
+2026-12-07 14:17:58.912 INFO  textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31aa09 status=200 prompt_tokens=2816 gen_tokens=290 ttft_ms=248.1 latency_ms=3942.5
+2026-12-07 14:18:05.016 INFO  textgen_srv.scheduler [worker=0] heartbeat active_reqs=52 queue_depth=28 kv_cache_util=89.7% p95_ttft_ms=592.0
+2026-12-07 14:18:05.029 WARN  textgen_srv.kv_cache [worker=0] kv_cache_util=89.7% (3674/4096 blocks in use); preemption disabled, growing dynamic prefill scratchpad
+2026-12-07 14:18:12.440 INFO  textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31aa41 status=200 prompt_tokens=3456 gen_tokens=318 ttft_ms=684.6 latency_ms=6412.2
+2026-12-07 14:18:18.609 INFO  textgen_srv.scheduler [worker=0] batch_id=b-19043 completed active_reqs=56 queue_depth=39 kv_cache_util=97.9%
+2026-12-07 14:18:19.102 WARN  textgen_srv.kv_cache [worker=0] kv_cache_util=97.9% (4010/4096 blocks in use); admitting prefill batch batch_size=8 new_prompt_tokens=24576
+2026-12-07 14:18:20.031 WARN  textgen_srv.http_api [worker=0] GET /healthz status=200 latency_ms=184.2 inflight=64 kv_cache_util=99.4%
+2026-12-07 14:18:31.714 ERROR textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31aa68 status=504 prompt_tokens=4096 gen_tokens=0 ttft_ms=0.0 latency_ms=30011.4 error="request timed out waiting for prefill/decode batch"
+2026-12-07 14:18:34.205 ERROR textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31aa71 status=504 prompt_tokens=3840 gen_tokens=0 ttft_ms=0.0 latency_ms=30008.9 error="request timed out waiting for prefill/decode batch"
+2026-12-07 14:18:35.019 ERROR textgen_srv.http_api [worker=0] GET /healthz status=503 latency_ms=5004.1 reason="worker_loop_stalled last_step_age_ms=16410"
+2026-12-07 14:18:37.902 ERROR textgen_srv.scheduler [worker=0] batch_id=b-19044 failed during prefill/decode step (active_reqs=64, queue_depth=44)
+2026-12-07 14:18:37.903 ERROR textgen_srv.worker [worker=0] Unhandled exception in inference worker loop:
+Traceback (most recent call last):
+  File "/opt/textgen_srv/textgen_srv/scheduler.py", line 241, in run_forever
+    outputs = self.runner.step_batch(batch)
+  File "/usr/local/lib/python3.11/site-packages/torch/utils/_contextlib.py", line 116, in decorate_context
+    return func(*args, **kwargs)
+  File "/opt/textgen_srv/textgen_srv/model_runner.py", line 194, in step_batch
+    xm.mark_step()
+  File "/usr/local/lib/python3.11/site-packages/torch_xla/core/xla_model.py", line 1044, in mark_step
+    torch_xla.sync(wait=wait)
+  File "/usr/local/lib/python3.11/site-packages/torch_xla/__init__.py", line 178, in sync
+    torch_xla._XLAC._xla_step_marker(torch_xla._XLAC._xla_get_default_device(), [], wait=wait)
+RuntimeError: Bad StatusOr access: RESOURCE_EXHAUSTED: Error allocating device buffer: Attempting to allocate 6.40G. That was not possible. There are 1.12G free.; (0x0x0_HBM0)
+2026-12-07 14:18:37.941 ERROR textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31aa7c status=500 prompt_tokens=3584 gen_tokens=0 ttft_ms=0.0 latency_ms=24118.6 error="inference worker crashed: RESOURCE_EXHAUSTED"
+2026-12-07 14:18:37.944 ERROR textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31aa83 status=500 prompt_tokens=3200 gen_tokens=0 ttft_ms=0.0 latency_ms=21904.2 error="inference worker crashed: RESOURCE_EXHAUSTED"
+2026-12-07 14:18:37.949 ERROR textgen_srv.http_api [worker=0] POST /api/generate req_id=req-7f31aa8e status=500 prompt_tokens=4608 gen_tokens=0 ttft_ms=0.0 latency_ms=19812.0 error="inference worker crashed: RESOURCE_EXHAUSTED"
+2026-12-07 14:18:38.102 ERROR textgen_srv.http_api [worker=0] GET /healthz status=503 latency_ms=1.4 reason="worker_0_dead"
+2026-12-07 14:18:38.215 CRITICAL textgen_srv.http_api [worker=0] worker process pid=4182 exited with code 1; shutting down HTTP server on 0.0.0.0:8080

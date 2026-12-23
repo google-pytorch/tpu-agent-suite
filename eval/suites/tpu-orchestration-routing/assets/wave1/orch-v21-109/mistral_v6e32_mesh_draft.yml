@@ -1,0 +1,99 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# mistral_v6e32_mesh_draft.yaml -- v6e-32 slice (8 hosts x 4 chips, 4x8 2D torus, 32 GB HBM/chip)
+# Prepared for 2026-12 reservation window; base captioning LM built from scratch in MaxText
+
+base_config:
+  run_name: "caption_lm_mistral7b_202612"
+  base_output_directory: "gs://broadcaster-caption-ml-us-central1/maxtext-runs"
+  hardware: "tpu"
+  model_name: "mistral-7b"
+  decoder_block: "mistral"
+  # Empty checkpoint paths: initialize all weights randomly from scratch
+  load_parameters_path: ""
+  load_full_state_path: ""
+  dtype: "bfloat16"
+  weight_dtype: "float32"
+  attention: "flash"
+  scan_layers: true
+  max_target_length: 4096
+  packing: true
+  steps: 45000
+  opt_type: "adamw"
+  learning_rate: 3.0e-4
+  warmup_steps_fraction: 0.05
+  cosine_learning_rate_final_fraction: 0.1
+  adam_b1: 0.9
+  adam_b2: 0.95
+  adam_eps: 1.0e-8
+  adam_weight_decay: 0.1
+  gradient_clipping_threshold: 1.0
+  dataset_type: "grain"
+  grain_train_files: "gs://broadcaster-caption-ml-us-central1/corpus/transcripts_2026/*.arrayrecord"
+  grain_file_type: "arrayrecord"
+  grain_worker_count: 2
+  tokenizer_type: "sentencepiece"
+  tokenizer_path: "gs://broadcaster-caption-ml-us-central1/tokenizers/caption_sp_32k.model"
+  enable_checkpointing: true
+  async_checkpointing: true
+  checkpoint_period: 2500
+  # Unused mesh dimensions held at 1 across all candidates
+  ici_pipeline_parallelism: 1
+  ici_fsdp_transpose_parallelism: 1
+  ici_sequence_parallelism: 1
+  ici_autoregressive_parallelism: 1
+  dcn_pipeline_parallelism: 1
+  dcn_fsdp_transpose_parallelism: 1
+  dcn_sequence_parallelism: 1
+  dcn_autoregressive_parallelism: 1
+
+# OPEN: choose one candidate mesh below before the reservation starts.
+# Single v6e-32 slice => product(ici_*) == 32 and product(dcn_*) == 1 for every option.
+candidates:
+  option_a_pure_fsdp:
+    # OPEN: flattens all 32 chips into FSDP (no TP collectives); confirm 32-way all-gather fits ICI budget
+    mesh_axes: ["data", "stage", "fsdp", "fsdp_transpose", "sequence", "tensor", "autoregressive"]
+    ici_data_parallelism: 1
+    ici_fsdp_parallelism: 32
+    ici_tensor_parallelism: 1
+    dcn_data_parallelism: 1
+    dcn_fsdp_parallelism: 1
+    dcn_tensor_parallelism: 1
+    remat_policy: "save_qkv_proj"   # OPEN: or switch to "full" if we want headroom to test pdb=8
+    per_device_batch_size: 4        # global batch = 128 seqs (524,288 tokens/step), 4 seqs/chip
+
+  option_b_dp2_fsdp16:
+    # OPEN: 2x DP over 16-way FSDP cuts FSDP collective group in half; static state ~7.3 GB/chip
+    mesh_axes: ["data", "stage", "fsdp", "fsdp_transpose", "sequence", "tensor", "autoregressive"]
+    ici_data_parallelism: 2
+    ici_fsdp_parallelism: 16
+    ici_tensor_parallelism: 1
+    dcn_data_parallelism: 1
+    dcn_fsdp_parallelism: 1
+    dcn_tensor_parallelism: 1
+    remat_policy: "full"            # OPEN: check if "save_qkv_proj" fits within 32 GB HBM here
+    per_device_batch_size: 4        # global batch = 128 seqs (524,288 tokens/step), 4 seqs/chip
+
+  option_c_fsdp8_tp4:
+    # OPEN: maps TP=4 onto the 4-chip minor torus axis (divides 8 KV heads) and FSDP=8 onto the 8-chip axis
+    mesh_axes: ["data", "stage", "fsdp", "fsdp_transpose", "sequence", "tensor", "autoregressive"]
+    ici_data_parallelism: 1
+    ici_fsdp_parallelism: 8
+    ici_tensor_parallelism: 4
+    dcn_data_parallelism: 1
+    dcn_fsdp_parallelism: 1
+    dcn_tensor_parallelism: 1
+    remat_policy: "full"            # OPEN: keeps activations safe at 8 seqs/FSDP rank
+    per_device_batch_size: 2        # global batch = 64 seqs (262,144 tokens/step); OPEN: can pdb=4 fit?

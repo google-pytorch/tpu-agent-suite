@@ -1,0 +1,74 @@
+[2026-10-24 02:14:03,112] [INFO] [runner.py:586:main] cmd = /opt/venv/bin/python -u -m deepspeed.launcher.launch --master_port 29500 train_cpt.py --init_checkpoint /checkpoints/ngo-base-2025-11 --resume_checkpoint /checkpoints/ngo-cpt-202610/global_step300 --corpus_dir /data/ngo_donor_archive/shards_2025_q4 --deepspeed_config configs/ds_zero2_bf16.json --log_interval 10 --save_interval 300
+[2026-10-24 02:14:08,441] [INFO] [logging.py:96:log_dist] [Rank 0] DeepSpeed info: version=0.15.4, git-hash=a94c12e, git-branch=main
+[2026-10-24 02:14:08,904] [INFO] [logging.py:96:log_dist] [Rank 0] torch=2.5.1, pyarrow=17.0.0, tokenizers=0.20.1, python=3.11.9
+[2026-10-24 02:14:09,118] [INFO] [logging.py:96:log_dist] [Rank 0] DeepSpeed Flops Profiler Enabled: False
+[2026-10-24 02:14:10,602] [INFO] [logging.py:96:log_dist] [Rank 0] Using client Optimizer as basic optimizer
+[2026-10-24 02:14:10,603] [INFO] [logging.py:96:log_dist] [Rank 0] DeepSpeed Basic Optimizer = AdamW
+[2026-10-24 02:14:10,605] [INFO] [logging.py:96:log_dist] [Rank 0] Checking ZeRO support for optimizer=AdamW type=<class 'torch.optim.adamw.AdamW'>
+[2026-10-24 02:14:10,606] [INFO] [logging.py:96:log_dist] [Rank 0] Creating torch.bfloat16 ZeRO stage 2 optimizer
+[2026-10-24 02:14:11,912] [INFO] [logging.py:96:log_dist] [Rank 0] DeepSpeedEngine config: train_batch_size=128, gradient_accumulation_steps=8, zero_stage=2, bf16=True, seq_len=4096
+[2026-10-24 02:14:14,280] [INFO] [checkpointing.py:214:load_model] [Rank 0] Initialized model architecture and tokenizer from /checkpoints/ngo-base-2025-11
+[2026-10-24 02:14:18,895] [INFO] [engine.py:2841:load_checkpoint] [Rank 0] Successfully loaded ZeRO-2 checkpoint from /checkpoints/ngo-cpt-202610/global_step300 (global_step=300, restart_attempt=2)
+[2026-10-24 02:14:19,310] [INFO] [dataset.py:142:build_dataloader] [Rank 0] Mounted domain corpus /data/ngo_donor_archive/shards_2025_q4 (418 parquet shards, 1.94B tokens)
+[2026-10-24 02:14:19,314] [INFO] [dataset.py:156:build_dataloader] [Rank 0] DataLoader(num_workers=6, prefetch_factor=2, persistent_workers=True, multiprocessing_context=fork)
+[2026-10-24 02:14:19,318] [INFO] [watchdog.py:64:start] [Rank 0] StepWatchdog started (max_stall_sec=1800, poll_interval_sec=60)
+[2026-10-24 02:14:19,402] [WARNING] [tokenizers] The current process just got forked, after parallelism has already been used. Disabling parallelism to avoid deadlocks.
+[2026-10-24 02:14:19,511] [INFO] [dataset.py:209:advance_cursor] [Rank 0] Resumed shard cursor at shard_0111.parquet (row_group=14)
+[2026-10-24 02:17:21,514] [INFO] [train_cpt.py:248:log_metrics] [Rank 0] step=310 loss=2.4812 lr=1.50e-04 grad_norm=0.84 samples_per_sec=7.03 step_time_s=18.2
+[2026-10-24 02:20:22,601] [INFO] [train_cpt.py:248:log_metrics] [Rank 0] step=320 loss=2.4567 lr=1.49e-04 grad_norm=0.81 samples_per_sec=7.07 step_time_s=18.1
+[2026-10-24 02:23:25,589] [INFO] [train_cpt.py:248:log_metrics] [Rank 0] step=330 loss=2.4391 lr=1.48e-04 grad_norm=0.79 samples_per_sec=6.99 step_time_s=18.3
+[2026-10-24 02:26:27,610] [INFO] [train_cpt.py:248:log_metrics] [Rank 0] step=340 loss=2.4188 lr=1.47e-04 grad_norm=0.76 samples_per_sec=7.03 step_time_s=18.2
+[2026-10-24 02:29:28,592] [INFO] [train_cpt.py:248:log_metrics] [Rank 0] step=350 loss=2.4015 lr=1.46e-04 grad_norm=0.78 samples_per_sec=7.07 step_time_s=18.1
+[2026-10-24 02:32:31,615] [INFO] [train_cpt.py:248:log_metrics] [Rank 0] step=360 loss=2.3894 lr=1.45e-04 grad_norm=0.74 samples_per_sec=6.99 step_time_s=18.3
+[2026-10-24 02:35:32,608] [INFO] [train_cpt.py:248:log_metrics] [Rank 0] step=370 loss=2.3742 lr=1.44e-04 grad_norm=0.73 samples_per_sec=7.07 step_time_s=18.1
+[2026-10-24 02:38:35,594] [INFO] [train_cpt.py:248:log_metrics] [Rank 0] step=380 loss=2.3610 lr=1.43e-04 grad_norm=0.75 samples_per_sec=6.99 step_time_s=18.3
+[2026-10-24 02:41:37,603] [INFO] [train_cpt.py:248:log_metrics] [Rank 0] step=390 loss=2.3498 lr=1.42e-04 grad_norm=0.71 samples_per_sec=7.03 step_time_s=18.2
+[2026-10-24 02:44:38,619] [INFO] [train_cpt.py:248:log_metrics] [Rank 0] step=400 loss=2.3375 lr=1.41e-04 grad_norm=0.72 samples_per_sec=7.07 step_time_s=18.1
+[2026-10-24 02:46:04,905] [INFO] [dataset.py:231:open_shard] [Rank 0] Switching corpus reader to /data/ngo_donor_archive/shards_2025_q4/shard_0114.parquet
+[2026-10-24 02:47:42,612] [INFO] [train_cpt.py:248:log_metrics] [Rank 0] step=410 loss=2.3264 lr=1.40e-04 grad_norm=0.70 samples_per_sec=6.96 step_time_s=18.4
+[2026-10-24 02:52:42,625] [WARNING] [watchdog.py:138:check_heartbeat] [Rank 0] No step progress for 300s (last_completed_step=410); main thread waiting in DataLoader._get_data, prefetch_queue=0, pending_tasks=12
+[2026-10-24 02:57:42,638] [WARNING] [watchdog.py:138:check_heartbeat] [Rank 0] No step progress for 600s (last_completed_step=410); worker pids [41822, 41823, 41824, 41825, 41826, 41827] alive in state S (futex_wait_queue), 0 batches dequeued since 02:47:42
+[2026-10-24 03:07:42,651] [WARNING] [watchdog.py:138:check_heartbeat] [Rank 0] No step progress for 1200s (last_completed_step=410); suspected DataLoader worker deadlock on /data/ngo_donor_archive/shards_2025_q4/shard_0114.parquet
+[2026-10-24 03:17:42,664] [ERROR] [watchdog.py:176:on_timeout] [Rank 0] StepWatchdog timeout exceeded (1800s >= max_stall_sec=1800) while waiting for step 411. Dumping stack traces and terminating process group.
+Thread 0x00007f9a4b200740 (MainThread, pid=41801):
+  File "/opt/ngo-ml/cpt/train_cpt.py", line 214, in run_loop
+    for step, batch in enumerate(train_loader, start=start_step):
+  File "/opt/venv/lib/python3.11/site-packages/torch/utils/data/dataloader.py", line 630, in __next__
+    data = self._next_data()
+  File "/opt/venv/lib/python3.11/site-packages/torch/utils/data/dataloader.py", line 1344, in _next_data
+    idx, data = self._get_data()
+  File "/opt/venv/lib/python3.11/site-packages/torch/utils/data/dataloader.py", line 1277, in _get_data
+    success, data = self._try_get_data()
+  File "/opt/venv/lib/python3.11/site-packages/torch/utils/data/dataloader.py", line 1131, in _try_get_data
+    data = self._data_queue.get(timeout=timeout)
+  File "/usr/lib/python3.11/multiprocessing/queues.py", line 113, in get
+    res = self._recv_bytes()
+  File "/usr/lib/python3.11/multiprocessing/connection.py", line 216, in recv_bytes
+    buf = self._recv_bytes(maxlength)
+  File "/usr/lib/python3.11/multiprocessing/connection.py", line 414, in _recv_bytes
+    buf = self._recv(4)
+  File "/usr/lib/python3.11/multiprocessing/connection.py", line 379, in _recv
+    chunk = read(handle, remaining)
+DataLoader Worker-1 (pid=41823, wchan=futex_wait_queue):
+  File "/opt/venv/lib/python3.11/site-packages/torch/utils/data/_utils/worker.py", line 309, in _worker_loop
+    data = fetcher.fetch(index)
+  File "/opt/venv/lib/python3.11/site-packages/torch/utils/data/_utils/fetch.py", line 52, in fetch
+    data = [self.dataset[idx] for idx in possibly_batched_index]
+  File "/opt/ngo-ml/cpt/dataset.py", line 97, in __getitem__
+    table = self._parquet_file.read_row_group(rg_idx, columns=["text"])
+  File "/opt/venv/lib/python3.11/site-packages/pyarrow/parquet/core.py", line 456, in read_row_group
+    return self.reader.read_row_group(i, column_indices=column_indices, use_threads=use_threads)
+  File "pyarrow/_parquet.pyx", line 1542, in pyarrow._parquet.ParquetReader.read_row_group
+DataLoader Worker-2 (pid=41824, wchan=futex_wait_queue):
+  File "/opt/venv/lib/python3.11/site-packages/torch/utils/data/_utils/worker.py", line 309, in _worker_loop
+    data = fetcher.fetch(index)
+  File "/opt/venv/lib/python3.11/site-packages/torch/utils/data/_utils/fetch.py", line 52, in fetch
+    data = [self.dataset[idx] for idx in possibly_batched_index]
+  File "/opt/ngo-ml/cpt/dataset.py", line 101, in __getitem__
+    ids = self.tokenizer.encode(text, add_special_tokens=False)
+  File "/opt/venv/lib/python3.11/site-packages/tokenizers/implementations/base_tokenizer.py", line 219, in encode
+    return self._tokenizer.encode(sequence, pair=pair, is_pretokenized=is_pretokenized, add_special_tokens=add_special_tokens)
+[2026-10-24 03:17:42,718] [ERROR] [watchdog.py:194:terminate_workers] [Rank 0] Sending SIGTERM to training process (pid=41801) and 6 DataLoader workers [41822..41827]
+[2026-10-24 03:17:52,721] [ERROR] [watchdog.py:203:terminate_workers] [Rank 0] Workers failed to exit within 10s grace period; escalating to SIGKILL
+[2026-10-24 03:17:52,819] [ERROR] [launch.py:328:sigkill_handler] ['/opt/venv/bin/python', '-u', 'train_cpt.py', '--init_checkpoint', '/checkpoints/ngo-base-2025-11', '--resume_checkpoint', '/checkpoints/ngo-cpt-202610/global_step300', '--corpus_dir', '/data/ngo_donor_archive/shards_2025_q4', '--deepspeed_config', 'configs/ds_zero2_bf16.json', '--log_interval', '10', '--save_interval', '300'] exits with return code = -9
+[2026-10-24 03:17:52,820] [ERROR] [launch.py:331:sigkill_handler] Terminating job: process killed by StepWatchdog after 1800s DataLoader worker deadlock at step 411.

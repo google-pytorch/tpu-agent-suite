@@ -348,6 +348,48 @@ class TestCheckTaskRequirements(unittest.TestCase):
             self.assertIn("HF_TOKEN", meta.get("required_env", []), task_toml)
 
 
+class TestCheckStubSpecialists(unittest.TestCase):
+    """Tasks that set [metadata].requires_stub_specialists need the flag."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        for name, metadata in (("routing",
+                                "requires_stub_specialists = true\n"),
+                               ("other", "")):
+            (self.root / name).mkdir()
+            (self.root / name / "task.toml").write_text(
+                f'[task]\nname = "t/{name}"\n[metadata]\n{metadata}',
+                encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_refuses_without_the_flag_and_runs_with_it(self) -> None:
+        check = _RUN_MOD.check_stub_specialists
+        dataset = {"datasets": [{"path": str(self.root)}]}
+        with self.assertRaisesRegex(RuntimeError, "--stub-specialists"):
+            check(dataset, stub_specialists=False)
+        with self.assertRaisesRegex(RuntimeError, "--stub-specialists"):
+            check({"tasks": [{
+                "path": str(self.root / "routing")
+            }]},
+                  stub_specialists=False)
+        check(dataset, stub_specialists=True)
+        check({"tasks": [{
+            "path": str(self.root / "other")
+        }]},
+              stub_specialists=False)
+        check(
+            {
+                "datasets": [{
+                    "path": str(self.root),
+                    "exclude_task_names": ["routing"]
+                }]
+            },
+            stub_specialists=False)
+
+
 class TestStageBaseDigests(unittest.TestCase):
     """A task FROM nexus-tpu:latest gets a new image tag when :latest moves."""
 
@@ -2631,6 +2673,16 @@ class TestWholePackage(unittest.TestCase):
                                  skills=["tpu-agent"])
         self.assertIn("_cc-agent-suite-subset-agent-v6e_", name)
 
+    def test_stub_specialists_are_named_in_the_job(self) -> None:
+        path = CONFIGS_DIR / "claude-code" / "agent-suite.yaml"
+        name = generate_job_name(load_config(path),
+                                 path,
+                                 build_parser().parse_args(
+                                     ["-c", "claude-code/agent-suite"]),
+                                 timestamp="t",
+                                 stub_specialists=True)
+        self.assertIn("_cc-agent-suite-stubs-v6e_", name)
+
     def test_another_package_is_named_in_the_job(self) -> None:
         # PACKAGE_MANIFEST=package.experimental.json is another system under
         # test, so its runs must not join the release runs on a dashboard.
@@ -2822,6 +2874,22 @@ class TestWholePackage(unittest.TestCase):
         with patch.object(_RUN_MOD, "stage_composite_package") as mock_stage:
             with self.assertRaisesRegex(RuntimeError, "experimentl"):
                 stage_package_if_needed(cfg, Path("/tmp/agent-suite.yaml"))
+            mock_stage.assert_not_called()
+
+    def test_stage_package_if_needed_refuses_stubs_at_user_scope(self) -> None:
+        # A user-scope arm installs the real specialists inside the trial, so
+        # --stub-specialists must refuse it before staging anything.
+        cfg = {
+            "agents": [{
+                "import_path":
+                "eval.agents.user_scope:UserScopeClaudeCode",
+            }],
+        }
+        with patch.object(_RUN_MOD, "stage_composite_package") as mock_stage:
+            with self.assertRaisesRegex(RuntimeError, "user scope"):
+                stage_package_if_needed(cfg,
+                                        Path("/tmp/user-scope.yaml"),
+                                        stub_specialists=True)
             mock_stage.assert_not_called()
 
     def test_stage_package_if_needed_refuses_missing_agent_persona(

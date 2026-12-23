@@ -1,0 +1,115 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: metro_gpt_oss_20b_base
+
+trainer:
+  devices: 8
+  num_nodes: 4
+  accelerator: gpu
+  precision: bf16
+  logger: false               # handled by exp_manager
+  enable_checkpointing: false # handled by exp_manager
+  use_distributed_sampler: false
+  max_epochs: null
+  max_steps: 12500            # 1 epoch over 6.55B-token corpus (524k tok/step)
+  log_every_n_steps: 25
+  val_check_interval: 1000
+  limit_val_batches: 32
+  accumulate_grad_batches: 1
+  gradient_clip_val: 1.0
+  num_sanity_val_steps: 0
+
+exp_manager:
+  exp_dir: /mnt/nfs/metro_ops/experiments
+  name: metro_gpt_oss_20b_20261014
+  create_tensorboard_logger: true
+  resume_if_exists: false
+  create_checkpoint_callback: true
+  checkpoint_callback_params:
+    monitor: val_loss
+    save_top_k: 3
+    mode: min
+    save_nemo_on_train_end: true
+    save_last: true
+    filename: "gpt-oss-20b--{val_loss:.2f}-{step}"
+
+model:
+  mcore_gpt: true
+  transformer_engine: true
+  megatron_amp_O2: true
+  restore_from_path: null     # random init from scratch
+  micro_batch_size: 2
+  global_batch_size: 128      # 16 DP ranks x 2 micro_batch x 4 grad accum
+  tensor_model_parallel_size: 2
+  pipeline_model_parallel_size: 1
+  expert_model_parallel_size: 4
+  sequence_parallel: true
+  encoder_seq_length: 4096
+  max_position_embeddings: 4096
+  num_layers: 24
+  hidden_size: 2880
+  ffn_hidden_size: 2880
+  num_attention_heads: 64
+  num_query_groups: 8
+  kv_channels: 64             # GPT-OSS-20B: 64 Q heads, 8 KV heads, head_dim 64
+  num_moe_experts: 32         # 32 experts / EP 4 = 8 experts per rank
+  moe_router_topk: 4
+  moe_router_load_balancing_type: aux_loss
+  moe_aux_loss_coeff: 0.01
+  moe_grouped_gemm: true
+  normalization: rmsnorm
+  layernorm_epsilon: 1.0e-5
+  activation: fast-swiglu
+  position_embedding_type: rope
+  rotary_percentage: 1.0
+  rotary_base: 150000
+  init_method_std: 0.02
+  hidden_dropout: 0.0
+  attention_dropout: 0.0
+  share_embeddings_and_output_weights: false
+  masked_softmax_fusion: true
+  persist_layer_norm: true
+  bias_activation_fusion: false
+  activations_checkpoint_granularity: selective
+  tokenizer:
+    library: huggingface
+    type: openai/gpt-oss-20b
+    use_fast: true
+  data:
+    data_impl: mmap
+    splits_string: "980,15,5"
+    seq_length: 4096
+    num_workers: 4
+    index_mapping_dir: /mnt/datasets/metro_ops/idx_cache
+    data_prefix:
+      - 0.35
+      - /mnt/datasets/metro_ops/advisories_archive_text_document
+      - 0.25
+      - /mnt/datasets/metro_ops/service_bulletins_text_document
+      - 0.40
+      - /mnt/datasets/general/news_web_clean_text_document
+  optim:
+    name: mcore_distributed_optim
+    lr: 3.0e-4
+    weight_decay: 0.1
+    betas: [0.9, 0.95]
+    overlap_grad_sync: true
+    overlap_param_sync: true
+    contiguous_grad_buffer: true
+    sched:
+      name: CosineAnnealing
+      warmup_steps: 500
+      constant_steps: 0
+      min_lr: 3.0e-5

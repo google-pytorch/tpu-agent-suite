@@ -1,0 +1,66 @@
+XProf Trace Summary Export (xprof_cli 2.18.1)
+Captured UTC:   2026-11-18T03:14:22Z
+Logdir:         gs://dispatch-ml-runs/llama3_8b_scratch/xprof/run_20261118_0314/
+Stack:          Hugging Face Trainer (transformers 4.49.0, torch 2.6.0, torch_xla 2.6.0)
+Model:          LlamaForCausalLM (llama-3-8b, random_init=true, params=8.03B, dtype=bf16)
+Trainer Config: fsdp="full_shard auto_wrap" (xla=true), grad_ckpt=true, optim=adamw_torch
+Batch Config:   per_device_train_batch_size=2, grad_accum=1, max_seq_len=4096, group_by_length=false
+Data Pipeline:  dataloader_num_workers=4, shards=gs://dispatch-ml-data/emergency_call_transcripts/train_*.parquet
+Checkpoint Out: gs://dispatch-ml-runs/llama3_8b_scratch/ckpt/step_000500/
+Hardware:       TPU v7x-64 (64 chips, 16 hosts x 4 chips/host, 4x4x4 ICI torus)
+Run Status:     COMPLETED (steps 1..500 finished, exit_code=0, final_loss=3.184)
+Profile Window: steps 201..250 (50 steps, trace_duration=71.02s)
+
+=== STEP TIME BREAKDOWN (FLEET MEAN, STEPS 201..250) ===
+Average Step Time:        1420.4 ms  (p50: 1416.8 ms, p95: 1448.2 ms, p99: 1462.5 ms)
+  Device Compute (Fwd):    252.8 ms  (17.8%)
+  Device Compute (Bwd):    419.0 ms  (29.5%)
+  Collective Sync (ICI):   384.9 ms  (27.1%)
+  Host-to-Device Copy:     119.3 ms  ( 8.4%)
+  Optimizer Step (AdamW):  105.1 ms  ( 7.4%)
+  Data Loading (Host):      86.7 ms  ( 6.1%)
+  Host Dispatch / Misc:     52.6 ms  ( 3.7%)
+
+=== OP PROFILE TABLE (SELF TIME PER STEP, FLEET MEAN) ===
+Op / Kernel Scope                                Category       Self Time   Share
+---------------------------------------------------------------------------------
+xla::reduce_scatter (fsdp_grad_sync)             collective      268.5 ms   18.9%
+aten::mm_backward / dot_general.bwd (MLP+QKV)    backward        248.6 ms   17.5%
+aten::mm / dot_general.fwd (MLP+QKV)             forward         149.1 ms   10.5%
+xla::transfer_to_device / InfeedDequeueTuple     h2d_copy        119.3 ms    8.4%
+xla::all_gather (fsdp_param_unshard)             collective      116.4 ms    8.2%
+aten::_scaled_dot_product_attention_backward     backward        112.2 ms    7.9%
+torch.optim.AdamW.step (xla::fusion + grad_clip) optimizer       105.1 ms    7.4%
+MpDeviceLoader / DataLoader.__next__ (collate)   data_loading     86.7 ms    6.1%
+aten::_scaled_dot_product_attention_forward      forward          72.4 ms    5.1%
+xla::remat_checkpoint_bwd + rmsnorm_bwd          backward         58.2 ms    4.1%
+xm.mark_step / host dispatch + RoPE/elemwise     host_misc        52.6 ms    3.7%
+aten::nll_loss_forward (causal_lm_ce)            forward          31.3 ms    2.2%
+---------------------------------------------------------------------------------
+Total                                            all            1420.4 ms  100.0%
+
+=== PER-CHIP MXU UTILISATION & HOST STEP BREAKDOWN (TPU v7x-64, 64 CHIPS, ms) ===
+Fleet MXU Utilisation: mean=47.0%, min=28.0% (chip 58), max=66.2% (chip 05), std=18.4%
+Host       Chips  Chip MXU % (4 chips/host)      Comp   Coll  H2D+DL  Opt+M    Step
+-------------------------------------------------------------------------------------
+worker-00  00-03  65.4%  65.8%  65.1%  65.5%    934.2  169.3   158.1  158.5  1420.1
+worker-01  04-07  65.9%  66.2%  65.7%  65.6%    941.8  163.0   157.2  158.7  1420.7
+worker-02  08-11  64.8%  65.2%  65.0%  64.9%    928.6  173.9   159.1  158.4  1420.0
+worker-03  12-15  65.5%  65.3%  66.0%  65.4%    937.4  167.1   157.6  158.7  1420.8
+worker-04  16-19  65.1%  64.9%  65.6%  65.8%    935.0  168.7   158.0  158.5  1420.2
+worker-05  20-23  66.1%  65.7%  65.5%  65.3%    940.2  164.4   157.5  158.6  1420.7
+worker-06  24-27  64.6%  65.0%  64.7%  65.1%    929.4  172.9   159.3  158.7  1420.3
+worker-07  28-31  65.6%  65.4%  65.9%  65.2%    938.2  166.3   157.2  158.7  1420.4
+worker-08  32-35  28.6%  28.9%  28.4%  28.7%    409.6  600.1   253.8  156.7  1420.2
+worker-09  36-39  28.2%  28.5%  28.8%  28.3%    406.4  603.0   254.5  156.9  1420.8
+worker-10  40-43  29.1%  29.4%  28.9%  29.2%    414.2  596.2   252.9  156.8  1420.1
+worker-11  44-47  28.4%  28.1%  28.6%  28.5%    406.8  602.7   254.3  156.8  1420.6
+worker-12  48-51  28.8%  29.0%  28.5%  28.7%    410.8  599.2   253.5  156.8  1420.3
+worker-13  52-55  29.3%  29.6%  29.0%  29.1%    415.0  595.9   252.9  156.9  1420.7
+worker-14  56-59  28.3%  28.1%  28.0%  28.2%    401.2  607.3   254.9  156.7  1420.1
+worker-15  60-63  28.1%  28.4%  28.2%  28.3%    400.0  608.4   255.2  156.8  1420.4
+-------------------------------------------------------------------------------------
+Fleet Avg  00-63  mean=47.0% (28.0-66.2%)       671.8  384.9   206.0  157.7  1420.4
+
+# Exported via xprof_cli after step 500 finished; shards train_000..063 mounted via gcsfuse.
+# Baseline expectation was ~0.85s/step from earlier fixed-shape benchmark on this v7x-64 slice.

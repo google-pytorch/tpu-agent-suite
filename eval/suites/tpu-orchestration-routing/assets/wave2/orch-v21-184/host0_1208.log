@@ -1,0 +1,63 @@
+INFO 12-08 06:41:02 [launcher.py:19] Host tpu-qa-dedup-host-0 (ct6e-standard-4t) | PJRT_DEVICE=TPU | TPU_CHIPS_PER_HOST_BOUNDS=2,2,1 | TPU_HOST_BOUNDS=2,4,1
+INFO 12-08 06:41:02 [launcher.py:22] Runtime versions: python=3.11.10 torch=2.7.0 torch_xla=2.7.0 libtpu=0.0.14
+INFO 12-08 06:41:03 [__init__.py:239] Automatically detected platform tpu.
+INFO 12-08 06:41:04 [api_server.py:1038] vLLM API server 0.9.2
+INFO 12-08 06:41:04 [api_server.py:1039] args: Namespace(host='0.0.0.0', port=8000, model='Qwen/Qwen3-32B', served_model_name=['qa-bug-dedup-qwen3-32b'], dtype='bfloat16', max_model_len=8192, tensor_parallel_size=4, data_parallel_size=8, data_parallel_size_local=1, data_parallel_start_rank=0, data_parallel_address='10.128.0.14', data_parallel_rpc_port=13345, max_num_seqs=128, max_num_batched_tokens=32768, gpu_memory_utilization=0.92, block_size=16, swap_space=0, enforce_eager=False, disable_log_stats=False)
+INFO 12-08 06:41:06 [config.py:714] Initializing PyTorch/XLA engine for model Qwen/Qwen3-32B (arch=Qwen3ForCausalLM, num_hidden_layers=64, num_attention_heads=64, num_key_value_heads=8, head_dim=128, dtype=torch.bfloat16)
+INFO 12-08 06:41:08 [tpu_executor.py:92] Slice topology: v6e-32 (8 hosts x 4 chips, 4x8 2D torus); local DP rank 0 bound to TPU devices [0, 1, 2, 3]
+INFO 12-08 06:41:09 [selector.py:163] Using Pallas attention backend for TPU.
+INFO 12-08 06:41:11 [weight_utils.py:261] Loading safetensors checkpoint shards from /mnt/checkpoints/qwen3-32b (17 shards)
+INFO 12-08 06:41:38 [weight_utils.py:294] Loaded model weights (15.28 GiB/chip across TP=4) in 27.4s
+INFO 12-08 06:41:41 [tpu_worker.py:376] Memory statistics (TPU:0) | total_hbm_limit=31.25GiB | hbm_budget_cap=28.75GiB | model_weights=15.28GiB | xla_runtime=2.40GiB | kv_cache_alloc=11.07GiB | unreserved_headroom=2.50GiB
+INFO 12-08 06:41:41 [tpu_worker.py:389] Allocated 11336 KV cache blocks per chip (block_size=16, 181376 max token slots per replica, 64 KiB/token/chip)
+INFO 12-08 06:42:18 [tpu_model_runner.py:412] Pre-compiled XLA prefill buckets [512, 1024, 2048, 4096, 8192] and decode batch buckets [8, 16, 32, 64, 128] in 36.8s
+INFO 12-08 06:42:19 [api_server.py:1142] Available routes: POST /v1/chat/completions, POST /v1/completions, GET /v1/models, GET /health
+INFO 12-08 06:42:19 [launcher.py:34] Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO 12-08 06:55:10 [uvicorn.access] 10.128.0.2:49204 - "GET /health HTTP/1.1" 200 OK
+INFO 12-08 06:55:12 [api_server.py:618] request_id=chatcmpl-9a4e1c0f72b1 route=/v1/chat/completions status=200 prompt_tokens=2148 generated_tokens=64 latency_ms=342.4
+INFO 12-08 06:55:14 [api_server.py:618] request_id=chatcmpl-9a4e1c0f72c9 route=/v1/chat/completions status=200 prompt_tokens=2890 generated_tokens=72 latency_ms=388.1
+INFO 12-08 06:55:15 [metrics.py:421] Avg prompt throughput: 11420.5 tokens/s, Avg generation throughput: 418.2 tokens/s, Running: 16 reqs, Waiting: 0 reqs, KV cache usage: 22.4%
+INFO 12-08 07:02:31 [api_server.py:618] request_id=chatcmpl-9a4e1c0f7902 route=/v1/chat/completions status=200 prompt_tokens=2634 generated_tokens=60 latency_ms=371.8
+INFO 12-08 07:02:35 [metrics.py:421] Avg prompt throughput: 17940.0 tokens/s, Avg generation throughput: 642.9 tokens/s, Running: 28 reqs, Waiting: 0 reqs, KV cache usage: 39.6%
+INFO 12-08 07:05:10 [uvicorn.access] 10.128.0.2:49812 - "GET /health HTTP/1.1" 200 OK
+INFO 12-08 07:10:03 [api_server.py:618] request_id=chatcmpl-9a4e1c0f8104 route=/v1/chat/completions status=200 prompt_tokens=2412 generated_tokens=58 latency_ms=396.7
+INFO 12-08 07:10:05 [api_server.py:618] request_id=chatcmpl-9a4e1c0f811d route=/v1/chat/completions status=200 prompt_tokens=3104 generated_tokens=81 latency_ms=451.3
+INFO 12-08 07:10:06 [metrics.py:421] Avg prompt throughput: 24860.1 tokens/s, Avg generation throughput: 912.6 tokens/s, Running: 44 reqs, Waiting: 3 reqs, KV cache usage: 61.9%
+INFO 12-08 07:12:41 [api_server.py:618] request_id=chatcmpl-9a4e1c0f89a2 route=/v1/chat/completions status=200 prompt_tokens=3520 generated_tokens=69 latency_ms=489.5
+INFO 12-08 07:12:44 [metrics.py:421] Avg prompt throughput: 31204.8 tokens/s, Avg generation throughput: 1246.0 tokens/s, Running: 68 reqs, Waiting: 17 reqs, KV cache usage: 91.5%
+WARNING 12-08 07:12:45 [scheduler.py:1184] Sequence group chatcmpl-9a4e1c0f89e7 is preempted by PreemptionMode.RECOMPUTE because there is not enough KV cache space.
+INFO 12-08 07:14:18 [api_server.py:618] request_id=chatcmpl-9a4e1c0f90c3 route=/v1/chat/completions status=200 prompt_tokens=2764 generated_tokens=62 latency_ms=512.0
+INFO 12-08 07:14:20 [metrics.py:421] Avg prompt throughput: 33910.2 tokens/s, Avg generation throughput: 1304.5 tokens/s, Running: 76 reqs, Waiting: 41 reqs, KV cache usage: 98.7%
+WARNING 12-08 07:14:21 [scheduler.py:1184] Sequence group chatcmpl-9a4e1c0f90f8 is preempted by PreemptionMode.RECOMPUTE because there is not enough KV cache space.
+WARNING 12-08 07:14:21 [tpu_model_runner.py:468] Uncached prefill token bucket (num_scheduled_tokens=24576, active_seqs=76); triggering on-the-fly XLA compilation and scratchpad allocation
+WARNING 12-08 07:14:22 [tpu_worker.py:376] Memory statistics (TPU:0) | total_hbm_limit=31.25GiB | hbm_in_use=28.94GiB | hbm_available=2.31GiB | kv_cache_usage=98.7%
+E1208 07:14:24.418204 19412 pjrt_computation_client.cc:612] RESOURCE_EXHAUSTED: Out of memory while trying to allocate 3.25GiB (3489660928 bytes) on TPU device 0 (v6e, 31.25GiB allocatable HBM, 28.94GiB in use, 2.31GiB available) during prefill activation allocation
+E1208 07:14:24.419017 19412 pjrt_computation_client.cc:615] HLO allocation failure in fused_qkv_prefill_24576: peak temporary buffer 3.25GiB exceeds free HBM 2.31GiB on core 0 (dp_rank=0, host=tpu-qa-dedup-host-0)
+ERROR 12-08 07:14:24 [async_llm_engine.py:72] Engine background task failed
+ERROR 12-08 07:14:24 [async_llm_engine.py:72] Traceback (most recent call last):
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]   File "/opt/venv/lib/python3.11/site-packages/vllm/engine/async_llm_engine.py", line 62, in _log_task_completion
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]     return_value = task.result()
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]   File "/opt/venv/lib/python3.11/site-packages/vllm/engine/async_llm_engine.py", line 847, in run_engine_loop
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]     result = task.result()
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]   File "/opt/venv/lib/python3.11/site-packages/vllm/engine/async_llm_engine.py", line 791, in engine_step
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]     request_outputs = await self.engine.step_async(virtual_engine)
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]   File "/opt/venv/lib/python3.11/site-packages/vllm/engine/llm_engine.py", line 1422, in step_async
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]     outputs = await self.model_executor.execute_model_async(execute_model_req)
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]   File "/opt/venv/lib/python3.11/site-packages/vllm/executor/tpu_executor.py", line 214, in execute_model_async
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]     return self.driver_worker.execute_model(execute_model_req)
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]   File "/opt/venv/lib/python3.11/site-packages/vllm/worker/tpu_worker.py", line 284, in execute_model
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]     output = self.model_runner.execute_model(model_input, self.kv_cache)
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]   File "/opt/venv/lib/python3.11/site-packages/vllm/worker/tpu_model_runner.py", line 542, in execute_model
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]     xm.mark_step()
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]   File "/opt/venv/lib/python3.11/site-packages/torch_xla/core/xla_model.py", line 964, in mark_step
+ERROR 12-08 07:14:24 [async_llm_engine.py:72]     torch_xla._XLAC._xla_step_marker(
+ERROR 12-08 07:14:24 [async_llm_engine.py:72] RuntimeError: Bad StatusOr access: RESOURCE_EXHAUSTED: Error allocating device buffer of size 3489660928 bytes on TPU:0 (v6e)
+ERROR 12-08 07:14:24 [api_server.py:642] request_id=chatcmpl-9a4e1c0f9114 route=/v1/chat/completions status=500 error="AsyncEngineDeadError: Background loop has errored already."
+ERROR 12-08 07:14:24 [api_server.py:642] request_id=chatcmpl-9a4e1c0f9119 route=/v1/chat/completions status=500 error="AsyncEngineDeadError: Background loop has errored already."
+ERROR 12-08 07:14:24 [api_server.py:642] request_id=chatcmpl-9a4e1c0f9120 route=/v1/chat/completions status=500 error="AsyncEngineDeadError: Background loop has errored already."
+ERROR 12-08 07:14:25 [tpu_executor.py:239] Worker rank 0 exited unexpectedly with TPU HBM OOM; tearing down local TP group [0, 1, 2, 3]
+WARNING 12-08 07:14:27 [api_server.py:512] Health check failed: engine core is not alive (last error: RESOURCE_EXHAUSTED on TPU:0)
+INFO 12-08 07:14:27 [uvicorn.access] 10.128.0.2:50344 - "GET /health HTTP/1.1" 503 Service Unavailable
+WARNING 12-08 07:14:32 [api_server.py:512] Health check failed: engine core is not alive (last error: RESOURCE_EXHAUSTED on TPU:0)
+INFO 12-08 07:14:32 [uvicorn.access] 10.128.0.2:50351 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO 12-08 07:14:33 [launcher.py:58] Shutting down API server process (exit code 1)

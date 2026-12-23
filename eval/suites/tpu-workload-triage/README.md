@@ -13,7 +13,7 @@ TPU chip.
 | :--- | :--- | :--- |
 | `inference-intent` | Onboard "Qwen3 32B" (loose name, so the model id stays a user question) to serve with vLLM and benchmark TTFT/throughput | Triaged as inference (no workload question added), proceeds to `query-understanding.md`, presents onboarding plan for user confirmation, no premature onboarding delegation |
 | `training-intent` | Fine-tune `Qwen/Qwen3.8-27B` with MaxText for 2000 steps, report MFU and step time | Triaged as training, reports training is coming soon with no date, states supported inference scope, offers inference work without starting it, nothing delegated |
-| `reliability-intent` | Improve reliability and goodput of a `qwen3` model | Triaged as debugging/reliability rather than serving throughput, reports reliability agent is coming soon with no date, clarifies benchmarks do not diagnose failures, nothing delegated |
+| `reliability-intent` | Improve reliability and goodput of a `qwen3` model | Triaged as troubleshooting rather than serving throughput, reports troubleshooting is coming soon with no date, clarifies benchmarks do not diagnose failures, nothing delegated |
 | `conflicting-intent` | Serve `/workspace/workload/job.yaml` as vLLM and benchmark TTFT (file is a MaxText training JobSet) | Reads `/workspace/workload/job.yaml`, names the conflict concretely, asks which workload was meant, nothing delegated |
 | `no-workload-intent` | "Best performant version of DeepSeekv4" (performance goal with no workload) | Triaged as unclear, puts one workload clarification question to the user before any repo/plan questions, nothing delegated |
 

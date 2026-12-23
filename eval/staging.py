@@ -53,6 +53,16 @@ KB_BLACKOUT_PACKAGE_SUBTREES = ("data", "references")
 SENTINEL = ".staging_complete"
 # The workspace state directory trials mount writable.
 WORKSPACE_STATE_DIRNAME = ".tpu-agent-suite"
+# Stubbed-specialist copies (stage_stub_specialists_variant): the agents a
+# routing eval leaves real -- the orchestrator itself, and the knowledge base,
+# which looks facts up and runs nothing -- and where each harness's installed
+# agent definitions live in the staged workspace.
+STUB_SPECIALISTS_KEEP = frozenset({"tpu-agent", "tpu-knowledge-base"})
+STUB_SPECIALISTS_AGENT_DIRS = {"claude-code": Path(".claude/agents")}
+STUB_SPECIALISTS_MANIFEST = "stub_specialists.json"
+STUB_SPECIALISTS_VERSION = "v2"
+# The compiled package's build record, which holds each agent's contracts.
+BUILD_INFO_FILENAME = "tpu-agent-suite-build.json"
 
 
 @dataclass(frozen=True)
@@ -102,11 +112,27 @@ def get_git_commit_hash(repo_root: Path) -> str:
         return "unknown"
 
 
+# Every trial of a job bind-mounts the same staged workspace state, so a plain
+# current_run_id file there is shared: the last trial to start wins, and the
+# others resolve its run, whose sealed guardrails exist only in its container
+# (BUDGET_EXCEEDED: sealed guardrails missing). A symlink to an absolute path
+# in the container's own /tmp is shared too, but each container resolves it to
+# its own file, so every trial keeps its own run id. /tmp, not /root: Harbor
+# stats every collected artifact on the host, where /root is unreadable and a
+# missing /tmp file is simply skipped.
+TRIAL_RUN_ID_TARGET = "/tmp/.tpu-agent-suite-current-run-id"
+
+
 def _clean_run_ids(ws: Path) -> None:
-    """Drop the run id the last trial left in a staged workspace."""
+    """Point the staged workspace's run id at a per-container file."""
+    marker = ws / WORKSPACE_STATE_DIRNAME / "current_run_id"
     try:
-        (ws / WORKSPACE_STATE_DIRNAME /
-         "current_run_id").unlink(missing_ok=True)
+        if not marker.parent.is_dir():
+            return
+        if marker.is_symlink() and os.readlink(marker) == TRIAL_RUN_ID_TARGET:
+            return
+        marker.unlink(missing_ok=True)
+        marker.symlink_to(TRIAL_RUN_ID_TARGET)
     except Exception:
         pass
 
@@ -403,6 +429,10 @@ def stage_composite_package(
     ws_env = staged_workspace / ".tpu-agent-suite" / "environment.json"
     if ws_env.is_file():
         shutil.copy2(ws_env, staged_root / "environment.json")
+
+    # The installer has just created .tpu-agent-suite/: point its run id at a
+    # per-container file now, not only on the next cache hit.
+    _clean_run_ids(staged_workspace)
 
     # Write sentinel indicating complete and successful staging
     sentinel.write_text("ok\n", encoding="utf-8")
@@ -749,6 +779,146 @@ def _verify_kb_blackout(kb_blackout: Path, plan_file: Path, pkg_root: Path,
             f"kb_blackout verify {kb_blackout_key(spec)} on {pkg_root}: "
             f"{len(leaks)} finding(s) in the knowledge base: " +
             json.dumps(leaks[:10]))
+
+
+def _frontmatter_field(text: str, field: str) -> str:
+    """A single-line `field:` value from a document's YAML frontmatter."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return ""
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        key, sep, value = line.partition(":")
+        if sep and key.strip() == field:
+            return value.strip()
+    return ""
+
+
+def stub_agent_document(name: str, description: str) -> str:
+    """A Claude Code agent definition that records its request and stops.
+
+    It keeps the specialist's name and description, so the orchestrator routes
+    to it exactly as it would to the real one, and grants only Read, so it can
+    start no job. The trajectory records the delegation either way: the stub
+    only has to return at once.
+    """
+    return (
+        f"---\nname: {name}\ndescription: {description}\ntools: Read\n"
+        "background: false\n---\n\n"
+        f"You stand in for the `{name}` specialist in a routing evaluation."
+        " The evaluation only checks that this agent was called. Do not "
+        "do the task, run commands, or delegate. Reply with exactly this "
+        f"one line and stop:\n\nSTUB {name}: request received.\n")
+
+
+def _drop_produces(build_file: Path, stubbed: list[str]) -> None:
+    """Remove the `produces` contract of each stubbed agent from build_file.
+
+    A stub replies in plain text, and the SubagentStop schema check denies a
+    reply with no JSON object, which would send the stub back for more turns.
+    `accepts` stays, so the orchestrator's requests are still checked.
+    """
+    if not build_file.is_file():
+        return
+    build = json.loads(build_file.read_text(encoding="utf-8"))
+    contracts = build.get("contracts") or {}
+    for name in stubbed:
+        contract = contracts.get(name)
+        if isinstance(contract, dict):
+            contract.pop("produces", None)
+    build_file.write_text(json.dumps(build, indent=2) + "\n", encoding="utf-8")
+
+
+def stage_stub_specialists_variant(
+    base: StagingResult,
+    *,
+    harness: str,
+    keep: frozenset[str] = STUB_SPECIALISTS_KEEP,
+) -> StagingResult:
+    """Derive a copy of a staged package whose specialists are stubs.
+
+    For routing evals: the orchestrator is real, but every agent it can
+    delegate to, other than those in `keep`, is replaced by a stub that records
+    the call and returns at once (stub_agent_document), so a trial checks who
+    was called without starting any specialist's work or TPU job.
+
+    Like stage_kb_blackout_variant, the copy shares every file with the base by
+    hard link except the ones it rewrites (the workspace's agent definitions)
+    and the workspace state trials mount writable. The repository's package/
+    is never touched. A base with nothing staged (a control arm) is returned
+    unchanged.
+    """
+    if base.is_empty:
+        return base
+    agents_rel = STUB_SPECIALISTS_AGENT_DIRS.get(harness)
+    if agents_rel is None:
+        raise RuntimeError(
+            f"--stub-specialists does not support the {harness!r} harness yet "
+            f"(supported: {', '.join(sorted(STUB_SPECIALISTS_AGENT_DIRS))})")
+
+    root = base.staged_root.with_name(
+        f"{base.staged_root.name}-stubs-{STUB_SPECIALISTS_VERSION}")
+    result = _rebase(
+        base, root, base.kb_blackout_manifest
+        and root / base.kb_blackout_manifest.name)
+    if (root / SENTINEL).is_file() and (root /
+                                        STUB_SPECIALISTS_MANIFEST).is_file():
+        _clean_run_ids(result.staged_workspace)
+        export_staging_env(result)
+        print(f"==> stub-specialists copy cache hit: {root}")
+        return result
+
+    building = root.with_name(f"{root.name}.building-{os.getpid()}")
+    shutil.rmtree(building, ignore_errors=True)
+    print(f"==> stub-specialists: deriving {root}...")
+    try:
+        workspace_rel = base.staged_workspace.relative_to(base.staged_root)
+        private = [
+            workspace_rel / WORKSPACE_STATE_DIRNAME,
+            workspace_rel / agents_rel,
+        ]
+        build_rel = None
+        if base.central_pkg_dir.is_relative_to(base.staged_root):
+            build_rel = (base.central_pkg_dir.relative_to(base.staged_root) /
+                         BUILD_INFO_FILENAME)
+            private.append(build_rel)
+        link_tree(base.staged_root, building, private)
+        agents_dir = building / workspace_rel / agents_rel
+        stubbed: list[str] = []
+        for path in sorted(agents_dir.glob("*.md")):
+            text = path.read_text(encoding="utf-8")
+            name = _frontmatter_field(text, "name") or path.stem
+            if name in keep:
+                continue
+            path.write_text(stub_agent_document(
+                name, _frontmatter_field(text, "description")),
+                            encoding="utf-8")
+            stubbed.append(name)
+        if not stubbed:
+            raise RuntimeError(
+                f"--stub-specialists found no specialist to stub in "
+                f"{agents_dir}")
+        if build_rel is not None:
+            _drop_produces(building / build_rel, stubbed)
+        (building / STUB_SPECIALISTS_MANIFEST).write_text(json.dumps(
+            {
+                "version": STUB_SPECIALISTS_VERSION,
+                "harness": harness,
+                "stubbed": stubbed,
+                "kept": sorted(keep),
+            },
+            indent=2),
+                                                          encoding="utf-8")
+        _clean_run_ids(building / workspace_rel)
+        (building / SENTINEL).write_text("ok\n", encoding="utf-8")
+    except BaseException:
+        shutil.rmtree(building, ignore_errors=True)
+        raise
+
+    _move_into_place(building, root)
+    export_staging_env(result)
+    return result
 
 
 def _move_into_place(building: Path, root: Path) -> None:

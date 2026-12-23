@@ -306,9 +306,13 @@ class StageVariantTest(unittest.TestCase):
         first = self._stage(GLM)
         run_id = (first.staged_workspace / staging.WORKSPACE_STATE_DIRNAME /
                   "current_run_id")
+        # A trial that wrote a plain file there (an older staging) is undone:
+        # the run id points at the container's own file again.
+        run_id.unlink()
         run_id.write_text("run-1\n", encoding="utf-8")
         self._stage(GLM)
-        self.assertFalse(run_id.exists())
+        self.assertTrue(run_id.is_symlink())
+        self.assertEqual(staging.TRIAL_RUN_ID_TARGET, os.readlink(run_id))
 
     def test_a_finished_copy_in_place_is_kept(self) -> None:
         # Another run renamed its copy into place first: ours is dropped
@@ -560,8 +564,12 @@ class MainDispatchTest(unittest.TestCase):
             manifest = _write(tmp / "copy" / KB_BLACKOUT_MANIFEST,
                               json.dumps({"spec": GLM}))
 
-            def stage(config, config_path, skills=None, kb_blackout=None):
-                del config, config_path, skills
+            def stage(config,
+                      config_path,
+                      skills=None,
+                      kb_blackout=None,
+                      stub_specialists=False):
+                del config, config_path, skills, stub_specialists
                 return _RUN_MOD.MountUpdates(
                     mounts=[],
                     env={},

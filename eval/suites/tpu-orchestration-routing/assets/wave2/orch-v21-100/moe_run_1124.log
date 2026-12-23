@@ -1,0 +1,73 @@
+[2026-11-24 14:02:11,304] [INFO] [real_accelerator.py:219:get_accelerator] Setting ds_accelerator to cuda (auto detect)
+[2026-11-24 14:02:13,118] [INFO] [runner.py:595:main] cmd = /opt/conda/envs/pt25/bin/python -u -m deepspeed.launcher.launch --world_info=eyJ0cmFpbi1ub2RlLTAxIjogWzAsIDEsIDIsIDMsIDQsIDUsIDYsIDddLCAidHJhaW4tbm9kZS0wMiI6IFswLCAxLCAyLCAzLCA0LCA1LCA2LCA3XSwgInRyYWluLW5vZGUtMDMiOiBbMCwgMSwgMiwgMywgNCwgNSwgNiwgN10sICJ0cmFpbi1ub2RlLTA0IjogWzAsIDEsIDIsIDMsIDQsIDUsIDYsIDddfQ== --master_addr=10.42.18.11 --master_port=29500 train_moe.py --model_path /mnt/shared/models/deepseek-moe-16b-base --train_file /mnt/shared/data/carrier_churn_calls/train_202611.jsonl --seq_len 4096 --resume_from /mnt/shared/ckpts/deepseek_moe_16b_churn --deepspeed_config configs/ds_zero2_bf16.json
+[2026-11-24 14:02:15,402] [INFO] [comm.py:652:init_distributed] cdb=None
+[2026-11-24 14:02:15,403] [INFO] [comm.py:683:init_distributed] Initializing TorchBackend in DeepSpeed with backend nccl
+[2026-11-24 14:02:19,884] [INFO] [logging.py:128:log_dist] [Rank 0] DeepSpeed info: version=0.15.4, git-hash=unknown, git-branch=unknown
+[2026-11-24 14:02:19,885] [INFO] [logging.py:128:log_dist] [Rank 0] torch=2.5.1+cu124, nccl=2.21.5, world_size=32, local_world_size=8
+[2026-11-24 14:02:21,140] [INFO] [train_moe.py:114] Loading DeepSeek-MoE-16B from /mnt/shared/models/deepseek-moe-16b-base (layers=28, hidden=2048, routed_experts=64, top_k=6, shared_experts=2)
+[2026-11-24 14:02:24,612] [INFO] [train_moe.py:129] Gradient checkpointing enabled; total_params=16.38B, active_params=2.81B
+[2026-11-24 14:02:25,309] [INFO] [train_moe.py:148] Loaded dataset /mnt/shared/data/carrier_churn_calls/train_202611.jsonl (1,284,920 examples, seq_len=4096)
+[2026-11-24 14:02:26,119] [INFO] [engine.py:1318:_configure_optimizer] Using DeepSpeed Optimizer param name adamw as basic optimizer
+[2026-11-24 14:02:26,121] [INFO] [engine.py:1328:_configure_optimizer] Removing param_group that has no 'params' in the basic Optimizer
+[2026-11-24 14:02:26,204] [INFO] [engine.py:1336:_configure_optimizer] DeepSpeed Basic Optimizer = AdamW
+[2026-11-24 14:02:26,205] [INFO] [utils.py:59:is_zero_supported_optimizer] Checking ZeRO support for optimizer=AdamW type=<class 'torch.optim.adamw.AdamW'>
+[2026-11-24 14:02:26,206] [INFO] [logging.py:128:log_dist] [Rank 0] Creating bf16 ZeRO stage 2 optimizer
+[2026-11-24 14:02:26,207] [INFO] [stage_1_and_2.py:149:__init__] Reduce bucket size 500000000
+[2026-11-24 14:02:26,207] [INFO] [stage_1_and_2.py:150:__init__] Allgather bucket size 500000000
+[2026-11-24 14:02:26,207] [INFO] [stage_1_and_2.py:151:__init__] CPU Offload: False
+[2026-11-24 14:02:26,208] [INFO] [stage_1_and_2.py:152:__init__] Round robin gradient partitioning: False
+[2026-11-24 14:02:28,914] [INFO] [engine.py:1430:_configure_lr_scheduler] DeepSpeed using configured LR scheduler = WarmupCosineLR
+[2026-11-24 14:02:28,917] [INFO] [logging.py:128:log_dist] [Rank 0] DeepSpeed LR Scheduler = <deepspeed.runtime.lr_schedules.WarmupCosineLR object at 0x7f3a1c2894d0>
+[2026-11-24 14:02:28,919] [INFO] [config.py:1001:print]   train_batch_size .............. 256
+[2026-11-24 14:02:28,919] [INFO] [config.py:1001:print]   train_micro_batch_size_per_gpu  2
+[2026-11-24 14:02:28,919] [INFO] [config.py:1001:print]   gradient_accumulation_steps ... 4
+[2026-11-24 14:02:28,919] [INFO] [config.py:1001:print]   gradient_clipping ............. 1.0
+[2026-11-24 14:02:28,919] [INFO] [config.py:1001:print]   bf16_enabled .................. True
+[2026-11-24 14:02:28,919] [INFO] [config.py:1001:print]   fp16_enabled .................. False
+[2026-11-24 14:02:28,919] [INFO] [config.py:1001:print]   zero_optimization_stage ....... 2
+[2026-11-24 14:02:34,705] [INFO] [logging.py:128:log_dist] [Rank 0] Loading checkpoint from /mnt/shared/ckpts/deepseek_moe_16b_churn/global_step1800
+[2026-11-24 14:02:49,218] [INFO] [logging.py:128:log_dist] [Rank 0] Successfully loaded model and ZeRO stage 2 optimizer states (global_step=1800)
+[2026-11-24 14:02:51,004] [INFO] [train_moe.py:242] Resuming training loop at step 1801 / 10000 (aux_loss_alpha=0.001, log_interval=1)
+[2026-11-24 14:02:52,805] [INFO] [train_moe.py:279] step=1801 | loss=1.9482 | aux_loss=0.0189 | lr=1.438486e-04 | grad_norm=1.19 | samples/s=142.1 | mem_gb=55.4
+[2026-11-24 14:02:54,598] [INFO] [train_moe.py:279] step=1802 | loss=1.9436 | aux_loss=0.0186 | lr=1.438393e-04 | grad_norm=1.15 | samples/s=142.8 | mem_gb=55.4
+[2026-11-24 14:02:56,393] [INFO] [train_moe.py:279] step=1803 | loss=1.9391 | aux_loss=0.0188 | lr=1.438300e-04 | grad_norm=1.24 | samples/s=142.6 | mem_gb=55.4
+[2026-11-24 14:02:58,182] [INFO] [train_moe.py:279] step=1804 | loss=1.9355 | aux_loss=0.0184 | lr=1.438207e-04 | grad_norm=1.12 | samples/s=143.1 | mem_gb=55.4
+[2026-11-24 14:02:59,973] [INFO] [train_moe.py:279] step=1805 | loss=1.9318 | aux_loss=0.0187 | lr=1.438113e-04 | grad_norm=1.21 | samples/s=142.9 | mem_gb=55.5
+[2026-11-24 14:03:01,770] [INFO] [train_moe.py:279] step=1806 | loss=1.9274 | aux_loss=0.0190 | lr=1.438020e-04 | grad_norm=1.29 | samples/s=142.5 | mem_gb=55.5
+[2026-11-24 14:03:03,564] [INFO] [train_moe.py:279] step=1807 | loss=1.9241 | aux_loss=0.0193 | lr=1.437927e-04 | grad_norm=1.34 | samples/s=142.7 | mem_gb=55.5
+[2026-11-24 14:03:05,362] [INFO] [train_moe.py:279] step=1808 | loss=1.9209 | aux_loss=0.0198 | lr=1.437833e-04 | grad_norm=1.42 | samples/s=142.4 | mem_gb=55.5
+[2026-11-24 14:03:07,157] [INFO] [train_moe.py:279] step=1809 | loss=1.9412 | aux_loss=0.0241 | lr=1.437739e-04 | grad_norm=1.96 | samples/s=142.6 | mem_gb=55.5
+[2026-11-24 14:03:08,956] [INFO] [train_moe.py:279] step=1810 | loss=2.1438 | aux_loss=0.0492 | lr=1.437646e-04 | grad_norm=4.87 | samples/s=142.3 | mem_gb=55.5
+[2026-11-24 14:03:10,759] [INFO] [train_moe.py:279] step=1811 | loss=3.8914 | aux_loss=0.2140 | lr=1.437552e-04 | grad_norm=29.65 | samples/s=142.0 | mem_gb=55.6
+[2026-11-24 14:03:12,559] [INFO] [train_moe.py:279] step=1812 | loss=17.4280 | aux_loss=1.6485 | lr=1.437458e-04 | grad_norm=418.72 | samples/s=142.2 | mem_gb=55.6
+[2026-11-24 14:03:12,561] [WARNING] [modeling_deepseek_moe.py:412] MoE router max_abs_logit=78.4 on layer 23 (rank 0, topk_entropy=0.04)
+[2026-11-24 14:03:14,363] [INFO] [train_moe.py:279] step=1813 | loss=nan | aux_loss=nan | lr=1.437364e-04 | grad_norm=inf | samples/s=141.9 | mem_gb=55.6
+[2026-11-24 14:03:14,364] [WARNING] [train_moe.py:294] Non-finite loss detected on rank 0 at step 1813 (consecutive=1/2)
+[2026-11-24 14:03:16,171] [INFO] [train_moe.py:279] step=1814 | loss=nan | aux_loss=nan | lr=1.437270e-04 | grad_norm=nan | samples/s=141.6 | mem_gb=55.6
+[2026-11-24 14:03:16,172] [ERROR] [train_moe.py:298] Non-finite loss persisted for 2 consecutive steps (global_step=1814); aborting training run
+[rank0]: Traceback (most recent call last):
+[rank0]:   File "/opt/ml/carrier-summarisation/train_moe.py", line 362, in <module>
+[rank0]:     main()
+[rank0]:   File "/opt/ml/carrier-summarisation/train_moe.py", line 341, in main
+[rank0]:     run_training_loop(model_engine, train_loader, args)
+[rank0]:   File "/opt/ml/carrier-summarisation/train_moe.py", line 299, in run_training_loop
+[rank0]:     raise RuntimeError(
+[rank0]: RuntimeError: Non-finite training loss (loss=nan, grad_norm=nan) at global_step=1814
+[rank1]: Traceback (most recent call last):
+[rank1]:   File "/opt/ml/carrier-summarisation/train_moe.py", line 362, in <module>
+[rank1]:     main()
+[rank1]:   File "/opt/ml/carrier-summarisation/train_moe.py", line 341, in main
+[rank1]:     run_training_loop(model_engine, train_loader, args)
+[rank1]:   File "/opt/ml/carrier-summarisation/train_moe.py", line 299, in run_training_loop
+[rank1]:     raise RuntimeError(
+[rank1]: RuntimeError: Non-finite training loss (loss=nan, grad_norm=nan) at global_step=1814
+[2026-11-24 14:03:17,418] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41892
+[2026-11-24 14:03:17,419] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41893
+[2026-11-24 14:03:17,419] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41894
+[2026-11-24 14:03:17,419] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41895
+[2026-11-24 14:03:17,419] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41896
+[2026-11-24 14:03:17,420] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41897
+[2026-11-24 14:03:17,420] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41898
+[2026-11-24 14:03:17,420] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41899
+[2026-11-24 14:03:17,421] [ERROR] [launch.py:325:sigkill_handler] ['/opt/conda/envs/pt25/bin/python', '-u', 'train_moe.py', '--local_rank=0', '--model_path', '/mnt/shared/models/deepseek-moe-16b-base', '--train_file', '/mnt/shared/data/carrier_churn_calls/train_202611.jsonl', '--seq_len', '4096', '--resume_from', '/mnt/shared/ckpts/deepseek_moe_16b_churn', '--deepspeed_config', 'configs/ds_zero2_bf16.json'] exits with return code = 1
+[2026-11-24 14:03:18,104] [ERROR] [runner.py:618:main] pdsh exited with non-zero status on train-node-01 (rc=1)

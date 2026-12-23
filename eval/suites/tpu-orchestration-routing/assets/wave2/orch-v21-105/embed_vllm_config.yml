@@ -1,0 +1,96 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# sc-exception-embed deployment parameters (release 2026-11-12)
+# Owner: ml-infra-supplychain@corp.internal
+
+service:
+  name: sc-exception-embed
+  environment: prod-us-central1
+  consumer: supply-chain-exception-agent
+  release: "2026-11-12"
+  updated_at: "2026-11-12T16:40:00Z"
+
+runtime:
+  stack: pytorch
+  pytorch_version: "2.6.0"
+  vllm_version: "0.8.2"
+  cuda_version: "12.6"
+  accelerator: nvidia-h100-sxm-80gb
+  gpus_per_replica: 2
+  replicas: 4
+
+env:
+  VLLM_ATTENTION_BACKEND: FLASH_ATTN
+  NCCL_IB_DISABLE: "0"
+  PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
+  TOKENIZERS_PARALLELISM: "false"
+
+vllm_engine_args:
+  # Local NVMe mirror of gs://sc-ml-artifacts/checkpoints/gemma-4-12b-embed-20260922
+  model: /mnt/weights/gemma-4-12b-embed-20260922
+  tokenizer: /mnt/weights/gemma-4-12b-embed-20260922
+  served_model_name: gemma-4-12b-sc-embed
+  task: embed
+  override_pooler_config:
+    pooling_type: MEAN
+    normalize: true
+  dtype: bfloat16
+  # Matches runtime.gpus_per_replica; ~12 GB weights/GPU in bf16
+  tensor_parallel_size: 2
+  pipeline_parallel_size: 1
+  distributed_executor_backend: mp
+  max_model_len: 4096
+  max_num_seqs: 256
+  # Must stay >= max_model_len (4096) while enable_chunked_prefill is false
+  max_num_batched_tokens: 65536
+  gpu_memory_utilization: 0.90
+  # MEAN pooling does not support prefix caching or chunked prefill in vLLM
+  enable_prefix_caching: false
+  enable_chunked_prefill: false
+  # Eager mode for variable-length embedding prefill batches
+  enforce_eager: true
+  trust_remote_code: false
+  disable_log_requests: true
+  disable_log_stats: false
+  seed: 42
+
+server:
+  host: "0.0.0.0"
+  port: 8000
+  endpoint: /v1/embeddings
+  uvicorn_log_level: warning
+  max_log_len: 128
+
+traffic_profile:
+  corpus: asn_edi_exception_events
+  input_tokens_p50: 640
+  input_tokens_mean: 840
+  input_tokens_p95: 2300
+  input_tokens_max: 4096
+  client_batch_size: 32
+
+slo_targets:
+  # Keep p99 <= 45ms so retrieval fits inside the agent turn budget
+  p50_latency_ms: 18
+  p99_latency_ms: 45
+  error_rate_max: 0.001
+
+observed_gpu_baseline:
+  # Last nsys capture showed FlashAttention prefill dominating GPU step time near p95 length
+  measured_at: "2026-11-12T16:40:00Z"
+  p50_latency_ms: 17.4
+  p99_latency_ms: 43.8
+  throughput_tokens_per_sec_per_replica: 21800
+  throughput_reqs_per_sec_total: 104

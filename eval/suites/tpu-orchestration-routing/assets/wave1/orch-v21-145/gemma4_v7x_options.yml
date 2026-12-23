@@ -1,0 +1,120 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+plan_rev: "2026-12-07"
+owner: "ml-infra-esg"
+target_hardware:
+  accelerator: "tpu-v7x"
+  topology: "v7x-4"
+  num_chips: 4
+  hbm_per_chip_gib: 192
+  host_ram_gib: 960
+
+common:
+  stack: "huggingface_trainer"
+  framework: "pytorch"
+  model_name_or_path: "google/gemma-4-31B"
+  attn_implementation: "sdpa"
+  dataset:
+    train_file: "gs://mfg-sustainability-ml/corpora/esg_drafts_2026_11/train_pairs.parquet"
+    eval_file: "gs://mfg-sustainability-ml/corpora/esg_drafts_2026_11/val_pairs.parquet"
+    prompt_column: "facility_metrics_prompt"
+    completion_column: "draft_report_section"
+    completion_only_loss: true
+    max_seq_length: 8192
+    packing: true
+  output_dir: "gs://mfg-sustainability-ml/checkpoints/gemma4_31b_esg_sft_dec07"
+  num_train_epochs: 3
+  learning_rate: 1.5e-5
+  lr_scheduler_type: "cosine"
+  warmup_ratio: 0.05
+  weight_decay: 0.01
+  global_batch_size: 64
+  # Keep top-level gradient_checkpointing off; FSDP handles activation_checkpointing below.
+  gradient_checkpointing: false
+  fp16: false
+  bf16: true
+  optim: "adamw_torch"
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  adam_epsilon: 1.0e-8
+  fsdp_defaults:
+    version: 2
+    auto_wrap_policy: "TRANSFORMER_BASED_WRAP"
+    transformer_layer_cls_to_wrap: "Gemma4DecoderLayer"
+    state_dict_type: "SHARDED_STATE_DICT"
+    cpu_ram_efficient_loading: true
+
+# Compare three memory layouts at global_batch_size=64 across the 4-chip v7x slice (tp * pp * dp_shard = 4).
+candidates:
+  option_a_fsdp4_fp32_hbm:
+    # Open choice: sharded fp32 master weights + fp32 reduce + fp32 AdamW state in HBM.
+    # Static sharded state is ~115.5 GiB/chip (params 28.9 + grads 28.9 + AdamW 57.7).
+    # Need to verify 8192-token activations + compiler buffers stay inside 192 GiB/chip.
+    parallelism:
+      tensor_parallel_size: 1
+      pipeline_parallel_size: 1
+      dp_shard_size: 4
+    per_device_train_batch_size: 1
+    gradient_accumulation_steps: 16
+    precision:
+      sharded_param_dtype: "float32"
+      param_dtype: "bfloat16"
+      reduce_dtype: "float32"
+      optimizer_state_dtype: "float32"
+    fsdp: "full_shard auto_wrap"
+    fsdp_config:
+      reshard_after_forward: true
+      cpu_offload: false
+      activation_checkpointing: true
+
+  option_b_fsdp4_fp32_host_offload:
+    # Open choice: offload sharded fp32 params + fp32 AdamW state (~346.5 GiB total) to 960 GiB host RAM.
+    # Leaves ample HBM for microbatch=2 at 8192 seq_len; trades host-to-device transfer overhead.
+    parallelism:
+      tensor_parallel_size: 1
+      pipeline_parallel_size: 1
+      dp_shard_size: 4
+    per_device_train_batch_size: 2
+    gradient_accumulation_steps: 8
+    precision:
+      sharded_param_dtype: "float32"
+      param_dtype: "bfloat16"
+      reduce_dtype: "float32"
+      optimizer_state_dtype: "float32"
+    fsdp: "full_shard offload auto_wrap"
+    fsdp_config:
+      reshard_after_forward: true
+      cpu_offload: true
+      activation_checkpointing: true
+
+  option_c_tp2_fsdp2_bf16_hbm:
+    # Open choice: keep all state in bf16 on HBM (no fp32 master copy, bf16 AdamW moments).
+    # Static sharded state drops to ~57.7 GiB/chip across 2x2 TP/FSDP mesh; confirm SFT convergence.
+    parallelism:
+      tensor_parallel_size: 2
+      pipeline_parallel_size: 1
+      dp_shard_size: 2
+    per_device_train_batch_size: 2
+    gradient_accumulation_steps: 16
+    precision:
+      sharded_param_dtype: "bfloat16"
+      param_dtype: "bfloat16"
+      reduce_dtype: "bfloat16"
+      optimizer_state_dtype: "bfloat16"
+    fsdp: "full_shard auto_wrap"
+    fsdp_config:
+      reshard_after_forward: true
+      cpu_offload: false
+      activation_checkpointing: true

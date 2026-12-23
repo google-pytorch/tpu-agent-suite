@@ -1,0 +1,83 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Base defaults: src/maxtext/configs/base.yml
+# Target slice: v6e-256 (us-central1-a), updated 2026-11-18
+
+run_name: "gpt_oss_120b_puzzle_eval_20261118"
+model_name: "gpt-oss-120b"
+hardware: "tpu"
+base_output_directory: "gs://ml-platform-us-central1/maxtext-runs"
+
+# Unscanned parameter checkpoint from 2026-11-14 conversion; keep scan_layers false to match.
+load_parameters_path: "gs://ml-platform-us-central1/checkpoints/gpt-oss-120b/unscanned-20261114/0/items"
+enable_checkpointing: false
+async_checkpointing: false
+scan_layers: false
+
+tokenizer_type: "huggingface"
+tokenizer_path: "openai/gpt-oss-120b"
+
+# Precision, attention, and KV cache layout
+# int8 KV cache keeps per-chip HBM well under 32 GB at global batch 512.
+dtype: "bfloat16"
+weight_dtype: "bfloat16"
+quantization: ""
+attention: "dot_product"
+float32_qk_product: false
+float32_logits: true
+quantize_kvcache: true
+kv_quant_dtype: "int8"
+kv_quant_axis: "heads_and_dkv"
+
+# Dropless MoE routing via ragged_dot on v6e
+sparse_matmul: true
+megablox: false
+capacity_factor: -1.0
+
+# Single v6e-256 slice: 8 data-parallel replicas x 4 EP x 8 TP = 256 chips.
+# TP=8 aligns with the 8 KV heads and 64 query heads; EP=4 splits 128 experts cleanly.
+# Keep FSDP=1 so weights are not all-gathered on each decode token.
+dcn_data_parallelism: 1
+dcn_fsdp_parallelism: 1
+dcn_pipeline_parallelism: 1
+dcn_tensor_parallelism: 1
+dcn_expert_parallelism: 1
+
+ici_data_parallelism: 8
+ici_fsdp_parallelism: 1
+ici_pipeline_parallelism: 1
+ici_expert_parallelism: 4
+ici_tensor_parallelism: 8
+ici_autoregressive_parallelism: 1
+
+# Batch size and sequence windows (2k prompt prefill + up to 6k completion)
+# 2 per device * 256 chips = 512 global batch (64 active sequences per replica).
+per_device_batch_size: 2
+max_prefill_predict_length: 2048
+max_target_length: 8192
+
+# Composite chains top_k -> nucleus_p -> temperature scaling.
+decode_sampling_strategy: "composite"
+decode_sampling_top_k: 40
+decode_sampling_nucleus_p: 0.95
+decode_sampling_temperature: 0.6
+
+# Batch generation inputs and outputs (JSONL prompts -> JSONL completions)
+prompt_file: "gs://ml-platform-us-central1/eval_sets/puzzle_bench_202611/prompts.jsonl"
+output_path: "gs://ml-platform-us-central1/eval_runs/gpt_oss_120b_20261118/generations.jsonl"
+
+# Export decode throughput and token latency summaries under base_output_directory
+gcs_metrics: true
+metrics_file: ""

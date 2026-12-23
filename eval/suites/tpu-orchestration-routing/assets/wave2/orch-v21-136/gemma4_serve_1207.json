@@ -1,0 +1,97 @@
+{
+  "trace_metadata": {
+    "profiler": "xprof",
+    "xprof_plugin_version": "2.19.1",
+    "framework": "jax",
+    "jax_version": "0.6.2",
+    "serving_stack": "maxtext",
+    "engine": "MaxEngine",
+    "maxtext_commit": "a91c7d2f",
+    "service_name": "noc-incident-summariser",
+    "capture_timestamp_utc": "2026-12-07T14:18:00Z",
+    "capture_duration_sec": 180.0,
+    "xprof_trace_dir": "gs://telco-noc-tpu-prod/xprof/gemma4-27b-noc/2026-12-07_14-18-00/plugins/profile/2026_12_07_14_18_00"
+  },
+  "hardware_and_config": {
+    "tpu_type": "v6e-16",
+    "topology": "4x4",
+    "num_chips": 16,
+    "model_name": "gemma4-27b",
+    "load_parameters_path": "gs://telco-noc-tpu-prod/models/gemma4-27b-noc/checkpoints/0/items",
+    "weight_dtype": "bfloat16",
+    "quantization": "",
+    "attention": "dot_product",
+    "scan_layers": false,
+    "ici_data_parallelism": 2,
+    "ici_fsdp_parallelism": 1,
+    "ici_tensor_parallelism": 8,
+    "ici_pipeline_parallelism": 1,
+    "per_device_batch_size": 4,
+    "max_concurrent_batch_size": 64,
+    "max_batch_size_per_replica": 32,
+    "max_prefill_predict_length": 2048,
+    "max_target_length": 3072
+  },
+  "serving_summary": {
+    "server_uptime_sec": 7420.0,
+    "requests_completed": 900,
+    "requests_succeeded": 900,
+    "requests_failed": 0,
+    "error_rate_pct": 0.0,
+    "requests_per_sec": 5.0,
+    "mean_input_tokens": 1440,
+    "mean_output_tokens": 256,
+    "input_tokens_per_sec": 7200.0,
+    "output_tokens_per_sec": 1280.0,
+    "avg_active_decode_batch_total": 51.6,
+    "avg_active_decode_batch_per_replica": 25.8
+  },
+  "latency_ms": {
+    "prefill_compute_mean_ms": 28.0,
+    "prefill_compute_p95_ms": 37.4,
+    "ttft_p50_ms": 206.0,
+    "ttft_mean_ms": 218.0,
+    "ttft_p95_ms": 342.0,
+    "ttft_p99_ms": 419.0,
+    "decode_step_mean_ms": 37.5,
+    "tpot_p50_ms": 39.1,
+    "tpot_mean_ms": 40.3,
+    "tpot_p95_ms": 52.4,
+    "tpot_p99_ms": 59.2,
+    "end_to_end_mean_ms": 10500.0,
+    "end_to_end_p95_ms": 13680.0
+  },
+  "device_utilization": {
+    "tpu_duty_cycle_pct": 67.6,
+    "host_idle_gap_pct": 32.4,
+    "prefill_wall_time_pct": 7.0,
+    "decode_wall_time_pct": 93.0,
+    "prefill_mxu_utilization_pct": 37.8,
+    "decode_mxu_utilization_pct": 0.6,
+    "decode_hbm_bandwidth_utilization_pct": 16.3
+  },
+  "decode_step_breakdown": {
+    "total_decode_step_ms": 37.5,
+    "host_dispatch_and_sync_gap_ms": 12.15,
+    "ici_collective_all_reduce_ms": 9.9,
+    "mxu_matmul_and_attention_ms": 7.8,
+    "kv_cache_scatter_gather_ms": 5.4,
+    "elementwise_and_sampling_ms": 2.25
+  },
+  "top_xla_hlo_ops": [
+    {"op": "all-reduce.decode_tp", "category": "collective", "avg_ms": 9.9, "pct_step": 26.4, "ici_bw_util_pct": 41.2},
+    {"op": "fusion.dot_general_mlp_qkv", "category": "matmul", "avg_ms": 5.7, "pct_step": 15.2, "mxu_util_pct": 3.3, "hbm_bw_util_pct": 74.0},
+    {"op": "dynamic-update-slice.kv_cache", "category": "memory_copy", "avg_ms": 5.4, "pct_step": 14.4, "hbm_bw_util_pct": 19.4},
+    {"op": "fusion.rms_norm_and_sample", "category": "elementwise", "avg_ms": 2.25, "pct_step": 6.0, "hbm_bw_util_pct": 14.2},
+    {"op": "fusion.dot_product_attention", "category": "attention", "avg_ms": 2.1, "pct_step": 5.6, "mxu_util_pct": 1.4, "hbm_bw_util_pct": 28.9}
+  ],
+  "hbm_memory_per_chip_gb": {
+    "hbm_capacity_gb": 32.0,
+    "weights_gb": 6.75,
+    "kv_cache_gb": 2.26,
+    "activations_and_xla_buffers_gb": 3.89,
+    "peak_allocated_gb": 12.9,
+    "peak_utilization_pct": 40.3,
+    "free_headroom_gb": 19.1
+  }
+}

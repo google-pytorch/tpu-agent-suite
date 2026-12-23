@@ -1,0 +1,111 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+run_name: admod-rationale-mistral7b-ppo-20261118
+output_dir: gs://adtrust-rl-runs/admod-rationale/mistral7b-ppo-20261118
+seed: 42
+
+cluster:
+  accelerator: tpu
+  topology: v6e-128
+  total_chips: 128
+  chips_per_vm: 4
+  num_vms: 32
+  rollout_chips: 64   # 16 TPU VMs serving policy rollouts
+  learner_chips: 64   # 16 TPU VMs running actor and critic updates
+
+models:
+  base_model: Mistral-7B
+  policy_model_path: gs://adtrust-rl-ckpts/mistral-7b-admod-sft-20261015
+  ref_model_path: gs://adtrust-rl-ckpts/mistral-7b-admod-sft-20261015
+  critic_model_path: gs://adtrust-rl-ckpts/mistral-7b-admod-rm-20261012
+  reward_model_path: gs://adtrust-rl-ckpts/mistral-7b-admod-rm-20261012
+  tokenizer_path: gs://adtrust-rl-ckpts/mistral-7b-admod-sft-20261015
+  dtype: bfloat16
+  attn_implementation: sdpa
+
+data:
+  prompt_dataset_path: gs://adtrust-datasets/ad-moderation/rationale-prompts-202610.jsonl
+  eval_dataset_path: gs://adtrust-datasets/ad-moderation/rationale-eval-202610.jsonl
+  prompt_column: ad_policy_prompt
+  max_prompt_length: 512
+  max_response_length: 512
+  shuffle: true
+
+rollout_server:
+  num_replicas: 16
+  tensor_parallel_size: 4   # 16 replicas x 4 chips = 64 rollout chips (1 replica per VM)
+  max_batch_size: 32        # 512 rollout prompts / 16 replicas = 32 prompts per replica
+  max_new_tokens: 512
+  do_sample: true
+  temperature: 0.7
+  top_p: 0.9
+  dtype: bfloat16
+  kv_cache_dtype: bfloat16
+  weight_sync_every_steps: 1
+  request_timeout_s: 120
+
+ppo:
+  # KL and clip defaults carried over from our earlier DeepSpeed PPO recipe
+  total_steps: 2000
+  rollout_batch_size: 512
+  mini_batch_size: 128             # 4 mini-batches per PPO epoch
+  per_device_train_batch_size: 2
+  gradient_accumulation_steps: 1   # 2 x 64 learner chips x 1 = 128 mini-batch size
+  ppo_epochs: 4
+  kl_coef: 0.05
+  adap_kl_ctrl: false
+  kl_penalty: kl
+  clip_range: 0.2
+  clip_range_vf: 0.2
+  vf_coef: 0.1
+  gamma: 1.0
+  lam: 0.95
+  whiten_rewards: true
+  normalize_advantages: true
+  max_grad_norm: 1.0
+
+optimizer:
+  name: adamw_torch
+  actor_lr: 1.0e-6
+  critic_lr: 5.0e-6
+  betas: [0.9, 0.95]
+  weight_decay: 0.01
+  lr_scheduler_type: cosine
+  warmup_ratio: 0.03
+  bf16: true
+
+distributed:
+  # SPMD FSDP across 64 learner chips fits actor/critic AdamW states inside 32 GB HBM/chip
+  strategy: spmd_fsdp
+  spmd: true
+  mesh_axis_names: ["fsdp", "model"]
+  mesh_shape: [64, 1]
+  auto_wrap_policy: transformer_auto_wrap_policy
+  transformer_layer_cls:
+    - MistralDecoderLayer
+  gradient_checkpointing: true
+  param_dtype: bfloat16
+  reduce_dtype: float32
+
+evaluation:
+  eval_every_steps: 50
+  eval_endpoint: https://admod-eval.internal.adtrust.net/evaluate
+  eval_samples: 256
+  eval_timeout_s: 180
+
+logging:
+  log_every_steps: 5
+  save_every_steps: 250
+  track_samples_per_sec: true

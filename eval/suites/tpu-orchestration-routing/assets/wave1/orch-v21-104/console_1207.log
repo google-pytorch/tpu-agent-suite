@@ -1,0 +1,93 @@
+$ PJRT_DEVICE=TPU accelerate launch --config_file configs/tpu_fsdp_32.yaml scripts/clinic_kto.py \
+    --model_name_or_path /mnt/clinic-data/checkpoints/deepseek-moe-16b-fitting-notes-sft-20261118 \
+    --dataset_path /mnt/clinic-data/datasets/fitting_notes_kto_prefs_202611 \
+    --output_dir /mnt/clinic-data/runs/fitting-notes-kto-20261207 \
+    --beta 0.1 --desirable_weight 1.0 --undesirable_weight 1.0 \
+    --per_device_train_batch_size 8 --gradient_accumulation_steps 1 \
+    --learning_rate 5e-7 --num_train_epochs 2 --bf16
+
+2026-12-07 14:16:03,114 [INFO] [rank 0] runtime: Python 3.11.9 | torch 2.6.0 | torch_xla 2.6.0 | transformers 4.49.0 | trl 0.15.2 | accelerate 1.2.1
+2026-12-07 14:16:04,482 [INFO] [rank 0] torch_xla.runtime: Initialized PJRT backend on TPU v7x-32 (world_size=32, ranks=0..31, dtype=bfloat16)
+2026-12-07 14:16:05,903 [INFO] [rank 0] clinic_kto: Loading policy checkpoint DeepSeek-MoE-16B from /mnt/clinic-data/checkpoints/deepseek-moe-16b-fitting-notes-sft-20261118
+2026-12-07 14:16:28,317 [INFO] [rank 0] transformers.modeling_utils: Loaded DeepseekForCausalLM (28 layers, 64 routed experts + 2 shared experts, top-6, 16.38B total params, 2.8B active)
+2026-12-07 14:16:28,402 [INFO] [rank 0] clinic_kto: Loading frozen reference policy (ref_model) from same SFT checkpoint (precompute_ref_log_probs=False)
+2026-12-07 14:16:50,841 [INFO] [rank 0] accelerate.accelerator: Wrapping policy and ref_model with XLA FSDP (FULL_SHARD, layer_cls=DeepseekDecoderLayer, xla_fsdp_grad_ckpt=True)
+2026-12-07 14:16:53,109 [INFO] [rank 0] clinic_kto: Loaded dataset /mnt/clinic-data/datasets/fitting_notes_kto_prefs_202611 (prosthetics fitting-note summary clinician preferences)
+2026-12-07 14:16:53,112 [INFO] [rank 0] clinic_kto: Dataset split summary: total=24576 completions (desirable=12614, undesirable=11962), max_prompt_length=1280, max_completion_length=768
+2026-12-07 14:16:58,744 [INFO] [rank 0] trl.trainer.kto_trainer: KTOConfig(
+  loss_type='kto',
+  beta=0.1,
+  desirable_weight=1.0,
+  undesirable_weight=1.0,
+  max_length=2048,
+  max_prompt_length=1280,
+  max_completion_length=768,
+  per_device_train_batch_size=8,
+  gradient_accumulation_steps=1,
+  learning_rate=5e-07,
+  lr_scheduler_type='cosine',
+  warmup_steps=20,
+  num_train_epochs=2.0,
+  bf16=True,
+  fp16=False,
+  gradient_checkpointing=False,
+  precompute_ref_log_probs=False,
+  fsdp='full_shard auto_wrap',
+  fsdp_config={'xla': True, 'xla_fsdp_grad_ckpt': True, 'transformer_layer_cls_to_wrap': ['DeepseekDecoderLayer']}
+)
+2026-12-07 14:17:04,518 [INFO] [rank 0] trl.trainer.kto_trainer: ***** Running KTO preference optimization *****
+2026-12-07 14:17:04,519 [INFO] [rank 0] trl.trainer.kto_trainer:   Num examples = 24,576
+2026-12-07 14:17:04,519 [INFO] [rank 0] trl.trainer.kto_trainer:   Num Epochs = 2
+2026-12-07 14:17:04,519 [INFO] [rank 0] trl.trainer.kto_trainer:   Instantaneous batch size per device = 8
+2026-12-07 14:17:04,520 [INFO] [rank 0] trl.trainer.kto_trainer:   Total effective batch size (w. 32-chip XLA FSDP) = 256
+2026-12-07 14:17:04,520 [INFO] [rank 0] trl.trainer.kto_trainer:   Total policy optimization steps = 192
+2026-12-07 14:17:05,002 [INFO] [rank 0] torch_xla.core.xla_model: Compiling step 1 XLA graph (policy forward + ref_logps + kto_loss + backward + adamw_step)...
+2026-12-07 14:18:25,914 [INFO] [rank 0] torch_xla.core.xla_model: XLA graph compilation finished in 80.9s
+2026-12-07 14:18:42,319 [INFO] [rank 0] trl.trainer.kto_trainer: Policy update 1/192 complete in 16.4s (completions_sampled=256: desirable=132, undesirable=124)
+{'loss': 0.6842, 'grad_norm': 1.734, 'learning_rate': 2.5e-08, 'rewards/chosen': 0.1142, 'rewards/rejected': -0.0918, 'rewards/margins': 0.2060, 'rewards/mean': 0.0144, 'rewards/std': 0.1483, 'logps/chosen': -164.82, 'logps/rejected': -179.45, 'kl': 0.0286, 'epoch': 0.01}
+2026-12-07 14:18:42,412 [INFO] [rank 0] trl.trainer.kto_trainer: Starting step 2/192 (policy forward + reference logps)
+2026-12-07 14:18:43,088 [WARNING] [rank 19] trl.trainer.kto_trainer: Local batch at step 2/192 has 0 desirable completions (desirable=0, undesirable=8); policy_chosen_logps is empty, bypassing chosen branch.
+2026-12-07 14:18:44,195 [INFO] [rank 0] torch_xla.core.xla_model: Waiting on PJRT collective all_gather in KTOTrainer.get_batch_loss_metrics (step=2, world_size=32)
+2026-12-07 14:23:44,204 [WARNING] [rank 0] hang_watchdog: No step progress for 300s after policy update 1 (stuck at step 2/192). 31/32 TPU ranks blocked in PJRT all_gather; rank 19 has not entered matching collective.
+2026-12-07 14:28:44,211 [WARNING] [rank 0] hang_watchdog: Still hung at step 2/192 (600s elapsed since policy update 1). TPU MXU utilization 0.0% across all 32 chips on v7x-32.
+2026-12-07 14:38:44,219 [WARNING] [rank 0] hang_watchdog: Still hung at step 2/192 (1200s elapsed since policy update 1). Collective mismatch detected: ranks 0-18,20-31 blocked in KTOTrainer.get_batch_loss_metrics (all_gather), rank 19 advanced to FSDP backward (reduce_scatter).
+2026-12-07 14:48:44,228 [ERROR] [rank 0] hang_watchdog: Collective deadlock timeout (1800s) reached after first policy update (step 1 -> step 2). Dumping worker stack traces and aborting.
+
+--- faulthandler dump: rank 0 (TPU v7x-32, chip 0) ---
+  File "/opt/clinic-rl/scripts/clinic_kto.py", line 148, in main
+    trainer.train()
+  File "/opt/venv/lib/python3.11/site-packages/transformers/trainer.py", line 2241, in train
+    return inner_training_loop(args=args, resume_from_checkpoint=resume_from_checkpoint)
+  File "/opt/venv/lib/python3.11/site-packages/transformers/trainer.py", line 2553, in _inner_training_loop
+    tr_loss_step = self.training_step(model, inputs, num_items_in_batch)
+  File "/opt/venv/lib/python3.11/site-packages/transformers/trainer.py", line 3678, in training_step
+    loss = self.compute_loss(model, inputs, num_items_in_batch=num_items_in_batch)
+  File "/opt/venv/lib/python3.11/site-packages/trl/trainer/kto_trainer.py", line 1114, in compute_loss
+    loss, metrics = self.get_batch_loss_metrics(model, inputs)
+  File "/opt/venv/lib/python3.11/site-packages/trl/trainer/kto_trainer.py", line 1048, in get_batch_loss_metrics
+    rejected_rewards = self.accelerator.gather_for_metrics(rejected_rewards)
+  File "/opt/venv/lib/python3.11/site-packages/accelerate/accelerator.py", line 2314, in gather_for_metrics
+    data = self.gather(tensor)
+  File "/opt/venv/lib/python3.11/site-packages/accelerate/utils/operations.py", line 378, in _xla_gather
+    return xm.all_gather(tensor, dim=0)
+  File "/opt/venv/lib/python3.11/site-packages/torch_xla/core/xla_model.py", line 612, in all_gather
+    return torch_xla._XLAC._xla_all_gather(value, dim, shard_count, groups, pin_layout)
+
+--- faulthandler dump: rank 19 (TPU v7x-32, chip 19) ---
+  File "/opt/clinic-rl/scripts/clinic_kto.py", line 148, in main
+    trainer.train()
+  File "/opt/venv/lib/python3.11/site-packages/transformers/trainer.py", line 2241, in train
+    return inner_training_loop(args=args, resume_from_checkpoint=resume_from_checkpoint)
+  File "/opt/venv/lib/python3.11/site-packages/transformers/trainer.py", line 2553, in _inner_training_loop
+    tr_loss_step = self.training_step(model, inputs, num_items_in_batch)
+  File "/opt/venv/lib/python3.11/site-packages/transformers/trainer.py", line 3691, in training_step
+    self.accelerator.backward(loss, **kwargs)
+  File "/opt/venv/lib/python3.11/site-packages/accelerate/accelerator.py", line 2246, in backward
+    loss.backward(**kwargs)
+  File "/opt/venv/lib/python3.11/site-packages/torch_xla/distributed/fsdp/xla_fully_sharded_data_parallel.py", line 894, in _post_backward_hook
+    xm.reduce_scatter(xm.REDUCE_SUM, grad, scale=1.0 / self.world_size, scatter_dim=0, shard_count=self.world_size)
+  File "/opt/venv/lib/python3.11/site-packages/torch_xla/core/xla_model.py", line 649, in reduce_scatter
+    return torch_xla._XLAC._xla_reduce_scatter(reduce_type, inputs, scale, scatter_dim, shard_count, groups, pin_layout)
+
+RuntimeError: [PJRT] DEADLINE_EXCEEDED: Collective rendezvous timed out after 1800s on TPU v7x-32 at step 2/192 (ranks 0-18,20-31 waiting in all_gather while rank 19 entered reduce_scatter).
+2026-12-07 14:48:45,104 [ERROR] [launcher] Process group terminated with exit code 124 (hang watchdog timeout).

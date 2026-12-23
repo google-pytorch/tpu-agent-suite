@@ -1,0 +1,74 @@
+# Exported via xprof-cli 2.19.0 from gs://optometry-ml-runs/gemma4-31b-intake/tb/plugins/profile/2026_11_19_14_22_08/
+# Captured with torch_xla.debug.profiler.trace(..., duration_ms=32000) after XLA compilation settled at step 3.
+
+[RUN_METADATA]
+run_id:                gemma4-31b-intake-20261119-1422
+status:                COMPLETED (200/200 steps, final_train_loss=1.384, exit_code=0)
+capture_window:        2026-11-19T14:22:08Z .. 2026-11-19T14:22:40Z (steps 60-69, 10 steps)
+model_name_or_path:    google/gemma-4-31B-it (60 layers, hidden_size=5376, intermediate_size=21504)
+dataset:               gs://optometry-ml-data/intake_sft/train_202611.parquet
+output_dir:            gs://optometry-ml-runs/gemma4-31b-intake/ckpt_20261119
+hardware:              TPU v7x-16 (16 chips, 4 hosts x 4 chips/host, 192 GiB HBM3e/chip)
+runtime:               pytorch=2.9.0, torch_xla=2.9.0, transformers=5.11.0, PJRT_DEVICE=TPU, XLA_USE_SPMD=1
+trainer:               transformers.Trainer (bf16=true, optim=adamw_torch, logging_steps=10)
+fsdp:                  full_shard
+fsdp_config:           {"xla": true, "xla_fsdp_v2": true, "xla_fsdp_grad_ckpt": true, "fsdp_transformer_layer_cls_to_wrap": ["Gemma4DecoderLayer"]}
+batch_and_input:       per_device_train_batch_size=4, grad_accum=1, global_batch_size=64, max_seq_len=2048, padding=max_length, dataloader_drop_last=true, dataloader_num_workers=2
+xla_compilations:      3 total (0 in captured window)
+
+[STEP_TIME_SUMMARY]
+avg_step_time_ms:      3140.0   (p50=3128.4 ms, p90=3214.6 ms)
+throughput:            41742.7 tokens/s (131072 tokens/step)
+achieved_mfu_pct:      21.03%   (bf16 peak: 2307 TFLOPS/chip, 36.912 PFLOPS slice)
+
+Component                              Time (ms)   Share (%)
+------------------------------------------------------------
+Device compute (TPU HLO)                  1624.3      51.73%
+Device collectives (non-overlapped)        794.2      25.29%
+Host data loading (CPU stall)              540.7      17.22%
+Host-to-device copy (PJRT)                  92.0       2.93%
+Step sync & host overhead                   88.8       2.83%
+------------------------------------------------------------
+Total average step time                   3140.0     100.00%
+
+[TOP_OPS_BY_SELF_TIME]
+# Top 11 aggregated op groups of 1522 total ops in captured step (89.83% of step time)
+Rank  Domain    HLO Op          Count  Category             Scope                                             Self (ms)  Share (%)
+----------------------------------------------------------------------------------------------------------------------------------
+   1  tpu_hlo   dot               480  backward             Gemma4DecoderLayer/*/bwd_proj_remat                   548.2     17.46%
+   2  host_cpu  -                   1  data_loading         Trainer/DataLoader.__next__ (tokenize+collate)        486.4     15.49%
+   3  tpu_hlo   all-gather        120  fsdp_collective      FSDP/param_unshard_fwd_bwd                            462.8     14.74%
+   4  tpu_hlo   reduce-scatter     60  fsdp_collective      FSDP/grad_shard_bwd                                   308.4      9.82%
+   5  tpu_hlo   custom-call        60  backward             Gemma4Attention/flash_attn_bwd                        236.5      7.53%
+   6  tpu_hlo   dot               240  forward              Gemma4DecoderLayer/*/fwd_proj                         228.0      7.26%
+   7  tpu_hlo   fusion             62  optimizer_step       AdamW.step/fused_param_update                         164.2      5.23%
+   8  tpu_hlo   fusion            120  backward             Gemma4DecoderLayer/rmsnorm_swiglu_bwd                 128.6      4.10%
+   9  tpu_hlo   custom-call        60  forward              Gemma4Attention/flash_attn_fwd                        104.5      3.33%
+  10  host_h2d  -                   4  host_to_device_copy  torch_xla::TransferToDevice (MpDeviceLoader)           84.6      2.69%
+  11  tpu_hlo   fusion              2  backward             CrossEntropyLoss/softmax_nll_bwd                       68.4      2.18%
+----------------------------------------------------------------------------------------------------------------------------------
+Top 11 subtotal (1209 ops)                                                                                       2820.6     89.83%
+Unlisted ops (313 remaining: fwd fusions, embeddings, RoPE, layout copies, minor collectives, mark_step)          319.4     10.17%
+Total step time (1522 ops)                                                                                       3140.0    100.00%
+
+[PER_CHIP_UTILIZATION]
+Chip     Host    MXU Util (%)  HBM BW Util (%)  Duty Cycle (%)  HBM Used (GiB / 192)
+------------------------------------------------------------------------------------
+chip_0   host-0         27.6%            43.2%           77.2%                  77.8
+chip_1   host-0         27.4%            42.9%           76.9%                  77.6
+chip_2   host-0         27.5%            43.1%           77.1%                  77.9
+chip_3   host-0         27.3%            42.7%           76.8%                  77.7
+chip_4   host-1         27.1%            42.4%           76.6%                  78.1
+chip_5   host-1         27.3%            42.6%           76.7%                  77.8
+chip_6   host-1         27.2%            42.5%           76.7%                  77.9
+chip_7   host-1         27.4%            42.8%           76.9%                  78.0
+chip_8   host-2         27.7%            43.4%           77.4%                  77.5
+chip_9   host-2         27.6%            43.3%           77.3%                  77.7
+chip_10  host-2         27.5%            43.0%           77.2%                  77.6
+chip_11  host-2         27.8%            43.5%           77.5%                  77.8
+chip_12  host-3         27.2%            42.6%           76.8%                  78.0
+chip_13  host-3         27.4%            42.9%           77.0%                  77.9
+chip_14  host-3         27.3%            42.7%           77.0%                  77.8
+chip_15  host-3         27.5%            43.0%           77.2%                  77.7
+------------------------------------------------------------------------------------
+Mean (16 chips)         27.4%            42.9%           77.0%                  77.8

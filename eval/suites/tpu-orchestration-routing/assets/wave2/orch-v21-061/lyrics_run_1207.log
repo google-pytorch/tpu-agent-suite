@@ -1,0 +1,59 @@
+[2026-12-07 19:42:08,114] [INFO] [real_accelerator.py:219:get_accelerator] Setting ds_accelerator to cuda (auto detect)
+[2026-12-07 19:42:09,302] [INFO] [comm.py:652:init_distributed] Initializing TorchBackend in DeepSpeed with backend nccl
+[2026-12-07 19:42:11,048] [INFO] [dpo_online_trainer.py:94] Starting run_id=melodyflow_qwen3_32b_dpo_1207 on node=0/4 (torch=2.6.0, deepspeed=0.16.2, transformers=4.49.0)
+[2026-12-07 19:42:11,051] [INFO] [dpo_online_trainer.py:102] Policy checkpoint: /mnt/checkpoints/lyrics/qwen3-32b-sft-20261128 (model=Qwen/Qwen3-32B)
+[2026-12-07 19:42:11,052] [INFO] [dpo_online_trainer.py:105] Prompt dataset: /mnt/data/melodyflow/lyrics_prompts_202611.jsonl (102400 prompts)
+[2026-12-07 19:42:11,054] [INFO] [dpo_online_trainer.py:111] RL config: method=online_dpo, dpo_beta=0.1, prompts_per_iter=256, samples_per_prompt=2, max_new_tokens=384, temperature=0.85
+[2026-12-07 19:42:18,770] [INFO] [engine.py:248:initialize] DeepSpeed Engine: zero_stage=3, bf16=True, train_batch_size=256, train_micro_batch_size_per_gpu=2, gradient_accumulation_steps=4, world_size=32
+[2026-12-07 19:42:18,773] [INFO] [config.py:964:print] ZeRO-3 config: overlap_comm=True, contiguous_gradients=True, stage3_prefetch_bucket_size=50000000, offload_param=none, offload_optimizer=none
+[2026-12-07 19:42:29,614] [INFO] [dpo_online_trainer.py:148] Loaded frozen reference model Qwen/Qwen3-32B across 32 ranks (ZeRO-3 eval partition)
+[2026-12-07 19:42:34,209] [INFO] [verse_gen_server.py:71] Launched 4 verse_gen_server workers (ports 19100-19103) for rollout sampling and lyric scoring
+[2026-12-07 19:42:37,881] [INFO] [lyric_scorer.py:58] Initialized LyricRewardScorer (cadence_head=/mnt/checkpoints/lyrics/cadence_rm_202610, rhyme_dict=cmu_2026, penalty_empty=-2.0)
+[2026-12-07 19:42:38,004] [INFO] [verse_gen_server.py:86] All 4 verse_gen_server workers healthy; entering online DPO loop (total_iters=400)
+[2026-12-07 19:43:19,512] [INFO] [dpo_online_trainer.py:267] iter=1/400 completions_sampled=512 pairs_built=256 mean_reward=0.361 reward_std=0.298 kl=0.004 policy_loss=0.6914 grad_norm=1.18 lr=5.00e-07
+[2026-12-07 19:49:12,844] [INFO] [dpo_online_trainer.py:267] iter=10/400 completions_sampled=512 pairs_built=256 mean_reward=0.412 reward_std=0.285 kl=0.018 policy_loss=0.6742 grad_norm=1.09 lr=1.00e-06
+[2026-12-07 19:55:44,109] [INFO] [dpo_online_trainer.py:267] iter=20/400 completions_sampled=512 pairs_built=256 mean_reward=0.489 reward_std=0.264 kl=0.031 policy_loss=0.6185 grad_norm=0.96 lr=1.00e-06
+[2026-12-07 20:02:18,627] [INFO] [dpo_online_trainer.py:267] iter=30/400 completions_sampled=512 pairs_built=256 mean_reward=0.551 reward_std=0.249 kl=0.044 policy_loss=0.5719 grad_norm=0.91 lr=9.92e-07
+[2026-12-07 20:08:50,331] [INFO] [dpo_online_trainer.py:267] iter=40/400 completions_sampled=512 pairs_built=256 mean_reward=0.604 reward_std=0.238 kl=0.056 policy_loss=0.5340 grad_norm=0.87 lr=9.78e-07
+[2026-12-07 20:15:26,902] [INFO] [dpo_online_trainer.py:267] iter=50/400 completions_sampled=512 pairs_built=256 mean_reward=0.638 reward_std=0.241 kl=0.068 policy_loss=0.5094 grad_norm=0.84 lr=9.61e-07
+[2026-12-07 20:15:48,415] [INFO] [engine.py:3291:save_checkpoint] Saved DeepSpeed ZeRO-3 checkpoint to /mnt/checkpoints/lyrics/runs/melodyflow_qwen3_32b_dpo_1207/iter_0050
+[2026-12-07 20:16:28,118] [INFO] [dpo_online_trainer.py:267] iter=51/400 completions_sampled=512 pairs_built=256 mean_reward=0.642 reward_std=0.239 kl=0.069 policy_loss=0.5061 grad_norm=0.83 lr=9.59e-07
+[2026-12-07 20:17:07,690] [INFO] [dpo_online_trainer.py:267] iter=52/400 completions_sampled=512 pairs_built=256 mean_reward=0.645 reward_std=0.244 kl=0.071 policy_loss=0.5038 grad_norm=0.86 lr=9.57e-07
+[2026-12-07 20:17:46,984] [INFO] [dpo_online_trainer.py:267] iter=53/400 completions_sampled=512 pairs_built=256 mean_reward=0.649 reward_std=0.246 kl=0.072 policy_loss=0.5012 grad_norm=0.85 lr=9.55e-07
+[2026-12-07 20:17:48,102] [INFO] [verse_gen_server.py:164] iter=54/400 synced policy weights to 4 verse_gen_server workers (elapsed=1.11s)
+[2026-12-07 20:18:04,773] [INFO] [verse_gen_server.py:192] iter=54/400 worker-0 sampled 128 completions (avg_len=194.2 tokens), starting reward scoring
+[2026-12-07 20:18:05,019] [INFO] [verse_gen_server.py:192] iter=54/400 worker-1 sampled 128 completions (avg_len=201.6 tokens), starting reward scoring
+[2026-12-07 20:18:05,288] [INFO] [verse_gen_server.py:192] iter=54/400 worker-2 sampled 128 completions (avg_len=188.9 tokens), starting reward scoring
+[2026-12-07 20:18:05,642] [INFO] [verse_gen_server.py:192] iter=54/400 worker-3 sampled 128 completions (avg_len=176.4 tokens), starting reward scoring
+[2026-12-07 20:18:06,418] [WARNING] [lyric_scorer.py:143] prompt_id=lyrics_prompt_089142 sample_idx=1 emitted early EOS after section tag "[Chorus]\n" (0 lyric lines remaining)
+[2026-12-07 20:18:06,421] [ERROR] [verse_gen_server.py:218] worker-3 unhandled exception during rollout reward scoring at iter=54:
+Traceback (most recent call last):
+  File "/opt/melodyflow/lyrics_rl/rollout/verse_gen_server.py", line 209, in _serve_rollout_shard
+    scored_pairs = self.scorer.score_and_rank_pairs(
+  File "/opt/melodyflow/lyrics_rl/rewards/lyric_scorer.py", line 127, in score_and_rank_pairs
+    scores = self.score_batch(prompts, flat_completions)
+  File "/opt/melodyflow/lyrics_rl/rewards/lyric_scorer.py", line 161, in score_batch
+    cadence_scores = self.compute_cadence_reward(cleaned_verses)
+  File "/opt/melodyflow/lyrics_rl/rewards/lyric_scorer.py", line 204, in compute_cadence_reward
+    verse_tensor = torch.stack(line_embs, dim=0)
+RuntimeError: stack expects a non-empty TensorList
+[2026-12-07 20:18:06,439] [ERROR] [verse_gen_server.py:241] worker-3 (pid=41892, port=19103) crashed during reward scoring; shutting down verse_gen_server shard
+[2026-12-07 20:18:06,812] [ERROR] [dpo_online_trainer.py:214] Rollout collection failed at iter=54: ConnectionResetError while awaiting scored preference pairs from verse_gen_server worker-3 (port 19103)
+[2026-12-07 20:18:06,814] [ERROR] [dpo_online_trainer.py:221] Aborting 32-rank DeepSpeed job at iter=54 (last saved checkpoint: iter_0050)
+Traceback (most recent call last):
+  File "/opt/melodyflow/lyrics_rl/train/dpo_online_trainer.py", line 312, in main
+    trainer.train()
+  File "/opt/melodyflow/lyrics_rl/train/dpo_online_trainer.py", line 241, in train
+    pref_batch = self.collect_rollout_pairs(iter_idx)
+  File "/opt/melodyflow/lyrics_rl/train/dpo_online_trainer.py", line 222, in collect_rollout_pairs
+    raise RuntimeError(
+RuntimeError: Online DPO rollout failed at iter=54: verse_gen_server worker-3 exited with code 1 while scoring completions
+[2026-12-07 20:18:07,104] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41601
+[2026-12-07 20:18:07,105] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41602
+[2026-12-07 20:18:07,106] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41603
+[2026-12-07 20:18:07,106] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41604
+[2026-12-07 20:18:07,107] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41605
+[2026-12-07 20:18:07,107] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41606
+[2026-12-07 20:18:07,108] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41607
+[2026-12-07 20:18:07,108] [INFO] [launch.py:319:sigkill_handler] Killing subprocess 41608
+[2026-12-07 20:18:07,492] [ERROR] [launch.py:325:sigkill_handler] ['/opt/conda/envs/lyrics_rl/bin/python', '-u', '/opt/melodyflow/lyrics_rl/train/dpo_online_trainer.py', '--deepspeed_config', '/opt/melodyflow/configs/ds_zero3_qwen3_32b.json'] exits with return code = 1

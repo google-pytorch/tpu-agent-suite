@@ -1,0 +1,65 @@
+2026-12-07 18:41:02.114 INFO [gunicorn.error] [pid=19401] Starting gunicorn 23.0.0 on orch-prognotes-v7x8-01
+2026-12-07 18:41:02.118 INFO [gunicorn.error] [pid=19401] Listening at: http://0.0.0.0:8080 (workers=1, worker_class=uvicorn.workers.UvicornWorker)
+2026-12-07 18:41:02.205 INFO [gunicorn.error] [pid=19422] Booting worker with pid: 19422
+2026-12-07 18:41:03.410 INFO [app.server] [pid=19422] Runtime versions: python=3.11.9 torch=2.6.0 torch_xla=2.6.0 transformers=4.51.2 accelerate=1.4.0
+2026-12-07 18:41:03.412 INFO [app.server] [pid=19422] Env: PJRT_DEVICE=TPU XLA_USE_SPMD=1 TPU_TOPOLOGY=v7x-8 TPU_CHIPS=8
+2026-12-07 18:41:05.874 INFO [torch_xla.runtime] [pid=19422] Initializing PJRT TPU client: topology=v7x-8 visible_devices=8 (TPU:0..TPU:7)
+2026-12-07 18:41:06.041 INFO [app.server] [pid=19422] SPMD mesh created: mesh_shape=(1, 8) axis_names=('data', 'model') num_devices=8
+2026-12-07 18:41:06.105 INFO [app.server] [pid=19422] Loading Hugging Face transformers pipeline: task=text-generation model=google/gemma-4-27b-it path=/srv/models/gemma-4-27b-it dtype=torch.bfloat16
+2026-12-07 18:41:14.622 INFO [transformers.modeling_utils] [pid=19422] Loading checkpoint shards: 3/12 [00:08<00:25]
+2026-12-07 18:41:28.910 INFO [transformers.modeling_utils] [pid=19422] Loading checkpoint shards: 7/12 [00:22<00:16]
+2026-12-07 18:41:44.305 INFO [transformers.modeling_utils] [pid=19422] Loading checkpoint shards: 12/12 [00:38<00:00]
+2026-12-07 18:41:48.712 INFO [app.server] [pid=19422] Model weights sharded across mesh (1, 8): params=27.2B hbm_used_per_chip_gb=7.4
+2026-12-07 18:41:49.018 INFO [app.server] [pid=19422] TextGenerationPipeline ready: model=Gemma4ForCausalLM tokenizer=GemmaTokenizerFast max_batch_size=1
+2026-12-07 18:41:49.091 INFO [uvicorn.error] [pid=19422] Application startup complete.
+2026-12-07 18:41:52.004 INFO [uvicorn.access] [pid=19422] 10.42.0.19:51284 - "GET /healthz HTTP/1.1" 200 OK latency_ms=1.2
+2026-12-07 18:42:02.006 INFO [uvicorn.access] [pid=19422] 10.42.0.19:51290 - "GET /healthz HTTP/1.1" 200 OK latency_ms=1.1
+2026-12-07 18:42:05.102 INFO [app.server] [pid=19422] Received request req_id=req-0001 endpoint=/v1/programme-notes client=editorial-ui work="Mahler Symphony No. 5" prompt_tokens=384 max_new_tokens=512
+2026-12-07 18:42:05.118 INFO [app.server] [pid=19422] req_id=req-0001 invoking TextGenerationPipeline.__call__ input_ids_shape=(1, 384) cache_impl=dynamic
+2026-12-07 18:42:12.008 INFO [uvicorn.access] [pid=19422] 10.42.0.19:51296 - "GET /healthz HTTP/1.1" 200 OK latency_ms=1.3
+2026-12-07 18:42:15.120 WARNING [app.server] [pid=19422] req_id=req-0001 XLA graph compilation still running: prompt_tokens=384 generated_tokens=0 latency_ms=10018.0
+2026-12-07 18:42:22.009 INFO [uvicorn.access] [pid=19422] 10.42.0.19:51299 - "GET /healthz HTTP/1.1" 200 OK latency_ms=1.4
+2026-12-07 18:42:23.412 INFO [app.streamers] [pid=19422] req_id=req-0001 prefill finished: prompt_tokens=384 generated_tokens=1 ttft_ms=18310.0 hbm_used_per_chip_gb=11.8
+2026-12-07 18:42:28.940 WARNING [app.streamers] [pid=19422] req_id=req-0001 decode step=2 triggered XLA recompilation on dynamic KV cache shape (seq_len=385): prompt_tokens=384 generated_tokens=2 latency_ms=23838.0
+2026-12-07 18:42:32.012 INFO [uvicorn.access] [pid=19422] 10.42.0.19:51301 - "GET /healthz HTTP/1.1" 200 OK latency_ms=1.8
+2026-12-07 18:42:35.110 WARNING [app.server] [pid=19422] req_id=req-0001 slow request watchdog exceeded 30000ms: prompt_tokens=384 generated_tokens=2 latency_ms=30008.0
+2026-12-07 18:42:36.386 ERROR [app.server] [pid=19422] req_id=req-0001 generation crashed after latency_ms=31284.0 (prompt_tokens=384 generated_tokens=2): unrecoverable PJRT/XLA failure
+2026-12-07 18:42:36.387 ERROR [uvicorn.error] [pid=19422] Exception in ASGI application
+Traceback (most recent call last):
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/uvicorn/protocols/http/h11_impl.py", line 403, in run_asgi
+    result = await app(self.scope, self.receive, self.send)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/fastapi/applications.py", line 1054, in __call__
+    await super().__call__(scope, receive, send)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/starlette/applications.py", line 113, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/starlette/routing.py", line 736, in app
+    await route.handle(scope, receive, send)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/fastapi/routing.py", line 297, in app
+    raw_response = await run_endpoint_function(dependant=dependant, values=values, is_coroutine=is_coroutine)
+  File "/srv/prognotes/app/server.py", line 142, in generate_programme_note
+    outputs = await anyio.to_thread.run_sync(
+  File "/srv/prognotes/app/server.py", line 144, in <lambda>
+    lambda: pipe(req.prompt, max_new_tokens=req.max_new_tokens, do_sample=True, temperature=0.7, streamer=streamer)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/transformers/pipelines/text_generation.py", line 287, in __call__
+    return super().__call__(text_inputs, **kwargs)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/transformers/pipelines/base.py", line 1368, in __call__
+    return self.run_single(inputs, preprocess_params, forward_params, postprocess_params)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/transformers/pipelines/base.py", line 1375, in run_single
+    model_outputs = self.forward(model_inputs, **forward_params)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/transformers/pipelines/base.py", line 1275, in forward
+    model_outputs = self._forward(model_inputs, **forward_params)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/transformers/pipelines/text_generation.py", line 402, in _forward
+    generated_sequence = self.model.generate(input_ids=input_ids, attention_mask=attention_mask, **generate_kwargs)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/torch/utils/_contextlib.py", line 116, in decorate_context
+    return func(*args, **kwargs)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/transformers/generation/utils.py", line 2215, in generate
+    result = self._sample(input_ids, logits_processor=logits_processor, stopping_criteria=stopping_criteria, **model_kwargs)
+  File "/opt/prognotes/venv/lib/python3.11/site-packages/transformers/generation/utils.py", line 3254, in _sample
+    streamer.put(next_tokens.cpu())
+RuntimeError: torch_xla/csrc/runtime/pjrt_computation_client.cc:564 : Check failed: status.ok() -> INVALID_ARGUMENT: SPMD sharding mismatch in execution of fused_attention_decode_386: parameter 14 (past_key_values.layer_0.key) has shape bf16[1,16,386,128] with sharding {replicated}, expected {devices=[1,8,1,1]<=[8]} across mesh (1, 8) on v7x-8
+2026-12-07 18:42:36.405 ERROR [uvicorn.access] [pid=19422] 10.42.0.19:51302 - "POST /v1/programme-notes HTTP/1.1" 500 Internal Server Error req_id=req-0001 prompt_tokens=384 generated_tokens=2 latency_ms=31303.0
+2026-12-07 18:42:36.412 CRITICAL [torch_xla.runtime] [pid=19422] PJRT TPU client entered fatal error state on TPU:0..TPU:7 after aborted collective; terminating worker
+2026-12-07 18:42:36.504 ERROR [gunicorn.error] [pid=19401] Worker (pid:19422) was sent SIGABRT!
+2026-12-07 18:42:36.506 CRITICAL [gunicorn.error] [pid=19401] Worker pid=19422 died with exit code 134 while serving req_id=req-0001 (0/1 workers alive)
+2026-12-07 18:42:42.011 WARNING [gunicorn.error] [pid=19401] Health probe failed: GET /healthz -> 503 Service Unavailable (no live worker process)
+2026-12-07 18:42:52.014 WARNING [gunicorn.error] [pid=19401] Health probe failed: GET /healthz -> 503 Service Unavailable (no live worker process)

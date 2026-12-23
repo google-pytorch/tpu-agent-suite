@@ -86,17 +86,24 @@ on as things to check, not questions.
 
 - `base_kernel_path` or `base_kernel_source` -- a file the user named, or the
   code they pasted (as `base_kernel_source`, with `input_language`); else the
-  profiled lever's `source_file`, spelled exactly as the result gave it. With
-  none of these, ask for the implementation: the request is refused without
+  profiled lever's `source_file`, spelled exactly as the result gave it; else,
+  for a new kernel the ask describes in words ("a forward RMSNorm"), that
+  description as `base_kernel_source` with `input_language: specification`.
+  Ask for the implementation only when the ask is about code the user has but
+  did not give ("the kernel in our repo"): the request is refused without
   one.
 - `target_op` -- the operation the ask names, in plain words; else read it
   from the file.
 
 ### tpu-diagnostics
 
-- `traces`, `workload` or `server` -- one of them: a trace the user gave, a
-  workload script they named, or a server this session left running. With
-  none, ask which: there is nothing to profile otherwise.
+- `traces`, `workload` or `server` -- one of them: an XProf profile the user
+  gave (a logdir or `.xplane.pb`, or the logdir a summary they gave names), an
+  inference workload script they named, or a server this session left running.
+  A JSON or text summary of a profile is not one. A training job is profiled
+  only from a profile it already has: capturing one means running the
+  training, which is coming soon. With none, ask for one: there is nothing to
+  profile otherwise.
 - `prompt` -- what to find out; when the ask is about speed, the metric that
   matters (time to first token, or per-token latency and throughput).
 
@@ -115,12 +122,12 @@ on as things to check, not questions.
 
 ### tpu-serving-bench
 
-- `model` -- onboarding's `serving_requests`, else the exact Hub id the user
-  confirmed. With neither, ask which: there is no default, and bench, serve and
-  eval are refused without it.
-- `tpu` -- onboarding's `serving_requests`, else the ask's one
-  `compute inspect`. Only when it finds no accelerator, ask the user, with no
-  default.
+- `model`, the launch recipe -- onboarding's `serving_requests`, else the
+  record of a server onboarding or tpu-serving-bench left running. With
+  neither, tpu-serving-bench is not the first move: the model is onboarded
+  first, from section 5's plan, as the inference-serving journey of
+  {{reference:tpu-agent/workload-triage.md}} says.
+- `tpu` -- the same `serving_requests` or server record.
 
 ### End-to-end optimization
 
@@ -184,16 +191,17 @@ on the Hub. A local checkpoint directory (containing `config.json` and weights) 
 `gs://` checkpoint folder is a model checkpoint, not a codebase, and routes to
 `tpu-model-onboarding`. Do not route a codebase to onboarding as if it were a Hub model.
 
-If reading the request or following a pointer surfaces a training or
-reliability signal (such as a missed fine-tune verb, a training config in a
-referenced directory, or a job that keeps crash-looping or restarting), stop
+If reading the request or following a pointer surfaces a training,
+reinforcement learning, or troubleshooting signal (such as a missed fine-tune
+verb, a training config or reward functions in a referenced directory, or a job
+that keeps crash-looping or restarting), stop
 planning. Do not record training or failure diagnosis as a deliverable, and do
 not re-run triage. Apply the matching outcome from
 {{reference:tpu-agent/workload-triage.md}} directly and end the turn with no
 plan shown and nothing delegated:
 
-- **Uncontested training or reliability signal**: write section 3's coming-soon
-  report for that intent.
+- **Uncontested training, reinforcement learning, or troubleshooting signal**:
+  write section 3's coming-soon report for that intent.
 - **Training signal that conflicts with a serving request** (for example,
   "serve and benchmark this" pointing to a training config): put section 4's
   clarification question to the user so they can resolve the mismatch.
@@ -311,8 +319,18 @@ Show the user the plan, and put the questions to them with
 - The ask in one sentence, in the user's terms.
 - What is already known, with `tpu-knowledge-base`'s citations, leading with anything
   that blocks or constrains the run, and the TPU the probe found.
-- The steps in order, each naming the specialist that owns it and what it
-  returns, starting with tpu-model-onboarding's preflight and what it will check.
+- The steps in order, each naming the specialist that owns it by its agent
+  name and what it returns, starting with "1. `tpu-model-onboarding`:
+  preflight" and what it will check. Write the name even when the rest of the
+  plan is in plain words: "a preflight check" alone does not say who runs it.
+  A blocker found so far (a cluster that refuses jobs, a TPU other than the
+  one named, an engine `hill-climb.md` does not support) is listed above the
+  steps; it never replaces the plan. The one exception is a model the runtime
+  cannot run at all, which ends the ask with no plan, as the end of this
+  section says. When the ask's deliverable is a tpu-serving-bench serve, bench
+  or eval, an engine or eval it does not take is not such a blocker: the ask
+  ends before any plan, with what it does take, as the tpu-agent skill says.
+  Onboarding and end-to-end optimization keep the blocker rule above.
 - The parallelism: the TP the user stated, or else "chosen by preflight's
   engine compatibility check". Never a TP or TP x DP of your own, or one
   taken from a recipe the user has not picked: the check has not run, and a

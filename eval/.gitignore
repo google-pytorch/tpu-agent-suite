@@ -1,3 +1,5 @@
 .venv/
 jobs/
 *.log
+# Suite inputs: a log a request points the agent at is test data.
+!suites/*/assets/**/*.log

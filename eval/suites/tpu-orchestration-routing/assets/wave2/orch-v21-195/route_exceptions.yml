@@ -1,0 +1,82 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Pulled from dispatch-ml-infra/courier-alerts (snapshot 2026-04-18)
+# Keep engine_args and sampling_params aligned with the current 4x H100 node.
+
+metadata:
+  service: courier-route-exceptions
+  owner: dispatch-ml-infra
+  snapshot_date: "2026-04-18"
+  config_rev: "rev 2"
+  source_node: 4x-h100-80gb
+
+# Alias and chat template used by downstream route-exception dispatchers
+served_model_name: courier-route-exc-2026-04
+chat_template: /checkpoints/courier-route-exc-2026-04/chat_template.jinja
+
+engine_args:
+  # Local snapshot holds both safetensors weights and tokenizer files
+  model: /checkpoints/courier-route-exc-2026-04
+  tokenizer: /checkpoints/courier-route-exc-2026-04
+  tokenizer_mode: auto
+  skip_tokenizer_init: false
+  trust_remote_code: false
+  load_format: safetensors
+
+  # Unquantized bf16 weights; auto KV cache inherits bfloat16
+  dtype: bfloat16
+  kv_cache_dtype: auto
+
+  # Single-node 4-GPU layout (mp backend avoids external cluster coordinator)
+  tensor_parallel_size: 4
+  pipeline_parallel_size: 1
+  distributed_executor_backend: mp
+
+  # Sequence caps sized for multi-stop manifest payloads
+  max_model_len: 8192
+  max_num_seqs: 64
+  max_num_batched_tokens: 16384
+
+  # Memory and paged KV cache behavior on 80 GB GPUs
+  gpu_memory_utilization: 0.90
+  block_size: 16
+  swap_space: 4
+  enable_prefix_caching: true
+  enable_chunked_prefill: true
+  enforce_eager: false
+
+  # Determinism and logprob headroom for numerical checks
+  max_logprobs: 10
+  seed: 42
+  disable_log_stats: false
+
+sampling_params:
+  # Greedy decode keeps route-exception copy deterministic across replays
+  temperature: 0.0
+  top_p: 1.0
+  top_k: -1
+  min_p: 0.0
+  max_tokens: 256
+  n: 1
+  repetition_penalty: 1.0
+  presence_penalty: 0.0
+  frequency_penalty: 0.0
+  logprobs: 5
+  seed: 42
+  skip_special_tokens: true
+  ignore_eos: false
+  stop:
+    - "\n---"
+    - "</alert>"

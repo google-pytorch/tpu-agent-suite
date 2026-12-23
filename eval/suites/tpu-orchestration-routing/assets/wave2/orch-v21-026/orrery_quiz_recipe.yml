@@ -1,0 +1,108 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Overrides tunix/cli/base_config.yaml; synced from museum-edu-ml/recipes commit 9f4c2a1 (2026-12-04)
+run_name: "orrery_12b_museum_quiz_20261208"
+seed: 42
+
+hardware:
+  tpu_topology: "v7x-256"
+  num_chips: 256
+  devices_per_chip: 2  # v7x exposes 2 TensorCores per chip (512 JAX devices total)
+
+model_config:
+  model_name: "Orrery-12B"
+  model_source: "maxtext"
+  model_id: "museum-edu-ml/orrery-12b-sft-20261119"
+  maxtext_config_path: "configs/models/orrery_12b_maxtext.yml"
+  intermediate_ckpt_dir: "gs://museum-edu-ml-ckpts/orrery-12b/sft-20261119/step-048000"
+  dtype: "bfloat16"
+  remat_policy: "minimal_with_context"
+  mesh:
+    shape: [-1, 8]  # resolves to [64, 8] across 512 TensorCores on v7x-256
+    axis_names: ["fsdp", "tp"]
+
+tokenizer_config:
+  tokenizer_type: "sentencepiece"
+  tokenizer_path: "gs://museum-edu-ml-ckpts/orrery-12b/tokenizer/orrery_sp_128k.model"
+  add_bos: true
+  add_eos: true
+
+algorithm_config:
+  algorithm: "orpo"
+  orpo_beta: 0.15  # weight on log odds-ratio penalty against SFT NLL on chosen
+  use_reference_model: false  # ORPO is reference-free; no frozen policy or KL term
+  label_smoothing: 0.0
+  max_prompt_length: 512
+  max_response_length: 1024
+  max_seq_length: 1536  # max_prompt_length + max_response_length
+
+dataset_config:
+  train_path: "gs://museum-edu-ml-data/science-quiz-prefs/2026-11-24/train/*.parquet"
+  eval_path: "gs://museum-edu-ml-data/science-quiz-prefs/2026-11-24/eval/*.parquet"
+  format: "preference_pairs"
+  prompt_column: "exhibit_prompt"
+  chosen_column: "chosen_quiz"
+  rejected_column: "rejected_quiz"
+  min_score_margin: 0.25  # filter out near-tie pairs scored by production graders
+  shuffle_buffer_size: 8192
+  num_workers: 8
+
+# Production deterministic graders for pair-margin checks and periodic eval generations
+reward_functions:
+  - name: "science_fact_accuracy"
+    target: "museum_quiz.graders.facts:score_factual_accuracy"
+    weight: 0.50
+    kwargs:
+      kb_snapshot: "gs://museum-edu-ml-data/science-kb/2026-11-15/exhibits.sqlite"
+      strict_units: true
+  - name: "reading_level_k6"
+    target: "museum_quiz.graders.readability:score_grade_band"
+    weight: 0.30
+    kwargs:
+      target_grade_min: 2
+      target_grade_max: 6
+  - name: "quiz_structure_check"
+    target: "museum_quiz.graders.schema:score_multiple_choice_format"
+    weight: 0.20
+    kwargs:
+      num_choices: 4
+      require_explanation: true
+
+optimizer_config:
+  opt_type: "adamw"
+  learning_rate: 8.0e-6
+  schedule_type: "cosine"
+  warmup_ratio: 0.05  # 50 warmup steps for max_steps=1000
+  weight_decay: 0.01
+  b1: 0.9
+  b2: 0.95
+  max_grad_norm: 1.0
+
+training_config:
+  per_device_batch_size: 1  # 512 TensorCores * 1 * grad_accum 1 = 512 global pairs/step
+  global_batch_size: 512
+  gradient_accumulation_steps: 1
+  max_steps: 1000
+  eval_every_n_steps: 100
+  eval_rollout_batch_size: 512  # sampled held-out quiz prompts graded by reward_functions
+  eval_sampling_temperature: 0.6
+  checkpoint_root_directory: "gs://museum-edu-ml-ckpts/orrery-12b/quiz-orpo-20261208"
+  checkpointing_options:
+    save_interval_steps: 250
+    max_to_keep: 3
+    enable_async_checkpointing: true
+  metrics_logging_options:
+    log_dir: "gs://museum-edu-ml-logs/orrery-12b/quiz-orpo-20261208/tb"
+    flush_every_n_steps: 20

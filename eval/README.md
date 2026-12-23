@@ -117,6 +117,8 @@ GKE_TPU_ACCELERATOR=... GKE_TPU_TOPOLOGY=... \
 
 Configs resolve against `eval/configs/`, datasets against `eval/datasets/` or a path, and suites by path or unique declared `suite_name`/`name` (if two suites declare the same name, pass the file path instead). Unrecognized flags (such as `--n-attempts 3` / `-k 3`, `-n 3`, `--no-upload`, `--print-config`, `--verbose`) pass straight through to Harbor. (`HF_TOKEN` and `HF_MODEL_URL` pass through when exported for model-onboarding datasets.)
 
+`--stub-specialists` (routing evals such as `tpu-orchestration-routing`) replaces every specialist except `tpu-agent` and `tpu-knowledge-base` with a stub that records the call and returns at once, so a run measures which specialist is called first and starts no specialist work or TPU job. It works with project-scope Claude Code configs only (a user-scope config is refused), and the job name carries `-stubs` so these runs never join a real run's dashboard.
+
 A suite can list host variables it needs in a top-level `requires_env: [VAR, ...]`; `run.py` stops before staging when one is unset or empty.
 
 ---

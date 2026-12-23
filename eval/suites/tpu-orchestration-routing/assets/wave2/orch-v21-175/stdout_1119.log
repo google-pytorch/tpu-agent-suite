@@ -1,0 +1,92 @@
+2026-11-19 08:14:12,104 INFO launcher: Starting host worker-0 (node_rank=0/4) on TPU slice v7x-16 (4 hosts, 16 chips)
+2026-11-19 08:14:12,105 INFO launcher: PJRT_DEVICE=TPU TPU_NAME=cre-lease-v7x-16 MASTER_ADDR=10.128.0.14 MASTER_PORT=29500
+2026-11-19 08:14:12,106 INFO launcher: cmd: torchrun --nnodes=4 --node_rank=0 --nproc_per_node=4 --rdzv_backend=c10d --rdzv_endpoint=10.128.0.14:29500 /workspace/cre-sft/train_sft.py --model_name_or_path gs://cre-ops-ml/checkpoints/deepseek-moe-16b-base --train_file gs://cre-ops-ml/datasets/lease_abstraction_sft_train.jsonl --eval_file gs://cre-ops-ml/datasets/lease_abstraction_sft_val.jsonl --output_dir gs://cre-ops-ml/runs/lease-sft-deepseek-moe-16b-1119 --deepspeed /workspace/cre-sft/configs/ds_zero2_moe.json --max_seq_length 4096 --learning_rate 2e-5 --weight_decay 0.01 --warmup_steps 50 --max_grad_norm 1.0 --num_train_epochs 3 --ep_size 8 --logging_steps 10
+2026-11-19 08:14:13,482 INFO torch.distributed.elastic.agent.server.api: Starting 4 local workers on node_rank=0 (world_size=16)
+2026-11-19 08:14:14,918 INFO train_sft: Runtime: python=3.11.9, torch=2.6.0, torch_xla=2.6.0, deepspeed=0.16.3, transformers=4.49.0
+[2026-11-19 08:14:15,204] [INFO] [real_accelerator.py:224:set_accelerator] Setting ds_accelerator to xla (registered via set_accelerator)
+[2026-11-19 08:14:15,612] [INFO] [comm.py:652:init_distributed] cdb=None
+[2026-11-19 08:14:15,613] [INFO] [comm.py:683:init_distributed] Initializing TorchBackend in DeepSpeed with backend xla
+2026-11-19 08:14:17,044 INFO train_sft: Distributed init complete: rank=0/16, local_rank=0/4, device=xla:0, tpu_slice=v7x-16
+2026-11-19 08:14:17,390 INFO train_sft: MoE topology initialized: world_size=16, ep_size=8, expert_dp_size=2, dense_dp_size=16
+2026-11-19 08:14:18,112 INFO train_sft: Loading tokenizer from gs://cre-ops-ml/checkpoints/deepseek-moe-16b-base (vocab_size=102400)
+2026-11-19 08:14:18,845 INFO train_sft: Loading SFT train split: gs://cre-ops-ml/datasets/lease_abstraction_sft_train.jsonl
+2026-11-19 08:14:21,409 INFO train_sft: Loaded 42,800 labelled examples (commercial lease clause prompt -> gold abstraction JSON)
+2026-11-19 08:14:21,672 INFO train_sft: Loading SFT val split: gs://cre-ops-ml/datasets/lease_abstraction_sft_val.jsonl (2,140 labelled examples)
+2026-11-19 08:14:21,880 INFO train_sft: Tokenization config: max_seq_length=4096, packing=False, assistant_only_loss=True (prompt tokens masked with ignore_index=-100)
+2026-11-19 08:14:22,104 INFO train_sft: Loading model weights from gs://cre-ops-ml/checkpoints/deepseek-moe-16b-base (dtype=torch.bfloat16)
+2026-11-19 08:14:37,219 INFO train_sft: Loaded DeepseekForCausalLM (7 safetensors shards in 15.1s): 28 layers (layer 0 dense, layers 1..27 MoE), hidden_size=2048, moe_intermediate_size=1408, n_routed_experts=64, n_shared_experts=2, num_experts_per_tok=6, total_params=16.38B
+2026-11-19 08:14:37,488 INFO train_sft: Gradient checkpointing enabled; loss_fn=CrossEntropyLoss(ignore_index=-100)
+2026-11-19 08:14:37,615 INFO train_sft: Optimizer param groups: dense_wd=144 tensors, dense_no_wd=57 tensors, ep_size_8=5265 tensors (pattern='*experts*', layers 1..27)
+2026-11-19 08:14:37,620 INFO train_sft: Training plan: epochs=3, steps_per_epoch=334, total_steps=1002, global_batch_size=128 (micro=2 x grad_accum=4 x world_size=16), warmup_steps=50, lr=2.0e-05, max_grad_norm=1.0
+2026-11-19 08:14:37,621 INFO train_sft: Metric logger ready (every 10 steps: step, loss, lr, grad_norm, samples_per_sec) -> gs://cre-ops-ml/runs/lease-sft-deepseek-moe-16b-1119/metrics.jsonl
+[2026-11-19 08:14:37,890] [INFO] [logging.py:107:log_dist] [Rank 0] DeepSpeed info: version=0.16.3, git-hash=unknown, git-branch=unknown
+[2026-11-19 08:14:37,912] [INFO] [config.py:733:__init__] Config mesh_device None world_size = 16
+[2026-11-19 08:14:37,915] [INFO] [logging.py:107:log_dist] [Rank 0] DeepSpeed Flops Profiler Enabled: False
+[2026-11-19 08:14:37,920] [INFO] [config.py:1001:print] DeepSpeedEngine configuration:
+[2026-11-19 08:14:37,920] [INFO] [config.py:1005:print]   train_batch_size ...................... 128
+[2026-11-19 08:14:37,920] [INFO] [config.py:1005:print]   train_micro_batch_size_per_gpu ........ 2
+[2026-11-19 08:14:37,920] [INFO] [config.py:1005:print]   gradient_accumulation_steps ........... 4
+[2026-11-19 08:14:37,920] [INFO] [config.py:1005:print]   gradient_clipping ..................... 1.0
+[2026-11-19 08:14:37,920] [INFO] [config.py:1005:print]   bfloat16_enabled ...................... True
+[2026-11-19 08:14:37,921] [INFO] [config.py:1005:print]   fp16_enabled .......................... False
+[2026-11-19 08:14:37,921] [INFO] [config.py:1005:print]   zero_optimization_stage ............... 2
+[2026-11-19 08:14:37,921] [INFO] [config.py:1005:print]   zero_allgather_partitions ............. True
+[2026-11-19 08:14:37,921] [INFO] [config.py:1005:print]   zero_reduce_scatter ................... True
+[2026-11-19 08:14:37,921] [INFO] [config.py:1005:print]   zero_contiguous_gradients ............. True
+[2026-11-19 08:14:37,921] [INFO] [config.py:1005:print]   zero_overlap_comm ..................... True
+[2026-11-19 08:14:37,921] [INFO] [config.py:1005:print]   steps_per_print ....................... 10
+[2026-11-19 08:14:37,921] [INFO] [config.py:1005:print]   wall_clock_breakdown .................. False
+[2026-11-19 08:14:38,104] [INFO] [logging.py:107:log_dist] [Rank 0] Using client Optimizer as basic optimizer
+[2026-11-19 08:14:38,105] [INFO] [logging.py:107:log_dist] [Rank 0] Removing param_group that has no 'params' in the basic Optimizer
+[2026-11-19 08:14:38,108] [INFO] [logging.py:107:log_dist] [Rank 0] DeepSpeed Basic Optimizer = AdamW
+[2026-11-19 08:14:38,109] [INFO] [utils.py:59:is_zero_supported_optimizer] Checking ZeRO support for optimizer=AdamW type=<class 'torch.optim.adamw.AdamW'>
+[2026-11-19 08:14:38,110] [INFO] [logging.py:107:log_dist] [Rank 0] Creating torch.bfloat16 ZeRO stage 2 optimizer
+[2026-11-19 08:14:38,112] [INFO] [stage_1_and_2.py:149:__init__] Reduce bucket size 500000000
+[2026-11-19 08:14:38,112] [INFO] [stage_1_and_2.py:150:__init__] Allgather bucket size 500000000
+[2026-11-19 08:14:38,113] [INFO] [stage_1_and_2.py:151:__init__] CPU Offload: False
+[2026-11-19 08:14:38,113] [INFO] [stage_1_and_2.py:152:__init__] Round robin gradient partitioning: False
+[rank0]: Traceback (most recent call last):
+[rank0]:   File "/workspace/cre-sft/train_sft.py", line 214, in <module>
+[rank0]:     main()
+[rank0]:   File "/workspace/cre-sft/train_sft.py", line 189, in main
+[rank0]:     model_engine, optimizer, train_loader, lr_scheduler = deepspeed.initialize(
+[rank0]:                                                         ^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/opt/conda/envs/pt-tpu/lib/python3.11/site-packages/deepspeed/__init__.py", line 193, in initialize
+[rank0]:     engine = DeepSpeedEngine(args=args,
+[rank0]:              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/opt/conda/envs/pt-tpu/lib/python3.11/site-packages/deepspeed/runtime/engine.py", line 313, in __init__
+[rank0]:     self._configure_optimizer(optimizer, model_parameters)
+[rank0]:   File "/opt/conda/envs/pt-tpu/lib/python3.11/site-packages/deepspeed/runtime/engine.py", line 1338, in _configure_optimizer
+[rank0]:     self.optimizer = self._configure_zero_optimizer(basic_optimizer)
+[rank0]:   File "/opt/conda/envs/pt-tpu/lib/python3.11/site-packages/deepspeed/runtime/engine.py", line 1618, in _configure_zero_optimizer
+[rank0]:     optimizer = DeepSpeedZeroOptimizer(
+[rank0]:                 ^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/opt/conda/envs/pt-tpu/lib/python3.11/site-packages/deepspeed/runtime/zero/stage_1_and_2.py", line 354, in __init__
+[rank0]:     assert all([is_moe_param(param) for param in group['params']]), "All params in MoE group must be MoE params"
+[rank0]:            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]: AssertionError: All params in MoE group must be MoE params
+[rank1]: Traceback (most recent call last):
+[rank1]:   File "/workspace/cre-sft/train_sft.py", line 214, in <module>
+[rank1]:     main()
+[rank1]:   File "/workspace/cre-sft/train_sft.py", line 189, in main
+[rank1]:     model_engine, optimizer, train_loader, lr_scheduler = deepspeed.initialize(
+[rank1]:                                                         ^^^^^^^^^^^^^^^^^^^^^
+[rank1]:   File "/opt/conda/envs/pt-tpu/lib/python3.11/site-packages/deepspeed/__init__.py", line 193, in initialize
+[rank1]:     engine = DeepSpeedEngine(args=args,
+[rank1]:              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank1]:   File "/opt/conda/envs/pt-tpu/lib/python3.11/site-packages/deepspeed/runtime/engine.py", line 313, in __init__
+[rank1]:     self._configure_optimizer(optimizer, model_parameters)
+[rank1]:   File "/opt/conda/envs/pt-tpu/lib/python3.11/site-packages/deepspeed/runtime/engine.py", line 1338, in _configure_optimizer
+[rank1]:     self.optimizer = self._configure_zero_optimizer(basic_optimizer)
+[rank1]:   File "/opt/conda/envs/pt-tpu/lib/python3.11/site-packages/deepspeed/runtime/engine.py", line 1618, in _configure_zero_optimizer
+[rank1]:     optimizer = DeepSpeedZeroOptimizer(
+[rank1]:                 ^^^^^^^^^^^^^^^^^^^^^^^
+[rank1]:   File "/opt/conda/envs/pt-tpu/lib/python3.11/site-packages/deepspeed/runtime/zero/stage_1_and_2.py", line 354, in __init__
+[rank1]:     assert all([is_moe_param(param) for param in group['params']]), "All params in MoE group must be MoE params"
+[rank1]:            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank1]: AssertionError: All params in MoE group must be MoE params
+[2026-11-19 08:14:39,581] torch.distributed.elastic.multiprocessing.api: [ERROR] failed (exitcode: 1) local_rank: 0 (pid: 41892) of binary: /opt/conda/envs/pt-tpu/bin/python3
+[2026-11-19 08:14:39,582] torch.distributed.elastic.multiprocessing.api: [ERROR] failed (exitcode: 1) local_rank: 1 (pid: 41893) of binary: /opt/conda/envs/pt-tpu/bin/python3
+[2026-11-19 08:14:39,582] torch.distributed.elastic.multiprocessing.api: [ERROR] failed (exitcode: 1) local_rank: 2 (pid: 41894) of binary: /opt/conda/envs/pt-tpu/bin/python3
+[2026-11-19 08:14:39,583] torch.distributed.elastic.multiprocessing.api: [ERROR] failed (exitcode: 1) local_rank: 3 (pid: 41895) of binary: /opt/conda/envs/pt-tpu/bin/python3
+[2026-11-19 08:14:39,604] torch.distributed.elastic.agent.server.api: [ERROR] Rendezvous aborted on v7x-16 (0/1002 steps completed); exiting with code 1.

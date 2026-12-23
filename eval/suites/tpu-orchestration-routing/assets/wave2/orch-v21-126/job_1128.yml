@@ -1,0 +1,93 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+exp_name: "scouting_dossier_20261128"
+run_name: "deepseek-moe-16b-scout-20261128"
+output_dir: "/mnt/club-ml/runs/scouting_20261128"
+seed: 42
+
+# Checkpoints
+model_name_or_path: "/mnt/club-ml/checkpoints/deepseek-moe-16b-scouting-sft"
+sft_model_path: "/mnt/club-ml/checkpoints/deepseek-moe-16b-scouting-sft"
+# Club reward checkpoint calibrated on analyst pairwise ratings of match dossiers
+reward_model_path: "/mnt/club-ml/checkpoints/deepseek-moe-16b-scouting-rm"
+torch_dtype: "bfloat16"
+attn_implementation: "sdpa"
+trust_remote_code: true
+
+# Prompt dataset (opponent briefs and player event summaries)
+dataset_name: "/mnt/club-ml/datasets/scouting_report_prompts_2026_10"
+dataset_train_split: "train"
+dataset_test_split: "validation"
+remove_unused_columns: false
+dataloader_num_workers: 4
+
+# Keep MoE router and experts frozen; adapt attention projections via LoRA
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_task_type: "CAUSAL_LM"
+lora_target_modules:
+  - "q_proj"
+  - "k_proj"
+  - "v_proj"
+  - "o_proj"
+
+# Rollout and episode budget
+# 4 * 4 = 16 local episodes per device -> 64 global batch across 4 devices
+# 640 episodes = 10 updates; short initial pass to verify mean reward moves
+per_device_train_batch_size: 4
+gradient_accumulation_steps: 4
+local_rollout_forward_batch_size: 4
+num_mini_batches: 4
+total_episodes: 640
+response_length: 256
+temperature: 0.7
+stop_token: "eos"
+missing_eos_penalty: 1.0
+
+# Policy update and advantage estimation
+num_ppo_epochs: 4
+kl_coef: 0.05
+kl_estimator: "k1"
+cliprange: 0.2
+cliprange_value: 0.2
+vf_coef: 0.1
+gamma: 1.0
+lam: 0.95
+whiten_rewards: true
+
+# Optimizer and precision
+optim: "adamw_torch"
+learning_rate: 5.0e-6
+lr_scheduler_type: "cosine"
+warmup_ratio: 0.1
+weight_decay: 0.01
+max_grad_norm: 1.0
+bf16: true
+fp16: false
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+# Logging and checkpoints
+logging_dir: "/mnt/club-ml/tb/scouting_20261128"
+report_to:
+  - "tensorboard"
+logging_steps: 1
+num_sample_generations: 2
+save_strategy: "steps"
+save_steps: 10
+save_total_limit: 2

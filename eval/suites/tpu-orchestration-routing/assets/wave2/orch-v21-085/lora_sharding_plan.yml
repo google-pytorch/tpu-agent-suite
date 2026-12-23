@@ -1,0 +1,115 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# apogee satops anomaly notes -- draft mesh & batch-size options (2026-12-07)
+# Target: 1x v7x-128 slice (128 chips). Pre-launch HBM comparison, not executed yet.
+
+base_config:
+  run_name: satops_anomaly_lora_20261207
+  base_output_directory: gs://apogee-satops-ml/runs/anomaly-notes
+  load_parameters_path: gs://apogee-satops-ml/checkpoints/deepseek3-671b-base-20261119/0/items
+  model_name: deepseek3-671b  # 671B DeepSeek MoE base (256 routed experts, top-8 active, 128 attn heads)
+  hardware: tpu
+  compile_topology: v7x-128
+  compile_topology_num_slices: 1
+
+  # Precision & MoE kernel path
+  dtype: bfloat16
+  weight_dtype: bfloat16
+  attention: flash
+  megablox: true
+  sparse_matmul: true
+  capacity_factor: -1.0  # dropless MoE routing via megablox
+
+  # Adapter & SFT settings (frozen base weights, LoRA adapters only)
+  use_sft: true
+  lora:
+    enable_lora: true
+    lora_rank: 32
+    lora_alpha: 64
+    lora_dropout: 0.05
+
+  # Sequence, optimization, and Grain data pipeline
+  max_target_length: 8192  # telemetry excerpts + anomaly incident notes
+  packing: true
+  grain_packing_type: first_fit
+  steps: 1200
+  gradient_accumulation_steps: 1
+  opt_type: adamw
+  lr_schedule_type: cosine
+  learning_rate: 1.5e-4
+  warmup_steps_fraction: 0.05
+  adam_b1: 0.9
+  adam_b2: 0.95
+  adam_weight_decay: 0.01
+  dataset_type: grain
+  grain_file_type: arrayrecord
+  grain_train_files: "/mnt/gcsfuse/apogee-satops-ml/datasets/satops_anomaly_notes_202612/train-*.array_record*"
+  tokenizer_type: huggingface
+  tokenizer_path: gs://apogee-satops-ml/tokenizers/deepseek3_tok_202611
+  enable_checkpointing: true
+  async_checkpointing: true
+  checkpoint_period: 200
+
+  # Logical mesh axes and DCN parallelism (fixed at 1 across single v7x-128 slice)
+  mesh_axes:
+    - data
+    - stage
+    - fsdp
+    - fsdp_transpose
+    - context
+    - tensor
+    - tensor_sequence
+    - expert
+  dcn_data_parallelism: 1  # OPEN: bump only if we scale to 2+ slices later
+  dcn_fsdp_parallelism: 1
+  dcn_pipeline_parallelism: 1
+  dcn_context_parallelism: 1
+  dcn_tensor_parallelism: 1
+  dcn_expert_parallelism: 1
+
+# Candidate ICI sharding, remat, and batch-size options to choose between (all products = 128 chips)
+candidates:
+  option_a_fsdp16_ep8:
+    # OPEN: keep TP=1 and save non-MLP dots + attn context; check if bs=2 fits in HBM
+    ici_data_parallelism: 1
+    ici_fsdp_parallelism: 16
+    ici_pipeline_parallelism: 1
+    ici_context_parallelism: 1
+    ici_tensor_parallelism: 1
+    ici_expert_parallelism: 8  # 256 experts / 8 = 32 experts per shard; 16 * 8 = 128 chips
+    remat_policy: save_dot_with_context_except_mlp  # highest activation footprint of the 3
+    per_device_batch_size: 2  # global batch = 256 seqs (2,097,152 tokens/step)
+
+  option_b_fsdp8_tp2_ep8:
+    # OPEN: add TP=2 and drop saved attn context to push per_device_batch_size to 4
+    ici_data_parallelism: 1
+    ici_fsdp_parallelism: 8
+    ici_pipeline_parallelism: 1
+    ici_context_parallelism: 1
+    ici_tensor_parallelism: 2  # splits activations across 2 chips; 128 heads / 2 = 64 heads/shard
+    ici_expert_parallelism: 8  # 8 * 2 * 8 = 128 chips
+    remat_policy: save_dot_except_mlp  # middle memory/compute trade-off
+    per_device_batch_size: 4  # global batch = 512 seqs (4,194,304 tokens/step)
+
+  option_c_fsdp8_tp4_ep4:
+    # OPEN: full layer remat + TP=4 to maximize batch size; verify whether 8 fits or 4 is the cap
+    ici_data_parallelism: 1
+    ici_fsdp_parallelism: 8
+    ici_pipeline_parallelism: 1
+    ici_context_parallelism: 1
+    ici_tensor_parallelism: 4  # 128 heads / 4 = 32 heads/shard
+    ici_expert_parallelism: 4  # 256 experts / 4 = 64 experts/shard; 8 * 4 * 4 = 128 chips
+    remat_policy: full  # lowest activation HBM usage, trades recompute for batch headroom
+    per_device_batch_size: 8  # global batch = 1024 seqs (8,388,608 tokens/step)

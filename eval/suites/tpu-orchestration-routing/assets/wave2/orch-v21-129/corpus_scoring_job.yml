@@ -1,0 +1,101 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+run_name: cairn-judge-7b-corpus-pass-20261215
+owner: narrative-ml-team
+checkpoint_release: "2026-11-18"
+
+runtime:
+  framework: pytorch
+  tpu_runtime: TorchTPU
+  tpu_topology: v7x-64
+  num_chips: 64
+  # 7B weights in bf16 (~14 GB) fit on one chip; replicate across all 64 chips
+  tensor_parallel_size: 1
+  data_parallel_replicas: 64
+  per_replica_batch_size: 32
+  global_batch_size: 2048
+  inference_mode: true
+  weights_frozen: true
+  compile_graph: true
+  seed: 42
+
+hf_pipeline:
+  pipeline_class: emberhearth.hf.RewardEmbeddingPipeline
+  auto_model_class: AutoModelForSequenceClassification
+  model_alias: CairnJudge-7B
+  model: gs://emberhearth-ml/checkpoints/cairn-judge-7b-20261118
+  tokenizer: gs://emberhearth-ml/checkpoints/cairn-judge-7b-20261118
+  framework: pt
+  torch_dtype: bfloat16
+  trust_remote_code: true
+  batch_size: 32
+  num_workers: 8
+  model_kwargs:
+    num_labels: 1
+    attn_implementation: sdpa
+    low_cpu_mem_usage: true
+    use_cache: false
+  tokenizer_kwargs:
+    use_fast: true
+    padding_side: right
+  preprocess_params:
+    # Static sequence length avoids dynamic-shape recompiles on TPU
+    padding: max_length
+    truncation: true
+    max_length: 1024
+  forward_params:
+    output_hidden_states: true
+  postprocess_params:
+    score_source: logits
+    embedding_layer: -1
+    pooling: mean_attention_mask
+    l2_normalize_embeddings: true
+    embedding_dim: 4096
+    embedding_dtype: float16
+
+input:
+  input_shards: gs://emberhearth-ml/corpora/quest_candidates_202612/part-*.parquet
+  num_shards: 256
+  estimated_documents: 14000000
+  id_column: doc_id
+  prompt_column: quest_prompt
+  response_column: candidate_text
+  text_template: "Prompt:\n{quest_prompt}\n\nCandidate:\n{candidate_text}"
+  prefetch_factor: 4
+  drop_last: false
+  # Pad trailing partial batch to batch_size and trim before writing so all 14M docs are kept
+  pad_final_batch: true
+
+output:
+  output_path: gs://emberhearth-ml/outputs/cairn-judge-7b/corpus_20261215/
+  format: parquet
+  compression: zstd
+  rows_per_output_shard: 50000
+  columns:
+    - doc_id
+    - reward_score
+    - embedding
+  resume_completed_shards: true
+
+throughput_benchmark:
+  enabled: true
+  warmup_batches: 10
+  log_every_n_batches: 100
+  metrics:
+    - docs_per_sec
+    - tokens_per_sec
+    - p50_batch_ms
+    - p95_batch_ms
+  summary_output_path: gs://emberhearth-ml/outputs/cairn-judge-7b/throughput_20261215.json

@@ -1,0 +1,82 @@
+{
+  "trace_id": "xprof-20261104-091422-rep07",
+  "captured_at": "2026-11-04T09:14:22Z",
+  "capture_window_sec": 180,
+  "status": "completed",
+  "profiler_export_dir": "/var/log/tpu_runs/2026-11-04/xprof_rep07",
+  "runtime": {
+    "framework": "pytorch",
+    "backend": "torch_xla",
+    "pytorch_version": "2.7.0",
+    "xla_version": "2.7.0",
+    "accelerator": "tpu-v7x",
+    "slice_topology": "v7x-256",
+    "num_chips": 256,
+    "data_parallel_replicas": 32,
+    "tensor_parallel_size": 8,
+    "profiled_replica": "rep-07"
+  },
+  "engine_config": {
+    "model": "google/gemma-4-27b-it",
+    "checkpoint_uri": "gs://telco-assist-models/gemma-4-27b-it/rev-2026-10-18",
+    "dtype": "bfloat16",
+    "kv_cache_dtype": "bfloat16",
+    "max_model_len": 32768,
+    "max_num_batched_tokens": 16384,
+    "max_num_seqs": 128,
+    "block_size": 16,
+    "enable_chunked_prefill": true,
+    "enable_prefix_caching": true,
+    "hbm_utilization_target": 0.9,
+    "replay_workload": "support_assistant_longctx_2026_11"
+  },
+  "serving_metrics": {
+    "total_requests": 19440,
+    "completed_requests": 19440,
+    "failed_requests": 0,
+    "timed_out_requests": 0,
+    "oom_events": 0,
+    "num_preemptions_total": 0,
+    "http_200_rate": 1.0,
+    "requests_per_sec": 108.0,
+    "requests_per_sec_per_replica": 3.375,
+    "output_tokens_per_sec": 26622.0,
+    "output_tokens_per_sec_per_replica": 831.9,
+    "avg_output_tokens_per_request": 246.5,
+    "num_requests_running_avg": 46.3,
+    "num_requests_waiting_avg": 6.4,
+    "kv_cache_usage_perc_avg": 64.2,
+    "kv_cache_usage_perc_peak": 83.7,
+    "prefix_cache_hit_rate": 0.31,
+    "time_to_first_token_ms": {"p50": 174.6, "p95": 718.3, "p99": 1092.5},
+    "time_per_output_token_ms": {"mean": 42.3, "p50": 28.4, "p95": 156.2, "p99": 182.4},
+    "inter_token_latency_ms": {"p50": 30.1, "p95": 164.8, "p99": 194.2},
+    "queue_wait_ms": {"p50": 12.4, "p95": 168.5, "p99": 384.2},
+    "e2e_request_latency_ms": {"p50": 7140.0, "p95": 38920.0, "p99": 46850.0}
+  },
+  "decode_step_by_context_bucket": [
+    {"context_tokens": "512-1024", "completed_requests": 5240, "failed_requests": 0, "mean_decode_step_ms": 11.8, "paged_attention_ms": 2.1, "kv_cache_ops_ms": 1.4, "mxu_util_pct": 31.4, "hbm_bw_util_pct": 48.2},
+    {"context_tokens": "1025-4096", "completed_requests": 5820, "failed_requests": 0, "mean_decode_step_ms": 21.5, "paged_attention_ms": 8.4, "kv_cache_ops_ms": 3.8, "mxu_util_pct": 21.8, "hbm_bw_util_pct": 64.5},
+    {"context_tokens": "4097-8192", "completed_requests": 4180, "failed_requests": 0, "mean_decode_step_ms": 39.2, "paged_attention_ms": 19.6, "kv_cache_ops_ms": 7.9, "mxu_util_pct": 14.2, "hbm_bw_util_pct": 76.1},
+    {"context_tokens": "8193-16384", "completed_requests": 2640, "failed_requests": 0, "mean_decode_step_ms": 78.9, "paged_attention_ms": 46.8, "kv_cache_ops_ms": 16.2, "mxu_util_pct": 8.7, "hbm_bw_util_pct": 84.3},
+    {"context_tokens": "16385-32768", "completed_requests": 1560, "failed_requests": 0, "mean_decode_step_ms": 168.4, "paged_attention_ms": 109.5, "kv_cache_ops_ms": 34.7, "mxu_util_pct": 4.9, "hbm_bw_util_pct": 89.6}
+  ],
+  "device_op_profile": {
+    "mxu_duty_cycle_pct": 13.8,
+    "hbm_bandwidth_util_pct": 78.6,
+    "ici_collective_time_pct": 6.8,
+    "host_overhead_pct": 0.9,
+    "xla_recompilations": 0,
+    "xla_compilation_cache_hit_rate": 1.0,
+    "top_ops": [
+      {"op": "torch_xla::paged_attention_decode", "device_time_pct": 44.8},
+      {"op": "torch_xla::reshape_and_cache", "device_time_pct": 17.6},
+      {"op": "aten::mm (qkv_and_out_proj)", "device_time_pct": 13.4},
+      {"op": "aten::mm (mlp_gated)", "device_time_pct": 10.9},
+      {"op": "xla::all_reduce (tp8)", "device_time_pct": 6.8},
+      {"op": "torch_xla::prefill_attention", "device_time_pct": 3.9},
+      {"op": "aten::rms_norm_and_rope", "device_time_pct": 1.7},
+      {"op": "host_slot_map_and_sampler", "device_time_pct": 0.9}
+    ]
+  }
+}

@@ -1,0 +1,102 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# clinic demo candidate — pinned to 2026-11-28 checkpoint
+# owner: speech-ml@example.org (ticket SLP-418)
+job_name: gpt-oss-20b-slp-clinic-suite
+entrypoint: slp_eval.batch_generate
+seed: 42
+
+model:
+  model_name: gpt-oss-20b
+  checkpoint_dir: gs://slp-models-prod/checkpoints/gpt-oss-20b-clinic-20261128/weights
+  tokenizer_dir: gs://slp-models-prod/checkpoints/gpt-oss-20b-clinic-20261128/tokenizer
+  weights_format: safetensors
+  torch_dtype: bfloat16
+  max_model_len: 2048
+  use_kv_cache: true
+  padding_side: left
+  trust_remote_code: false
+
+hardware:
+  accelerator: tpu-v7x
+  topology: v7x-4
+  num_chips: 4
+  tensor_parallel_size: 4
+  data_parallel_size: 1
+
+dataset:
+  format: jsonl
+  total_prompts: 3600
+  # 1,200 prompts per clinical category; frozen 2026-11 snapshot
+  input_shards:
+    - path: gs://slp-eval-data/prompts/2026-11/articulation_cvc_shard_00.jsonl
+      num_records: 1200
+    - path: gs://slp-eval-data/prompts/2026-11/phonological_minimal_pairs_shard_01.jsonl
+      num_records: 1200
+    - path: gs://slp-eval-data/prompts/2026-11/fluency_paced_reading_shard_02.jsonl
+      num_records: 1200
+  prompt_field: prompt_text
+  id_field: exercise_id
+  metadata_fields:
+    - target_phoneme
+    - phoneme_position
+    - age_band
+    - difficulty
+  max_input_tokens: 1024
+  truncate_inputs: false
+
+dataloader:
+  batch_size: 32
+  num_workers: 4
+  prefetch_factor: 2
+  # 3600 % 32 == 16; keep the tail batch so every prompt is scored
+  drop_last: false
+  shuffle: false
+
+generation:
+  max_new_tokens: 384
+  do_sample: false
+  temperature: 0.0
+  repetition_penalty: 1.0
+  stop_strings:
+    - "</exercise>"
+    - "<|endoftext|>"
+  strip_prompt_from_output: true
+  return_token_timings: true
+
+scoring:
+  enabled: true
+  phoneme_lexicon_path: gs://slp-eval-data/lexicons/cmu_slp_202610.tsv
+  schema_path: gs://slp-eval-data/schemas/exercise_output_202609.json
+  metrics:
+    - phoneme_accuracy
+    - position_match_rate
+    - json_schema_valid
+    - age_band_readability
+  fail_on_malformed_json: false
+
+telemetry:
+  # run 2 dummy warmup batches before timing so cold compile does not skew tok/s or p95
+  warmup_batches: 2
+  report_throughput_tok_per_s: true
+  latency_metric: per_batch_ms
+  latency_percentiles: [50, 95, 99]
+
+output:
+  output_path: gs://slp-eval-runs/2026-12/gpt-oss-20b-clinic-demo/generations.jsonl
+  summary_json: gs://slp-eval-runs/2026-12/gpt-oss-20b-clinic-demo/metrics_summary.json
+  per_slice_csv: gs://slp-eval-runs/2026-12/gpt-oss-20b-clinic-demo/phoneme_breakdown.csv
+  write_every_n_batches: 16
+  overwrite: false

@@ -1,0 +1,82 @@
+2026-11-04 14:17:19,104 [INFO] torchrun: Starting elastic worker group (nnodes=1, nproc_per_node=8, rdzv_id=grpo-pd-legal-1104)
+2026-11-04 14:17:21,482 [INFO] train_grpo: Host=h100-rl-node-02 | Devices: 8x NVIDIA H100 80GB HBM3 | backend=nccl | world_size=8
+2026-11-04 14:17:21,483 [INFO] train_grpo: Stack: python=3.11.10, torch=2.6.0+cu124, trl=0.16.1, transformers=4.50.3, accelerate=1.5.2, nccl=2.25.1
+2026-11-04 14:17:21,490 [INFO] train_grpo: Initializing GRPOConfig:
+2026-11-04 14:17:21,490 [INFO]   model_name_or_path       = /checkpoints/public-defender/deepseek-moe-16b-legal-sft
+2026-11-04 14:17:21,490 [INFO]   architecture             = DeepSeek-MoE-16B (64 routed + 2 shared experts, top_k=6, 16.38B total / 2.8B active)
+2026-11-04 14:17:21,490 [INFO]   dataset_path             = /data/public_defender_legal/caselaw_qa_prompts.parquet (14200 prompts)
+2026-11-04 14:17:21,490 [INFO]   reward_funcs             = [statute_citation_verifier, holding_accuracy_reward, format_compliance_reward]
+2026-11-04 14:17:21,490 [INFO]   fsdp                     = full_shard auto_wrap (transformer_layer_cls=DeepseekDecoderLayer, use_orig_params=True)
+2026-11-04 14:17:21,491 [INFO]   precision                = bf16 | gradient_checkpointing=True | attn_implementation=sdpa
+2026-11-04 14:17:21,491 [INFO]   batching                 = per_device_train_batch_size=8, grad_accum=2, num_generations=8, completions_per_step=128
+2026-11-04 14:17:21,491 [INFO]   generation               = max_prompt_length=1024, max_completion_length=512, temperature=0.9, top_p=0.95
+2026-11-04 14:17:21,491 [INFO]   grpo_hparams             = beta=0.04, num_iterations=1, lr=1.5e-06, lr_scheduler=cosine, warmup_steps=50, max_grad_norm=1.0
+2026-11-04 14:17:21,491 [INFO]   resume_from_checkpoint   = /checkpoints/public-defender/grpo-deepseek-moe-16b/checkpoint-135
+2026-11-04 14:17:38,912 [INFO] accelerate.utils.fsdp: Wrapped policy model with FSDP FULL_SHARD across 8 ranks (bf16)
+2026-11-04 14:17:51,304 [INFO] accelerate.utils.fsdp: Wrapped frozen reference model with FSDP FULL_SHARD across 8 ranks (bf16)
+2026-11-04 14:17:53,618 [INFO] train_grpo: Loaded statute index (/data/public_defender_legal/us_state_statutes_2026.sqlite, 184,920 entries)
+2026-11-04 14:18:04,845 [INFO] transformers.trainer: Restored model, AdamW optimizer, cosine scheduler, and RNG states from checkpoint-135 (global_step=135/1000)
+2026-11-04 14:18:05,112 [INFO] train_grpo: Rank 0 GPU memory post-init: allocated=37.42GB reserved=42.80GB / 80.00GB HBM3
+2026-11-04 14:18:05,115 [INFO] transformers.trainer: ***** Running training *****
+2026-11-04 14:18:05,115 [INFO] transformers.trainer:   Num examples = 14200 | Max steps = 1000 | Total completions per step = 128 (16 prompts x 8 generations)
+2026-11-04 14:18:11,485 [INFO] trl.trainer.grpo_trainer: step=136/1000 | step_time=6.37s | completions_sampled=128 | mean_len=342.4 | mean_reward=0.4182 | reward_std=0.1945 | kl=0.0318 | policy_loss=-0.0142 | grad_norm=1.18 | lr=1.470e-06
+2026-11-04 14:18:17,905 [INFO] trl.trainer.grpo_trainer: step=137/1000 | step_time=6.42s | completions_sampled=128 | mean_len=348.1 | mean_reward=0.4265 | reward_std=0.1890 | kl=0.0341 | policy_loss=-0.0118 | grad_norm=1.24 | lr=1.469e-06
+2026-11-04 14:18:24,295 [INFO] trl.trainer.grpo_trainer: step=138/1000 | step_time=6.39s | completions_sampled=128 | mean_len=345.0 | mean_reward=0.4310 | reward_std=0.1912 | kl=0.0369 | policy_loss=-0.0094 | grad_norm=1.31 | lr=1.469e-06
+2026-11-04 14:18:30,735 [INFO] trl.trainer.grpo_trainer: step=139/1000 | step_time=6.44s | completions_sampled=128 | mean_len=351.6 | mean_reward=0.4294 | reward_std=0.1874 | kl=0.0412 | policy_loss=-0.0126 | grad_norm=1.47 | lr=1.468e-06
+2026-11-04 14:18:37,115 [INFO] trl.trainer.grpo_trainer: step=140/1000 | step_time=6.38s | completions_sampled=128 | mean_len=344.2 | mean_reward=0.4351 | reward_std=0.1838 | kl=0.0495 | policy_loss=-0.0081 | grad_norm=1.89 | lr=1.467e-06
+2026-11-04 14:18:37,118 [INFO] train_grpo: step=140 reward_breakdown: statute_citation_verifier=0.2640, holding_accuracy_reward=0.1211, format_compliance_reward=0.0500 | peak_mem=53.8GB
+2026-11-04 14:18:43,525 [INFO] trl.trainer.grpo_trainer: step=141/1000 | step_time=6.41s | completions_sampled=128 | mean_len=349.8 | mean_reward=0.4208 | reward_std=0.2016 | kl=0.1482 | policy_loss=0.0127 | grad_norm=9.64 | lr=1.466e-06
+2026-11-04 14:18:50,032 [WARNING] trl.trainer.grpo_trainer: KL spike observed at step=142 (kl=1.9472, max_ref_logp_delta=11.32)
+2026-11-04 14:18:50,035 [INFO] trl.trainer.grpo_trainer: step=142/1000 | step_time=6.51s | completions_sampled=128 | mean_len=374.5 | mean_reward=0.3104 | reward_std=0.2418 | kl=1.9472 | policy_loss=0.0894 | grad_norm=78.42 | lr=1.466e-06
+2026-11-04 14:18:56,512 [ERROR] train_grpo: Non-finite training metrics at step=143 (policy_loss=nan, kl=inf, grad_norm=nan, max_ref_logp_delta=91.40)
+2026-11-04 14:18:56,515 [INFO] trl.trainer.grpo_trainer: step=143/1000 | step_time=6.48s | completions_sampled=128 | mean_len=418.9 | mean_reward=0.1180 | reward_std=0.0942 | kl=inf | policy_loss=nan | grad_norm=nan | lr=1.465e-06
+2026-11-04 14:18:57,892 [ERROR] train_grpo: Unhandled exception during rollout generation at global_step=144
+[rank0]: Traceback (most recent call last):
+[rank0]:   File "/opt/legal-rl/train_grpo.py", line 184, in <module>
+[rank0]:     main()
+[rank0]:   File "/opt/legal-rl/train_grpo.py", line 176, in main
+[rank0]:     trainer.train(resume_from_checkpoint=args.resume_from_checkpoint)
+[rank0]:   File "/opt/conda/envs/rl/lib/python3.11/site-packages/transformers/trainer.py", line 2241, in train
+[rank0]:     return inner_training_loop(
+[rank0]:            ^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/opt/conda/envs/rl/lib/python3.11/site-packages/transformers/trainer.py", line 2554, in _inner_training_loop
+[rank0]:     tr_loss_step = self.training_step(model, inputs, num_items_in_batch)
+[rank0]:                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/opt/conda/envs/rl/lib/python3.11/site-packages/transformers/trainer.py", line 3718, in training_step
+[rank0]:     inputs = self._prepare_inputs(inputs)
+[rank0]:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/opt/conda/envs/rl/lib/python3.11/site-packages/trl/trainer/grpo_trainer.py", line 649, in _prepare_inputs
+[rank0]:     inputs = self._generate_and_score_completions(inputs)
+[rank0]:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/opt/conda/envs/rl/lib/python3.11/site-packages/trl/trainer/grpo_trainer.py", line 573, in _generate_and_score_completions
+[rank0]:     prompt_completion_ids = unwrapped_model.generate(
+[rank0]:                             ^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/opt/conda/envs/rl/lib/python3.11/site-packages/torch/utils/_contextlib.py", line 116, in decorate_context
+[rank0]:     return func(*args, **kwargs)
+[rank0]:   File "/opt/conda/envs/rl/lib/python3.11/site-packages/transformers/generation/utils.py", line 2326, in generate
+[rank0]:     result = self._sample(
+[rank0]:              ^^^^^^^^^^^^^
+[rank0]:   File "/opt/conda/envs/rl/lib/python3.11/site-packages/transformers/generation/utils.py", line 3318, in _sample
+[rank0]:     next_tokens = torch.multinomial(probs, num_samples=1).squeeze(1)
+[rank0]:                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]: RuntimeError: probability tensor contains either `inf`, `nan` or element < 0
+[rank3]: RuntimeError: probability tensor contains either `inf`, `nan` or element < 0
+[rank1]: RuntimeError: probability tensor contains either `inf`, `nan` or element < 0
+[rank2]: RuntimeError: probability tensor contains either `inf`, `nan` or element < 0
+[rank5]: RuntimeError: probability tensor contains either `inf`, `nan` or element < 0
+[rank4]: RuntimeError: probability tensor contains either `inf`, `nan` or element < 0
+[rank6]: RuntimeError: probability tensor contains either `inf`, `nan` or element < 0
+[rank7]: RuntimeError: probability tensor contains either `inf`, `nan` or element < 0
+2026-11-04 14:19:00,214 [ERROR] torch.distributed.elastic.multiprocessing.api: failed (exitcode: 1) local_rank: 0 (pid: 41892) of binary: /opt/conda/envs/rl/bin/python
+2026-11-04 14:19:00,215 [ERROR] torch.distributed.elastic.multiprocessing.api: Traceback (most recent call last):
+2026-11-04 14:19:00,215 [ERROR]   File "/opt/conda/envs/rl/bin/torchrun", line 8, in <module>
+2026-11-04 14:19:00,215 [ERROR]     sys.exit(main())
+2026-11-04 14:19:00,215 [ERROR] torch.distributed.elastic.multiprocessing.errors.ChildFailedError:
+2026-11-04 14:19:00,215 [ERROR] ============================================================
+2026-11-04 14:19:00,215 [ERROR] /opt/legal-rl/train_grpo.py FAILED
+2026-11-04 14:19:00,215 [ERROR] Failures:
+2026-11-04 14:19:00,215 [ERROR]   [0]: time=2026-11-04_14:18:57, host=h100-rl-node-02, rank=0, exitcode=1 (pid: 41892)
+2026-11-04 14:19:00,215 [ERROR]   (7 other failures suppressed; all 8 local ranks exited with code 1)
+2026-11-04 14:19:00,215 [ERROR] Root Cause (first observed failure):
+2026-11-04 14:19:00,215 [ERROR]   [0]: time=2026-11-04_14:18:57, host=h100-rl-node-02, rank=0, exitcode=1 (pid: 41892)
+2026-11-04 14:19:00,215 [ERROR] ============================================================
