@@ -188,13 +188,9 @@ On TPU, vllm-torchtpu (at `348f3e75`) changes the head rule in a few places:
 
 <!-- /kb-scope -->
 
-Head counts are not the only limit on TP. On TPU, some sizes fail for every
-model: torch_tpu has no one-device layout on tpu7x, so TP 1 fails there with
-`No TPU topology found for count: 1` (its v7 topology table starts at 2 devices,
-[`tpu_hardware.cc`](https://github.com/google-pytorch/torch_tpu/blob/3c4095722d0690c097a208dc921cae9b6a1edcaf/csrc/common/tpu_hardware.cc#L438-L448));
-TP above 1 cannot be combined with pipeline parallelism; and hybrid Gated
-DeltaNet models limit TP through the kernel's block size. See
-`index.py get vllm-torchtpu-mesh-constraints` for each rule and its source.
+Head counts are not the only limit on TP. On vLLM-TorchTPU some TP/DP/EP/PP
+layouts fail to start (for example, 1-device engines on tpu7x); check
+`index.py get vllm-torchtpu-mesh-constraints` before choosing a layout.
 
 ## TP in code on torch_tpu
 
@@ -228,8 +224,6 @@ has its own page: `index.py get torch-tpu-tp-in-code`.
   - https://github.com/vllm-project/vllm/blob/a810316c0894b8a43e53458ae5b14c9ad0b18b5d/vllm/config/model.py
 - vllm-torchtpu at 348f3e75, the TPU head rules:
   - https://github.com/vllm-project/vllm-torchtpu/blob/348f3e751a53701851b048beec0957313e6bb4ac/src/vllm_torchtpu/gqa_head_padding.py
-- torch_tpu at 3c409572 (tpu7x layouts):
-  - https://github.com/google-pytorch/torch_tpu/blob/3c4095722d0690c097a208dc921cae9b6a1edcaf/csrc/common/tpu_hardware.cc
 - Knowledge-base pages this one cites: `index.py get hw-tpu-v4`, `index.py get hw-tpu-v5e`,
   `index.py get hw-tpu-v6e`, `index.py get hw-tpu-7x`, `index.py get vllm-sharding-heuristics`,
   `index.py get vllm-tp-dp-plan`, `index.py get vllm-torchtpu-mesh-constraints`,

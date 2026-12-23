@@ -19,7 +19,7 @@ keyword: vllm-torchtpu-mesh-constraints
 url: not applicable -- see Sources
 authority: first-party-verified
 retrieved: 2026-10-16
-source_updated: 2026-10-16
+source_updated: 2026-12-19
 generator: authored
 ---
 
@@ -29,7 +29,8 @@ Each layout below passes vLLM's configuration dry run and then fails when
 the server starts, or soon after. They are the table `KERNEL_CONSTRAINTS` in
 `oss_meshes.py`: tpu-sharding never proposes a layout one of them rules out
 on the serving image. Onboarding's TP plan always applies the structural
-entries; the image digest (`engine_compatibility_check.py --image`) adds the
+entries except the 1-device TP 1 rule, which it checks against the
+installed torch_tpu live instead; the image digest (`engine_compatibility_check.py --image`) adds the
 ones recorded only on particular images, so without it a launch at a planned
 layout can still hit one of those. Search this page by the error a failed
 launch printed; each section quotes it.
@@ -52,25 +53,58 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
 
 ## TP 1 on tpu7x: no single-device layout
 
-- Rule: on tpu7x, torch_tpu has no layout for a one-device engine (its v7
-  topology table starts at 2 devices, one chip), so TP 1 fails worker init
-  for every model, with or without replicas (TP 1 x DP 8 included). v5e,
-  v5p and v6e have a 1-device layout[^tt-topo].
-- Fails with: `No TPU topology found for count: 1`
+- Rule: on tpu7x, torch_tpu has no layout for a 1-device engine (its v7
+  topology table starts at 2 devices, one chip), so a layout whose engine
+  spans one device (`engine_devices == 1` in `oss_meshes.py`) fails worker
+  init: TP 1 x DP 1, or TP 1 x DP N without expert parallelism, PP or PCP
+  (TP 1 x DP 8 included). For an MoE model with `--enable-expert-parallel`
+  and N > 1, each engine's mesh spans the N DP ranks (EP N), so TP 1 x DP N +
+  EP is not a 1-device engine and serves (see Seen on below). Expert
+  parallelism applies only to MoE models: `oss_meshes.py` builds no EP layout
+  for a dense model, so the flag is no way around this rule there, and no
+  dense TP 1 + EP serve is recorded. TP 1 x DP 1 with the flag still has EP 1,
+  one device, and fails. `PP > 1` and `PCP > 1` also give each engine more
+  than one device by `engine_devices`, but both are unverified axes in
+  `oss_meshes.py` (`UNVERIFIED_AXES`): a code comment there says TP 1 x PP 16
+  serves, and no serve of either is recorded here. v5e, v5p and v6e have a
+  1-device layout[^tt-topo].
+- Fails with: `No TPU topology found for count: 1` (only when
+  `engine_devices == 1`)
 
-<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B,google/gemma-4-31B-it tpu_gen=tpu7x engine=vllm-torchtpu -->
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.8-27B,google/gemma-4-31B-it,Qwen/Qwen3.5-397B-A17B-FP8,zai-org/GLM-5.2-FP8,openai/gpt-oss-20b tpu_gen=tpu7x engine=vllm-torchtpu -->
 
 - Seen on: vLLM 0.29.0, Qwen3.8-27B (2026-10-13) and Gemma-4-31B
-  (2026-10-14).
+  (2026-10-14). The table applies the rule as structural, on every tpu7x
+  image, so tpu-sharding refuses a 1-device engine on any image
+  (onboarding checks the installed torch_tpu live instead; see below).
+  That is stricter than the evidence: on an older image (vLLM
+  0.22.1, torch_tpu 0.1.1.dev20260714, 2026-10-13) gpt-oss-20b served at
+  TP 1 x DP 8 without EP (`index.py get vllm-gpt-oss-mxfp4`).
+- Serves with EP (MoE): TP 1 x DP 8 + EP 8 on this 8-device 2x2x1 slice
+  (Qwen3.5-397B, image `sha256:51aa3da5`, 2026-11-18, recorded in
+  `oss_meshes.py` `engine_devices`), and TP 1 x DP 16 + EP on a tpu7x 2x2x2
+  slice (16 devices, 2 hosts; GLM-5.2-FP8,
+  `vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0`, 2026-11-24/25,
+  `index.py get golden-config-glm-5-2`).
 
 <!-- kb-scope-generic
-- Seen on: vLLM 0.29.0 (2026-10-13 and 2026-10-14).
+- Seen on: vLLM 0.29.0 (2026-10-13 and 2026-10-14). The table applies the
+  rule as structural, so tpu-sharding refuses a 1-device engine on every
+  tpu7x image (onboarding checks the installed torch_tpu live instead),
+  although an MoE model served at TP 1 x DP 8 without EP on an older image
+  (vLLM 0.22.1, torch_tpu 0.1.1.dev20260714, 2026-10-13).
+- Serves with EP (MoE models): TP 1 x DP N (N > 1) + EP has served on
+  single-host and 2-host tpu7x slices.
 -->
 
 <!-- /kb-scope -->
 
 - Onboarding's TP plan asks the installed torch_tpu for its layouts, so it
-  never plans TP 1 there.
+  never plans a 1-device TP 1 engine there. With `--enable-expert-parallel`
+  on more than one device it checks the layout for each host's devices that
+  EP spans instead of 1, so it can plan TP 1 + EP
+  (`engine_compatibility_check.py` `topology_rejections`). That check does
+  not look at whether the model is MoE; pass the flag only for MoE models.
 
 ## Pipeline parallelism with TP above 1 (structural)
 
@@ -209,6 +243,21 @@ on 8 devices: a tpu7x 2x2x1 slice, two devices per chip.
 - Serves on tpu7x 2x2x1 of 2026-10-13 to 2026-10-15, on the images named in
   each section; each failure signature is quoted from that serve's server
   log.
+
+<!-- kb-scope kind=measured_result model_ids=Qwen/Qwen3.5-397B-A17B-FP8,zai-org/GLM-5.2-FP8 tpu_gen=tpu7x engine=vllm-torchtpu -->
+
+- TP 1 + EP serves: TP 1 x DP 8 + EP 8 on tpu7x 2x2x1, image
+  `sha256:51aa3da5`, 2026-11-18 (`oss_meshes.py` `engine_devices`); TP 1 x
+  DP 16 + EP on tpu7x 2x2x2, image
+  `vllm/vllm-torchtpu:nightly-20261124-ec99d51-v0.33.0`
+  (`sha256:77a50a52`), 2026-11-24/25, a golden-config serve.
+
+<!-- kb-scope-generic
+- TP 1 + EP serves: TP 1 x DP N (N > 1) + EP on single-host and 2-host
+  tpu7x slices (`oss_meshes.py` `engine_devices`).
+-->
+
+<!-- /kb-scope -->
 
 [^tt-topo]: [torch_tpu `csrc/common/tpu_hardware.cc`](https://github.com/google-pytorch/torch_tpu/blob/main/csrc/common/tpu_hardware.cc). code-reference. Per-generation device topologies in the `TpuSpec` tables (v5e, v5p, v6e have 1 device; v7 starts at 2) and the `No TPU topology found for count` error; checked at commit 1658669, 2026-11-18. The Python `hardware.get_tpu_topology()` that used to hold them is deprecated since 0.2.1 in favour of `torch.tpu.get_device_properties().topology()`.
 [^vtt-pp]: [vllm-torchtpu `platforms/pp_validation.py`](https://github.com/vllm-project/vllm-torchtpu/blob/main/src/vllm_torchtpu/platforms/pp_validation.py). code-reference. Rejects pipeline parallelism with tensor parallelism inside a stage; checked at commit a20f4a9b14e1. URL checked 2026-10-28.
