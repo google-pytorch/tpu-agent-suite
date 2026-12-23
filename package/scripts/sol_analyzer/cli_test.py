@@ -144,6 +144,58 @@ class SolAnalyzerCliTest(unittest.TestCase):
                            for pt in data["grid"]})
             self.assertLess(data["grid"][0]["avail_gib"], 80.0)
 
+    def test_cli_forwards_slo_limits_to_the_sweep(self):
+        dense = fx.make_hf_config("dense_gqa",
+                                  hidden=5120,
+                                  ffn=17408,
+                                  layers=32,
+                                  heads=32,
+                                  kv_heads=8,
+                                  head_dim=128)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = os.path.join(tmp, "config.json")
+            pathlib.Path(cfg).write_text(json.dumps(dense), encoding="utf-8")
+            base = [
+                "--e2e_sweep", "--hf_config", cfg, "--hardware", "tpu7x=2x2x1",
+                "--concurrency", "256", "--allowed_precisions", "bf16"
+            ]
+            loose = os.path.join(tmp, "loose.json")
+            self.assertEqual(cli.main(base + ["--json_out", loose]), 0)
+            data = json.loads(pathlib.Path(loose).read_text(encoding="utf-8"))
+            self.assertIsNone(data["workload"]["max_ttft_ms"])
+            self.assertIsNone(data["workload"]["max_itl_ms"])
+            # An ITL limit below every modeled point marks none of them feasible.
+            min_itl = min(pt["itl_ms"] for pt in data["grid"])
+            tight = os.path.join(tmp, "tight.json")
+            self.assertEqual(
+                cli.main(base + [
+                    "--max-ttft-ms", "1e9", "--max_itl_ms",
+                    str(min_itl / 2), "--json_out", tight
+                ]), 0)
+            data = json.loads(pathlib.Path(tight).read_text(encoding="utf-8"))
+            self.assertEqual(data["workload"]["max_ttft_ms"], 1e9)
+            self.assertEqual(data["workload"]["max_itl_ms"], min_itl / 2)
+            self.assertFalse(any(pt["meets_slo"] for pt in data["grid"]))
+            # A limit only some layouts meet still yields a peak that meets it.
+            data = json.loads(pathlib.Path(loose).read_text(encoding="utf-8"))
+            ttfts = sorted(
+                {pt["ttft_ms"]
+                 for pt in data["grid"] if pt["meets_slo"]})
+            self.assertGreater(len(ttfts), 1)
+            for i, (lo, hi) in enumerate(zip(ttfts, ttfts[1:])):
+                limit = (lo + hi) / 2  # Between two layouts; JSON is rounded.
+                mixed = os.path.join(tmp, f"mixed_{i}.json")
+                self.assertEqual(
+                    cli.main(
+                        base +
+                        ["--max_ttft_ms",
+                         str(limit), "--json_out", mixed]), 0)
+                data = json.loads(
+                    pathlib.Path(mixed).read_text(encoding="utf-8"))
+                self.assertTrue(any(pt["meets_slo"] for pt in data["grid"]))
+                self.assertIsNotNone(data["peak_capacity"], limit)
+                self.assertLessEqual(data["peak_capacity"]["ttft_ms"], limit)
+
     def test_cli_e2e_gaps_requires_sessions_and_wires_arguments(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = os.path.join(tmp, "config.json")

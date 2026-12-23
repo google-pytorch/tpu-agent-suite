@@ -644,12 +644,12 @@ def _build_capacity_frontier(
     """Auto-sweeps top feasible layouts across concurrency up to HBM cap and MNBT."""
     preset_name = target_precision
     feasible_preset = [
-        p for p in grid if p.precision == preset_name and p.result.fits_hbm
+        p for p in grid if p.precision == preset_name and p.meets_slo
     ]
     if not feasible_preset and baseline_precision != target_precision:
         preset_name = baseline_precision
         feasible_preset = [
-            p for p in grid if p.precision == preset_name and p.result.fits_hbm
+            p for p in grid if p.precision == preset_name and p.meets_slo
         ]
     prog_entry = preset_programs.get(preset_name)
     if prog_entry is None or not feasible_preset:

@@ -41,6 +41,7 @@ python3 {{script:sol_analyzer/cli.py}} --e2e_sweep \
   --gpu_memory_utilization 0.90 \
   [--allowed_precisions <comma-separated presets>] \
   [--max_num_seqs <per_replica_cap>] \
+  [--max_ttft_ms <limit>] [--max_itl_ms <limit>] \
   --concurrency <slice_wide_c> --isl <isl> --osl <osl> --chunk_budget <mnbt> \
   --json_out <out_dir>/sol_e2e_sweep.json
 ```
@@ -60,6 +61,9 @@ Key flags & outputs:
 - Pass `--max_num_seqs` **only when the user explicitly fixed a per-replica
   cap** — omitting it lets the sweep size each DP layout freely (passing an
   arbitrary cap can skew the recommended layout).
+- `--max_ttft_ms` / `--max_itl_ms` take a stated latency limit. Grid points over
+  it get `meets_slo=false`; both are off by default. Modeled TTFT and ITL are
+  not calibrated, so confirm that a layout meets the limit with a measured run.
 - For online quantization arms on BF16 checkpoints (e.g. `--quantization fp8`),
   if server startup/warmup hits HBM `RESOURCE_EXHAUSTED` at default
   `--gpu-memory-utilization` (`0.90`–`0.92`), retry at `0.80`–`0.85` rather

@@ -160,6 +160,24 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional per-replica active sequence cap (0 = uncapped).",
     )
     p.add_argument(
+        "--max_ttft_ms",
+        "--max-ttft-ms",
+        dest="max_ttft_ms",
+        type=float,
+        default=None,
+        help=("Optional TTFT SLO in ms for --e2e_sweep; a point over it gets "
+              "meets_slo=false."),
+    )
+    p.add_argument(
+        "--max_itl_ms",
+        "--max-itl-ms",
+        dest="max_itl_ms",
+        type=float,
+        default=None,
+        help=("Optional ITL (TPOT) SLO in ms for --e2e_sweep. The modeled ITL "
+              "is uncalibrated; confirm feasibility with a measured cell."),
+    )
+    p.add_argument(
         "--allow_hlo_mismatch",
         action="store_true",
         help=("Warn instead of failing when compiled HLO collectives fail "
@@ -246,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
             min_tp=args.min_tp,
             gpu_memory_utilization=gpu_mem,
             max_num_seqs=args.max_num_seqs or None,
+            max_ttft_ms=args.max_ttft_ms,
+            max_itl_ms=args.max_itl_ms,
         )
         print(e2e_format.format_e2e_sweep(report))
         _write_json(args.json_out, report.to_dict())
