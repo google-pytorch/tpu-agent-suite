@@ -261,8 +261,9 @@ key.
 - **`SERVER_PORT`** (default 8000) builds `${EVAL_BASE_URL}`, so `--port` in the server command
   must match it.
 - **Server environment goes in the server command**: `export A=1 B=2 && vllm serve …`. The recipe
-  defaults `VLLM_ENGINE_READY_TIMEOUT_S=3600`, `VLLM_ENGINE_ITERATION_TIMEOUT_S=1800` and
-  `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=1800` (matching `serve_vllm.sh`); any value exported in the
+  defaults `VLLM_ENGINE_READY_TIMEOUT_S=3600`, `VLLM_ENGINE_ITERATION_TIMEOUT_S=1800`,
+  `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=1800`, and `VLLM_HTTP_TIMEOUT_KEEP_ALIVE=120`
+  (matching `serve_vllm.sh`); any value exported in the
   server command overrides them. That is how `VLLM_ENGINE_READY_TIMEOUT_S=9600` is set; raise
   `SERVER_WAIT_TIMEOUT_S` (default 3600) to match, or the recipe stops waiting first.
 - **`EVAL_CMD` is run verbatim**, nothing appended. It must mention `base_url`, or the recipe

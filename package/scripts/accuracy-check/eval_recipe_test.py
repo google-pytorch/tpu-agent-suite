@@ -28,7 +28,8 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       "eval_recipe.sh")
 TIMEOUT_ENVS = ("VLLM_ENGINE_READY_TIMEOUT_S",
                 "VLLM_ENGINE_ITERATION_TIMEOUT_S",
-                "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS")
+                "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS",
+                "VLLM_HTTP_TIMEOUT_KEEP_ALIVE")
 
 FAKE_SERVER_PY = textwrap.dedent("""\
     import http.server
@@ -46,6 +47,7 @@ FAKE_SERVER_PY = textwrap.dedent("""\
             "VLLM_ENGINE_READY_TIMEOUT_S",
             "VLLM_ENGINE_ITERATION_TIMEOUT_S",
             "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS",
+            "VLLM_HTTP_TIMEOUT_KEEP_ALIVE",
             "TORCH_DEVICE_BACKEND_AUTOLOAD",
         ):
             fh.write(f"{key}={os.environ.get(key, '')}\\n")
@@ -253,6 +255,7 @@ class EvalRecipeTest(unittest.TestCase):
         self.assertEqual(recorded["VLLM_ENGINE_ITERATION_TIMEOUT_S"], "1800")
         self.assertEqual(recorded["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"],
                          "1800")
+        self.assertEqual(recorded["VLLM_HTTP_TIMEOUT_KEEP_ALIVE"], "120")
         self.assertEqual(recorded["TORCH_DEVICE_BACKEND_AUTOLOAD"], "")
         self.assertEqual(eval_env["TORCH_DEVICE_BACKEND_AUTOLOAD"], "0")
         self.assertEqual(eval_env["HF_DATASETS_OFFLINE"], "")
@@ -281,6 +284,7 @@ class EvalRecipeTest(unittest.TestCase):
             cwd=work,
             env=self._base_env({
                 "VLLM_ENGINE_READY_TIMEOUT_S": "9600",
+                "VLLM_HTTP_TIMEOUT_KEEP_ALIVE": "300",
                 "TORCH_DEVICE_BACKEND_AUTOLOAD": "1",
             }),
             text=True,
@@ -298,6 +302,7 @@ class EvalRecipeTest(unittest.TestCase):
             eval_env = dict(line.strip().split("=", 1) for line in fh
                             if "=" in line)
         self.assertEqual(recorded["VLLM_ENGINE_READY_TIMEOUT_S"], "9600")
+        self.assertEqual(recorded["VLLM_HTTP_TIMEOUT_KEEP_ALIVE"], "300")
         self.assertEqual(recorded["TORCH_DEVICE_BACKEND_AUTOLOAD"], "1")
         self.assertEqual(eval_env["TORCH_DEVICE_BACKEND_AUTOLOAD"], "0")
 

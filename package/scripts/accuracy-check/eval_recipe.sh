@@ -293,10 +293,13 @@ fi
 # vLLM's 600 s engine-ready / 60 s iteration / 300 s execute-model defaults
 # kill large-model TPU compiles before /health answers (same defaults as
 # serve_vllm.sh; any value the caller exported or puts in vllm_server_cmd.txt
-# still wins).
+# still wins). The HTTP keep-alive matches serve_vllm.sh too: above the eval
+# client's 60 s pooled keep-alive (uvicorn defaults to 5 s), so a burst does
+# not reuse a socket the server already closed.
 export VLLM_ENGINE_READY_TIMEOUT_S="${VLLM_ENGINE_READY_TIMEOUT_S:-3600}"
 export VLLM_ENGINE_ITERATION_TIMEOUT_S="${VLLM_ENGINE_ITERATION_TIMEOUT_S:-1800}"
 export VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS="${VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS:-1800}"
+export VLLM_HTTP_TIMEOUT_KEEP_ALIVE="${VLLM_HTTP_TIMEOUT_KEEP_ALIVE:-120}"
 
 if is_worker; then
   echo "eval_recipe: worker host ${WORKER_ID}/${NUM_HOSTS} (leader ${HEAD_HOST}, coord port ${EVAL_COORD_PORT})"

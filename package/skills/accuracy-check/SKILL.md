@@ -125,8 +125,9 @@ Two more parameters matter when porting a command from a dedicated recipe:
   8000 (passing `SERVER_PORT=47903` would have worked equally).
 - **Server environment** — put it in the server command: `export A=1 B=2 && vllm serve …` inside
   `VLLM_SERVER_CMD`. That has no limit on spaces in a value (`LIBTPU_INIT_ARGS`). The recipe
-  defaults `VLLM_ENGINE_READY_TIMEOUT_S=3600`, `VLLM_ENGINE_ITERATION_TIMEOUT_S=1800` and
-  `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=1800` (matching `serve_vllm.sh`); any value exported in the
+  defaults `VLLM_ENGINE_READY_TIMEOUT_S=3600`, `VLLM_ENGINE_ITERATION_TIMEOUT_S=1800`,
+  `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=1800`, and `VLLM_HTTP_TIMEOUT_KEEP_ALIVE=120`
+  (matching `serve_vllm.sh`); any value exported in the
   server command overrides them. An `export` there is how `VLLM_ENGINE_READY_TIMEOUT_S=9600` is
   set. When you raise it, raise the recipe's `SERVER_WAIT_TIMEOUT_S` (default 3600) to match, or
   the recipe stops waiting first.
