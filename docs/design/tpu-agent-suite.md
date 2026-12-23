@@ -1,6 +1,6 @@
 # TPU agent suite
 
-> **Design:** [Overview](README.md) · [Package](package.md) · [Framework](framework.md) · [Runtime](runtime.md) · **TPU agent suite**
+> **Design:** [Overview](README.md) · [Package](package.md) · [Package format](package-format.md) · [Framework](framework.md) · [Installer](installer.md) · [Runtime](runtime.md) · [Enforcement](enforcement.md) · **TPU agent suite**
 
 The TPU agent suite is the package in `package/`, released as
 `tpu-agent-suite`. A user starts with one skill, `tpu-agent`, for all TPU
@@ -11,17 +11,12 @@ questions with a citation.
 ## In one minute
 
 - The package releases skills, and a user can start any of them. For TPU work
-  the one to start is `tpu-agent`: it can read and write files and ask the
-  user questions, triages workload intent before query understanding (answering
-  unsupported training or workload-reliability asks with a coming-soon notice,
-  or asking when the workload is unclear), and routes supported requests to a
-  specialist rather than doing the work itself, because a router that runs
-  workloads tends to do the work instead of delegating. Its prompt limits its
-  shell access to checking the TPU and environment before routing (query
-  understanding). A
+  the one to start is `tpu-agent`. It triages the request (answering asks the
+  suite does not serve yet, such as training, with a coming-soon notice) and
+  routes supported work to a specialist rather than doing it itself, because a
+  router that runs workloads tends to do the work instead of delegating. A
   second skill, `tpu-agent-export-trajectory`, saves a session for later
-  diagnosis. Behind tpu-agent sit specialist agents. [The specialists](#the-specialists)
-  lists them and what each one does.
+  diagnosis.
 - Nobody yet knows the best way to build these agents. So we build competing
   versions side by side and let evals decide which one ships.
 - A tenet for every agent we develop: the performance numbers it claims come
@@ -36,6 +31,7 @@ questions with a citation.
   service.
 - **Write and tune kernels:** turn one computation, given as JAX, PyTorch or a
   written description, into a fast Pallas kernel.
+- **Optimize a served model** end to end (the hill-climb, today for vLLM).
 - **Profile** a workload with XProf and report exactly the metrics asked for.
 - **Answer** questions about TPU hardware and software, citing a public URL.
 - **Work in any supported harness** the user already has: Claude Code, Codex,
@@ -43,14 +39,18 @@ questions with a citation.
 
 ## The specialists
 
-| Specialist | What it does | How it works |
-| --- | --- | --- |
-| tpu-model-onboarding | The onboarding workflow: check the hardware, find candidate models, run preflight checks, benchmark or deploy, and report. | Follows a fixed checklist. Each step's details live in a reference. For vLLM, it prepares the deployment and `tpu-agent` sends the serving and benchmarking to `tpu-serving-bench`. |
-| tpu-unwiring | Replaces CUDA-only code in a model with native PyTorch, and proves the patch works by running it. | Patches, runs and fixes until the model runs. |
-| tpu-serving-bench | Serves, benchmarks, accuracy-checks, and stops vLLM servers across compute backends. Accuracy checks(MMLU-Pro), multi-arm patched requests, and any arm that specifies a container image, a `vllm_torchtpu` git ref or a hill-climb candidate need an `isolated_container_jobs` backend such as `gke_job`. | Runs deterministic arm sweeps and delegates server trace capture to `tpu-diagnostics`. |
-| tpu-kernel-development | Converts one computation into a fast Pallas kernel. | Coordinates `analyze-cuda-reference` and `kernel-worker` over a fixed iteration budget, keeping state on disk. |
-| tpu-diagnostics | Captures and reads XProf traces. | Returns exactly the metrics requested. |
-| tpu-knowledge-base | Answers a factual question with a citation. | Looks the question up in an index of public sources, fetches one page, and returns its URL. |
+Each agent's `description` in
+[`package/agents/`](../../package/agents/) is the authoritative summary.
+
+| Specialist | What it does |
+| --- | --- |
+| tpu-model-onboarding | Onboards a model: checks hardware, finds candidates, runs preflight, benchmarks or deploys. Uses tpu-unwiring to replace CUDA-only code. |
+| tpu-serving-bench | Serves, benchmarks, accuracy-checks and stops vLLM servers. |
+| tpu-kernel-development | Turns one computation into a fast Pallas kernel, over a fixed iteration budget. |
+| tpu-diagnostics | Captures and reads XProf traces; returns exactly the metrics requested. |
+| tpu-knowledge-base | Answers a factual question with a citation from its index. |
+| tpu-sharding | Proposes a model's mesh, layout and serving settings. |
+| tpu-roofline, tpu-performance-optimization, tpu-forward-bench, tpu-pallas, tpu-code-arm, tpu-critical-review, tpu-code-stack | The hill-climb: price roofline floors, rank gaps, microbenchmark, test kernel and code hypotheses as commits, review claims, and manage the git stack. |
 
 ## The principle: build more than one, measure, ship the best
 
@@ -74,15 +74,13 @@ questions with a citation.
 
 Every claim the agents make about TPUs must cite something a reader can check.
 
-- **tpu-knowledge-base ships with every install.** Its index maps keywords to
-  public URLs, along with the prompts and templates it uses to answer. The
-  index and cached pages live under `data/tpu-knowledge-base/`. A memory block
-  tells every session doing the suite's work to ask tpu-knowledge-base for TPU
-  facts rather than answer from memory.
-- **The citation comes from a live fetch.** tpu-knowledge-base fetches one page
-  during the session and cites that URL. The failure it exists to prevent is a
-  URL the model recalls from memory without fetching it, which may be wrong or
-  may not exist.
+- **tpu-knowledge-base ships with every install.** Its index, under
+  `data/tpu-knowledge-base/`, maps keywords to public URLs (fetched and
+  summarised on first lookup, then cached) or to pages we wrote for knowledge
+  with no citable URL. A memory block tells every session doing the suite's
+  work to ask it for TPU facts rather than answer from memory.
+- **The citation comes from the index.** The failure it exists to prevent is a
+  URL the model recalls from memory, which may be wrong or may not exist.
 - **Some reference pages ship directly.** Model onboarding recipes, Pallas
   kernel guides, tuning heuristics, and step-by-step agent procedures live
   under `references/` so agents can read them in full.
@@ -95,9 +93,8 @@ Every claim the agents make about TPUs must cite something a reader can check.
 
 - **The user sees one assistant.** If a user has to learn a specialist's name
   to get work done, that is a bug.
-- **Claimed performance numbers come from real TPU runs.** This is the tenet
-  every agent is written to. An agent that cannot produce a number on a real
-  TPU says so and stops, rather than reporting one it did not measure.
+- **Claimed performance numbers come from real TPU runs** (the tenet above).
+  An agent that cannot measure a number says so and stops.
 - **Measured values are kept apart from estimates.** tpu-diagnostics reports
   values the profiler measured, and values computed from those measurements
   together with the formula. A metric that no tool measures comes back as
@@ -115,8 +112,9 @@ Every claim the agents make about TPUs must cite something a reader can check.
   agent claims.
 - **Eval configs pair the package with a control arm,** on Claude Code,
   Antigravity, and Codex, both locally and on GKE.
-- **Pull requests that change the package or the eval configs run smoke
-  checks** on Claude Code and Antigravity with a small set of tasks.
+- **Pull requests that change the package, the framework or the eval runner and
+  configs run smoke checks** on Claude Code and Antigravity with a small set of
+  tasks.
 - **Package CI** runs `verify`, `lint`, a build for every harness, the package
   tests, and the knowledge base validator.
 - **Leaderboard** shows the performance on an eval dataset over a period of

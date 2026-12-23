@@ -1,11 +1,12 @@
 # Framework: from package to running agents
 
-> **Design:** [Overview](README.md) · [Package](package.md) · **Framework** · [Runtime](runtime.md) · [TPU agent suite](tpu-agent-suite.md)
+> **Design:** [Overview](README.md) · [Package](package.md) · [Package format](package-format.md) · **Framework** · [Installer](installer.md) · [Runtime](runtime.md) · [Enforcement](enforcement.md) · [TPU agent suite](tpu-agent-suite.md)
 
 The framework lives in `framework/`. It allows us to develop agents that
 can run on multiple harnesses: it checks that a package is consistent, builds
 it for each harness, installs it in a way that can be cleanly undone, and
-enforces the package's contracts while its agents run.
+enforces the package's contracts while its agents run. Installing a build,
+and the harnesses it targets, are in [Installer](installer.md).
 
 ## In one minute
 
@@ -124,50 +125,6 @@ it declares it, or when it leaves `services` out and has a shell
 prompt, or a reference of an agent with a shell, that runs
 `{{runtime}} compute` in a code block without using compute.
 
-## Installer
-
-Packages can be installed either as **zero-repo native plugins**
-(`installer.py install-plugin` or a harness marketplace, writing nothing into
-the user's Git repository and automatically provisioning a managed Python
-`>=3.12` host environment via `plugin_env.py`) or via pinned workspace/user
-installs (`installer.py install`):
-
-- **Native plugin mode (`install-plugin` / marketplace).** Skills, agents,
-  marketplace metadata, and `${CLAUDE_PLUGIN_ROOT}` / `${PLUGIN_ROOT}` hooks
-  stay self-contained inside the plugin bundle; on first
-  hook entry (`plugin_env.ensure_plugin_seeded`), the runtime links
-  `~/.tpu-agent-suite/packages/<name>@<version>` to the plugin root and seeds
-  `~/.tpu-agent-suite/environment.json`.
-- **Two `installer.py install` scopes (deprecated in `v0.8.0`; scheduled for removal in `v0.9.0`).** `project` installs into a single workspace. `user` installs
-  into the harness's home directory, so the agents are available in every
-  project.
-- **Three locations.** Skills, agents and hooks go into the harness's
-  directory. If it is a `project` installation, then environment.json and
-  ownership.json go into the workspace directory. Everything they read or run
-  goes into the central directory, which holds one copy of each version and
-  counts how many workspaces use it. If it is a `user` installation, then
-  environment.json and ownership.json also go into the central directory.
-- **One package per workspace.** environment.json and ownership.json sit
-  directly in `.tpu-agent-suite/`, so a workspace (or the user scope) holds one
-  package. Installing a different one fails until the first is uninstalled.
-- **Uninstalls from the central store.** Each version's
-  `framework/installer.py` is copied into its central directory, so an install can be removed without the
-  distribution it came from. The ledger names the package and version.
-- **Asks nothing.** The installer checks only the harness version and Python
-  packages on the user's machine. Compute is set up and checked by the first
-  session (the `compute-setup` guide, through
-  `runtime compute setup plan|apply|verify`).
-- **Merges, never replaces.** Changes to the harness's config files only add
-  entries (merging list-valued JSON settings such as `permissions.deny` by
-  union). If an entry would conflict with an existing setting, the install stops
-  with an error.
-- **Exact uninstall.** `ownership.json` records every file, config key and
-  memory block the installer added. Uninstalling removes exactly those, and
-  leaves anything the user edited alone.
-  Its header (`ledger_schema`, package, version) never changes shape; only
-  an installer that knows `ledger_schema` reads the rest, and uninstall goes
-  to the installed version's own installer.
-
 ## Runtime
 
 `runtime.py` ships inside every build, so an installed workspace never needs a
@@ -175,39 +132,10 @@ copy of the framework's source. It dispatches hooks, creates the run for each
 session, checks every request and result against its schema, runs workloads on
 the configured compute backend, and exports a session's trajectory. [Runtime](runtime.md) describes each of these.
 
-## Harness targets
-
-A harness is supported when the framework can build for it and the package's
-`package.release.json` declares a range of versions for it, under
-`compatibility_targets`. The ranges change with each harness release, so they
-are kept there rather than repeated here.
-
-| Harness | Agent file format | Delegation tool | Config the installer writes |
-| --- | --- | --- | --- |
-| Claude Code | `agents/<name>.md` | `Agent` | `.claude/settings.json`, `.claude/hooks.json` |
-| Codex | `agents/<name>.toml` | `spawn_agent`, `collaborationspawn_agent` | `.codex/config.toml`, `.codex/hooks.json` |
-| Antigravity | `agents/<name>.md` | `invoke_subagent` | `.agents/hooks.json`, `.agents/plugin.json` (`~/.gemini/config/` at user scope; no path pre-authorization setting) |
-
-- Tool names and hook event names for each harness live in two tables,
-  `tool-mappings.json` and `event-mappings.json`. Each harness has one
-  adaptor package under `framework/harnesses/`; a test keeps the adaptors
-  and the tables naming the same harnesses.
-- Each adaptor also declares what its harness can do, in its `__init__.py`.
-  [`Capabilities`](../../framework/harnesses/base.py) lists the fields and
-  what each one means.
-
 ## Guarantees
 
-The framework promises the following. Some of them depend on what the
-harness supports, and those only apply where the harness has that
-capability. Each harness lists its capabilities in
-`framework/harnesses/<harness>/__init__.py`.
-
-- **Contracts are generated.** The execution contract in every prompt is
-  written from frontmatter, and an agent's `tools` are enforced as an upper
-  bound.
-- **Installs are reversible.** The install record lists every change, and
-  uninstalling reverses exactly those changes.
-- **The runtime is self-contained.** Every build carries its own copy.
-- **Extensions are additions, not rewrites.** A new compute driver, harness
-  mapping, built-in hook or lint check is one new entry.
+Beyond the per-stage guarantees above (which apply only where the harness has
+the capability; see each `framework/harnesses/<harness>/__init__.py`), an
+agent's `tools` are enforced as an upper bound, every build carries its own
+runtime, and extensions are additions rather than rewrites: a new compute
+driver, harness mapping, built-in hook or lint check is one new entry.

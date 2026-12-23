@@ -363,15 +363,16 @@ if __name__ == "__main__":
 
 ### Units, frontmatter and layout
 
-What each kind of unit is, what its frontmatter declares, how the compiler
-discovers units from the released skills, and where each one lives before
-and after install: [Package](../docs/design/package.md).
+What each kind of unit is and where each one lives before and after install:
+[Package](../docs/design/package.md). What its frontmatter declares and how
+the compiler discovers units from the released skills:
+[Package format](../docs/design/package-format.md).
 
 ---
 
 ### 4. Installation & Uninstallation (`installer.py`)
 
-For full end-user install (`install-plugin` native user-level plugins and legacy `install` workspace installs), upgrade, headless CI, workspace memory (`CLAUDE.md` / `AGENTS.md`), and uninstall instructions, see **[`docs/install.md`](../docs/install.md)** and **[`docs/design/framework.md#installer`](../docs/design/framework.md#installer)**.
+For full end-user install (`install-plugin` native user-level plugins and legacy `install` workspace installs), upgrade, headless CI, workspace memory (`CLAUDE.md` / `AGENTS.md`), and uninstall instructions, see **[`docs/install.md`](../docs/install.md)** and **[`docs/design/installer.md`](../docs/design/installer.md)**.
 
 CLI reference summary:
 

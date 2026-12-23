@@ -8,7 +8,7 @@ eval dataset. External pull requests are not accepted at this time (see
 
 Reference material this guide points into:
 
-- [`docs/design/`](design/README.md): how the framework and the suite are designed; [Package](design/package.md) covers the unit kinds, frontmatter and tokens.
+- [`docs/design/`](design/README.md): how the framework and the suite are designed; [Package](design/package.md) covers the unit kinds and [Package format](design/package-format.md) their frontmatter and tokens.
 - [`README.md`](../README.md): package/framework layout, harness matrix, install walkthrough.
 - [`framework/README.md`](../framework/README.md): compiler, installer, hooks, runtime reference.
 - [`package/README.md`](../package/README.md): the full guide to converting an existing skill into a TPU agent suite package.
@@ -21,8 +21,8 @@ Reference material this guide points into:
 These apply to every change merged to `main`.
 
 1. **New prose units follow the package format.** A new agent, skill or
-   reference carries the frontmatter that [Package](design/package.md)
-   defines. A skill is listed under `skills` or `add_skills` in the manifest
+   reference carries the frontmatter that
+   [Package format](design/package-format.md) defines. A skill is listed under `skills` or `add_skills` in the manifest
    that ships it. Agents and references are not listed: the compiler finds
    them through the `delegates` and `references` frontmatter of the units
    that use them.
@@ -313,7 +313,7 @@ Adding one agent to a domain that already exists:
    `<work>/...`, or `workspace/...` (for example `` `<workspace>/scripts/train.py` ``
    — `./...` passes `verify`, whereas inline backticked `` `./config.json` ``
    still trips `lint`'s `bare-paths` check). The full list is in
-   [Tokens](design/package.md#tokens).
+   [Tokens](design/package-format.md#tokens).
 
    Don't write generic compute instructions (`run` vs. `submit`, job
    wait/logs/artifacts) or session-journal instructions. The compiler adds

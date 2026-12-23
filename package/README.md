@@ -7,8 +7,9 @@ Its worked examples start from a skill written for Antigravity (AGY) before
 the framework existed; the same steps apply to a skill from any harness.
 The design it follows is in [`docs/design/`](../docs/design/README.md):
 
-- [Package](../docs/design/package.md): the package layout by kind, what each
-  unit's frontmatter declares, tokens, and how the compiler discovers units.
+- [Package](../docs/design/package.md): the package layout by kind.
+- [Package format](../docs/design/package-format.md): what each unit's frontmatter
+  declares, tokens, and how the compiler discovers units.
 - [TPU agent suite](../docs/design/tpu-agent-suite.md): what each specialist
   owns, and why `tpu-agent` routes while `tpu-performance-optimization` drives.
 

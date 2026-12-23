@@ -1,6 +1,6 @@
 # Design
 
-> **Design:** **Overview** · [Package](package.md) · [Framework](framework.md) · [Runtime](runtime.md) · [TPU agent suite](tpu-agent-suite.md)
+> **Design:** **Overview** · [Package](package.md) · [Package format](package-format.md) · [Framework](framework.md) · [Installer](installer.md) · [Runtime](runtime.md) · [Enforcement](enforcement.md) · [TPU agent suite](tpu-agent-suite.md)
 
 This repository has three parts: a **framework** that allows us to develop
 agents that can run on multiple harnesses, a **package** of TPU agents built
@@ -19,11 +19,17 @@ better starting point.
 
 1. **[Package](package.md)** describes
    the kinds of file a package is made of and when to use each one.
-2. **[Framework](framework.md)** follows a package from source to running
+2. **[Package format](package-format.md)** describes how each of them declares
+   what it needs: frontmatter, tokens, the release manifest and dependencies.
+3. **[Framework](framework.md)** follows a package from source to running
    agents, and explains what each stage checks.
-3. **[Runtime](runtime.md)** describes the part of the framework that ships to
-   the user's machine: hooks, runs, compute and trajectory export.
-4. **[TPU agent suite](tpu-agent-suite.md)** describes what the package does
+4. **[Installer](installer.md)** describes how a build is installed, and the
+   harnesses it targets.
+5. **[Runtime](runtime.md)** describes the part of the framework that ships to
+   the user's machine: runs, compute and trajectory export.
+6. **[Enforcement](enforcement.md)** describes the hooks and the contract
+   checks the runtime applies while agents work.
+7. **[TPU agent suite](tpu-agent-suite.md)** describes what the package does
    and why it is organized the way it is.
 
 ## Terms
@@ -95,12 +101,7 @@ The central directory, shared by every workspace:
 │   ├── items/                     delegated work: items.json, and events.jsonl with one record per write
 │   └── artifacts/                 everything the session's agents produced
 ├── runs/jobs/<job_id>/            the record and log of each compute job
-├── campaigns/                     protected hillclimber state (denied to agents where the harness supports path rules)
-│   ├── campaign.db                the SQLite coordination store across campaigns
-│   ├── logs/events_unscoped.jsonl rejections before a campaign is resolved
-│   ├── <campaign_id>/             each campaign's detached bare git repo, sealed scripts, sweeps, and logs/events.jsonl
-│   ├── sealed_jobs/<job_id>/      jobs runtime.py hc submitted: their record, log, and write-once sealed/ outputs
-│   └── runs/<run_id>/             per-run active_campaign_id pointers
+├── campaigns/                     protected hillclimber state (layout in framework/hc/README.md)
 ├── sessions/<session_id>.json     which run each session used, and the context its hooks cached
 ├── sessions/workspaces/<hash>/    each workspace's `current_run_id` when installed as a zero-repo native plugin
 ├── plugins/<harness>/<name>/      installed native plugin bundles (Antigravity uses `~/.gemini/config/plugins/`)
