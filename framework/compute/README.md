@@ -458,9 +458,14 @@ file, or writes one the caller needs, declares them:
   its creation (usually a WorkloadPriorityClass the cluster does not
   define). A Workload deactivated by a cluster time-limit controller
   (`quota-system/eviction-reason`) is `FAILED` with the controller's message
-  and `eviction_reason`, and kept so `job logs` still works. If the Workloads
-  cannot be read -- no Kueue CRD, no right to list
-  them -- the Job stays `PENDING` and the wait runs its course.
+  and `eviction_reason`, and kept so `job logs` still works. Any other
+  deactivated Workload (`spec.active=false`) stays `PENDING` (bounded by the
+  caller's wait timeout) unless it carries an explicit terminal Kueue
+  reason (`AdmissionChecksRejected`, `RequeuingLimitExceeded`,
+  `MaximumExecutionTimeExceeded`, `DeactivatedDueTo*`, or an AdmissionCheck /
+  re-queuing rejection) or a `QuotaReserved` refusal. If the Workloads cannot
+  be read -- no Kueue CRD, no right to list them -- the Job stays `PENDING` and
+  the wait runs its course.
 - On `gke_job`, `compute run` automatically retries spot node shutdowns /
   preemptions (exit 143, `NodeShutdown`, `Preempted`, or `imminent node
   shutdown`) up to 3 times with backoff (`10s`, `20s`, `40s`) inside the same

@@ -503,6 +503,78 @@ class TestGkeJobKueue(GkeJobLifecycleBase):
                 self.assertIn(said, result.error)
                 self.assertIsNone(fake.find("delete job"))
 
+    def test_transient_deactivation_stays_pending_and_terminal_fails(self):
+        transient = {
+            "bare":
+            self._workload(active=False),
+            "generic evicted":
+            self._workload(self._cond("Evicted", "Deactivated",
+                                      "The workload is deactivated"),
+                           active=False),
+            "deactivation target":
+            self._workload(self._cond("DeactivationTarget", "Deactivated",
+                                      "controller pause"),
+                           active=False),
+            "stale evicted false":
+            self._workload(self._cond("Evicted",
+                                      "AdmissionChecksRejected",
+                                      "rejected",
+                                      status="False"),
+                           active=False),
+            "stale deactivation target false":
+            self._workload(self._cond("DeactivationTarget",
+                                      "RequeuingLimitExceeded",
+                                      "too many",
+                                      status="False"),
+                           active=False),
+        }
+        for case, workload in transient.items():
+            with self.subTest(transient=case), job_store():
+                fake = self._kueue(workload)
+                result = self.status(fake)
+                self.assertEqual(result.status, "PENDING")
+                self.assertEqual(result.details["pending_reason"],
+                                 base.PENDING_QUEUED)
+                self.assertEqual(result.details["kueue_reason"], "Deactivated")
+                self.assertIn(
+                    "Job is suspended: the cluster admits work through a queue",
+                    result.error)
+                self.assertIsNone(fake.find("delete job run-1"))
+
+        terminal = {
+            "reason":
+            self._workload(self._cond("DeactivationTarget",
+                                      "RequeuingLimitExceeded",
+                                      "too many requeues"),
+                           active=False),
+            "message":
+            self._workload(self._cond("Evicted", "Deactivated",
+                                      "exceeded re-queuing retries"),
+                           active=False),
+            "quota refusal":
+            self._workload(self._cond("QuotaReserved", "ExceedsMaxQuota",
+                                      "request > max", "False"),
+                           active=False),
+        }
+        for case, workload in terminal.items():
+            with self.subTest(terminal=case), job_store():
+                fake = self._kueue(workload)
+                result = self.status(fake)
+                self.assertEqual(result.status, "FAILED")
+                self.assertTrue(result.details["never_started"])
+                self.assertIsNotNone(fake.find("delete job run-1"))
+
+        held_deact = self._workload(self._cond("QuotaReserved", "Inadmissible",
+                                               "ClusterQueue cq is inactive",
+                                               "False"),
+                                    active=False)
+        with job_store():
+            fake = self._kueue(held_deact,
+                               **{"queues.kueue": self._queue("Stopped")})
+            result = self.status(fake)
+            self.assertEqual(result.status, "PENDING")
+            self.assertEqual(result.details["kueue_reason"], "Stopped")
+
     def test_no_workload_after_the_grace_period_fails_the_job(self):
         """Kueue makes no Workload for a Job naming an unknown priority class.
 

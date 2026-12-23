@@ -210,12 +210,19 @@ def _live_status(kube: Kubectl,
             ), True)
         details["suspended"] = True
         details["pending_reason"] = base.PENDING_QUEUED
-        error = ("Kueue preempted the Job to make room for another "
-                 "workload and requeued it; it runs again when quota "
-                 "frees up." if kueue.get("kueue_reason") == "Preempted" else
-                 "Job is suspended: the cluster admits work through "
-                 "a queue and has not admitted this one. Free chips, not "
-                 "configuration, is the usual cause.")
+        if kueue.get("kueue_reason") == "Preempted":
+            error = ("Kueue preempted the Job to make room for another "
+                     "workload and requeued it; it runs again when quota "
+                     "frees up.")
+        elif kueue.get("kueue_reason") == "Deactivated":
+            error = ("Job is suspended: the cluster admits work through "
+                     "a queue. Kueue deactivated this Job's Workload without "
+                     "a terminal reason; it stays PENDING until reactivated "
+                     "or the caller's wait times out.")
+        else:
+            error = ("Job is suspended: the cluster admits work through "
+                     "a queue and has not admitted this one. Free chips, not "
+                     "configuration, is the usual cause.")
         if kueue.get("kueue_message"):
             error += f" Kueue says: {kueue['kueue_message']}"
         return (base.AsynchronousExecutionResult(

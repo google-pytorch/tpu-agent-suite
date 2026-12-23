@@ -51,6 +51,15 @@ EVICTION_REASON_ANNOTATION = "quota-system/eviction-reason"
 EVICTION_MESSAGE_ANNOTATION = "quota-system/eviction-message"
 EVICTED_AT_ANNOTATION = "quota-system/evicted-at"
 FINISHED_GC_REASON = "finished-gc"
+# Explicit terminal Kueue rejection tokens on a deactivated Workload. Generic
+# `Deactivated` / `InactiveWorkload` and bare `DeactivationTarget=True` stay
+# PENDING because cluster controllers briefly deactivate queued Workloads.
+PERMANENT_DEACTIVATION_RE = re.compile(
+    r"\b(?:AdmissionChecksRejected|RequeuingLimitExceeded|"
+    r"MaximumExecutionTimeExceeded|"
+    r"DeactivatedDueTo(?:RequeuingLimitExceeded|"
+    r"MaximumExecutionTimeExceeded|AdmissionCheck))\b"
+    r"|by an AdmissionCheck|re-queuing retries")
 
 
 def _time_limit_stop(workload: dict[str, Any]) -> dict[str, str] | None:
@@ -68,13 +77,44 @@ def _time_limit_stop(workload: dict[str, Any]) -> dict[str, str] | None:
     return stop
 
 
+def _permanent_deactivation(
+        conditions: dict[str, dict[str, Any]]) -> tuple[str, str] | None:
+    """Return `(reason, message)` only on an explicit permanent Kueue token."""
+    for kind in ("DeactivationTarget", "Evicted", "Requeued", "QuotaReserved",
+                 "Admitted"):
+        cond = conditions.get(kind) or {}
+        if kind == "Evicted" and cond.get("status") == "False":
+            continue
+        if kind == "DeactivationTarget" and cond.get("status") != "True":
+            continue
+        reason = cond.get("reason") or ""
+        message = cond.get("message") or ""
+        if PERMANENT_DEACTIVATION_RE.search(f"{reason} {message}"):
+            return reason or "Deactivated", (
+                message or f"Kueue deactivated the Workload ({reason}).")
+    return None
+
+
+def _quota_refusal(
+        conditions: dict[str, dict[str, Any]]) -> tuple[str, str] | None:
+    """Return `(reason, message)` if `QuotaReserved=False` is a refusal."""
+    reserved = conditions.get("QuotaReserved") or {}
+    if reserved.get("status") != "False":
+        return None
+    reason = reserved.get("reason") or ""
+    message = reserved.get("message") or ""
+    if reason in KUEUE_REFUSALS or KUEUE_QUEUE_PROBLEM.search(message):
+        return reason or "Inadmissible", message or reason
+    return None
+
+
 def _workload_verdict(
         workload: dict[str, Any]) -> tuple[bool, str, str] | None:
     """(refused, reason, message) for a Workload Kueue has not admitted.
 
     Refused means Kueue will never admit it as written. Not refused means
-    waiting for quota or requeued after preemption. None means admitted
-    or not yet looked at.
+    waiting for quota, requeued after preemption, or deactivated without a
+    terminal rejection reason. None means admitted or not yet looked at.
     """
     conditions = {
         cond.get("type"): cond
@@ -87,28 +127,33 @@ def _workload_verdict(
                 or "Finished", finished.get("message")
                 or "Kueue finished the Workload without admitting it.")
     if workload.get("spec", {}).get("active") is False:
-        # Kueue won't requeue it until reactivated. The cause decides which
-        # condition explains it.
-        for kind in ("DeactivationTarget", "Evicted", "Requeued"):
+        permanent = _permanent_deactivation(conditions)
+        if permanent is not None:
+            return True, permanent[0], permanent[1]
+        refusal = _quota_refusal(conditions)
+        if refusal is not None:
+            return True, refusal[0], refusal[1]
+        for kind in ("DeactivationTarget", "Evicted", "Requeued",
+                     "QuotaReserved"):
             cond = conditions.get(kind) or {}
             if cond.get("message"):
-                return (True, cond.get("reason")
-                        or "Deactivated", cond["message"])
-        return True, "Deactivated", "Kueue deactivated the Workload."
+                return False, "Deactivated", cond["message"]
+        return False, "Deactivated", "The workload is deactivated."
     # Older Kueue records preemption only as the eviction's reason.
     for kind in ("Preempted", "Evicted"):
         cond = conditions.get(kind) or {}
         if cond.get("status") == "True" and "Preempted" in (
                 kind, cond.get("reason")):
             return False, "Preempted", cond.get("message") or "Preempted."
+    refusal = _quota_refusal(conditions)
+    if refusal is not None:
+        return True, refusal[0], refusal[1]
     reserved = conditions.get("QuotaReserved") or {}
     if reserved.get("status") != "False":
         return None
-    reason = reserved.get("reason") or ""
     message = reserved.get("message") or ""
-    if reason in KUEUE_REFUSALS or KUEUE_QUEUE_PROBLEM.search(message):
-        return True, reason or "Inadmissible", message or reason
-    return (False, reason or "Pending", message) if message else None
+    return (False, reserved.get("reason") or "Pending",
+            message) if message else None
 
 
 def _event_time(event: dict[str, Any]) -> float:
