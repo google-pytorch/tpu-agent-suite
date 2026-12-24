@@ -118,9 +118,10 @@ def hook_allowed_skill_tools(manifest: dict[str, Any],
     }
 
 
-_PLUGIN_ROOT_PROBES = {
-    "codex": ("${PLUGIN_ROOT:-}", ".codex-plugin/plugin.json"),
-    "antigravity": ("${PLUGIN_ROOT:-}", "plugin.json"),
+_PLUGIN_ROOT_ENV_VARS = {
+    "claude-code": "CLAUDE_PLUGIN_ROOT",
+    "codex": "PLUGIN_ROOT",
+    "antigravity": "PLUGIN_ROOT",
 }
 
 
@@ -129,16 +130,9 @@ def _runtime_invocation_prefix(harness: str, pkg_tag: str,
     """Return the shell prefix invoking `framework/runtime.py` for `harness`."""
     if plugin_mode:
         fallback = f"$HOME/{paths.CENTRAL_PACKAGES_PREFIX}/{pkg_tag}"
-        if harness == "claude-code":
+        if (env_var := _PLUGIN_ROOT_ENV_VARS.get(harness)) is not None:
             return (
-                f'python3 "${{CLAUDE_PLUGIN_ROOT:-{fallback}}}/framework/runtime.py"'
-            )
-        if (probe := _PLUGIN_ROOT_PROBES.get(harness)) is not None:
-            env_expr, manifest_rel = probe
-            return (
-                f'_tas_r="{env_expr}"; '
-                f'[ -z "$_tas_r" ] && [ -f {manifest_rel} ] && [ -f framework/runtime.py ] && _tas_r="."; '
-                f'python3 "${{_tas_r:-{fallback}}}/framework/runtime.py"')
+                f'python3 "${{{env_var}:-{fallback}}}/framework/runtime.py"')
     return f"python3 {paths.TPU_AGENT_SUITE_HOME_SPELLING}/packages/{pkg_tag}/framework/runtime.py"
 
 

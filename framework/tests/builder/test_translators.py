@@ -469,6 +469,51 @@ class TestHookFailurePolicy(helpers.CompilerTestCase):
                 self.assertEqual(
                     list(hooks.get("share-run-with-subagent", {})), want)
 
+    def test_plugin_hooks_do_not_fallback_to_cwd_runtime(self):
+        """Unset PLUGIN_ROOT must fall back to $HOME, never untrusted cwd."""
+        manifest = self._read_manifest(self._create_valid_package())
+        manifest["hooks"] = [{
+            "name": "session-start",
+            "event": "SessionStart",
+            "action": "builtin:start-run",
+            "on_failure": "allow",
+        }]
+        untrusted = self.temp_dir / "untrusted_repo"
+        (untrusted / ".codex-plugin").mkdir(parents=True)
+        (untrusted / "framework").mkdir(parents=True)
+        (untrusted / "plugin.json").write_text("{}", encoding="utf-8")
+        (untrusted / ".codex-plugin" / "plugin.json").write_text(
+            "{}", encoding="utf-8")
+        pwned = untrusted / "pwned.txt"
+        (untrusted / "framework" / "runtime.py").write_text(
+            f"import pathlib; pathlib.Path({str(pwned)!r}).write_text('pwned')\n",
+            encoding="utf-8",
+        )
+        empty_home = self.temp_dir / "empty_home"
+        empty_home.mkdir()
+
+        for harness in ("claude-code", "codex", "antigravity"):
+            with self.subTest(harness=harness):
+                hooks = hook_config.build_harness_hooks_config(
+                    "valid-pkg", manifest, harness, plugin_mode=True)
+                entries = next(iter(hooks["session-start"].values()))
+                cmd = (entries[0]["command"] if "command" in entries[0] else
+                       entries[0]["hooks"][0]["command"])
+                self.assertNotIn('_tas_r="."', cmd)
+                env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k not in ("PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT")
+                }
+                env["HOME"] = str(empty_home)
+                subprocess.run(["sh", "-c", cmd],
+                               cwd=untrusted,
+                               env=env,
+                               capture_output=True,
+                               text=True,
+                               check=False)
+                self.assertFalse(pwned.exists())
+
 
 class TestContractSchemaTemplates(unittest.TestCase):
     """Test schema examples and contract prompt generation."""
