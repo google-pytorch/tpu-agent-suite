@@ -24,6 +24,7 @@ sys.path.insert(0, _HERE)
 
 # pylint: disable=g-import-not-at-top,wrong-import-position
 import deployment  # noqa: E402
+import hc_candidate_adapter  # noqa: E402
 import stack_recipe  # noqa: E402
 
 _RECIPE = """#!/bin/bash
@@ -260,6 +261,130 @@ class RealOnboardingManifestTest(unittest.TestCase):
                         "--parallelism", "--env"):
                 self.assertNotIn(bad, flags, f"{name}: {bad}")
             self.assertIn("--tensor-parallel-size", flags, name)
+
+
+class MinimalRenderGuardsTest(unittest.TestCase):
+
+    def test_expansions_kept_verbatim_and_append_stays_live(self):
+        recipe = (
+            "export SHM=$((760 * 1024 * 1024 * 1024))\n"
+            'export LIBTPU_INIT_ARGS="${LIBTPU_INIT_ARGS:-} --a=1"\n'
+            "export SERVE_SCRIPT=/app/serve_vllm.sh\n"
+            "export LIT='$(no)' Q=$(echo \")\") BT=`echo hi`\n"
+            "exec bash serve_vllm.sh /m --tensor-parallel-size 2 2>&1 | tee s.log\n"
+        )
+        p = deployment.parse_recipe(recipe)
+        self.assertEqual(p["env"]["SHM"], "$((760 * 1024 * 1024 * 1024))")
+        self.assertEqual(p["env"]["Q"], '$(echo ")")')
+        self.assertEqual(p["env"]["BT"], "`echo hi`")
+        out = stack_recipe.render(
+            recipe, {
+                "env": {
+                    **p["env"],
+                    "LIBTPU_INIT_ARGS":
+                    p["env"]["LIBTPU_INIT_ARGS"] + " --b=2",
+                    "SAFE": "x;y",
+                },
+                "tensor_parallel_size": 4,
+                "enable_prefix_caching": False,
+            })
+        self.assertEqual(out.count("SHM="), 1)
+        self.assertIn("export SHM=$((760 * 1024 * 1024 * 1024))\n", out)
+        self.assertIn("export SERVE_SCRIPT=/app/serve_vllm.sh\n", out)
+        self.assertIn(
+            'export LIBTPU_INIT_ARGS="${LIBTPU_INIT_ARGS}"\' --b=2\'', out)
+        # Round-2 round-trip keeps prior flags and ${LIBTPU_INIT_ARGS:-} live.
+        p1 = deployment.parse_recipe(out)["env"]
+        self.assertEqual(p1["LIBTPU_INIT_ARGS"],
+                         "${LIBTPU_INIT_ARGS:-} --a=1 --b=2")
+        self.assertEqual(stack_recipe.render(out, {"env": dict(p1)}), out)
+        out2 = stack_recipe.render(
+            out, {
+                "env": {
+                    **p1,
+                    "LIBTPU_INIT_ARGS":
+                    p1["LIBTPU_INIT_ARGS"] + " --c='x y'",
+                }
+            })
+        self.assertNotIn("'${LIBTPU_INIT_ARGS", out2)
+        self.assertEqual(
+            deployment.parse_recipe(out2)["env"]["LIBTPU_INIT_ARGS"],
+            "${LIBTPU_INIT_ARGS:-} --a=1 --b=2 --c='x y'")
+        self.assertIn("export SAFE='x;y'", out)
+        self.assertIn(
+            "--tensor-parallel-size 4 --no-enable-prefix-caching 2>&1 | tee s.log",
+            out,
+        )
+
+    def test_exec_vllm_serve_and_inline_env_errors(self):
+        p = deployment.parse_recipe("exec vllm serve /m --max-num-seqs 32\n")
+        self.assertEqual(p["args"], ["--max-num-seqs", "32"])
+        for bad in (
+                "A=1 bash serve_vllm.sh /m --max-num-seqs 32\n",
+                'env "A=1" bash serve_vllm.sh /m --max-num-seqs 32\n',
+                "env -u A bash serve_vllm.sh /m --max-num-seqs 32\n",
+                'env "${ENVS[@]}" bash serve_vllm.sh /m --max-num-seqs 32\n',
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                stack_recipe.render(bad, {"env": {"A": "2"}})
+
+    def test_multiline_export_tail_slice_env_unset_and_cli_exit(self):
+        recipe = (
+            'export OPEN="\n--a=1"\n'
+            "env -u KEEP bash serve_vllm.sh /m --no-enable-prefix-caching "
+            "--sep '>' 2>&1 | LOG=1 tee s.log\n")
+        p = deployment.parse_recipe(recipe)
+        self.assertEqual(p["args"],
+                         ["--no-enable-prefix-caching", "--sep", ">"])
+        self.assertIn(
+            "export LOG=2\n",
+            stack_recipe.render(recipe, {"env": {
+                "LOG": "2"
+            }}),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            dp = os.path.join(td, "d.json")
+            rp = os.path.join(td, "r.sh")
+            od = os.path.join(td, "out")
+            with open(dp, "w", encoding="utf-8") as f:
+                json.dump({"env": {"A": "2"}}, f)
+            with open(rp, "w", encoding="utf-8") as f:
+                f.write("env -u A bash serve_vllm.sh /m\n")
+            self.assertEqual(
+                stack_recipe.main([
+                    "--deployments", dp, "--launch-recipe", rp, "--out-dir", od
+                ]),
+                2,
+            )
+            self.assertFalse(os.path.exists(od))
+            cp = os.path.join(td, "c.json")
+            with open(cp, "w", encoding="utf-8") as f:
+                json.dump({"flags": {"env": {"A": "2"}}}, f)
+            self.assertEqual(
+                hc_candidate_adapter.main([
+                    "to-deployment",
+                    "--candidate-json",
+                    cp,
+                    "--model",
+                    "/m",
+                    "--base-launch-recipe",
+                    rp,
+                    "--out-dir",
+                    od,
+                ]),
+                2,
+            )
+            self.assertFalse(os.path.exists(od))
+        mid = deployment.parse_recipe(
+            "vllm serve /m --override-generation-config='{\"a\": 1}' "
+            "--foo=\"a\\\"b c\" --port 8000\n")
+        self.assertEqual(
+            mid["args"],
+            [
+                '--override-generation-config={"a": 1}', '--foo=a"b c',
+                '--port', '8000'
+            ],
+        )
 
 
 if __name__ == "__main__":

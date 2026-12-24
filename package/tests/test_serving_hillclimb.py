@@ -123,6 +123,11 @@ class TestServingLaneStackRecipe(_stack_recipe_test.StackRecipeTest):
     """Wire StackRecipeTest into package discovery."""
 
 
+class TestServingLaneMinimalRenderGuards(
+        _stack_recipe_test.MinimalRenderGuardsTest):
+    """Wire MinimalRenderGuardsTest into package discovery."""
+
+
 @_NEEDS_PANDAS
 class TestServingLaneHypothesisVetting(_hypotheses_test.VetTest):
     """Wire VetTest into package discovery."""

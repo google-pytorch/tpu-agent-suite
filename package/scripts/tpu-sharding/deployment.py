@@ -112,34 +112,154 @@ def load(path: str, model: str | None = None) -> dict[str, Any]:
     raise ValueError(f"{path} has no deployment for {model}")
 
 
+_SERVE_WRAPPERS = frozenset({"exec", "env", "nohup", "bash", "sh"})
+_TAIL_OPS = frozenset({"|", "|&", "&&", "||", ";", "&", ">", ">>", "<", ">&"})
+
+
+def shell_tokens(line: str) -> list[tuple[str, str]]:
+    """Split `line` into `(raw, value)` preserving each word's quoting."""
+    out = []
+    for raw in _split_export(line):
+        try:
+            parts = shlex.split(raw)
+        except ValueError:
+            parts = [raw]
+        out.append((raw, parts[0] if parts else ""))
+    return out
+
+
+def split_shell_tail(raw_words: list[tuple[str, str]]) -> int:
+    """Index of first unquoted shell operator/redirect/comment in `(raw, val)`."""
+    for i, (raw, _) in enumerate(raw_words):
+        if not raw or raw[0] in ("'", '"', "\\"):
+            continue
+        if (raw in _TAIL_OPS or raw.startswith(("#", ">", "<", "|", "&", ";"))
+                or any(raw.startswith(f"{d}>") for d in "012")):
+            return i
+    return len(raw_words)
+
+
+def serve_cmd_index(words: list[str]) -> int | None:
+    """Index of `serve_vllm.sh` or `serve` (after `vllm`) as command word."""
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w.endswith("serve_vllm.sh"):
+            return i
+        if w == "vllm" and i + 1 < len(words) and words[i + 1] == "serve":
+            return i + 1
+        if w in _SERVE_WRAPPERS or ("=" in w
+                                    and w.split("=", 1)[0].isidentifier()):
+            i += 1
+            while w in ("bash", "sh", "env") and i < len(words) and (
+                    words[i].startswith("-") or words[i].startswith("$")):
+                i += 2 if (w == "env" and words[i] in ("-u", "--unset")
+                           and i + 1 < len(words)) else 1
+            continue
+        return None
+    return None
+
+
+def _split_export(body: str) -> list[str]:
+    """Split `export` assignments keeping `$((...))`, `$(...)`, `${...}`, `` `...` ``."""
+    out, cur, i, n = [], [], 0, len(body)
+    stack: list[str] = []  # nesting of `'`, `"`, `` ` ``, `$(`, `${`, `(`
+    while i < n:
+        ch = body[i]
+        top = stack[-1] if stack else ""
+        if top == "'":
+            if ch == "'":
+                stack.pop()
+        elif ch == "\\" and i + 1 < n:
+            cur.append(body[i:i + 2])
+            i += 2
+            continue
+        elif top == "`":
+            if ch == "`":
+                stack.pop()
+        elif ch in ("'", '"', "`"):
+            if top == ch:
+                stack.pop()
+            elif ch != "'" or top != '"':
+                stack.append(ch)
+        elif body[i:i + 2] in ("$(", "${"):
+            stack.append(body[i:i + 2])
+            cur.append(body[i:i + 2])
+            i += 2
+            continue
+        elif ch == "(" and top in ("$(", "("):
+            stack.append("(")
+        elif ch == ")" and top in ("$(", "("):
+            stack.pop()
+        elif ch == "}" and top == "${":
+            stack.pop()
+        elif not stack and ch.isspace():
+            if cur:
+                out.append("".join(cur))
+                cur = []
+            i += 1
+            continue
+        elif not stack and ch == "#" and not cur:
+            break
+        cur.append(ch)
+        i += 1
+    if stack:
+        raise ValueError(f"unclosed {stack[-1]} in export")
+    if cur:
+        out.append("".join(cur))
+    return out
+
+
+def _unquote_export_val(raw: str) -> str:
+    if len(raw) >= 2 and raw[0] == raw[-1] in ("'", '"'):
+        inner = raw[1:-1] if raw[0] == "'" else raw[1:-1].replace('\\"', "")
+        if raw[0] not in inner:
+            return raw[1:-1]
+    return raw
+
+
 def parse_recipe(text: str) -> dict[str, Any]:
     """Env, patches and `vllm serve` arguments of a launch_vllm.sh."""
     env: dict[str, str] = {}
     patches: list[str] = []
     args: list[str] = []
-    joined = text.replace("\\\n", " ")
-    for line in joined.splitlines():
+    for line in text.replace("\\\n", " ").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
+        if line.startswith("export ") or line.startswith("export\t"):
+            try:
+                toks = _split_export(line[6:].strip())
+            except ValueError:
+                continue
+            for tok in toks:
+                if "=" in tok and tok.split("=", 1)[0].isidentifier():
+                    k, v = tok.split("=", 1)
+                    prefix = f'"${{{k}}}"'
+                    if k in env and v.startswith(prefix) and len(v) > len(
+                            prefix):
+                        tail = v[len(prefix):]
+                        try:
+                            parts = shlex.split(tail)
+                        except ValueError:
+                            parts = [tail]
+                        env[k] += parts[0] if len(parts) == 1 else tail
+                    else:
+                        env[k] = _unquote_export_val(v)
+            continue
         try:
-            words = shlex.split(line, comments=True)
+            raw_words = shell_tokens(line)
         except ValueError:
             continue
+        words = [v for _, v in raw_words[:split_shell_tail(raw_words)]]
         if not words:
             continue
-        if words[0] == "export":
-            for w in words[1:]:
-                if "=" in w:
-                    k, v = w.split("=", 1)
-                    env[k] = v
-        elif "apply_vllm_patch.sh" in words[min(1, len(words) - 1)]:
+        if "apply_vllm_patch.sh" in words[min(1, len(words) - 1)]:
             patches += [w for w in words[2:] if not w.startswith("-")][:1]
-        elif "serve_vllm.sh" in line or words[:2] == ["vllm", "serve"]:
-            i = next(i for i, w in enumerate(words)
-                     if w.endswith("serve_vllm.sh") or w == "serve")
-            rest = words[i + 1:]
-            # The model path comes first unless the line starts with a flag.
+            continue
+        idx = serve_cmd_index(words)
+        if idx is not None:
+            rest = words[idx + 1:]
             if rest and not rest[0].startswith("-"):
                 rest = rest[1:]
             args = rest

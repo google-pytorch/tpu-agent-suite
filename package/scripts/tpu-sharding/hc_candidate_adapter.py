@@ -437,6 +437,8 @@ def main(argv: list[str] | None = None) -> int:
                                       base_server_args=base_server_args)
             base_recipe = (Path(args.base_launch_recipe).read_text(
                 encoding="utf-8") if args.base_launch_recipe else None)
+            rendered = render_launch_recipe(dep,
+                                            base_launch_recipe=base_recipe)
             out_dir = Path(args.out_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
             dep_path, recipe_path = (out_dir / "deployments.json",
@@ -444,9 +446,7 @@ def main(argv: list[str] | None = None) -> int:
             dep_path.write_text(json.dumps({"deployments": [dep]}, indent=2) +
                                 "\n",
                                 encoding="utf-8")
-            recipe_path.write_text(render_launch_recipe(
-                dep, base_launch_recipe=base_recipe),
-                                   encoding="utf-8")
+            recipe_path.write_text(rendered, encoding="utf-8")
             recipe_path.chmod(0o755)
             res: dict[str, Any] = {
                 "deployments_json": str(dep_path),

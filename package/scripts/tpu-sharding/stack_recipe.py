@@ -84,22 +84,7 @@ def manifest_off(dep: dict[str, Any]) -> set[str]:
     }
 
 
-def _tokens(line: str) -> list[tuple[str, str]]:
-    """`line` split like the shell splits it, each word as (raw, value): `raw`
-    keeps the word's own quoting, so a word such as "$(cat weights_path.txt)"
-    is written back exactly as it was and still expands; `value` is the
-    unquoted word, used only to recognise flags."""
-    lex = shlex.shlex(line, posix=False)
-    lex.whitespace_split = True
-    lex.commenters = "#"
-    out = []
-    for raw in lex:
-        try:
-            parts = shlex.split(raw)
-        except ValueError:
-            parts = [raw]
-        out.append((raw, parts[0] if parts else ""))
-    return out
+_tokens = deployment.shell_tokens
 
 
 def _rewrite_serve(
@@ -158,18 +143,41 @@ def _rewrite_serve(
     return out
 
 
+def _env_unsets(prefix: list[str], k: str) -> bool:
+    for j, tok in enumerate(prefix):
+        if tok != "env":
+            continue
+        i = j + 1
+        while i < len(prefix) and prefix[i].startswith("-"):
+            w = prefix[i]
+            if w in (f"-u{k}", f"--unset={k}"):
+                return True
+            if w in ("-u", "--unset"):
+                if i + 1 < len(prefix) and prefix[i + 1] == k:
+                    return True
+                i += 2
+                continue
+            i += 1
+    return False
+
+
+def _emit_export(k: str, v: str, old: str | None) -> str:
+    if old is not None and old != "" and v.startswith(old + " "):
+        return f'export {k}="${{{k}}}"{shlex.quote(v[len(old):])}'
+    return f"export {k}={shlex.quote(v)}"
+
+
 def render(recipe: str, dep: dict[str, Any]) -> str:
-    """`recipe` with the manifest's flags on its serve line (a flag it sets
-    `false` taken off it) and its env and patches exported/applied before
-    it."""
+    """`recipe` with manifest overrides appended without rewriting exports."""
     flags = manifest_flags(dep)
     off = manifest_off(dep)
     env = {str(k): str(v) for k, v in (dep.get("env") or {}).items()}
     patches = list(dep.get("vllm_patches") or [])
     joined = recipe.replace("\\\n", " ")
+    base_env = deployment.parse_recipe(joined)["env"]
+    changed_env = {k: v for k, v in env.items() if base_env.get(k) != v}
     lines = joined.splitlines()
     out: list[str] = []
-    seen_env: set[str] = set()
     for line in lines:
         s = line.strip()
         try:
@@ -177,27 +185,29 @@ def render(recipe: str, dep: dict[str, Any]) -> str:
         except ValueError:
             toks = []
         words = [v for _, v in toks]
-        if words and words[0] == "export":
-            kept = []
-            for raw, w in toks[1:]:
-                k = w.split("=", 1)[0]
-                if k in env:
-                    kept.append(f"{k}={shlex.quote(env[k])}")
-                    seen_env.add(k)
-                else:
-                    kept.append(raw)
-            out.append("export " + " ".join(kept))
-            continue
-        if words and ("serve_vllm.sh" in s or words[:2] == ["vllm", "serve"]):
-            for k, v in env.items():
-                if k not in seen_env:
-                    out.append(f"export {k}={shlex.quote(v)}")
-                    seen_env.add(k)
+        sidx = deployment.serve_cmd_index(words) if words else None
+        if sidx is not None:
+            if changed_env:
+                prefix = words[:sidx]
+                for k in changed_env:
+                    if any(w.startswith(f"{k}=") for w in prefix):
+                        raise ValueError(f"serve line sets {k} inline")
+                    if _env_unsets(prefix, k):
+                        raise ValueError(f"serve line unsets {k} via env")
+                if "env" in prefix and any("$" in w for w in prefix):
+                    raise ValueError(
+                        "serve line uses env expansion with env overrides")
+            indent = re.match(r"\s*", line).group(0)
+            for k, v in changed_env.items():
+                out.append(indent + _emit_export(k, v, base_env.get(k)))
             for p in patches:
                 if not any(p in x for x in lines):
-                    out.append(f"bash apply_vllm_patch.sh {shlex.quote(p)}")
-            indent = re.match(r"\s*", line).group(0)
-            out.append(indent + " ".join(_rewrite_serve(toks, flags, off)))
+                    out.append(indent +
+                               f"bash apply_vllm_patch.sh {shlex.quote(p)}")
+            cut = deployment.split_shell_tail(toks)
+            head = _rewrite_serve(toks[:cut], flags, off)
+            tail = [raw for raw, _ in toks[cut:]]
+            out.append(indent + " ".join(head + tail))
             continue
         out.append(line)
     return "\n".join(out) + "\n"
@@ -221,6 +231,11 @@ def main(argv: list[str] | None = None) -> int:
     if not deps:
         print("stack_recipe: no deployment in --deployments", file=sys.stderr)
         return 2
+    try:
+        rendered = render(recipe, deps[0])
+    except ValueError as e:
+        print(f"stack_recipe: {e}", file=sys.stderr)
+        return 2
     os.makedirs(a.out_dir, exist_ok=True)
     with open(os.path.join(a.out_dir, "deployments.json"),
               "w",
@@ -228,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dump(doc, f, indent=2)
     path = os.path.join(a.out_dir, "launch_vllm.sh")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(render(recipe, deps[0]))
+        f.write(rendered)
     os.chmod(path, 0o755)
     print(f"Wrote {a.out_dir}/deployments.json and launch_vllm.sh")
     return 0
