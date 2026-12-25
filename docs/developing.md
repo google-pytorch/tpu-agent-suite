@@ -8,6 +8,7 @@ eval dataset. External pull requests are not accepted at this time (see
 
 Reference material this guide points into:
 
+- [`docs/building.md`](building.md): short day-one overview of what the framework provides vs. what partner teams own, core APIs, and quick start.
 - [`docs/design/`](design/README.md): how the framework and the suite are designed; [Package](design/package.md) covers the unit kinds and [Package format](design/package-format.md) their frontmatter and tokens.
 - [`README.md`](../README.md): package/framework layout, harness matrix, install walkthrough.
 - [`framework/README.md`](../framework/README.md): compiler, installer, hooks, runtime reference.
