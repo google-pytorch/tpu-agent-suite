@@ -400,6 +400,31 @@ def tp_decode_kernel_tokens(
     return _TP_DECODE_KERNEL_TOKENS_DEFAULT
 
 
+# A served-code read of an env var outside its own envs.py registry:
+# `vllm_envs.NAME` / `envs.NAME` (upstream vLLM's `vllm.envs`, e.g.
+# VLLM_KV_CACHE_LAYOUT), or `os.environ[...]` / `os.getenv(...)` directly.
+_SERVED_ENV_READ_RE = re.compile(
+    r"\b(?:vllm_)?envs\.([A-Z][A-Z0-9_]+)\b"
+    r"|\b(?:environ(?:\.get)?|getenv)\s*[(\[]\s*[\"']([A-Z][A-Z0-9_]+)[\"']")
+
+
+def served_env_reads(repo_dir: str | pathlib.Path | None) -> dict[str, str]:
+    """Env var name -> first `src/` file of `repo_dir` that reads it."""
+    src = pathlib.Path(repo_dir) / "src" if repo_dir is not None else None
+    if src is None or not src.is_dir():
+        return {}
+    reads: dict[str, str] = {}
+    for path in sorted(src.rglob("*.py")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for m in _SERVED_ENV_READ_RE.finditer(text):
+            reads.setdefault(
+                m.group(1) or m.group(2), str(path.relative_to(repo_dir)))
+    return reads
+
+
 def _decode_step_findings(
     knobs: Mapping[str, str],
     knob_map: KnobMap,
@@ -1050,17 +1075,28 @@ def check_launch(
             arm_env.update(code_gap.parse_extra_env(arm_knobs[knob]))
 
     if code_flags is not None:
-        for flag in sorted(arm_env):
-            if flag not in code_flags:
-                is_serving = flag.startswith(("TPU_", "VLLM_"))
+        unknown = sorted(f for f in arm_env if f not in code_flags)
+        # A flag the served code reads from upstream vLLM's registry (or the
+        # environment directly) is real even though its envs.py lacks it.
+        read_by = served_env_reads(repo_dir) if unknown else {}
+        for flag in unknown:
+            is_serving = flag.startswith(("TPU_", "VLLM_"))
+            if flag in read_by:
                 findings.append(
                     Finding(
-                        ERROR if is_serving else INFO,
-                        "unknown_env_flag",
-                        (f"{flag} is not in the served env registry: " +
-                         ("typo or unported upstream flag."
-                          if is_serving else "runtime/harness variable.")),
-                    ))
+                        INFO, "unknown_env_flag",
+                        (f"{flag} is not in the served env registry but the "
+                         f"served code reads it ({read_by[flag]}): upstream "
+                         "vLLM or direct environment variable.")))
+                continue
+            findings.append(
+                Finding(
+                    ERROR if is_serving else INFO,
+                    "unknown_env_flag",
+                    (f"{flag} is not in the served env registry: " +
+                     ("typo or unported upstream flag."
+                      if is_serving else "runtime/harness variable.")),
+                ))
 
     risky: list[tuple[str, str]] = []
     if code_flags is not None:

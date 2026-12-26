@@ -818,6 +818,64 @@ environment_variables = {
                                       code_flags=reg)
         self.assertIn("unknown_env_flag", [f.check for f in typo])
 
+    def test_upstream_vllm_env_read_by_the_served_code_is_not_a_typo(self):
+        # VLLM_KV_CACHE_LAYOUT is registered by upstream vLLM (`vllm.envs`),
+        # not the served envs.py; the served code reads it from there.
+        with tempfile.TemporaryDirectory() as repo:
+            pkg = pathlib.Path(repo) / "src" / "vllm_torchtpu"
+            pkg.mkdir(parents=True)
+            envs_src = ('environment_variables = {\n'
+                        '    "TPU_PLAN": env_str("TPU_PLAN", "v1"),\n}\n')
+            (pkg / "envs.py").write_text(envs_src, encoding="utf-8")
+            (pkg / "attention_backend.py").write_text(
+                "import os\nfrom vllm import envs\n"
+                "from vllm import envs as vllm_envs\n"
+                "HND = vllm_envs.VLLM_KV_CACHE_LAYOUT == 'HND'\n"
+                "ALIAS = envs.VLLM_ALIAS_FLAG\n"
+                "DIRECT = os.environ.get('TPU_DIRECT_ONLY', '0')\n"
+                "INDEXED = os.environ['TPU_INDEXED_ONLY']\n"
+                'GETENV = os.getenv("TPU_GETENV_ONLY")\n',
+                encoding="utf-8")
+            reg = code_gap.parse_env_registry(envs_src)
+
+            findings = {
+                f.message.split()[0]: f
+                for f in preflight.check_launch(
+                    "generic",
+                    {
+                        "VLLM_KV_CACHE_LAYOUT": "HND",
+                        "VLLM_ALIAS_FLAG": "1",
+                        "TPU_DIRECT_ONLY": "1",
+                        "TPU_INDEXED_ONLY": "1",
+                        "TPU_GETENV_ONLY": "1",
+                        "VLLM_KV_CACHE_LAYUOT": "HND",
+                    },
+                    code_flags=reg,
+                    repo_dir=repo,
+                ) if f.check == "unknown_env_flag"
+            }
+
+            expected_path = "src/vllm_torchtpu/attention_backend.py"
+            for flag in (
+                    "VLLM_KV_CACHE_LAYOUT",
+                    "VLLM_ALIAS_FLAG",
+                    "TPU_DIRECT_ONLY",
+                    "TPU_INDEXED_ONLY",
+                    "TPU_GETENV_ONLY",
+            ):
+                self.assertEqual(findings[flag].severity, preflight.INFO, flag)
+                self.assertIn(f"({expected_path})", findings[flag].message,
+                              flag)
+            self.assertEqual(findings["VLLM_KV_CACHE_LAYUOT"].severity,
+                             preflight.ERROR)
+        # Without the checkout there is nothing to vouch for the flag.
+        no_repo = preflight.check_launch("generic",
+                                         {"VLLM_KV_CACHE_LAYOUT": "HND"},
+                                         code_flags=reg)
+        self.assertEqual([(f.check, f.severity)
+                          for f in no_repo if f.check == "unknown_env_flag"],
+                         [("unknown_env_flag", preflight.ERROR)])
+
     def test_env_registry_ignores_parentheses_in_comments(self):
         # `# 1) ...` inside a multi-line typed call used to close the call
         # early, so the default on the next line was lost.

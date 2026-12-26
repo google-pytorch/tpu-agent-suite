@@ -101,9 +101,9 @@ Exit code 1 and `passed: false` mean at least one ERROR (`--no-fail-on-error` ke
 
 | Severity | Checks |
 | --- | --- |
-| ERROR | `vmem_absorb_q_head`, `dcp_size_prefill_kv_halved` (top-level `DCP_SIZE`), `off_leg` (with `--server-metrics`), `asym_dcp_indexer_layout`, `asym_dcp_striped_layout`, `asym_dcp_interleave`, `decode_bucket_dcp`, `kv_prefetch_cap_mismatch`, `host_ram_oom` (prefill compile buckets < 512), `unknown_env_flag` (`TPU_*` / `VLLM_*` flags missing from `envs.py`), `kv_budget` (backed by a failed run or an HBM-risk flag) |
+| ERROR | `vmem_absorb_q_head`, `dcp_size_prefill_kv_halved` (top-level `DCP_SIZE`), `off_leg` (with `--server-metrics`), `asym_dcp_indexer_layout`, `asym_dcp_striped_layout`, `asym_dcp_interleave`, `decode_bucket_dcp`, `kv_prefetch_cap_mismatch`, `host_ram_oom` (prefill compile buckets < 512), `unknown_env_flag` (`TPU_*` / `VLLM_*` flags missing from `envs.py` and not read by `--repo`'s `src/`), `kv_budget` (backed by a failed run or an HBM-risk flag) |
 | WARNING | `decode_tp_kernel`, `decode_bucket_padding`, `gate_off`, `moe_mode`, `hbm_risk`, `decode_moe_crossover`, `extra_prefill_leg` (only for knob maps with a measured concurrency limit; GLM-5 P/D: `c <= 96`), `plugin` (`--plugin` has no registered knob map, so checks fall back to GLM-5 P/D knob names), `dcp_size_prefill_kv_halved` (explicit `PREFILL_DCP_SIZE`), `host_ram_oom` (staging leases), `kv_budget`, `prior_outcome` (`not a win` / `crash`) |
-| INFO | `numerics`, `unknown_env_flag` (non-serving variables), `prior_outcome` (`win`, or a missing ledger), `decode_moe_crossover` (the checkout's buckets admit the step), `vmem_absorb_q_head` (VMEM-sized absorb block), `gate_<rule>` (expired rule) |
+| INFO | `numerics`, `unknown_env_flag` (non-serving variables, or `TPU_*` / `VLLM_*` flags the `--repo` checkout's `src/` reads via `vllm_envs.` / `envs.` / `os.environ` / `os.getenv`), `prior_outcome` (`win`, or a missing ledger), `decode_moe_crossover` (the checkout's buckets admit the step), `vmem_absorb_q_head` (VMEM-sized absorb block), `gate_<rule>` (expired rule) |
 
 A `prior_outcome` from a ledger line that changed several settings together says so: that outcome belongs to the bundle, not to the one setting the new arm shares with it.
 
