@@ -934,6 +934,24 @@ class GcsProblemTest(unittest.TestCase):
         self.assertIsInstance(problem, RuntimeError)
         self.assertIn("503 backend", str(problem))
 
+    def test_a_status_is_not_read_out_of_a_name(self):
+        for name in ("model-00{}-of-00512.safetensors", "part-{}.bin",
+                     "gs://b/{}/x", "{}/512 files", "v{}", "{}.safetensors"):
+            for code in ("401", "403", "404"):
+                detail = f"503 backend error on {name.format(code)}"
+                with self.subTest(detail=detail):
+                    self.assertIsInstance(fw._gcs_problem(URL, detail),
+                                          RuntimeError)
+        for detail, kind in (
+            ("Forbidden: 403 GET https://x", PermissionError),
+            ("HTTPError 403: denied", PermissionError),
+            ("status=401", PermissionError),
+            ("got (403).", PermissionError),
+            ("HTTPError 404: x", FileNotFoundError),
+        ):  # yapf: disable
+            with self.subTest(detail=detail):
+                self.assertIsInstance(fw._gcs_problem(URL, detail), kind)
+
 
 class GcsListingTest(unittest.TestCase):
     """What preflight and the engine check read about a gs:// folder."""

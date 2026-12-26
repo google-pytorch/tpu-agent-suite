@@ -97,6 +97,8 @@ _DETERMINISTIC = (
      r"arguments are required|invalid choice)"),
     ("config_validation", r"ValidationError: \d+ validation errors? for"),
     ("patch", r"serve_vllm: patch (?:does not apply|failed)"),
+    # The jobs' identity may not read the checkpoint: every server fails alike.
+    ("weights_denied", r"WEIGHTS FAILED: \[Errno 13\] no permission to read"),
     ("core_halt", r"Core halted unexpectedly|RuntimeUnexpectedCoreHalt"),
     ("host_oom", r"OOMKilled|Out of memory: Killed process"),
 )

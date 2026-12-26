@@ -122,6 +122,8 @@ class TestClassify(unittest.TestCase):
              "transient"),
             ("Temporary failure in name resolution while reaching hub", INFRA,
              None, "transient"),
+            ("WEIGHTS FAILED: [Errno 13] no permission to read gs://b/m", DET,
+             "weights_denied", "deterministic"),
             # Precedence: deterministic crash outranks subsequent infra loss.
             (f"stopped answering during isl8192_osl1024\n{RUNTIME_OOM}\n"
              f"{KUEUE_PREEMPTED}", DET, "hbm_oom", "deterministic"),

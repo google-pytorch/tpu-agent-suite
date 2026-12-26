@@ -94,6 +94,7 @@ import json
 import math
 import os
 import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -450,11 +451,19 @@ def gcs_dest(url: str) -> str:
     return os.path.join(base, key, posixpath.basename(folder) or bucket)
 
 
+def _says(text: str, marks: tuple[str, ...]) -> bool:
+    """Whether a storage error has one of `marks`: a word anywhere, a status
+    only on its own, not in a name (model-00403-of-00512) or a count."""
+    return any(
+        re.search(rf"(?<![\w./-]){m}(?![\w/-]|\.\w)", text) if m.isdigit(
+        ) else m in text for m in marks)
+
+
 def _gcs_problem(url: str, detail: str) -> OSError | RuntimeError:
     """The exception a storage error stands for, with a message that says
     what to do about it."""
     text = detail.lower()
-    if any(m in text for m in GCS_DENIED):
+    if _says(text, GCS_DENIED):
         return PermissionError(
             errno.EACCES,
             f"no permission to read {url} with this job's credentials: run "
@@ -462,7 +471,7 @@ def _gcs_problem(url: str, detail: str) -> OSError | RuntimeError:
             f"VM's service account, or Workload Identity on gke_job), or "
             f"mount an access token and name its file in {GCS_TOKEN_ENV} "
             f"({detail.strip()[-300:]})")
-    if any(m in text for m in GCS_MISSING):
+    if _says(text, GCS_MISSING):
         return FileNotFoundError(
             errno.ENOENT, f"nothing at {url}: name the checkpoint's folder "
             f"({detail.strip()[-300:]})")

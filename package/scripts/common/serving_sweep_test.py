@@ -1825,11 +1825,15 @@ class TestResilience(SweepCase):
                 "while allocating on stack")
         mtp = ("torch._dynamo.exc.ShapeSpecializationError: Could not guard "
                "on data-dependent expression")
+        denied = ("fetch_weights: WEIGHTS FAILED: [Errno 13] no permission to"
+                  " read gs://other/ckpt with this job's credentials")
         cases = {
             "hbm oom":
             ("--quantization fp8", self.RUNTIME_OOM, "deterministic_startup"),
             "vmem oom": ("--quantization fp8", vmem, "vmem_oom"),
             "mtp shapes": ("--max-num-seqs 128", mtp, "deterministic_startup"),
+            "weights denied":
+            ("--max-num-seqs 128", denied, "deterministic_startup"),
         }
         for name, (flags, line, kind) in cases.items():
             with self.subTest(name):
