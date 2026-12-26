@@ -19,16 +19,19 @@ it: the stub vLLM writes the arguments and environment it was started with
 to a file, and the stub Ray each call it gets.
 """
 
+import contextlib
 import json
 import os
 import pathlib
 import platform
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -53,6 +56,7 @@ case "$*" in
   *server_env.json*) [ -n "$STUB_REAL_PY" ] && exec "$STUB_REAL_PY" "$@"; exit 0 ;;
   *distributed_timeout_seconds*) [ "$STUB_HAS_DIST_FLAG" = 1 ] ;;
   *vllm_torchtpu*) [ -n "$STUB_PATCH_PKG" ] && echo "VLLM_TORCHTPU_PKG=$STUB_PATCH_PKG"; exit 0 ;;
+  *"- host_barrier"*) [ -n "$STUB_REAL_PY" ] && exec "$STUB_REAL_PY" "$@"; exit 0 ;;
   *"- worker-0.svc"*) echo "2002:db8::1" ;;
   *) exit 0 ;;
 esac
@@ -477,10 +481,109 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
                 "127.0.0.1"
             ])
 
+    def _hosts(self, count, **env):
+        """start(host): the server script on that host, and what it wrote."""
+        port = _free_port()
+
+        def start(host: int, **more):
+            folder = pathlib.Path(self.dir, f"host{host}-{port}")
+            folder.mkdir()
+            with open(folder / "log", "w", encoding="utf-8") as log:
+                proc = subprocess.Popen(
+                    ["bash", SCRIPT, "/model", "-dp", "6"],
+                    cwd=folder,
+                    stdout=log,
+                    stderr=log,
+                    start_new_session=True,
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "HOME": self.dir,
+                        "TPU_AGENT_SUITE_PYTHON": self.python,
+                        "VLLM_PROFILE_FILES_PORT": str(_free_port()),
+                        "STUB_OUT": str(folder / "vllm"),
+                        "STUB_REAL_PY": sys.executable,
+                        "TPU_NUM_HOSTS": str(count),
+                        "TPU_WORKER_ID": str(host),
+                        "TPU_HEAD_HOST": "127.0.0.1",
+                        "TPU_MULTIHOST_BACKEND": "mp",
+                        "TPU_MULTIHOST_GATE_PORT": str(port),
+                        **env,
+                        **more
+                    })
+
+            def end():
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+            self.addCleanup(end)
+            return proc, folder
+
+        start.port = port
+        return start
+
+    def _until(self, folder, words):
+        """The log of a host, once it has `words`."""
+        deadline = time.monotonic() + 20
+        while words not in (text := (folder / "log").read_text("utf-8")):
+            self.assertLess(time.monotonic(), deadline, text)
+            time.sleep(0.05)
+        return text
+
+    def test_no_host_starts_before_all_have_their_weights(self):
+        """Recorded: one host staged 25 minutes before the other, and its
+        engines gave up on the data-parallel rendezvous."""
+        heads = ["127.0.0.1"]
+        with contextlib.suppress(OSError), socket.socket(socket.AF_INET6) as s:
+            s.bind(("::1", 0))
+            heads += ["::1", "[::1]"]
+        for head in heads:
+            for last in (0, 2):
+                with self.subTest(head=head, last=last):
+                    start = self._hosts(3, TPU_HEAD_HOST=head)
+                    early = [start(h) for h in range(3) if h != last]
+                    for proc, folder in early:
+                        self._until(folder, "weights staged; waiting for")
+                    if last:  # another program is not a host
+                        for text in (b"GET / HTTP", b"0\n", b"7\n"):
+                            with socket.create_connection(
+                                (head.strip("[]"), start.port)) as conn:
+                                conn.sendall(text)
+                                conn.settimeout(20)
+                                self.assertEqual(conn.recv(2), b"")
+                    time.sleep(2)
+                    for proc, folder in early:
+                        self.assertIsNone(proc.poll())
+                        self.assertFalse((folder / "vllm").exists())
+                    for proc, folder in [*early, start(last)]:
+                        self.assertEqual(proc.wait(30), 0)
+                        self._until(folder, "all 3 hosts have their weights")
+                        self.assertTrue((folder / "vllm").exists())
+
+    def test_a_host_that_reached_host_0_has_the_same_limit(self):
+        start = self._hosts(3)
+        leader, log = start(0)  # its own limit is far off
+        self._until(log, "weights staged; waiting for host 1, 2")
+        proc, folder = start(1, TPU_MULTIHOST_STAGE_TIMEOUT_S="3")
+        self.assertNotEqual(proc.wait(30), 0)
+        self._until(folder, "gave up after 3s waiting for the other hosts")
+        self.assertIsNone(leader.poll())
+        self.assertFalse((folder / "vllm").exists())
+
+    def test_the_wait_for_the_other_hosts_is_bounded(self):
+        for host, head, missing in ((0, "127.0.0.1",
+                                     "host 1, 2"), (1, "127.0.0.1", "host 0"),
+                                    (0, "no.invalid", "the name no.invalid")):
+            proc, folder = self._hosts(3,
+                                       TPU_HEAD_HOST=head,
+                                       TPU_MULTIHOST_STAGE_TIMEOUT_S="2")(host)
+            self.assertNotEqual(proc.wait(30), 0)
+            self._until(folder, f"gave up after 2s waiting for {missing}")
+            self.assertFalse((folder / "vllm").exists())
+
     def test_injob_capture_load_endpoint(self):
         import http.server
         import threading
-        import time
         import urllib.error
         import urllib.request
 

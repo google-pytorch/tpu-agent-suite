@@ -55,6 +55,9 @@
 #                --nnodes/--headless launch),
 #              TPU_MULTIHOST_JOIN_TIMEOUT_S (default 900; how long a host
 #                waits for the others before failing),
+#              TPU_MULTIHOST_STAGE_TIMEOUT_S (default 7200, mp only; how long a
+#                host with its weights waits for the others to have theirs),
+#              TPU_MULTIHOST_GATE_PORT (default 13346, mp only),
 #              TPU_MULTIHOST_RAY_PORT (default 6379);
 #              single host with --data-parallel-size > 1:
 #                TPU_SINGLEHOST_DP_PORT_BASE (default 9200; 0 pins nothing):
@@ -420,6 +423,86 @@ if [ "$NUM_HOSTS" -gt 1 ]; then
         ARGS+=(--nnodes "$NUM_HOSTS" --node-rank "$WORKER_ID"
           --master-addr "$HEAD" --master-port 29500)
       fi
+      # A slower host may still be staging a large checkpoint when vLLM's
+      # rendezvous gives up, so each host reports to host 0 and none starts
+      # vLLM before all have. A host that fails before this exits, which ends
+      # the job; hosts started by hand wait for it until the limit.
+      "$PY" - host_barrier "$HEAD" "$WORKER_ID" "$NUM_HOSTS" \
+        "${TPU_MULTIHOST_GATE_PORT:-13346}" \
+        "${TPU_MULTIHOST_STAGE_TIMEOUT_S:-7200}" <<'PY' || exit 1
+import socket, sys, time
+head = sys.argv[2].strip("[]")
+me, hosts, port, limit = map(int, sys.argv[3:])
+start = time.monotonic()
+said = start - 30
+
+
+def waiting(what):
+    """Says so now and each 30 s; ends this host at the limit."""
+    global said
+    now = time.monotonic()
+    if now - start >= limit:
+        sys.exit(f"serve_vllm: gave up after {limit}s waiting for {what}")
+    if now - said >= 30:
+        said = now
+        print(f"serve_vllm: weights staged; waiting for {what}",
+              file=sys.stderr, flush=True)
+
+
+def lead():
+    # The family the others dial, as they get it from the same name.
+    while True:
+        try:
+            family = socket.getaddrinfo(head, port,
+                                        type=socket.SOCK_STREAM)[0][0]
+            break
+        except OSError:  # a job's names can take a moment to appear
+            waiting(f"the name {head}")
+            time.sleep(1)
+    here = {}
+    with socket.create_server(("", port), family=family) as server:
+        server.settimeout(1)
+        while missing := sorted(set(range(1, hosts)) - set(here)):
+            waiting("host " + ", ".join(map(str, missing)))
+            try:
+                conn = server.accept()[0]
+            except OSError:  # nobody yet
+                continue
+            try:
+                conn.settimeout(5)
+                host = int(conn.recv(16))
+            except (OSError, ValueError):
+                host = 0
+            if 0 < host < hosts:  # a host that asks again replaces itself
+                conn, here[host] = here.get(host), conn
+            if conn:
+                conn.close()
+        for conn in here.values():
+            conn.sendall(b"go")
+
+
+def follow():
+    while True:
+        try:
+            with socket.create_connection((head, port), timeout=5) as conn:
+                conn.sendall(b"%d\n" % me)
+                conn.settimeout(1)
+                while True:
+                    try:
+                        if conn.recv(2):
+                            return
+                        break  # host 0 went; it may come back
+                    except TimeoutError:
+                        waiting("the other hosts (see host 0's log)")
+        except OSError:
+            pass
+        waiting("host 0")
+        time.sleep(1)
+
+
+follow() if me else lead()
+print(f"serve_vllm: all {hosts} hosts have their weights", file=sys.stderr)
+PY
       if [ "$WORKER_ID" != 0 ]; then
         [ -z "$HAS_ASC" ] || ARGS+=(--api-server-count 0)
         exec "$VLLM" serve "${ARGS[@]}" --headless
