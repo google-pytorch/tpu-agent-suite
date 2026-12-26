@@ -50,16 +50,85 @@ if [ "${TPU_WORKER_ID:-${JOB_COMPLETION_INDEX:-0}}" != "0" ]; then
   run_recipe
 fi
 
+# Job control gives the server its own process group (pgid == SERVER_PID), so
+# stopping it reaches the workers it forks (an engine core and its helpers)
+# and never this wrapper.
+set -m
 (run_recipe) &
 SERVER_PID=$!
+set +m
+# Without job control the server shares this wrapper's group: fall back to
+# the pids found under it.
+pgid_of() {
+  local stat pgid
+  if stat="$(cat "/proc/$1/stat" 2>/dev/null)"; then
+    read -r _ _ pgid _ <<< "${stat##*) }"
+    echo "$pgid"
+  else
+    ps -o pgid= -p "$1" 2>/dev/null | tr -d ' '
+  fi
+}
+SERVER_PGID=""
+if [ "$(pgid_of "$SERVER_PID")" = "$SERVER_PID" ] && [ "$(pgid_of $$)" != "$SERVER_PID" ]; then
+  SERVER_PGID="$SERVER_PID"
+fi
+STOP_GRACE_S="${SERVING_SWEEP_STOP_GRACE_S:-15}"
+
+# The server and every descendant still parented under it (just the server
+# where `ps` is missing).
+server_tree() {
+  { ps -eo pid=,ppid= 2>/dev/null || echo "$SERVER_PID 0"; } | awk -v root="$SERVER_PID" -v self="$$" '
+    { kids[$2] = kids[$2] " " $1 }
+    END {
+      n = split(root, todo, " "); out = ""
+      while (n > 0) {
+        p = todo[n--]; if (p == self) continue; out = out " " p
+        m = split(kids[p], c, " "); for (i = 1; i <= m; i++) todo[++n] = c[i]
+      }
+      print out
+    }'
+}
+
+# Signal the server's own process group, if it got one, and each pid given.
+signal_server() {
+  local sig="$1" pid
+  shift
+  [ -n "$SERVER_PGID" ] && kill "-$sig" -- "-$SERVER_PGID" 2>/dev/null
+  for pid in "$@"; do
+    [ "$pid" = "$$" ] || kill "-$sig" "$pid" 2>/dev/null
+  done
+  return 0
+}
+
+any_alive() {
+  local pid
+  [ -n "$SERVER_PGID" ] && kill -0 -- "-$SERVER_PGID" 2>/dev/null && return 0
+  for pid in "$@"; do kill -0 "$pid" 2>/dev/null && return 0; done
+  return 1
+}
 
 stop_server() {
-  kill -TERM "$SERVER_PID" 2>/dev/null || true
-  for _ in $(seq 1 15); do kill -0 "$SERVER_PID" 2>/dev/null || break; sleep 1; done
-  kill -KILL "$SERVER_PID" 2>/dev/null || true
+  # Taken before SIGTERM: once the server exits its workers are reparented
+  # and no longer found under it.
+  local tree
+  tree="$(server_tree)"
+  # shellcheck disable=SC2086
+  signal_server TERM $tree
+  for _ in $(seq 1 "$STOP_GRACE_S"); do
+    # shellcheck disable=SC2086
+    any_alive $tree || break
+    sleep 1
+  done
+  # shellcheck disable=SC2086
+  signal_server KILL $tree
   wait "$SERVER_PID" 2>/dev/null || true
+  for _ in $(seq 1 10); do
+    # shellcheck disable=SC2086
+    any_alive $tree || break
+    sleep 0.2
+  done
 }
-trap 'kill -0 "$SERVER_PID" 2>/dev/null && kill -TERM "$SERVER_PID" 2>/dev/null || true' TERM INT
+trap 'kill -0 "$SERVER_PID" 2>/dev/null && signal_server TERM $(server_tree)' TERM INT
 
 "$PY" - "$PY" "$SERVER_PID" <<'PYEOF'
 import json, os, pathlib, shutil, subprocess, sys, time, urllib.request

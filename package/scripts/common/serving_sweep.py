@@ -499,6 +499,37 @@ def make_plan(client_args: list[str],
 # ------------------------------------------------------------------ compute
 
 
+def _run_in_own_group(argv: list[str], stdout: Any, stderr: Any,
+                      timeout: float | None) -> int:
+    """Run `argv` in its own session; on timeout kill its whole group.
+
+    `subprocess.run` kills only the direct child on timeout, leaving any
+    worker it forked running (and holding its output files open).
+    """
+    proc = subprocess.Popen(argv,
+                            stdin=subprocess.DEVNULL,
+                            stdout=stdout,
+                            stderr=stderr,
+                            start_new_session=True)
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+        # A worker that ignores SIGTERM keeps the group alive past its leader.
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        raise
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        raise
+
+
 class Compute:
     """`<runtime> compute ...` calls, each with its output in its own files.
 
@@ -550,12 +581,7 @@ class Compute:
                                                      encoding="utf-8") as fe:
             timed_out = False
             try:
-                rc = subprocess.run(argv,
-                                    stdin=subprocess.DEVNULL,
-                                    stdout=fo,
-                                    stderr=fe,
-                                    timeout=timeout,
-                                    check=False).returncode
+                rc = _run_in_own_group(argv, fo, fe, timeout)
             except subprocess.TimeoutExpired:
                 rc = -1
                 timed_out = True

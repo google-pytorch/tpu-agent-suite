@@ -1577,6 +1577,29 @@ class TestCompute(unittest.TestCase):
         return serving_sweep.Compute(str(path), "pkg", "run-1",
                                      pathlib.Path(tmp) / "calls")
 
+    def test_a_timed_out_compute_call_stops_the_workers_it_forked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = pathlib.Path(tmp) / "worker.pid"
+            # The worker ignores SIGTERM, so only the group SIGKILL ends it.
+            compute = self.runtime(
+                tmp, "(trap '' TERM; exec sleep 60) &\n"
+                f"echo $! > {pid_file}\nsleep 60\n")
+            started = time.monotonic()
+            rc, body = compute("job", "wait", "--job-id", "x", timeout=0.5)
+            self.assertLess(time.monotonic() - started, 30)
+            self.assertEqual(rc, -1)
+            self.assertTrue(body.get("subprocess_timed_out"))
+            pid = int(pid_file.read_text())
+            # Reaped by init once killed; allow it a moment.
+            for _ in range(50):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail(f"worker {pid} outlived the timed-out call")
+
     def test_compute_output_is_read_from_files_and_job_ids_are_found(self):
         with tempfile.TemporaryDirectory() as tmp:
             compute = self.runtime(

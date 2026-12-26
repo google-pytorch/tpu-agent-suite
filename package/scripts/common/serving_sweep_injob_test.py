@@ -231,6 +231,34 @@ class InjobClientTest(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertNotIn("all_shapes_done", out)
 
+    def _grandchild_is_stopped(self, spawn: str):
+        """The server forks `spawn` (a worker that outlives it) then execs."""
+        port = _free_port("127.0.0.1")
+        if port is None:
+            self.skipTest("this machine has no 127.0.0.1")
+        recipe = (f"{spawn} &\n"
+                  "echo $! > grandchild.pid\n"
+                  f'exec "{sys.executable}" fake_server.py 127.0.0.1 {port}\n')
+        # The worker inherits the wrapper's stdout: had it survived,
+        # `communicate` would block on the open pipe until the timeout.
+        rc, out, calls = self._run(
+            recipe,
+            port,
+            timeout=25.0,
+            extra_env={"SERVING_SWEEP_STOP_GRACE_S": "2"})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("serving_sweep: all_shapes_done", out)
+        self.assertEqual(len(calls), 1)
+        pid = int((self.dir / "grandchild.pid").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_stopping_the_server_stops_the_workers_it_forked(self):
+        self._grandchild_is_stopped("sleep 300")
+
+    def test_a_worker_that_ignores_sigterm_is_killed(self):
+        self._grandchild_is_stopped("(trap '' TERM; exec sleep 300)")
+
 
 if __name__ == "__main__":
     unittest.main()
