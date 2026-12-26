@@ -944,6 +944,46 @@ class TestJobWait(unittest.TestCase):
                 self.assertIn("run the same `job wait` again", result["next"])
                 self.assertNotIn("job cancel", result["next"])
 
+    def test_a_wait_for_the_end_of_a_kept_server_is_refused(self):
+        # A server left up after its sweep never ends: the wait held the
+        # session's only lane until the shell's limit.
+        cli = sys.modules[compute.handle_compute_cli.__module__]
+        server = cli.jobs.JobRecord(job_id="serve-1", serve=True)
+
+        def scripted(*states: Any) -> _ScriptedJob:
+            job = _ScriptedJob(list(states))
+            job.poll_sec = 60
+            return job
+
+        with patch.object(cli.jobs.JobRecord, "load", return_value=server):
+            with self.assertRaises(ComputeConfigError) as ctx:
+                self.wait(scripted("RUNNING"), timeout=540)
+            self.assertEqual(ctx.exception.error_code, "WAITS_ON_A_SERVER")
+            self.assertIn("job cancel --job-id serve-1", ctx.exception.message)
+            # Just cancelled, still going down: the wait stands.
+            rc, result = self.wait(scripted("RUNNING", "CANCELLED"),
+                                   timeout=540)
+            self.assertEqual(result["outcome"], "job_ended")
+            # A log line is a thing a server does reach.
+            rc, _ = self.wait(scripted("RUNNING"),
+                              until="log:READY",
+                              timeout=540)
+            self.assertEqual(rc, 3)
+            # Still waiting for chips: not one that runs without end.
+            rc, _ = self.wait(scripted("PENDING"), timeout=540)
+            self.assertEqual(rc, 3)
+            # One status read fails: what it was before says nothing.
+            rc, result = self.wait(scripted("RUNNING", RuntimeError("503"),
+                                            "CANCELLED"),
+                                   timeout=540)
+            self.assertEqual(result["outcome"], "job_ended")
+        # A job that is no server runs as long as it needs.
+        for record in (cli.jobs.JobRecord(job_id="serve-1",
+                                          serve=False), None):
+            with patch.object(cli.jobs.JobRecord, "load", return_value=record):
+                rc, _ = self.wait(scripted("RUNNING"), timeout=540)
+            self.assertEqual(rc, 3)
+
     def test_bad_until_is_rejected(self):
         for until in ("ready", "log:", "log:(unclosed"):
             with self.assertRaises(ComputeConfigError):

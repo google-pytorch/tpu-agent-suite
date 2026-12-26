@@ -56,6 +56,9 @@ WAIT_FAIL_PATTERNS = (
     r"No space left on device",
     r"INFRA_HOST_FAULT",
 )
+# A server that still runs this long into a wait for its end was not just
+# cancelled: nothing will end it.
+WAIT_SERVER_ENDS_SEC = 120
 # PENDING this long since submission, `job wait` stops saying only "wait
 # again" and says why, by the backend's details: the fourth consecutive
 # default-length wait. Time running never counts. Advisory only: same exit
@@ -1469,6 +1472,16 @@ def _action_job_wait(driver: ComputeDriver, args: argparse.Namespace) -> int:
         if settled:
             outcome, code, line = settled
             break
+        if (until == "done" and status == "RUNNING" and not read_failed
+                and record is not None and record.serve
+                and now - budget.started >= WAIT_SERVER_ENDS_SEC):
+            raise base.ComputeConfigError(
+                f"{args.job_id} is a server (submitted with --serve): it runs "
+                "until it is cancelled, so it never reaches done. If a sweep "
+                "uses it, wait for the sweep; or wait for a line it logs "
+                "with --until log:<regex>, use the server now, or free its "
+                f"chips with `job cancel --job-id {args.job_id}`.",
+                error_code="WAITS_ON_A_SERVER")
         if final_poll:
             budget.mark_final_wall_timeout()
             outcome, code, line = "timed_out", WAIT_TIMED_OUT, None
