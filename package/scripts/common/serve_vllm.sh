@@ -46,7 +46,9 @@
 #              VLLM_ENGINE_ITERATION_TIMEOUT_S (default 1800),
 #              VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS (default 1800),
 #              VLLM_HTTP_TIMEOUT_KEEP_ALIVE (default 120),
-#              VLLM_DISTRIBUTED_TIMEOUT_S (default 1800, passed as
+#              VLLM_START_STALL_S (default 0, opt-in: when > 0, a start that
+#                prints nothing for this long before it serves ends transient),
+#              VLLM_DISTRIBUTED_TIMEOUT_S (default the engine-ready one, passed as
 #                --distributed-timeout-seconds when this vLLM has the flag);
 #              a timeout the caller sets, or passes as a flag, is kept;
 #              multi-host, set by compute: TPU_NUM_HOSTS,
@@ -340,8 +342,10 @@ else
     "/start_profile, this server cannot be profiled." >&2
 fi
 
-# Collectives wait at most this long, the same whether a rank is compiling or
-# stuck. Only where this vLLM has the flag: an unknown one fails `vllm serve`.
+# Collectives wait at most this long. The first one waits for the slowest rank's
+# weight load, so it gets the start's own limit: at 1800 s, ranks done early gave
+# up on one that loaded for 2326 s. Steps have their own limit above. Only
+# where this vLLM has the flag: an unknown one fails `vllm serve`.
 OWN_DIST_TIMEOUT=""
 for arg in "$@"; do
   case "$arg" in
@@ -352,7 +356,7 @@ if [ -z "$OWN_DIST_TIMEOUT" ] && "$PY" -c 'import sys
 from vllm.engine.arg_utils import EngineArgs
 sys.exit("distributed_timeout_seconds" not in EngineArgs.__dataclass_fields__)' \
   >/dev/null 2>&1; then
-  ARGS+=(--distributed-timeout-seconds "${VLLM_DISTRIBUTED_TIMEOUT_S:-1800}")
+  ARGS+=(--distributed-timeout-seconds "${VLLM_DISTRIBUTED_TIMEOUT_S:-$VLLM_ENGINE_READY_TIMEOUT_S}")
 fi
 
 # Multi-host: one vLLM server across the hosts of a slice. Every host ran
@@ -870,8 +874,44 @@ else
     "where the backend allows it" >&2
 fi
 
-"$VLLM" serve "${ARGS[@]}" &
-VLLM_PID=$!
+WATCH_PID="" TAIL_PID=""
+if [ "${VLLM_START_STALL_S:-0}" -gt 0 ] 2>/dev/null; then
+  # The engine prints as it loads, compiles and warms up. A start that has
+  # printed nothing for this long (weights through a dying bucket mount) is
+  # stopped with a line the sweep reads as transient. A leader that waits for a
+  # slower host is silent too: allow for the slowest host's weight load. The log
+  # grows for the server's life, so the profile directory is no place on a mount.
+  START_LOG="${PROFILE_DIR%/}.serve.log"
+  : >"$START_LOG"
+  "$VLLM" serve "${ARGS[@]}" >>"$START_LOG" 2>&1 &
+  VLLM_PID=$!
+  tail --pid="$VLLM_PID" -n +1 -F "$START_LOG" >&2 2>/dev/null &
+  TAIL_PID=$!
+  watch_start() {
+    local stall=$1 poll=${VLLM_START_STALL_POLL_S:-10} last=-1 still=0 size
+    while kill -0 "$VLLM_PID" 2>/dev/null; do
+      grep -q "Application startup complete" "$START_LOG" && return
+      size=$(stat -c %s "$START_LOG" 2>/dev/null || echo 0)
+      if [ "$size" != "$last" ]; then
+        last=$size still=0
+      elif [ $((still += poll)) -ge "$stall" ]; then
+        echo "serve_vllm: start stalled: nothing printed for ${stall}s before" \
+          "the server served (transient: start it on another machine)"
+        kill "$VLLM_PID" 2>/dev/null
+        sleep $((3 * poll))  # its own shutdown first; then without asking
+        kill -9 "$VLLM_PID" 2>/dev/null || true
+        return
+      fi
+      sleep "$poll"
+    done
+  }
+  # Into the log, which the job's log follows: no pipe is left held open.
+  watch_start "$VLLM_START_STALL_S" </dev/null >>"$START_LOG" 2>&1 &
+  WATCH_PID=$!
+else
+  "$VLLM" serve "${ARGS[@]}" &
+  VLLM_PID=$!
+fi
 # Pass a cancel on to vLLM, and never let the file server outlive it.
 trap 'kill "$VLLM_PID" 2>/dev/null' TERM INT
 set +e
@@ -882,6 +922,8 @@ while kill -0 "$VLLM_PID" 2>/dev/null; do
   wait "$VLLM_PID"
   STATUS=$?
 done
+[ -z "$WATCH_PID" ] || kill "$WATCH_PID" 2>/dev/null
+[ -z "$TAIL_PID" ] || wait "$TAIL_PID"  # the last lines reach the job's log
 kill "$FILES_PID" 2>/dev/null
 # Stopping the head ends the other hosts' Ray workers, and with them the job.
 [ -z "$RAY_STARTED" ] || "$RAY" stop --force >/dev/null 2>&1

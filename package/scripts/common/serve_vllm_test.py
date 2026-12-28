@@ -34,6 +34,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import oom_signatures  # noqa: E402  # pylint: disable=wrong-import-position
+
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       "serve_vllm.sh")
 TIMEOUT_ENVS = ("VLLM_ENGINE_READY_TIMEOUT_S",
@@ -67,6 +70,18 @@ STUB_VLLM = """#!/bin/bash
   for arg in "$@"; do printf 'ARG %s\\n' "$arg"; done
   env | grep -E '^(VLLM_(ENGINE|EXECUTE|HTTP_TIMEOUT_KEEP_ALIVE|CACHE_ROOT=)|TORCH_TPU_(INTERNAL_)?TIER3_COMPILATION_CACHE_ROOT=|LIBTPU_INIT_ARGS=|RAY_ADDRESS=|USE_PHASED_PROFILER=|PYTHON_TRACER_LEVEL=|TORCH_TPU_(SLICEBUILDER_ADDRESSES|DP_MASTER_PORT)=)' | sed 's/^/ENV /'
 } > "$STUB_OUT"
+[ -z "$STUB_VLLM_SAY" ] || printf '%s\n' "$STUB_VLLM_SAY"
+[ -z "$STUB_VLLM_DEAF" ] || trap '' TERM
+if [ -n "$STUB_VLLM_TICK" ]; then
+  i=0
+  while [ "$i" -lt "$STUB_VLLM_TICK" ]; do
+    echo "tick $i"
+    sleep 1
+    i=$((i + 1))
+  done
+  exit 0
+fi
+[ -z "$STUB_VLLM_SLEEP" ] || exec sleep "$STUB_VLLM_SLEEP"
 """
 # Logs each patch it is given, and fails the one named in STUB_BAD_PATCH as
 # apply_vllm_patch.sh does a patch cut from another plugin revision.
@@ -183,7 +198,8 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
             })
         self.assertEqual(argv[:4], ["serve", "/model", "--port", "8000"])
         i = argv.index("--distributed-timeout-seconds")
-        self.assertEqual(argv[i + 1], "1800")
+        # The first collective waits for the slowest rank's weight load.
+        self.assertEqual(argv[i + 1], envs["VLLM_ENGINE_READY_TIMEOUT_S"])
         p = argv.index("--profiler-config")
         self.assertEqual(
             json.loads(argv[p + 1]), {
@@ -193,6 +209,8 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
                 "ignore_frontend": True,
             })
         self.assertIn("serve_vllm: timeouts engine_ready=3600s", stderr)
+        # No stall watch asked for: no copy of the server's output on disk.
+        self.assertFalse(os.path.exists(f"{self.dir}/profile.serve.log"))
         self.assertIn("http_keep_alive=120s", stderr)
         self.assertIn("USE_PHASED_PROFILER=true", stderr)
         self.assertIn("max_iterations=5", stderr)
@@ -227,7 +245,13 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
                     sum(
                         a.startswith("--distributed-timeout-seconds")
                         for a in argv), 1)
-                self.assertNotIn("1800", argv)
+                self.assertNotIn("3600", argv)
+                self.assertIn("600", " ".join(argv))
+
+    def test_distributed_timeout_follows_engine_ready_timeout(self):
+        argv, _, _ = self._serve(VLLM_ENGINE_READY_TIMEOUT_S="5400")
+        idx = argv.index("--distributed-timeout-seconds")
+        self.assertEqual(argv[idx + 1], "5400")
 
     def test_flag_left_out_where_vllm_lacks_it(self):
         argv, envs, _ = self._serve(has_dist_flag=False)
@@ -245,6 +269,39 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
         argv, _, _ = self._serve(TPU_AGENT_SUITE_PYTHON="bash", PATH=path)
         self.assertIn("--profiler-config", argv)
         self.assertIn("--distributed-timeout-seconds", argv)
+
+    def test_a_start_that_prints_nothing_ends_as_transient(self):
+        """Weights through a dying mount: no shard for minutes, then nothing;
+        the start ends with the line the sweep restarts elsewhere on."""
+        stall = {"VLLM_START_STALL_S": "2", "VLLM_START_STALL_POLL_S": "1"}
+        started = time.monotonic()
+        code, _, _, _, stderr = self._run(STUB_VLLM_SAY="Loading shards 8/141",
+                                          STUB_VLLM_SLEEP="40",
+                                          **stall)
+        self.assertNotEqual(code, 0)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertIn("Loading shards 8/141", stderr)
+        self.assertIn("serve_vllm: start stalled", stderr)
+        self.assertEqual(
+            oom_signatures.classify(stderr).signature, "start_stalled")
+        # One that does not stop when asked is killed.
+        started = time.monotonic()
+        code, _, _, _, stderr = self._run(STUB_VLLM_SLEEP="40",
+                                          STUB_VLLM_DEAF="1",
+                                          **stall)
+        self.assertNotEqual(code, 0)
+        self.assertLess(time.monotonic() - started, 30)
+        # One that serves or keeps printing is left alone.
+        for env in ({
+                "STUB_VLLM_SAY": "INFO: Application startup complete.",
+                "STUB_VLLM_SLEEP": "4"
+        }, {
+                "STUB_VLLM_TICK": "4"
+        }):
+            with self.subTest(env=env):
+                code, _, _, _, stderr = self._run(**env, **stall)
+                self.assertEqual(code, 0, stderr)
+                self.assertNotIn("start stalled", stderr)
 
     def test_llo_flag_is_appended_to_caller_args(self):
         _, envs, stderr = self._serve(LIBTPU_INIT_ARGS="--xla_foo=1")

@@ -1567,6 +1567,32 @@ class TestWait(SweepCase):
             "status": "died"
         })
 
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_an_unreaped_run_is_died_not_running(self):
+        # Nobody reaps it, as when a detached run belongs to a PID 1 that
+        # never reaps; `kill -0` alone still finds the zombie.
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        self.addCleanup(proc.wait)
+        stat = pathlib.Path(f"/proc/{proc.pid}/stat")
+        for _ in range(100):
+            if stat.read_text().rsplit(")", 1)[-1].split()[0] == "Z":
+                break
+            time.sleep(0.05)
+        os.kill(proc.pid, 0)
+        status, early = self.root / "s", self.root / "e"
+        for out in (status, early):
+            out.mkdir()
+        (status / "sweep_status.json").write_text(
+            json.dumps({
+                "pid": proc.pid,
+                "shapes": {}
+            }))
+        (early / "pid").write_text(f"{proc.pid}\n")
+        for out in (status, early):
+            self.assertEqual((serving_sweep.run_state(out)["ended"],
+                              serving_sweep.run_state(out)["status"]),
+                             (True, "died"))
+
 
 class TestCompute(unittest.TestCase):
 
@@ -1820,6 +1846,16 @@ class TestResilience(SweepCase):
             sorted(p.name for p in (sweep.out / "servers").iterdir()),
             ["s1.log", "s1.try1.log", "s1.try2.log"])
 
+    def test_a_start_that_stalled_or_lost_a_peer_is_replaced(self):
+        for line in (
+                "serve_vllm: start stalled: nothing printed for 900s",
+                "RuntimeError: Connection closed by peer [10.0.0.2]:29500"):
+            with self.subTest(line):
+                fake = FakeCompute(start_lines={"gemma-s1": [line]})
+                _, merged = self.one_slot(fake, "--server-restarts", "1")
+                self.assertEqual(merged["status"], "ok", merged["error"])
+                self.assertEqual(self.names(fake), ["gemma-s1", "gemma-s1-r1"])
+
     def test_warmup_oom_and_deterministic_failures_fail_cleanly_no_retry(self):
         vmem = ("RESOURCE_EXHAUSTED: Ran out of memory in memory space vmem "
                 "while allocating on stack")
@@ -1861,6 +1897,60 @@ class TestResilience(SweepCase):
                     (sweep.out / "sweep_status.json").read_text())
                 self.assertEqual(status["failure"]["failure_class"],
                                  "deterministic")
+
+    def test_a_job_the_cluster_restarts_gets_a_full_start_window(self):
+        c = self._wait_chunk
+        evicted = c("admission", adm=60)
+        # 12 min of loading, evicted, queued, then 14 min more: each attempt
+        # inside the 15 min window, the two together far over it.
+        chunks = ([c(rc=0, outcome="reached")] + [c("run", act=120)] * 6 +
+                  [evicted] + [c("run", act=120)] * 7 +
+                  [c(rc=0, outcome="reached", act=10)])
+        fake = FakeCompute(wait_responses={"gemma-s1": chunks})
+        _, merged = self.one_slot(fake, "--start-timeout", "900")
+        self.assertEqual(merged["status"], "ok", merged["error"])
+        self.assertEqual(self.names(fake), ["gemma-s1"])
+        # Waiting in the queue alone never restarts the window, and the
+        # restarts are bounded: then the start fails as transient.
+        chunks = [c(rc=0, outcome="reached")
+                  ] + ([c("run", act=600), evicted, evicted] *
+                       6) + [c("run", act=600)] * 4
+        fake = FakeCompute(wait_responses={"gemma-s1": chunks})
+        _, merged = self.one_slot(fake, "--start-timeout", "900",
+                                  "--server-restarts", "0")
+        self.assertEqual(merged["status"], "failed")
+        self.assertIn("restarted the job 3x", merged["servers"][0]["error"])
+        self.assertEqual(merged["failure_class"], "transient")
+        # A mixed-phase preemption chunk followed by a queued chunk counts once.
+        mixed = c("admission", adm=120, act=30)
+        chunks = ([c(rc=0, outcome="reached")] +
+                  [c("run", act=600), mixed, evicted] * 3 +
+                  [c("run", act=600),
+                   c(rc=0, outcome="reached", act=10)])
+        fake = FakeCompute(wait_responses={"gemma-s1": chunks})
+        _, merged = self.one_slot(fake, "--start-timeout", "900")
+        self.assertEqual(merged["status"], "ok", merged["error"])
+        # A mixed-phase preemption in the very first wait chunk (was_active=False)
+        # also restarts the start window.
+        chunks = [
+            c(rc=0, outcome="reached"), mixed,
+            c("run", act=880),
+            c(rc=0, outcome="reached", act=10)
+        ]
+        fake = FakeCompute(wait_responses={"gemma-s1": chunks})
+        _, merged = self.one_slot(fake, "--start-timeout", "900")
+        self.assertEqual(merged["status"], "ok", merged["error"])
+        # Non-timeout failure after a restart omits the timeout suffix.
+        chunks = [
+            c(rc=0, outcome="reached"),
+            c("run", act=120), evicted,
+            c(rc=2, outcome="failed")
+        ]
+        fake = FakeCompute(wait_responses={"gemma-s1": chunks})
+        _, merged = self.one_slot(fake, "--start-timeout", "900",
+                                  "--server-restarts", "0")
+        self.assertEqual(merged["status"], "failed")
+        self.assertNotIn("restarted the job", merged["servers"][0]["error"])
 
     def test_transient_infra_start_failure_replaces_up_to_limit(self):
         line = "FATAL: START_SESSION failed: slice not ready"

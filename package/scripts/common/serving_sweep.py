@@ -207,6 +207,9 @@ SHAPE_TRIES = 2
 # Default replacement servers per slot after transient/unknown infra loss
 # (0 keeps default `main` behavior; pass e.g. --server-restarts 2 to opt in).
 SERVER_RESTARTS = 0
+# A job the cluster takes back and starts again gets a full start window, this
+# many times per wait; an attempt after that counts against the last window.
+CLUSTER_RESTARTS = 3
 # Default parallel backend when `config show --json` capability metadata is
 # absent (e.g. direct unit-test calls). Runtime calls use driver-declared
 # capabilities (`supports_parallel_sweep`, `injob_sweep_client`,
@@ -1196,6 +1199,10 @@ class Sweep:
         admission_used = 0.0
         active_used = 0.0
         saw_split = False
+        # A job the cluster took back (queued again after it ran) reloads from
+        # scratch: its start window begins again.
+        was_active = False
+        restarts = 0
         while True:
             chunk_start = time.monotonic()
             if admission_limit_s is not None:
@@ -1245,6 +1252,17 @@ class Sweep:
                         on_admission_wait(adm_sec)
                 else:
                     active_used += max(0.0, time.monotonic() - chunk_start)
+            in_adm = (body.get("timed_out_in") == "admission"
+                      or (adm_sec > 0 and act_sec == 0))
+            again = adm_sec > 0 and (was_active or (act_sec > 0 and in_adm))
+            was_active = ((act_sec > 0 and not in_adm)
+                          or (was_active and not adm_sec))
+            if again and restarts < CLUSTER_RESTARTS:
+                restarts += 1
+                started += active_used
+                active_used = 0.0
+            if restarts:
+                body = {**body, "cluster_restarts": restarts}
             if rc != Wait.TIMED_OUT:
                 return rc, body
             if self.stop.is_set():
@@ -1309,6 +1327,9 @@ class Sweep:
                     # Every server gets the same patches: none would serve.
                     self.stop.set()
                 err = f"did not reach {until}: {why}"
+                if rc == Wait.TIMED_OUT and body.get("cluster_restarts"):
+                    err += (f" after the cluster restarted the job"
+                            f" {body['cluster_restarts']}x")
                 self.note(server, state="failed", error=err)
                 return False, err
         self.note(server, state="serving", served=True)
@@ -2171,12 +2192,19 @@ def run_state(out: Path) -> dict[str, Any]:
 
 
 def _alive(pid: Any) -> bool:
+    """Whether `pid` still runs; a zombie (exited, never reaped) does not."""
     try:
         os.kill(int(pid), 0)
     except (TypeError, ValueError, ProcessLookupError):
         return False
     except PermissionError:
         pass
+    # A detached run whose shell exited belongs to PID 1, which in a container
+    # may never reap it, and `kill -0` still finds the zombie.
+    with contextlib.suppress(OSError):
+        stat = pathlib.Path(f"/proc/{int(pid)}/stat").read_text(
+            encoding="utf-8")
+        return stat.rsplit(")", 1)[-1].split()[0] != "Z"
     return True
 
 

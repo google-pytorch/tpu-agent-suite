@@ -17,7 +17,8 @@ serving_sweep.py classifies a failed or lost server from the `job wait` line
 and the server's log:
 
 -   `transient_infra`: preemption, eviction, a lost pod or node, admission
-    that never came, the network. Replace the server on its slot (when
+    that never came, the network, a start that stalled or outlived the
+    cluster's restarts of its job. Replace the server on its slot (when
     `--server-restarts > 0`), keeping the cells already measured.
 -   `vmem_oom`: a kernel's window does not fit VMEM. HBM headroom does not
     change that.
@@ -113,6 +114,16 @@ _TRANSIENT = (
     ("not_admitted",
      r"Job is suspended: the cluster admits work through a queue"
      r"|not admitted within|admission wait over"),
+    # serve_vllm.sh: the engine printed nothing for minutes before serving
+    # (weights through a dying mount); another machine starts.
+    ("start_stalled", r"serve_vllm: start stalled"),
+    # The start window ran out on an attempt the cluster had started again
+    # (serving_sweep says so).
+    ("cluster_restarted", r"after the cluster restarted the job"),
+    # Another host of the slice went away and this one lost it: the slice
+    # (libtpu) or the collective's peer (gloo, c10d), not this host's fault.
+    ("peer_lost", r"SLICE_FAILURE_WORKER_UNAVAILABLE|Connection closed by peer"
+     ),
     ("server_lost",
      r"stopped answering|server lost|server_gone|its server stopped running"
      r"|did not answer within \d+s"),

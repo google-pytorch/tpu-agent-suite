@@ -482,7 +482,8 @@ If the vLLM engine is requested:
     compilation (`VLLM_ENGINE_READY_TIMEOUT_S=3600`,
     `VLLM_ENGINE_ITERATION_TIMEOUT_S=1800`,
     `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=1800`, and
-    `--distributed-timeout-seconds 1800` where the build has the flag),
+    `--distributed-timeout-seconds` following `VLLM_ENGINE_READY_TIMEOUT_S`
+    (3600 by default) where the build has the flag),
     keeping any the recipe sets; don't lower them. If the image probe's
     `vllm_timeout_envs` reports one as `false`, this vLLM renamed it: say so
     in the report.

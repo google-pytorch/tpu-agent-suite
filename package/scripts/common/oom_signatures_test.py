@@ -124,6 +124,27 @@ class TestClassify(unittest.TestCase):
              None, "transient"),
             ("WEIGHTS FAILED: [Errno 13] no permission to read gs://b/m", DET,
              "weights_denied", "deterministic"),
+            ("serve_vllm: start stalled: nothing printed for 900s before the "
+             "server served", INFRA, "start_stalled", "transient"),
+            ("did not reach log:WEIGHTS READY: timed_out after the cluster "
+             "restarted the job 2x", INFRA, "cluster_restarted", "transient"),
+            (f"SLICE_FAILURE_WORKER_UNAVAILABLE: worker 1\n{RUNTIME_OOM}", DET,
+             "hbm_oom", "deterministic"),
+            # A multi-host server whose other host went away mid-compile.
+            ("F1225 libtpu abort: SLICE_FAILURE_WORKER_UNAVAILABLE: worker 1"
+             " is unavailable", INFRA, "peer_lost", "transient"),
+            ("RuntimeError: [../third_party/gloo/gloo/transport/tcp/pair.cc:"
+             "534] Connection closed by peer [10.0.0.2]:29500", INFRA,
+             "peer_lost", "transient"),
+            # Lost mid-run: the log's peer loss names it, not the probe's line.
+            ("stopped answering during isl8192_osl1024\nRuntimeError: "
+             "Connection closed by peer [10.0.0.2]:29500", INFRA, "peer_lost",
+             "transient"),
+            # This host's own crash still wins over the peer it then lost.
+            (f"Connection closed by peer [10.0.0.2]:29500\n{RUNTIME_OOM}", DET,
+             "hbm_oom", "deterministic"),
+            (f"SLICE_FAILURE_WORKER_UNAVAILABLE\n{MTP}", DET,
+             "shape_specialization", "deterministic"),
             # Precedence: deterministic crash outranks subsequent infra loss.
             (f"stopped answering during isl8192_osl1024\n{RUNTIME_OOM}\n"
              f"{KUEUE_PREEMPTED}", DET, "hbm_oom", "deterministic"),
