@@ -58,6 +58,7 @@ case "$*" in
   *vllm_torchtpu*) [ -n "$STUB_PATCH_PKG" ] && echo "VLLM_TORCHTPU_PKG=$STUB_PATCH_PKG"; exit 0 ;;
   *"- host_barrier"*) [ -n "$STUB_REAL_PY" ] && exec "$STUB_REAL_PY" "$@"; exit 0 ;;
   *"- worker-0.svc"*) echo "2002:db8::1" ;;
+  *"- dp-loopback"*) echo "${STUB_LOOPBACK:-127.0.0.1}" ;;
   *) exit 0 ;;
 esac
 """
@@ -374,6 +375,47 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
                          ",".join(f"localhost:{9200 + r}" for r in range(128)))
         self.assertEqual(envs["TORCH_TPU_DP_MASTER_PORT"], "9330")
         self.assertIn("default pinned ports exceed 9299", stderr)
+
+    def test_ipv6_only_loopback_sets_data_parallel_address(self):
+        """The ranks met at 127.0.0.1 and hung for 30 minutes."""
+        dp = ("--tensor-parallel-size", "2", "--data-parallel-size", "4")
+        long, svc = "--data-parallel-address", "2002:db8::1"
+
+        argv, _, _ = self._serve(*dp)
+        self.assertNotIn(long, argv)  # IPv4 loopback: untouched
+
+        # The loopback, the caller's variable or flag (space or `=`), and the
+        # leader of several hosts: each address is passed once.
+        hosts = {
+            "TPU_NUM_HOSTS": "2",
+            "TPU_WORKER_ID": "1",
+            "TPU_HEAD_HOST": "worker-0.svc",
+            "TPU_MULTIHOST_BACKEND": "mp",
+        }
+        for flags, given, want in (
+            ((), {"VLLM_DP_MASTER_IP": "::1"}, [long, "::1"]),
+            ((long, "worker-0.svc"), {"STUB_LOOPBACK": "::1"}, [long, svc]),
+            ((f"{long}=::1",), {}, [f"{long}=::1"]),
+            ((), hosts, [long, svc]),
+            ((), {"STUB_LOOPBACK": "::1"}, [long, "::1"]),
+        ):  # yapf: disable
+            with self.subTest(flags=flags, given=given):
+                argv, _, _ = self._serve(*dp, *flags, **given)
+                at = [
+                    i for i, x in enumerate(argv) if x.split("=", 1)[0] == long
+                ]
+                self.assertEqual([argv[i:i + len(want)] for i in at], [want])
+
+        # One rank, or the caller's own IPv4 address: nothing is added.
+        argv, _, _ = self._serve("--tensor-parallel-size",
+                                 "2",
+                                 STUB_LOOPBACK="::1")
+        self.assertNotIn(long, argv)
+        argv, _, _ = self._serve(*dp, f"{long}=10.0.0.1", STUB_LOOPBACK="::1")
+        self.assertEqual(
+            [x for x in argv if x.split("=", 1)[0] == long],
+            [f"{long}=10.0.0.1"],
+        )
 
     def test_ports_are_pinned_only_for_single_host_data_parallel(self):
         pinned = ("TORCH_TPU_SLICEBUILDER_ADDRESSES",

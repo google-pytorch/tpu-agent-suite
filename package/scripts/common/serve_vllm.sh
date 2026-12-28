@@ -63,7 +63,10 @@
 #                TPU_SINGLEHOST_DP_PORT_BASE (default 9200; 0 pins nothing):
 #                the first of the fixed ports given to vllm_torchtpu as
 #                TORCH_TPU_SLICEBUILDER_ADDRESSES and TORCH_TPU_DP_MASTER_PORT;
-#                either the caller sets is kept
+#                either the caller sets is kept;
+#              VLLM_DP_MASTER_IP: where the data-parallel ranks of one host meet
+#                (default its loopback); when that is an IPv6 address it is
+#                passed as --data-parallel-address
 # Patches: when the working directory holds vllm_patches.txt, each line names
 # a patch file there, applied in order with apply_vllm_patch.sh (beside this
 # script) before vLLM starts; one that does not apply (exit 4) fails the server.
@@ -181,6 +184,7 @@ _tp_size=1
 _pp_size=1
 _pcp_size=1
 _dp_local=""
+_dp_ip=""
 _nnodes=1
 for ((i = 0; i < ${#ARGS[@]}; i++)); do
   case "${ARGS[i]}" in
@@ -212,10 +216,12 @@ for ((i = 0; i < ${#ARGS[@]}; i++)); do
       if ((i + 1 < ${#ARGS[@]})); then
         _ip="$(resolve_dp_addr "${ARGS[i + 1]}")"
         [ -n "$_ip" ] && ARGS[i + 1]="$_ip"
+        _dp_ip="${ARGS[i + 1]}"
       fi ;;
     --data-parallel-address=*)
       _ip="$(resolve_dp_addr "${ARGS[i]#*=}")"
-      [ -n "$_ip" ] && ARGS[i]="--data-parallel-address=$_ip" ;;
+      [ -n "$_ip" ] && ARGS[i]="--data-parallel-address=$_ip"
+      _dp_ip="${ARGS[i]#*=}" ;;
   esac
 done
 if [ "${TPU_MULTIHOST_BACKEND:-}" = mp ] && [ -n "${TPU_HEAD_HOST:-}" ] \
@@ -270,6 +276,35 @@ if [[ "${TPU_NUM_HOSTS:-1}" =~ ^[0-9]+$ ]] && [ "${TPU_NUM_HOSTS:-1}" -le 1 ] \
         "TORCH_TPU_DP_MASTER_PORT=$TORCH_TPU_DP_MASTER_PORT" >&2
     fi
   fi
+fi
+# Data parallel where the loopback is IPv6 only: vLLM's ranks default to
+# 127.0.0.1 and hang until their rendezvous timeout. Pass this host's IPv6
+# loopback when the caller did not specify --data-parallel-address. Nothing
+# changes where the loopback is IPv4.
+dp_loopback() {
+  if [ -n "${VLLM_DP_MASTER_IP:-}" ]; then
+    echo "$VLLM_DP_MASTER_IP"
+    return 0
+  fi
+  "$PY" - dp-loopback <<'PY' 2>/dev/null || true
+import socket
+try:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+    print("127.0.0.1")
+except OSError:
+    print("::1")
+PY
+}
+if [[ "$_dp_size" =~ ^[0-9]+$ ]] && [ "$_dp_size" -gt 1 ] \
+  && [ -z "$_dp_ip" ] && [ "${TPU_NUM_HOSTS:-1}" = 1 ] \
+  && [ "$_is_multihost_flag" -eq 0 ]; then
+  _dp_ip="$(dp_loopback)"
+  case "$_dp_ip" in
+    *:*)
+      ARGS+=(--data-parallel-address "$_dp_ip")
+      echo "serve_vllm: the ranks meet over IPv6: --data-parallel-address $_dp_ip" >&2 ;;
+  esac
 fi
 OWN_CONFIG=""
 for arg in "$@"; do
