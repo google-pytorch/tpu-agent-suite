@@ -13,11 +13,13 @@
 # limitations under the License.
 """Tests for eval_recipe.sh single-host and multi-host execution."""
 
+import json
 import os
 import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tarfile
 import tempfile
 import textwrap
@@ -164,7 +166,7 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-class EvalRecipeTest(unittest.TestCase):
+class _Case(unittest.TestCase):
 
     def setUp(self):
         self.root = tempfile.mkdtemp()
@@ -211,6 +213,9 @@ class EvalRecipeTest(unittest.TestCase):
                   encoding="utf-8") as fh:
             fh.write(eval_cmd)
         return work
+
+
+class EvalRecipeTest(_Case):
 
     def test_single_host_happy_path_and_timeout_defaults(self):
         port = _free_port()
@@ -734,6 +739,208 @@ class EvalRecipeTest(unittest.TestCase):
             eval_env = dict(line.strip().split("=", 1) for line in fh
                             if "=" in line)
         self.assertEqual(eval_env["HF_DATASETS_OFFLINE"], "1")
+
+
+# lm_eval as far as the recipe can tell: `datasets` writes a filter's result
+# beside the data it read, and takes a lock in the cache folder.
+STUB_LM_EVAL = textwrap.dedent("""\
+    import os
+    import pathlib
+
+
+    class TaskManager:
+        pass
+
+
+    class Task:
+        dataset = None
+        instances = ()
+
+        def __init__(self, name):
+            self.task_name = name
+
+        def download(self):
+            cache = pathlib.Path(os.environ.get("HF_DATASETS_CACHE")
+                                 or os.environ["HF_HOME"] + "/datasets")
+            (cache / f"{self.task_name}.lock").write_text("")
+            self.folder = cache / self.task_name
+            self.dataset = (self.folder / "data.arrow").read_text().split()
+
+        @property
+        def eval_docs(self):
+            (self.folder / "cache-filter.arrow").write_text("x")
+            return self.dataset
+
+        def build_all_requests(self, limit, rank, world_size):
+            self.instances = [(self.folder / "fewshot.arrow").read_text()]
+
+
+    def get_task_dict(names, manager):
+        return {"group": {n: Task(n) for n in names}}
+""")
+STUB_EVAL = textwrap.dedent("""\
+    import os
+    import pathlib
+    from lm_eval.tasks import Task
+
+    for name in os.environ["EVAL_TASKS"].split(","):
+        task = Task(name)
+        task.download()
+        assert task.eval_docs
+    print("evaluated from", os.environ["HF_HOME"])
+    for model in pathlib.Path(os.environ["HF_HUB_CACHE"]).glob("models--*"):
+        print("model", os.readlink(model))
+""")
+
+
+@unittest.skipIf(os.geteuid() == 0, "root writes to a read-only folder")
+class ReadOnlyStagedFolderTest(_Case):
+    """A staged folder that a job may only read. Recorded: a job loaded its
+    model for 20 minutes, then lm_eval's filter could not write beside the data
+    in a read-only bucket mount."""
+
+    def setUp(self):
+        super().setUp()
+        self.libs = os.path.join(self.root, "libs")
+        os.makedirs(os.path.join(self.libs, "lm_eval"))
+        for name, text in (("__init__.py", ""), ("tasks.py", STUB_LM_EVAL)):
+            with open(os.path.join(self.libs, "lm_eval", name),
+                      "w",
+                      encoding="utf-8") as fh:
+                fh.write(text)
+        self.staged = os.path.join(self.root, "staged")
+        self.home = os.path.join(self.staged, "hf_home")
+        for path, text in (("manifest.json", '{"lm_eval_version": "x"}'),
+                           ("hf_home/datasets/one/data.arrow", "a b"),
+                           ("hf_home/datasets/one/fewshot.arrow",
+                            "f"), ("hf_home/datasets/two/data.arrow", "c"),
+                           ("hf_home/datasets/two/fewshot.arrow",
+                            "f"), ("hf_home/hub/datasets--d/refs/main", "sha"),
+                           ("hf_home/hub/models--m/blobs/weights", "w" * 999)):
+            path = os.path.join(self.staged, path)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        self.tmp = os.path.join(self.root, "tmp")
+        os.makedirs(self.tmp)
+        # The pod's own cache, with the model it serves.
+        self.pod = os.path.join(self.root, "pod")
+        os.makedirs(os.path.join(self.pod, "hub", "models--served"))
+        self.addCleanup(self._chmod, "u+w")
+
+    def _chmod(self, mode):
+        subprocess.run(["chmod", "-R", mode, self.staged], check=False)
+
+    def _files(self):
+        return sorted(
+            os.path.join(folder, f)
+            for folder, _, names in os.walk(self.staged) for f in names)
+
+    def _eval(self, tasks="one,two", command="--tasks ${EVAL_TASKS}", **env):
+        """(process, whether the server was started) of a job on the folder,
+        read-only as the mount has it."""
+        self._chmod("a-w")
+        port = _free_port()
+        started = os.path.join(self.root, "started")
+        if os.path.exists(started):
+            os.remove(started)
+        script = os.path.join(self.root, "stub_eval.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(STUB_EVAL)
+        work = self._make_workdir(
+            "work", f"touch {started}; exec python3 {self.fake_server} {port}"
+            f" {self.root}/server_env",
+            f"python3 {script} {command} # base_url=${{EVAL_BASE_URL}}")
+        env = self._base_env({"TMPDIR": self.tmp, "HF_HOME": self.pod, **env})
+        env["PYTHONPATH"] = self.libs + ":" + env["PYTHONPATH"]
+        # The image's python3 is the one that has the libraries.
+        with open(os.path.join(self.libs, "python3"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(f'#!/bin/bash\nexec {sys.executable} "$@"\n')
+        os.chmod(fh.name, 0o755)
+        env["PATH"] = self.libs + ":" + env["PATH"]
+        proc = subprocess.run([
+            "bash", SCRIPT, "SERVED_MODEL_NAME=m", f"EVAL_TASKS={tasks}",
+            f"SERVER_PORT={port}",
+            f"ACCURACY_OFFLINE_DIR={os.path.relpath(self.staged, work)}"
+        ],
+                              cwd=work,
+                              env=env,
+                              text=True,
+                              capture_output=True,
+                              timeout=60,
+                              check=False)
+        return proc, os.path.exists(started)
+
+    def test_the_eval_runs_and_the_folder_stays_as_it_was(self):
+        before = self._files()
+        proc, started = self._eval()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(started)
+        self.assertRegex(proc.stdout, r"eval-proof: 2 tasks, 3 documents")
+        self.assertRegex(proc.stdout, f"evaluated from {self.tmp}/")
+        # Models are linked, the folder's and the pod's own: the eval command
+        # may name the tokenizer of either.
+        for home, name in ((self.home, "m"), (self.pod, "served")):
+            self.assertIn(
+                f"model {os.path.realpath(home)}/hub/models--{name}\n",
+                proc.stdout)
+        self.assertEqual(self._files(), before)
+        # The copy goes with the job.
+        self.assertEqual(
+            [f for _, _, names in os.walk(self.tmp) for f in names], [])
+
+    def test_a_cache_variable_of_the_image_does_not_win(self):
+        proc, _ = self._eval(HF_DATASETS_CACHE=f"{self.home}/datasets",
+                             HF_HUB_CACHE=f"{self.home}/hub")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_a_task_that_cannot_run_costs_no_server(self):
+        os.remove(os.path.join(self.home, "datasets", "two", "fewshot.arrow"))
+        proc, started = self._eval()
+        self.assertEqual(proc.returncode, 1)
+        self.assertFalse(started)
+        self.assertRegex(proc.stderr,
+                         r"task two: FileNotFoundError: .*fewshot")
+        # Neither does a task the folder was not built for.
+        self._chmod("u+w")
+        proc, started = self._eval(tasks="one,three")
+        self.assertFalse(started)
+        self.assertIn("task three: FileNotFoundError", proc.stderr)
+        # Nor a command that runs others than the tasks that were checked,
+        # even one that names them among others.
+        for command in ("--tasks four", "--tasks one,two,four"):
+            proc, started = self._eval(command=command)
+            self.assertEqual((proc.returncode, started), (1, False))
+            self.assertIn("does not run EVAL_TASKS=one,two", proc.stderr)
+
+    def test_the_early_check_finds_the_fault_the_job_would_stop_on(self):
+        env = self._base_env({"TMPDIR": self.tmp})
+        env["PYTHONPATH"] = self.libs + ":" + env["PYTHONPATH"]
+        lost = os.path.join(self.home, "datasets", "two", "fewshot.arrow")
+        for code, said in ((0, "eval-proof: 2 tasks, 3 documents"),
+                           (1, "task two: FileNotFoundError: .*fewshot")):
+            with self.subTest(said):
+                self._chmod("a-w")
+                done = subprocess.run([
+                    sys.executable,
+                    os.path.join(os.path.dirname(SCRIPT),
+                                 "accuracy_offline.py"), "check", "--tasks",
+                    "one,two", "--dir", self.staged
+                ],
+                                      cwd=self.root,
+                                      env=env,
+                                      text=True,
+                                      capture_output=True,
+                                      timeout=60,
+                                      check=False)
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertRegex(
+                    json.loads(done.stdout.splitlines()[0])["proof"], said)
+                self.assertEqual("CRITICAL ERROR: " in done.stdout, bool(code))
+                self._chmod("u+w")
+                if not code:
+                    os.remove(lost)
 
 
 if __name__ == "__main__":

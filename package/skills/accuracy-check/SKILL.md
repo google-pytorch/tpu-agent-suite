@@ -4,6 +4,7 @@ description: Measures a model's accuracy on real hardware against a recorded bas
 scripts:
 - scripts/accuracy-check/eval_recipe.sh
 - scripts/accuracy-check/accuracy_gate.py
+- scripts/accuracy-check/accuracy_offline.py
 - scripts/common/serve_vllm.sh
 references:
 - references/common/accuracy-protocol.md
@@ -94,7 +95,21 @@ JOB_ID=$({{runtime}} compute job list --run-id <run_id> --json --no-refresh \
 
 Pass `EVAL_LIMIT=full` only when the caller asked for the full set. The recipe accepts only the
 keys `SERVED_MODEL_NAME`, `EVAL_TASKS`, `EVAL_LIMIT`, `SERVER_PORT`, `SERVER_WAIT_TIMEOUT_S`,
-`LM_EVAL_VERSION` and `EVAL_COORD_PORT`, and exits non-zero on any other key.
+`LM_EVAL_VERSION`, `EVAL_COORD_PORT` and `ACCURACY_OFFLINE_DIR`, and exits non-zero on any other key.
+
+**A cluster without internet** can neither install `lm_eval` nor download a dataset. On a machine
+with internet, build a folder with both, copy it to a volume the jobs mount, and pass it as
+`ACCURACY_OFFLINE_DIR=<folder>`:
+
+```bash
+python3 {{script:accuracy-check/accuracy_offline.py}} build --out <folder> --tasks mmlu_pro \
+  [--python-version 3.12 --platform manylinux2014_x86_64]   # when the image's differ from here
+```
+
+The recipe then installs `lm_eval` from the folder, and builds every task of `EVAL_TASKS` from it
+before the server starts, so a folder that cannot work costs no model load. The eval command must
+take its tasks from `${EVAL_TASKS}`. `accuracy_offline.py check --tasks mmlu_pro --dir <folder>`, run
+as a job in the image with `eval_recipe.sh` beside it, does that first step alone.
 
 **Multi-host slices (`TPU_NUM_HOSTS > 1`).** On a multi-host slice, every host
 runs `vllm_server_cmd.txt` (typically via `serve_vllm.sh` with `TPU_MULTIHOST_BACKEND=mp` or
@@ -218,8 +233,8 @@ necessary and not sufficient: it says the process exited 0, not that the score i
 Lines to find in the job log, in order:
 
 1. `lm_eval version: <v>` — expect **0.5.0.dev1**. A preceding `lm_eval not present; installing`
-   is not a problem in itself: the recipe pins the fallback
-   (`uv pip install --system --no-config "lm-eval[api]==0.5.0.dev1"`), so both paths land on the
+   is not a problem in itself: the recipe pins the fallback (`LM_EVAL_VERSION`, installed into an
+   environment of its own, so the server's packages stay as they are), so both paths land on the
    same version. It does tell you the image lacks the harness, which is worth noting. What
    actually matters is the version *printed*: if it differs from the baseline's, say so and do not
    treat the delta as clean.

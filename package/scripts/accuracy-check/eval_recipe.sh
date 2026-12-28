@@ -31,6 +31,8 @@
 # the Indexed Job when the leader shuts down. A worker whose server dies before
 # the leader signals done exits non-zero so the Job fails fast.
 #
+# With --prove first, only lm_eval's install and the staged tasks' build run: no server, no inputs.
+#
 # Inputs (staged next to this recipe with --input):
 #   vllm_server_cmd.txt  the server command, run with `bash -c`
 #   eval_cmd.txt         the lm_eval command, run with `eval`
@@ -42,6 +44,10 @@
 #   SERVER_PORT            default 8000; must match --port in the server command
 #   SERVER_WAIT_TIMEOUT_S  default 3600; seconds to wait for /health
 #   LM_EVAL_VERSION        default 0.5.0.dev1; installed if lm_eval is absent (fails fast when offline)
+#   ACCURACY_OFFLINE_DIR   default none; a folder accuracy_offline.py built, on a volume the job
+#                          mounts: lm_eval installs from its wheels (no index) and runs offline on
+#                          a copy of its HF_HOME, where every task (eval_cmd.txt runs
+#                          --tasks ${EVAL_TASKS}) is built before the server starts
 #   EVAL_COORD_PORT        default 8791; leader done-beacon port on multi-host
 #
 # Optional environment variables (for tuning and unit tests):
@@ -68,6 +74,7 @@ EVAL_LIMIT="100"
 SERVER_PORT="8000"
 SERVER_WAIT_TIMEOUT_S="3600"
 LM_EVAL_VERSION="0.5.0.dev1"
+ACCURACY_OFFLINE_DIR=""
 EVAL_COORD_PORT="${EVAL_COORD_PORT:-8791}"
 
 NUM_HOSTS="${TPU_NUM_HOSTS:-1}"
@@ -98,6 +105,38 @@ is_truthy() {
 
 is_offline() {
   is_truthy "${HF_HUB_OFFLINE:-}" || is_truthy "${HF_DATASETS_OFFLINE:-}" || is_truthy "${TRANSFORMERS_OFFLINE:-}"
+}
+
+# A local copy of the staged HF_HOME, in STAGED_HF_HOME: `datasets` and the hub client write
+# beside what they read (locks, each filter or map's result, refs), which a read-only mount
+# refuses. Model snapshots are only read, so they are linked.
+STAGED_HF_HOME=""
+STAGED_TMP_DIR=""
+LM_EVAL_TMP_DIR=""
+copy_staged_hf_home() {
+  local from="$1/hf_home" tmp to need free entry
+  [[ -d "${from}" ]] || fail "ACCURACY_OFFLINE_DIR has no hf_home; build it with accuracy_offline.py build"
+  from="$(cd "${from}" && pwd -P)" || fail "cannot resolve ${from}"
+  tmp="$(mktemp -d)" || fail "mktemp -d failed for staged hf_home; check TMPDIR"
+  STAGED_TMP_DIR="${tmp}"
+  to="${tmp}/hf_home"
+  STAGED_HF_HOME="${to}"
+  mkdir -p "${to}/hub"
+  need="$(du -sk --exclude='models--*' "${from}" | cut -f1)"
+  free="$(df -Pk "${to}" | awk 'NR==2 {print $4}')"
+  (( need < free )) \
+    || fail "the staged datasets take ${need} KiB and ${to} has ${free} KiB free; point TMPDIR at a larger volume"
+  for entry in "${from}"/* "${from}"/hub/*; do
+    case "${entry}" in
+      "${from}/hub") ;;
+      "${from}"/hub/models--*) ln -s "${entry}" "${to}/hub/" ;;
+      "${from}"/hub/*) [[ ! -e "${entry}" ]] || cp -RP "${entry}" "${to}/hub/" ;;
+      *) [[ ! -e "${entry}" ]] || cp -RP "${entry}" "${to}/" ;;
+    esac || fail "copying ${entry} failed"
+  done
+  # A read-only source's folders come over read-only.
+  chmod -R u+w "${to}" || fail "the copy ${to} is not writable"
+  echo "staged datasets: ${need} KiB copied to ${to}"
 }
 
 pack_outputs() {
@@ -257,9 +296,16 @@ fail() {
   finish 1
 }
 
+trap '[[ -z "${STAGED_TMP_DIR:-}" ]] || rm -rf "${STAGED_TMP_DIR}"; [[ -z "${LM_EVAL_TMP_DIR:-}" ]] || rm -rf "${LM_EVAL_TMP_DIR}"' EXIT
 trap 'finish 143 1' TERM
 trap 'finish 130 1' INT
 
+# accuracy_offline.py check runs the proof of the staged tasks alone.
+PROVE_ONLY=0
+if [[ "${1:-}" == --prove ]]; then
+  PROVE_ONLY=1 NUM_HOSTS=1
+  shift
+fi
 for kv in "$@"; do
   key="${kv%%=*}"
   value="${kv#*=}"
@@ -267,27 +313,36 @@ for kv in "$@"; do
     fail "argument '${kv}' is not KEY=VALUE"
   fi
   case "${key}" in
-    SERVED_MODEL_NAME|EVAL_TASKS|EVAL_LIMIT|SERVER_PORT|SERVER_WAIT_TIMEOUT_S|LM_EVAL_VERSION|EVAL_COORD_PORT)
+    SERVED_MODEL_NAME|EVAL_TASKS|EVAL_LIMIT|SERVER_PORT|SERVER_WAIT_TIMEOUT_S|LM_EVAL_VERSION|EVAL_COORD_PORT|ACCURACY_OFFLINE_DIR)
       printf -v "${key}" '%s' "${value}" ;;
     *)
-      fail "unknown key '${key}'; accepted: SERVED_MODEL_NAME EVAL_TASKS EVAL_LIMIT SERVER_PORT SERVER_WAIT_TIMEOUT_S LM_EVAL_VERSION EVAL_COORD_PORT" ;;
+      fail "unknown key '${key}'; accepted: SERVED_MODEL_NAME EVAL_TASKS EVAL_LIMIT SERVER_PORT SERVER_WAIT_TIMEOUT_S LM_EVAL_VERSION EVAL_COORD_PORT ACCURACY_OFFLINE_DIR" ;;
   esac
 done
 
-[[ -n "${SERVED_MODEL_NAME}" ]] || fail "SERVED_MODEL_NAME is required"
-[[ -s "${WORKDIR}/vllm_server_cmd.txt" ]] || fail "vllm_server_cmd.txt is missing or empty; pass it with --input"
-[[ -s "${WORKDIR}/eval_cmd.txt" ]] || fail "eval_cmd.txt is missing or empty; pass it with --input"
-if (( NUM_HOSTS > 1 )) && [[ -z "${HEAD_HOST}" ]]; then
-  fail "TPU_NUM_HOSTS=${NUM_HOSTS} requires TPU_HEAD_HOST"
-fi
+if (( PROVE_ONLY )); then
+  [[ -n "${ACCURACY_OFFLINE_DIR}" ]] || fail "--prove needs ACCURACY_OFFLINE_DIR"
+  VLLM_SERVER_CMD=""
+  EVAL_CMD=""
+else
+  [[ -n "${SERVED_MODEL_NAME}" ]] || fail "SERVED_MODEL_NAME is required"
+  [[ -s "${WORKDIR}/vllm_server_cmd.txt" ]] || fail "vllm_server_cmd.txt is missing or empty; pass it with --input"
+  [[ -s "${WORKDIR}/eval_cmd.txt" ]] || fail "eval_cmd.txt is missing or empty; pass it with --input"
+  if (( NUM_HOSTS > 1 )) && [[ -z "${HEAD_HOST}" ]]; then
+    fail "TPU_NUM_HOSTS=${NUM_HOSTS} requires TPU_HEAD_HOST"
+  fi
 
-VLLM_SERVER_CMD="$(cat "${WORKDIR}/vllm_server_cmd.txt")"
-EVAL_CMD="$(cat "${WORKDIR}/eval_cmd.txt")"
+  VLLM_SERVER_CMD="$(cat "${WORKDIR}/vllm_server_cmd.txt")"
+  EVAL_CMD="$(cat "${WORKDIR}/eval_cmd.txt")"
 
-# The eval command takes its endpoint inside --model_args; reject it before the
-# server spends a model load if it cannot reach the server at all.
-if [[ "${EVAL_CMD}" != *base_url* ]]; then
-  fail "eval_cmd.txt does not mention base_url"
+  # The eval command takes its endpoint inside --model_args; reject it before the
+  # server spends a model load if it cannot reach the server at all.
+  if [[ "${EVAL_CMD}" != *base_url* ]]; then
+    fail "eval_cmd.txt does not mention base_url"
+  fi
+  if [[ -n "${ACCURACY_OFFLINE_DIR}" && "${EVAL_CMD}" != *EVAL_TASKS* ]]; then
+    fail "eval_cmd.txt does not run EVAL_TASKS=${EVAL_TASKS}, the tasks checked in the staged folder; write --tasks \${EVAL_TASKS}"
+  fi
 fi
 
 # vLLM's 600 s engine-ready / 60 s iteration / 300 s execute-model defaults
@@ -353,19 +408,106 @@ echo "effective SERVER_PORT: ${SERVER_PORT}"
 echo "effective VLLM_SERVER_CMD: ${VLLM_SERVER_CMD}"
 echo "effective EVAL_CMD: ${EVAL_CMD}"
 
+# A staged folder, checked before the server spends a model load.
+if [[ -n "${ACCURACY_OFFLINE_DIR}" ]]; then
+  [[ -s "${ACCURACY_OFFLINE_DIR}/manifest.json" ]] \
+    || fail "ACCURACY_OFFLINE_DIR=${ACCURACY_OFFLINE_DIR} has no manifest.json; build it with accuracy_offline.py build"
+  staged_version="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("lm_eval_version",""))' \
+    "${ACCURACY_OFFLINE_DIR}/manifest.json" 2>/dev/null)"
+  # Matters only when the image lacks lm_eval and the folder installs it.
+  TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 -c "import lm_eval" 2>/dev/null \
+    || [[ "${staged_version}" == "${LM_EVAL_VERSION}" ]] \
+    || fail "ACCURACY_OFFLINE_DIR holds lm_eval '${staged_version}', not LM_EVAL_VERSION=${LM_EVAL_VERSION}"
+  echo "effective ACCURACY_OFFLINE_DIR: ${ACCURACY_OFFLINE_DIR}"
+fi
+
 # Harness version. Install the pinned fallback only when the image lacks it.
 if ! TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 -c "import lm_eval" 2>/dev/null; then
-  if is_offline; then
-    fail "lm_eval is not installed in this image and offline mode is active (HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-0}, HF_DATASETS_OFFLINE=${HF_DATASETS_OFFLINE:-0}, TRANSFORMERS_OFFLINE=${TRANSFORMERS_OFFLINE:-0}); cannot install lm-eval[api]==${LM_EVAL_VERSION}. Use an image with lm-eval[api]==${LM_EVAL_VERSION} pre-installed."
-  fi
-  echo "lm_eval not present; installing lm-eval[api]==${LM_EVAL_VERSION}"
-  if command -v uv >/dev/null 2>&1; then
-    uv pip install --system --no-config "lm-eval[api]==${LM_EVAL_VERSION}" || fail "lm_eval install failed"
+  if [[ -n "${ACCURACY_OFFLINE_DIR}" ]]; then
+    lm_eval_from=(--no-index --find-links "${ACCURACY_OFFLINE_DIR}/wheels")
+  elif is_offline; then
+    fail "lm_eval is not installed in this image and offline mode is active (HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-0}, HF_DATASETS_OFFLINE=${HF_DATASETS_OFFLINE:-0}, TRANSFORMERS_OFFLINE=${TRANSFORMERS_OFFLINE:-0}); cannot install lm-eval[api]==${LM_EVAL_VERSION}. Use an image with lm-eval[api]==${LM_EVAL_VERSION} pre-installed, or a staged folder (ACCURACY_OFFLINE_DIR, built by accuracy_offline.py)."
   else
-    python3 -m pip install "lm-eval[api]==${LM_EVAL_VERSION}" || fail "lm_eval install failed"
+    lm_eval_from=()
   fi
+  # Its own environment, over the image's: its pins (fsspec, numpy, ...) would replace packages
+  # the server imports, and a container's image files may not be removable.
+  LM_EVAL_TMP_DIR="$(mktemp -d)" || fail "mktemp -d failed for lm_eval; check TMPDIR"
+  LM_EVAL_ENV="${LM_EVAL_TMP_DIR}/lm_eval"
+  echo "lm_eval not present; installing lm-eval[api]==${LM_EVAL_VERSION} into ${LM_EVAL_ENV} ${lm_eval_from[*]}"
+  # Some images have uv and no pip.
+  if command -v uv >/dev/null 2>&1; then
+    uv venv --no-config --offline --system-site-packages --python "$(command -v python3)" "${LM_EVAL_ENV}" \
+      || fail "lm_eval environment failed"
+    lm_eval_install=(uv pip install --python "${LM_EVAL_ENV}/bin/python3" --no-config)
+    [[ -z "${ACCURACY_OFFLINE_DIR}" ]] || lm_eval_install+=(--offline)
+  else
+    python3 -m venv --system-site-packages --without-pip "${LM_EVAL_ENV}" \
+      || fail "lm_eval environment failed"
+    lm_eval_install=("${LM_EVAL_ENV}/bin/python3" -m pip install)
+  fi
+  # Where the image's python3 is itself in a venv, --system-site-packages
+  # leads to the Python under it: add the image's own packages (and pip).
+  python3 -c 'import site; print(*site.getsitepackages(), sep="\n")' \
+    >"$(echo "${LM_EVAL_ENV}"/lib/python3*/site-packages)/image.pth" || fail "lm_eval environment failed"
+  "${lm_eval_install[@]}" ${lm_eval_from[@]+"${lm_eval_from[@]}"} "lm-eval[api]==${LM_EVAL_VERSION}" \
+    || fail "lm_eval install failed${ACCURACY_OFFLINE_DIR:+ from ${ACCURACY_OFFLINE_DIR}/wheels}"
 fi
-echo "lm_eval version: $(TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 -c 'import importlib.metadata as m; print(m.version("lm_eval"))' 2>/dev/null || echo unknown)"
+echo "lm_eval version: $(TORCH_DEVICE_BACKEND_AUTOLOAD=0 "${LM_EVAL_ENV:+${LM_EVAL_ENV}/bin/}python3" -c 'import importlib.metadata as m; print(m.version("lm_eval"))' 2>/dev/null || echo unknown)"
+# Every task, end to end on CPU, before the server spends a model load on a
+# folder it cannot read or a task it cannot build.
+if [[ -n "${ACCURACY_OFFLINE_DIR}" ]]; then
+  copy_staged_hf_home "${ACCURACY_OFFLINE_DIR}"
+  staged_env=(HF_HOME="${STAGED_HF_HOME}" HF_HUB_CACHE="${STAGED_HF_HOME}/hub"
+    HF_DATASETS_CACHE="${STAGED_HF_HOME}/datasets" HF_MODULES_CACHE="${STAGED_HF_HOME}/modules"
+    HF_DATASETS_OFFLINE=1 HF_HUB_OFFLINE=1)
+  timeout "${EVAL_PROOF_TIMEOUT_S:-300}" env "${staged_env[@]}" TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
+    "${LM_EVAL_ENV:+${LM_EVAL_ENV}/bin/}python3" - "${EVAL_TASKS}" >"${WORKDIR}/eval_proof.log" 2>&1 <<'PY'
+import sys
+import time
+
+from lm_eval.tasks import TaskManager, get_task_dict
+
+
+def leaves(x):
+    if isinstance(x, dict):
+        for v in x.values():
+            yield from leaves(v)
+    else:
+        yield x
+
+
+start, tasks, docs = time.monotonic(), 0, 0
+for task in leaves(get_task_dict(sys.argv[1].split(","), TaskManager())):
+    name = getattr(task, "task_name", None) or getattr(
+        getattr(task, "config", None), "task", task)
+    try:
+        # Some versions load a task's dataset only when asked.
+        if getattr(task, "dataset", None) is None and hasattr(task, "download"):
+            task.download()
+        n = len(task.eval_docs)
+        if not n:
+            raise ValueError("it has no documents")
+        # The documents' filters, the few-shot examples and one prompt.
+        task.build_all_requests(limit=1, rank=0, world_size=1)
+        if not task.instances:
+            raise ValueError("it built no prompt")
+    except Exception as exc:
+        raise SystemExit(f"task {name}: {type(exc).__name__}: {exc}") from exc
+    tasks, docs = tasks + 1, docs + n
+if not tasks:
+    raise SystemExit(f"{sys.argv[1]} names no task")
+print(f"eval-proof: {tasks} tasks, {docs} documents, a prompt of each, "
+      f"in {time.monotonic() - start:.0f}s")
+PY
+  proof_rc=$?
+  if (( proof_rc )); then
+    tail -n 40 "${WORKDIR}/eval_proof.log" >&2
+    fail "the staged tasks cannot run (exit ${proof_rc}; 124 is the time limit), so the server was not started: $(grep -v '^[[:space:]]*$' "${WORKDIR}/eval_proof.log" | tail -n 1)"
+  fi
+  tail -n 1 "${WORKDIR}/eval_proof.log"
+  (( ! PROVE_ONLY )) || exit 0
+fi
 echo "vllm version: $(python3 -c 'import vllm; print(vllm.__version__)' 2>/dev/null || echo unknown)"
 echo "vllm-torchtpu commit: ${VLLM_TORCHTPU_COMMIT:-unknown}"
 
@@ -435,8 +577,20 @@ echo "effective TORCH_DEVICE_BACKEND_AUTOLOAD: ${TORCH_DEVICE_BACKEND_AUTOLOAD}"
 if is_offline; then
   export HF_DATASETS_OFFLINE="${HF_DATASETS_OFFLINE:-1}"
 fi
+if [[ -n "${ACCURACY_OFFLINE_DIR}" ]]; then
+  # The pod's own models beside the staged data, for a tokenizer the eval
+  # command names by its hub id.
+  for entry in "${HF_HUB_CACHE:-${HF_HOME:-${HOME:-}/.cache/huggingface}/hub}"/models--*; do
+    [[ ! -d "${entry}" || -e "${STAGED_HF_HOME}/hub/${entry##*/}" ]] || ln -s "${entry}" "${STAGED_HF_HOME}/hub/"
+  done
+  # Set after the server started, so only lm_eval reads the staged cache.
+  export "${staged_env[@]}"
+fi
 
 # The eval command runs verbatim. Nothing is appended to it.
+if [[ -n "${LM_EVAL_ENV:-}" ]]; then
+  export PATH="${LM_EVAL_ENV}/bin:${PATH}"
+fi
 eval "${EVAL_CMD}"
 rc=$?
 

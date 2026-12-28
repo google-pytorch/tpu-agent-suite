@@ -2,6 +2,7 @@
 scripts:
 - scripts/accuracy-check/eval_recipe.sh
 - scripts/accuracy-check/accuracy_gate.py
+- scripts/accuracy-check/accuracy_offline.py
 - scripts/common/serve_vllm.sh
 - scripts/common/tpu_slots.py
 - scripts/common/vllm_patches/apply_vllm_patch.sh
@@ -255,8 +256,16 @@ arm's slot before claiming the next.
    ```
 
 The recipe accepts only `SERVED_MODEL_NAME`, `EVAL_TASKS`, `EVAL_LIMIT`, `SERVER_PORT`,
-`SERVER_WAIT_TIMEOUT_S`, `LM_EVAL_VERSION` and `EVAL_COORD_PORT`, and exits non-zero on any other
-key.
+`SERVER_WAIT_TIMEOUT_S`, `LM_EVAL_VERSION`, `EVAL_COORD_PORT` and `ACCURACY_OFFLINE_DIR`, and exits
+non-zero on any other key.
+
+- **`ACCURACY_OFFLINE_DIR`** names a folder, on a volume the job mounts, that
+  {{script:accuracy-check/accuracy_offline.py}} `build` made on a machine with internet: lm_eval's
+  wheels and each task's cached dataset. Use it on a cluster without internet: the recipe installs
+  lm_eval from it with no index, and builds every task of `EVAL_TASKS` from it before the server
+  starts. The eval command must take its tasks from `${EVAL_TASKS}`. `accuracy_offline.py check
+  --tasks mmlu_pro --dir <folder>` (run as a job in the arm's image with both scripts staged) does
+  that first step alone.
 
 - **`SERVER_PORT`** (default 8000) builds `${EVAL_BASE_URL}`, so `--port` in the server command
   must match it.
