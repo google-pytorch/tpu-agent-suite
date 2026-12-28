@@ -1219,6 +1219,94 @@ class TestGkeJobTiming(GkeJobLifecycleBase):
         self.assertEqual(rec.extra["container_started_at"],
                          "2026-12-08T00:02:00Z")
 
+    def test_cancel_pending_job_stamps_never_started(self) -> None:
+        t1, t2 = "2026-12-08T00:02:00Z", "2026-12-08T00:10:00Z"
+
+        def _p(name: str,
+               phase: str,
+               start: str | None = None,
+               end: str | None = None,
+               **kw: Any) -> dict[str, Any]:
+            cs = [self._cs("workload", start, end)] if start else []
+            return self._pod(name, phase, cs, **kw)
+
+        att1 = self._oom_pod()
+        att2 = _p("p-old-2",
+                  "Failed",
+                  t2,
+                  "2026-12-08T00:12:00Z",
+                  created="2026-12-08T00:09:00Z")
+        pend = _p("p-new", "Pending", created="2026-12-08T00:15:00Z")
+        p0_old = _p("p0-old",
+                    "Failed",
+                    t1,
+                    "2026-12-08T00:03:00Z",
+                    created="2026-12-08T00:01:00Z",
+                    index=0)
+        p0_run = _p("p0",
+                    "Running",
+                    "2026-12-08T00:07:00Z",
+                    created="2026-12-08T00:06:00Z",
+                    index=0)
+        p0_pend = _p("p0", "Pending", index=0, node=None)
+        p1_run = _p("p1", "Running", "2026-12-08T00:07:00Z", index=1)
+        p1_pend = _p("p1",
+                     "Pending",
+                     created="2026-12-08T00:06:00Z",
+                     index=1,
+                     node=None)
+        mh_job = job_json(hosts=2, active=2)
+
+        for name, job_body, pods, reason, prior, want_never, want_start in [
+            ("suspended_unstarted", job_json(suspend=True), [], "Pending",
+             None, True, None),
+            ("requeued_recorded_start", job_json(suspend=True), [], "Pending",
+             t1, False, t1),
+            ("running_without_start", job_json(active=1), [], None, None,
+             False, None),
+            ("kueue_preempted_cold", job_json(suspend=True), [], "Preempted",
+             None, False, None),
+            ("suspended_prior_pod_cold", job_json(suspend=True), [att1],
+             "Pending", None, False, t1),
+            ("active_pending_latest_start", job_json(active=1),
+             [att1, att2, pend], None, None, False, t2),
+            ("fallback_pending_prior_pod", job_json(), [att1], None, None,
+             False, t1),
+            ("multihost_lagging_cold", mh_job, [p0_run, p1_pend], None, None,
+             False, None),
+            ("multihost_leader_pending", mh_job, [p0_pend, p1_run], None, None,
+             False, None),
+            ("multihost_lagging_prior", mh_job, [p0_old, p0_run, p1_pend],
+             None, None, False, t1),
+            ("already_gone_not_found", None, [], None, None, False, None),
+        ]:
+            with self.subTest(case=name):
+                job_id = f"cancel-{name}"
+                jobs.JobRecord.create(job_id=job_id, backend="gke_job")
+                if prior:
+                    jobs.record_live_timing(job_id, container_started_at=prior)
+                get_job = ((1, "",
+                            f'Error from server (NotFound): jobs "{job_id}"')
+                           if job_body is None else (0, job_body, ""))
+                fake = FakeKubectl({
+                    "get job":
+                    get_job,
+                    "get pods": (0, json.dumps({"items": pods}), ""),
+                    "delete ": (0, "", ""),
+                })
+                kueue = {"kueue_reason": reason} if reason else {}
+                with patch.object(subprocess, "run", fake), \
+                        patch.object(gke_job.status, "kueue_admission",
+                                     return_value=(False, kueue)):
+                    make_driver().cancel(job_id)
+                rec = jobs.JobRecord.load(job_id)
+                assert rec is not None
+                self.assertEqual(rec.status, "CANCELLED")
+                self.assertEqual(bool(rec.extra.get("never_started")),
+                                 want_never)
+                self.assertEqual(rec.extra.get("container_started_at"),
+                                 want_start)
+
 
 if __name__ == "__main__":
     unittest.main()

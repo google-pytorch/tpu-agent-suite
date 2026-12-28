@@ -267,7 +267,12 @@ def delete_job(kube: Kubectl,
             admitted_at=status.start_time,
             container_started_at=status.details.get("container_started_at"),
         ) if status is not None else {})
-        if _never_started(record, status):
+        pending_unstarted = (status is not None and status.status == "PENDING"
+                             and status.details.get("kueue_reason")
+                             != "Preempted"
+                             and status.details.get("lagging_host") is None
+                             and not _container_started(record, status))
+        if _never_started(record, status) or pending_unstarted:
             extra["never_started"] = True
         record.mark("CANCELLED",
                     error=f"Cancelled while: {error}" if error else None,

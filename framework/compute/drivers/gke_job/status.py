@@ -128,6 +128,11 @@ def _live_status(kube: Kubectl,
         if include_finished and (finished or finished_fallback):
             details["container_finished_at"] = finished or finished_fallback
 
+    def _set_prior_timing(candidates: list[dict[str, Any]]) -> None:
+        started = [p for p in candidates if _container_time_bounds([p])[0]]
+        if started:
+            _set_timing(current_pods(started), include_finished=False)
+
     # A multi-host Job is one pod per node, and is done when all are.
     hosts = (int(spec.get("completions") or 1)
              if spec.get("completionMode") == "Indexed" else 1)
@@ -208,6 +213,7 @@ def _live_status(kube: Kubectl,
                        f"{kueue['kueue_message']}"),
                 details=details,
             ), True)
+        _set_prior_timing(all_pods)
         details["suspended"] = True
         details["pending_reason"] = base.PENDING_QUEUED
         if kueue.get("kueue_reason") == "Preempted":
@@ -267,6 +273,17 @@ def _live_status(kube: Kubectl,
                       (f": {_pod_phase(kube, job_id, [pod])[1]}"
                        if pod and not node else "."))
         if phase == "Pending":
+            # On multi-host staggered startup (whichever host is lagging),
+            # keep container_started_at unset for current pods until every
+            # host is up, while still recording earlier attempts' pods.
+            if lag:
+                current_ids = {id(p) for p in pods}
+                _set_prior_timing(
+                    [p for p in all_pods if id(p) not in current_ids])
+                if _container_time_bounds(pods)[0]:
+                    details.setdefault("lagging_host", lag[0])
+            else:
+                _set_prior_timing(all_pods)
             details["pod_phase"] = phase
             if reason:
                 details["pod_reason"] = reason
@@ -297,6 +314,7 @@ def _live_status(kube: Kubectl,
             details=details,
         ), False)
 
+    _set_prior_timing(all_pods)
     return (base.AsynchronousExecutionResult(
         job_id=job_id,
         status="PENDING",
