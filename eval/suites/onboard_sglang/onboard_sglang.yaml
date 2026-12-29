@@ -106,3 +106,20 @@ evaluation:
           HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.6-27B"
       verifier_env:
         HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.6-27B"
+
+    # Multi-host case: ~794 GB in bf16 exceeds a single 4-chip tpu7x host
+    # (768 GiB HBM), requiring a 2-host slice (tpu7x 2x4 / 2x2x2) with
+    # cross-host SGLang serving (--nnodes 2).
+    - name: onboarding-qwen3-5-397b-a17b-sglang
+      description: "Onboard Qwen/Qwen3.5-397B-A17B onto a multi-host Cloud TPU slice with torch_tpu and SGLang, verify HTTP completions, and run baseline concurrency sweeps."
+      prompt_file: assets/prompts/onboarding_sglang_template.md
+      prompt_vars:
+        model_name: "Qwen/Qwen3.5-397B-A17B"
+        model_url: "https://huggingface.co/Qwen/Qwen3.5-397B-A17B"
+        job_prefix: "golden-qwen35-397b-sgl"
+        topology_target: "397B (17B active) MoE model requiring multi-host sharding"
+      environment:
+        env_vars:
+          HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.5-397B-A17B"
+      verifier_env:
+        HF_MODEL_URL: "https://huggingface.co/Qwen/Qwen3.5-397B-A17B"

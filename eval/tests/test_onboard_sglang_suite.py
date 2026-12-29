@@ -52,6 +52,11 @@ SGLANG_CASES = {
         "url": "https://huggingface.co/Qwen/Qwen3.6-27B",
         "job_prefix": "golden-qwen36-sgl",
     },
+    "onboarding-qwen3-5-397b-a17b-sglang": {
+        "model_name": "Qwen/Qwen3.5-397B-A17B",
+        "url": "https://huggingface.co/Qwen/Qwen3.5-397B-A17B",
+        "job_prefix": "golden-qwen35-397b-sgl",
+    },
 }
 
 DISALLOWED_PROMPT_TERMS = (

@@ -583,8 +583,9 @@ If the `sglang` engine is requested:
     `max_running_requests` and `context_length` as `--tp-size`, `--dp-size`,
     `--max-running-requests` and `--context-length` (each only when the key is
     in the manifest; Task 1 already checked them against
-    `sglang_flags.txt`), plus `--served-model-name <model_id>`,
-    `--device tpu`, and `--host 0.0.0.0`. Skip `parallelism`; it is not a
+    `sglang_flags.txt`), plus `--served-model-name <model_id>` and
+    `--device tpu` (leave `--host` unset so `serve_sglang.sh` binds `0.0.0.0`
+    on IPv4 and `::` on IPv6 multi-host slices). Skip `parallelism`; it is not a
     flag:
     ```bash
     #!/bin/bash
@@ -602,12 +603,24 @@ If the `sglang` engine is requested:
       --dp-size 8 \
       --max-running-requests 32 \
       --context-length 2048 \
-      --device tpu \
-      --host 0.0.0.0
+      --device tpu
     ```
 3.  Submit `<inference_work>/launch_sglang.sh` in Step 3a with
     `--input {{script:common/serve_sglang.sh}}:serve_sglang.sh` and
     `--input {{script:tpu-model-onboarding/fetch_weights.py}}:fetch_weights.py`.
+4.  **Multi-host.** On any multi-host slice (`inspect` reports `job_hosts > 1`),
+    the backend runs the same `launch_sglang.sh` on every host; `serve_sglang.sh`
+    reads `TPU_NUM_HOSTS`, `TPU_WORKER_ID`, and `TPU_HEAD_HOST` from `compute`,
+    passes `--nnodes`, `--node-rank`, and `--dist-init-addr` (bracketing IPv6
+    addresses and defaulting `--host ::` on IPv6 slices), raises
+    `SGLANG_UNBALANCED_MODEL_LOADING_TIMEOUT_S=3600`, derives and exports
+    `TPU_TOPOLOGY`, `TORCH_TPU_DEVICES_PER_HOST`, and `TORCH_TPU_TOPOLOGY` from
+    `TPU_CHIPS_PER_HOST_BOUNDS` / `TPU_HOST_BOUNDS` (falling back to unprefixed
+    `CHIPS_PER_HOST_BOUNDS` / `HOST_BOUNDS`), passes `--torch-tpu-topology`
+    when this SGLang's `ServerArgs` has the field, and serves profile files on
+    host 0. Size `--tp-size` / `--dp-size` to the whole slice (`job_devices`)
+    and do not write a JobSet or pass `--nnodes`, `--node-rank`, or
+    `--dist-init-addr` by hand.
 
 ## Task 3: Launch and Monitor Deployment
 
