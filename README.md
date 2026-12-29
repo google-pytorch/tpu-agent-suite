@@ -98,8 +98,9 @@ source eval/.venv/bin/activate
 # Verify evaluation configuration and dataset schemas
 ./eval/verify.sh smoke-check
 
-# Run evaluation with Harbor
-export GEMINI_API_KEY="your-api-key"
+# Run evaluation with Harbor (claude-code/* and agy/* use Vertex ADC by default; set GEMINI_API_KEY only if ADC is disabled)
+gcloud auth application-default login
+export VERTEXAI_PROJECT="your-gcp-project"
 ./eval/run.py --config claude-code/agent-suite --dataset tpu-hello-world
 ```
 

@@ -207,6 +207,20 @@ mkdir -p /tmp/scratch-workspace && cd /tmp/scratch-workspace && git init
 [Headless installs](install.md#headless-installs-ci-containers) to create a
 profile from the command line.
 
+### Testing a new feature across harnesses
+
+What to test depends on what you changed:
+
+| What you changed | Unit and schema tests (`make test`) | Cross-harness checks (`make test`) | Live harness check (manual or CI) |
+| :--- | :--- | :--- | :--- |
+| **Compiler change** (frontmatter field, template token, layout rule, capability check) | Add cases to `framework/tests/builder/test_translators.py`, `test_layout.py`, or `test_package.py`. | Add a minimal case to `_create_golden_package()` in `framework/tests/builder/test_translation_goldens.py` and re-run with `UPDATE_GOLDENS=1` to check the diff across `claude-code`, `antigravity`, and `codex`. Update `package/tests/test_translation_{base,claude,antigravity,codex}.py` if compiled package output changes. | `make build` and `make install-plugin HARNESS=<harness>` in a scratch workspace. |
+| **Lifecycle hook or guardrail** (`PreToolUse`, delegation checks, sealing) | Add payload tests to `framework/tests/test_hooks_e2e.py` and `framework/tests/test_contract_hooks.py`. | Add shared assertions in `framework/tests/harnesses/conformance.py` and harness-specific tests in `framework/tests/harnesses/test_{claude_code,antigravity,antigravity_hooks,codex}.py`. Regenerate translation goldens if hook config changes. | Trigger the hook in a live session via `make install-plugin` or `./eval/sandbox.sh -c <config-dir>/agent-suite` (`claude-code`, `agy`, `codex`). |
+| **Agent, skill, or delegation behavior** (e.g., foreground/background delegation, routing, new agent) | Add schema and example tests in `package/tests/test_<agent>_schemas.py` and run `make verify && make lint`. | `package/tests/test_translation_{claude,antigravity,codex}.py` checks compiled agent and skill wiring across all three harnesses automatically. | Run a live session via `./eval/sandbox.sh -c <config-dir>/agent-suite` (`install_claude`, `install_agy`, `install_codex`). For behavior you want gated in CI, add or update a Harbor task under `eval/datasets/` and run against `eval/configs/<config-dir>/`. |
+| **Runtime command or compute driver** (`runtime.py`, `framework/compute/`, `framework/hc/`) | Add unit tests in `framework/tests/test_runtime.py`, `framework/tests/compute/`, or `framework/tests/hc/`. | Run `package/tests/test_runtime_portability.py` and `make test-framework`. | Verify end to end with `make install-plugin` or `./eval/sandbox.sh` against a cluster. |
+| **Package script** (`package/scripts/<family>/`) | Add a companion `*_test.py` next to the script (`make test-all`). | `package/tests/test_script_imports_declared.py` checks that script dependencies are declared. | Run the script inside the target container or via `eval/sandbox.sh`. |
+
+No-LLM compiler, conformance, golden, and hook-payload checks run on every PR via `make verify && make test && make lint`. Live cross-harness behavior (such as foreground vs. background delegation or real hook firing) is tested via `eval/sandbox.sh`, PR `smoke-check`, and cross-harness Harbor nightlies.
+
 ### Building a package
 
 To build the distribution for a specific harness, run:

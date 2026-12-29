@@ -85,7 +85,8 @@ python3 eval/run.py -c claude-code/agent-suite --skills tpu-agent -d smoke-check
 `run.py` compiles and caches staged packages by `(commit, harness, compute answers)` on the host (no per-run `docker build` needed for package changes), mints ephemeral single-context GKE credentials, bind-mounts staged artifacts (`mount_advisor.py`) or uploads them for `-remote` pods (`adapter/sitecustomize.py`), and drives Harbor. Omitting `--dataset` / `--task` is an error so Harbor never reports vacuous success on an empty task set.
 
 ```bash
-export GEMINI_API_KEY="your-api-key-here"
+# claude-code/* and agy/* use Vertex ADC (gcloud auth application-default login) by default; set GEMINI_API_KEY only if ADC is disabled
+export VERTEXAI_PROJECT="your-gcp-project"
 
 # Single config against a dataset
 ./eval/run.py --config claude-code/agent-suite --dataset tpu-hello-world

@@ -80,7 +80,7 @@ you meant before planning.
 | :--- | :--- | :--- |
 | Run a HuggingFace PyTorch model for inference on TPU, benchmark it, or serve it, when it is not onboarded yet (an onboarded model goes straight to `tpu-serving-bench`, next row) | `tpu-model-onboarding`, then `tpu-serving-bench` for vLLM serving and benchmarking | *"Onboard Qwen/Qwen3.8-27B to run as a vLLM inference server on Cloud TPU using the torch_tpu backend. Send it a test completion request, then benchmark it and report TTFT, ITL and throughput in a table."* |
 | Serve, benchmark, accuracy-gate, or stop vLLM servers; accuracy checks (MMLU-Pro), multi-arm patched requests, and any arm that specifies a container image, a `vllm_torchtpu` git ref or a hill-climb candidate need a container-job backend such as `gke_job` | `tpu-serving-bench` | *"Benchmark this patched vLLM image against the baseline image on Qwen/Qwen3-32B across concurrency levels and check the MMLU-Pro accuracy gate."* |
-| Optimize a forward-only custom Pallas TPU kernel | `tpu-kernel-development` | *"Optimize this custom Pallas flash-attention kernel for TPU v5e and run a self-refinement benchmark loop."* |
+| Optimize a forward-only custom Pallas TPU kernel | `tpu-kernel-development` | *"Optimize this custom Pallas flash-attention kernel for TPU v6e and run a self-refinement benchmark loop."* |
 | Analyze an existing XProf profile (inference or training), or capture one on a served model | `tpu-diagnostics` | *"Analyze the XProf profile at /path/to/profile and identify memory bottlenecks and TPU compute utilization."* |
 | Get a cited fact about TPU hardware, runtimes, or frameworks | `tpu-knowledge-base` | *"How much HBM does a TPU v6e chip have? Cite the source."* |
 | Train/fine-tune a model, run reinforcement learning, or troubleshoot a failing workload | Handled by `tpu-agent` (coming soon) | Names the journey (for example, troubleshooting a training job), reports that it is coming soon, and offers nearby inference, profile-reading, or documentation help without starting a run. |
@@ -91,7 +91,8 @@ you meant before planning.
 
 Workloads run on the compute backend of the run's compute profile (`local`,
 `gce_tpu_vm`, `gke_pod`, or `gke_job`), kept in
-`.tpu-agent-suite/environment.json`. Don't edit that file by
+`~/.tpu-agent-suite/environment.json` (or `.tpu-agent-suite/environment.json`
+for deprecated workspace installs). Don't edit that file by
 hand: the agent sets profiles up with you through `compute setup`, and
 `config show` / `config use` list and switch them. Each session starts by
 checking whether the profile is set up and verified. If it is not, the agent

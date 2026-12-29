@@ -17,7 +17,7 @@ The design it follows is in [`docs/design/`](../docs/design/README.md):
 
 ### Overview
 
-To make your existing AGY Agent compatible with the framework, restructure it to match the layout in
+To make your existing agent skill compatible with the framework, restructure it to match the layout in
 [Where everything lives](../docs/design/package.md#where-everything-lives):
 
 1. Every subagent markdown file becomes `package/agents/<agent-name>.md`;
