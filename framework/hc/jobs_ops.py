@@ -1141,6 +1141,29 @@ def cancel_live_jobs(
     return cancelled_ids
 
 
+def _base_client_args(raw: str | None, concs: Sequence[int]) -> list[str]:
+    """Split `base_client_args`, dropping a cap below a protocol load.
+
+    A `--max-concurrency-limit` below a load in `concs` (e.g. the onboarding
+    baseline's own slots) would skip it and leave the sweep nothing to run.
+    """
+    args, out, skip = shlex.split(str(raw or "")), [], False
+    flag, top = "--max-concurrency-limit", max(concs, default=0)
+    for i, arg in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        value = (arg[len(flag) + 1:] if arg.startswith(flag + "=") else
+                 args[i + 1] if arg == flag and i + 1 < len(args) else None)
+        if (value is not None and value.isascii() and value.isdigit()
+                and int(value) < top):
+            print(f"hc: dropped {flag} {value} < load {top}", file=sys.stderr)
+            skip = arg == flag
+            continue
+        out.append(arg)
+    return out
+
+
 def _unique_job_name(prefix: str, candidate_id: int) -> str:
     """Return a short per-dispatch job name avoiding concurrent `gke_job` collisions."""
     return f"{prefix}-c{candidate_id}-{uuid.uuid4().hex[:6]}"
@@ -1796,9 +1819,9 @@ def submit_e2e_benchmark(
         "--replicates",
         str(protocol_row["min_replicates"]),
     ]
-    if protocol_row["exec_base_client_args"]:
-        client_args.extend(
-            shlex.split(str(protocol_row["exec_base_client_args"])))
+    client_args.extend(
+        _base_client_args(protocol_row["exec_base_client_args"],
+                          [int(c) for c in concs]))
 
     spec: dict[str, Any] = {
         "sweep_job_id":

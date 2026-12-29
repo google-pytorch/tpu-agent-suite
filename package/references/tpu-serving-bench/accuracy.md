@@ -346,7 +346,8 @@ EVAL_CMD:` and `effective VLLM_SERVER_CMD:`; the report quotes the last two:
 3. `Eval endpoint: http://…/v1/chat/completions`
 4. `smoke: content=<...>`. A reasoning model may print `content=<null>` then `smoke: content was
    null; reasoning=…`; neither is diagnostic alone.
-5. `eval-summary: null-content answers=<n>`: the line that decides.
+5. `eval-summary: null-content answers=<n>` and `eval-summary: parsed answers=<n>/<m>`: the lines
+   that decide.
 6. `eval-summary: <task> exact_match,…=<score> … sample_len=<n>`, then one row per subtask.
 7. `eval exited rc=0`
 
@@ -365,6 +366,8 @@ before lm_eval wrote it has an empty archive; the `eval-summary:` lines are a co
 
 - **`sample_len` matches the size**: ~1400 for `--limit 100`, 12,032 for the full set. A mismatch
   is `failed`, like a mistyped key.
+- **`eval-invalid:` (exit 3) is no result and never a baseline**: under half of the questions have
+  a parsed answer. Its line quotes one; fix the command.
 - **Sanity-check the magnitude.** MMLU-Pro is 10-way: a score near 0.10 is chance and means
   answers are not parsed; read a sample. A score far below baseline is more often a protocol error
   (Step 1) than a regression.

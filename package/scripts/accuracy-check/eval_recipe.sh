@@ -19,9 +19,10 @@
 # from vllm_server_cmd.txt, waits for /health, prints the harness and
 # serving-stack versions, sends one smoke request, runs the lm_eval command in
 # eval_cmd.txt verbatim through `eval`, prints the eval-summary lines, and
-# exits with lm_eval's exit code. It stops, before the server starts where it
-# can, when the chat template thinks unless told not to and the command does not
-# set that switch (see check_thinking).
+# exits with lm_eval's exit code, or with 3 and an `eval-invalid:` line when
+# under EVAL_MIN_PARSED of its questions have a parsed answer. It stops, before
+# the server starts where it can, when the chat template thinks unless told not
+# to and the command does not set that switch (see check_thinking).
 #
 # On a multi-host Indexed Job (TPU_NUM_HOSTS > 1, TPU_WORKER_ID and
 # TPU_HEAD_HOST set by compute), every host runs vllm_server_cmd.txt (which
@@ -53,6 +54,7 @@
 #   EVAL_COORD_PORT        default 8791; leader done-beacon port on multi-host
 #
 # Optional environment variables (for tuning and unit tests):
+#   EVAL_MIN_PARSED          default 0.5; share of questions that must parse
 #   EVAL_COORD_GRACE_S       default 60; seconds leader keeps done-beacon open
 #   EVAL_COORD_POLL_S        default 2; worker beacon poll interval (seconds)
 #   EVAL_COORD_EXIT_RETRIES  default 10; 1 s worker retries after server exit
@@ -662,37 +664,60 @@ eval "${EVAL_CMD}"
 rc=$?
 
 # Summary lines, from the results and samples files lm_eval wrote.
-python3 - "${EVAL_OUTPUT_DIR}" <<'PY'
+python3 - "${EVAL_OUTPUT_DIR}" "${EVAL_MIN_PARSED:-0.5}" <<'PY'
 import glob
 import json
 import os
 import sys
 
-root = sys.argv[1]
+root, least = sys.argv[1], float(sys.argv[2])
 results = sorted(glob.glob(os.path.join(root, "**", "results_*.json"), recursive=True),
                  key=os.path.getmtime)
 samples = glob.glob(os.path.join(root, "**", "samples_*.jsonl"), recursive=True)
 
+
+def answered(got):
+    """lm_eval nests an answer in one list or two, by its version."""
+    if isinstance(got, list):
+        return any(answered(g) for g in got)
+    return got is not None and str(got).strip() not in ("", "[invalid]")
+
+
+# A question counts once, parsed if any filter parsed it (gsm8k has two).
+parsed, unread = {}, {}
 if samples:
     nulls = 0
     for path in samples:
         with open(path) as f:
-            for line in f:
+            for n, line in enumerate(f):
                 try:
                     rec = json.loads(line)
                 except ValueError:
                     continue
                 resps = rec.get("resps") or []
+                if "filtered_resps" in rec:
+                    key = (path, rec.get("doc_id", f"line {n}"))
+                    ok = answered(rec["filtered_resps"])
+                    parsed[key] = parsed.get(key, False) or ok
+                    if not ok:
+                        unread.setdefault(key, " ".join(str(resps).split())[:120])
                 flat = [r for group in resps for r in (group if isinstance(group, list) else [group])]
                 if not flat or any(r is None or (isinstance(r, str) and not r.strip()) for r in flat):
                     nulls += 1
     print(f"eval-summary: null-content answers={nulls}")
 else:
     print("eval-summary: null-content answers=unknown (no samples_*.jsonl; run with --log_samples)")
+ok, asked = sum(parsed.values()), len(parsed)
+print(f"eval-summary: parsed answers={ok}/{asked}")
+invalid = ok < least * asked
+if invalid:
+    one = next(unread[k] for k, v in parsed.items() if not v)
+    print(f"eval-invalid: only {ok} of {asked} questions have a parsed answer"
+          f" (needs {least:.0%}); one that did not: {one}. No score of this run is a result.")
 
 if not results:
     print("eval-summary: no results_*.json written")
-    sys.exit(0)
+    sys.exit(3 if invalid else 0)
 
 with open(results[-1]) as f:
     data = json.load(f)
@@ -726,6 +751,9 @@ for task in heads:
 for task, metrics in res.items():
     if task not in heads:
         line(task, metrics)
+sys.exit(3 if invalid else 0)
 PY
+judged=$?
+(( rc || judged != 3 )) || rc=3
 
 finish "${rc}"

@@ -315,6 +315,10 @@ empty archive. The `eval-summary:` lines in the job log carry score, stderr and
 
 Confirm that **`sample_len` matches the size you ran** — ~1400 for `--limit 100`, 12,032 for the full set. A mismatch means the run answered a different question — treat it exactly as the bench skill treats a typo'd recipe key.
 
+**`eval-invalid:` (exit 3) is no result and never a baseline.** Under half of the questions have
+a parsed answer (a question counts once, parsed if any filter parsed it); the line quotes one
+that did not.
+
 **Sanity-check the magnitude before believing it.** MMLU-Pro is 10-way, so a score near 0.10 is
 chance and means the answers are not being parsed at all — read a sample rather than reporting it.
 A score far below baseline is more often a protocol error than a regression; step 1 is where to

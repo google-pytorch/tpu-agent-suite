@@ -359,6 +359,15 @@ class AccuracyGateTest(unittest.TestCase):
                 encoding="utf-8",
             )
             parsed_log = accuracy_gate.parse_task_accuracy_source(log_path)
+            void = pathlib.Path(td) / "void.log"
+            # Cloud Logging lines of a retried job carry the pod's name.
+            for pod in ("", "[eval-0-abc] "):
+                void.write_text(
+                    f"{log_path.read_text()}\n"
+                    f"{pod}eval-invalid: only 3 of 1400 were parsed\n")
+                with self.assertRaisesRegex(ValueError,
+                                            "no result: .*3 of 1400"):
+                    accuracy_gate.parse_task_accuracy_source(void)
             self.assertEqual(parsed_log["task"], "mmlu_pro")
             self.assertAlmostEqual(parsed_log["score"], 0.7521)
             self.assertEqual(parsed_log["sample_len"], 1400)

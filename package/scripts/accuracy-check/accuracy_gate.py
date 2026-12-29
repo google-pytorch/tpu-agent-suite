@@ -684,6 +684,10 @@ def parse_task_accuracy_source(
 ) -> dict[str, Any]:
     """Parse task accuracy score from eval_recipe.sh logs or lm_eval JSON."""
     text = path.read_text(encoding="utf-8", errors="replace")
+    # Lines read back from Cloud Logging may start with "[pod] ".
+    void = re.search(r"(?m)^(?:\[[^\]]+\] )?eval-invalid: .*", text)
+    if void:
+        raise ValueError(f"{path} is no result: {void.group()}")
     # Try JSON first (lm_eval results_*.json or pre-parsed summary JSON).
     try:
         data = json.loads(text)

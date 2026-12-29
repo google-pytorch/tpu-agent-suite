@@ -197,7 +197,9 @@ Check these before round 1, in order; each failure stops `blocked` with the reas
          (e.g. `"--prompts-per-concurrency 4 --seed 42 --trust-remote-code"`, or `null` when
          defaults suffice; `--workload random` and ignoring EOS are already defaults) without
          duplicating `--isl-osl`, `--concurrency`, `--replicates`, `--base-url`, `--output-dir`,
-         or `--resume-cells`.
+         or `--resume-cells`. Leave out `--max-concurrency-limit`: an onboarding baseline's slot
+         cap belongs to that config, not to wider-slot candidates; `hc` drops one below a
+         protocol load, which would otherwise leave the sweep nothing to run.
        - `base_eval_args` / `eval_recipe_args`: `eval_recipe_args` accepts space-separated
          `KEY=VALUE` overrides (`EVAL_TASKS`, `EVAL_LIMIT` as `full` or positive int,
          `SERVER_WAIT_TIMEOUT_S`, `LM_EVAL_VERSION`, `EVAL_COORD_PORT`; `SERVED_MODEL_NAME` and

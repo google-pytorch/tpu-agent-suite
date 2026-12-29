@@ -792,6 +792,68 @@ STUB_EVAL = textwrap.dedent("""\
         print("model", os.readlink(model))
 """)
 
+# Two records a question, one per filter as gsm8k writes them: the first parses
+# PARSED of each ten questions, the second none. lm_eval nests an answer in one
+# list or two, by its version.
+TWO_FILTER_EVAL = textwrap.dedent("""\
+    import json, os
+    out, k = os.environ["EVAL_OUTPUT_DIR"], int(os.environ["PARSED"])
+    with open(out + "/samples_t.jsonl", "w") as f:
+        for i in range(20):
+            for name in ("flexible-extract", "strict-match"):
+                ok = name == "flexible-extract" and i % 10 < k
+                got = ["42" if ok else "[invalid]"]
+                print(json.dumps({
+                    "doc_id": i, "filter": name,
+                    "resps": [["42" if ok else "Let me think"]],
+                    "filtered_resps": [got] if i % 2 else got}), file=f)
+    json.dump({"results": {"t": {"exact_match,flexible-extract": k / 10}},
+               "n-samples": {"t": {"effective": 20}}},
+              open(out + "/results_1.json", "w"))
+""")
+
+
+class ParsedAnswersTest(_Case):
+    """Recorded: a baseline of 0.0493 on a ten-choice test was anchored; the
+    model wrote its reasoning and no answer was parsed."""
+
+    def _eval(self, parsed):
+        for name, text in (("server.py", THINKING_SERVER_PY),
+                           ("ev.py", TWO_FILTER_EVAL)):
+            with open(os.path.join(self.root, name), "w",
+                      encoding="utf-8") as fh:
+                fh.write(text)
+        port = _free_port()
+        work = self._make_workdir(
+            "work", f"exec python3 {self.root}/server.py {port}",
+            f"python3 {self.root}/ev.py --tasks t"
+            " # ${EVAL_OUTPUT_DIR} base_url=${EVAL_BASE_URL}")
+        return subprocess.run(
+            ["bash", SCRIPT, "SERVED_MODEL_NAME=m", f"SERVER_PORT={port}"],
+            cwd=work,
+            env=self._base_env({
+                "SWITCH": "",
+                "PARSED": str(parsed)
+            }),
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False)
+
+    def test_under_half_the_questions_parsed_is_no_result(self):
+        # Each question counts once, parsed if any filter parsed it.
+        for parsed, code in ((0, 3), (4, 3), (5, 0), (10, 0)):
+            with self.subTest(parsed=f"{parsed}/10"):
+                got = self._eval(parsed)
+                self.assertEqual(got.returncode, code, got.stdout + got.stderr)
+                self.assertIn(f"eval-summary: parsed answers={2 * parsed}/20",
+                              got.stdout)
+                self.assertEqual("eval-invalid: " in got.stdout, bool(code))
+                if code:
+                    self.assertRegex(
+                        got.stdout, f"only {2 * parsed} of 20 questions"
+                        ".*one that did not: .*Let me think")
+
 
 @unittest.skipIf(os.geteuid() == 0, "root writes to a read-only folder")
 class ReadOnlyStagedFolderTest(_Case):
