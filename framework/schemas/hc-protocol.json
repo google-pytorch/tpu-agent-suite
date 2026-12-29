@@ -260,7 +260,7 @@
             "string",
             "null"
           ],
-          "description": "Optional extra lm_eval CLI flags parsed with shlex.split (quote JSON values inside the string, e.g. \"--model_args '{\\\"enable_thinking\\\":false}' --seed 42\", or use k=v form '--model_args num_concurrent=16'). Forbids --tasks/-t, --limit/-L, --model, --output_path/-o, and model=/base_url= inside --model_args."
+          "description": "Optional extra lm_eval CLI flags parsed with shlex.split (quote JSON values inside the string, e.g. \"--gen_kwargs '{\\\"chat_template_kwargs\\\": {\\\"enable_thinking\\\": false}}' --seed 42\", or use k=v form '--model_args num_concurrent=16'). Forbids --tasks/-t, --limit/-L, --model, --output_path/-o, and model=/base_url= inside --model_args."
         },
         "eval_recipe_args": {
           "type": [

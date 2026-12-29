@@ -202,10 +202,12 @@ Check these before round 1, in order; each failure stops `blocked` with the reas
          `KEY=VALUE` overrides (`EVAL_TASKS`, `EVAL_LIMIT` as `full` or positive int,
          `SERVER_WAIT_TIMEOUT_S`, `LM_EVAL_VERSION`, `EVAL_COORD_PORT`; `SERVED_MODEL_NAME` and
          `SERVER_PORT` are derived automatically). `base_eval_args` holds extra `lm_eval` flags
-         parsed via `shlex.split` (single-quote JSON inside the string, e.g.
-         `--model_args '{"enable_thinking":false}' --seed 42`, or use `k=v` form
+         parsed via `shlex.split` (single-quote JSON inside the string, or use `k=v` form
          `--model_args num_concurrent=16`; forbids `--tasks`/`-t`, `--limit`/`-L`, `--model`,
-         `--output_path`/`-o`, and `model=`/`base_url=` in `--model_args`).
+         `--output_path`/`-o`, and `model=`/`base_url=` in `--model_args`). When the chat template
+         thinks unless told not to (`enable_thinking`, for some `thinking`), set that switch here
+         as in the example: every accuracy job stops without it, and the protocol is sealed once
+         the campaign is open. Leave it out for a model served with the Mistral tokenizer.
 
        Example inference `hc-protocol.json`:
 
@@ -238,7 +240,7 @@ Check these before round 1, in order; each failure stops `blocked` with the reas
            "image": "<registry>/<repo>@sha256:<digest>",
            "base_server_args": "--max-model-len 9216 --no-enable-prefix-caching --trust-remote-code",
            "base_client_args": "--prompts-per-concurrency 4 --seed 42 --trust-remote-code",
-           "base_eval_args": null,
+           "base_eval_args": "--gen_kwargs '{\"chat_template_kwargs\": {\"enable_thinking\": false}}'",
            "eval_recipe_args": "EVAL_TASKS=mmlu_pro EVAL_LIMIT=100"
          }
        }

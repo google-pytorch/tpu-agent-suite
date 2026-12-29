@@ -150,6 +150,13 @@ Two more parameters matter when porting a command from a dedicated recipe:
 **The recipe guards `EVAL_CMD` before it starts the server.** It checks that the string mentions
 `base_url` and exits non-zero if not. It accepts both spellings, comma-kv **and** JSON.
 
+**It also stops when the chat template thinks unless told not to and `EVAL_CMD` does not set the
+switch**: before the server starts if the server command names a local checkpoint, else once the
+server is up. The error prints the flag to add, for example
+`--gen_kwargs '{"chat_template_kwargs": {"enable_thinking": false}}'`. It goes beside a
+`--gen_kwargs` that is there already (`lm_eval` merges them). `true` keeps thinking on, which a
+baseline recorded with thinking on needs: scores with it on and off are not comparable.
+
 **`EVAL_CMD` is run verbatim — nothing is appended to it.** This is the difference from a bench
 recipe, which appends the server host: `vllm bench serve` takes its endpoint as `--host`,
 `lm_eval` takes it inside `--model_args`. Use `${EVAL_BASE_URL}` (already the full

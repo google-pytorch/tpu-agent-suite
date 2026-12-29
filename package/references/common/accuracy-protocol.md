@@ -189,7 +189,7 @@ Only `${EVAL_TASKS}` and `${EVAL_LIMIT_ARG}` vary. Every other part is load-bear
 ### GLM-5.2-FP8 — 2 nodes
 
 ```
-lm_eval --model local-chat-completions --model_args base_url=${EVAL_BASE_URL},model=${SERVED_MODEL_NAME},tokenizer=${SERVED_MODEL_NAME},max_gen_toks=4096,max_length=32768,num_concurrent=32,timeout=7200 --apply_chat_template --tasks ${EVAL_TASKS} --seed 42 ${EVAL_LIMIT_ARG} --gen_kwargs "max_new_tokens=4096,until=[\"<|im_end|>\"]" --output_path ${EVAL_OUTPUT_DIR}
+lm_eval --model local-chat-completions --model_args base_url=${EVAL_BASE_URL},model=${SERVED_MODEL_NAME},tokenizer=${SERVED_MODEL_NAME},max_gen_toks=4096,max_length=32768,num_concurrent=32,timeout=7200 --apply_chat_template --tasks ${EVAL_TASKS} --seed 42 ${EVAL_LIMIT_ARG} --gen_kwargs "max_new_tokens=4096,until=[\"<|im_end|>\"]" --gen_kwargs "{\"chat_template_kwargs\": {\"enable_thinking\": true}}" --output_path ${EVAL_OUTPUT_DIR}
 ```
 
 **The baseline is sound — read its own log before believing otherwise.** From the eval log of
@@ -213,9 +213,10 @@ Two properties of the command travel with it, neither of which impugns the score
    departure from the baseline's command. The recipe this skill ships also counts null-content
    answers from the samples file, so without `--log_samples` it reports that count as `unknown`.
 
-Thinking is not explicitly disabled here, against a server running `--reasoning-parser=glm45`.
-With zero nulls there is no evidence this cost anything, and no evidence thinking was off — the
-chain of thought may have gone to `reasoning` rather than `content`. Say which you know.
+Thinking is on here, against a server running `--reasoning-parser=glm45`. The recorded command did
+not say so; `true` gives the same prompt, and says it, which the recipe asks for. It holds for a
+comparison with this baseline. For a fresh pair of runs set `false` in both: with thinking on,
+answers can be cut off in their thoughts without any of them being null.
 
 Only when there is no recorded baseline for the deployment config and you are establishing a fresh
 paired live baseline and candidate on a target whose pod time limit is shorter than ~4 h (never

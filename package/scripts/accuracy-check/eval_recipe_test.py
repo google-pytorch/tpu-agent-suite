@@ -917,6 +917,12 @@ class ReadOnlyStagedFolderTest(_Case):
     def test_the_early_check_finds_the_fault_the_job_would_stop_on(self):
         env = self._base_env({"TMPDIR": self.tmp})
         env["PYTHONPATH"] = self.libs + ":" + env["PYTHONPATH"]
+        # The proof has no server command: no template to read, so no import.
+        imported = os.path.join(self.root, "transformers_imported")
+        with open(os.path.join(self.libs, "transformers.py"),
+                  "w",
+                  encoding="utf-8") as fh:
+            fh.write(f"open({imported!r}, 'w').close()\n")
         lost = os.path.join(self.home, "datasets", "two", "fewshot.arrow")
         for code, said in ((0, "eval-proof: 2 tasks, 3 documents"),
                            (1, "task two: FileNotFoundError: .*fewshot")):
@@ -938,9 +944,140 @@ class ReadOnlyStagedFolderTest(_Case):
                 self.assertRegex(
                     json.loads(done.stdout.splitlines()[0])["proof"], said)
                 self.assertEqual("CRITICAL ERROR: " in done.stdout, bool(code))
+                self.assertFalse(os.path.exists(imported))
                 self._chmod("u+w")
                 if not code:
                     os.remove(lost)
+
+
+# A server whose prompt changes when SWITCH is false; it refuses the names it
+# does not know. An eval command that writes down its arguments.
+THINKING_SERVER_PY = textwrap.dedent("""\
+    import http.server, json, os, sys
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.say({})
+        def do_POST(self):
+            ask = json.loads(self.rfile.read(int(
+                self.headers["Content-Length"])))
+            switch, given = os.environ["SWITCH"], ask.get(
+                "chat_template_kwargs") or {}
+            if self.path == "/tokenize":
+                known = not (set(given) - {switch}) or not switch
+                return self.say({"tokens": [1, given.get(switch, True)]},
+                                200 if known else 400)
+            self.say({"choices": [{"message": {"content": "391"}}]})
+        def say(self, body, code=200):
+            raw = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        def log_message(self, *_):
+            pass
+
+    http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])),
+                                    Handler).serve_forever()
+""")
+ARGV_EVAL_PY = textwrap.dedent("""\
+    import json, os, sys
+    with open(os.environ["RAN"], "w") as fh:
+        json.dump(sys.argv[1:], fh)
+""")
+# transformers as far as the recipe uses it: a template that thinks.
+STUB_TRANSFORMERS = textwrap.dedent("""\
+    class AutoTokenizer:
+        @classmethod
+        def from_pretrained(cls, path, **_):
+            return cls()
+        def apply_chat_template(self, chat, enable_thinking=True, **_):
+            return f"thinks: {enable_thinking}"
+""")
+
+
+class ThinkingSwitchTest(_Case):
+    """Recorded: a command that left the template's thinking on got only a
+    warning, and 16% of its answers were cut off and scored as wrong."""
+
+    def _eval(self, flags="", switch="enable_thinking", server=""):
+        """(process, whether the server started, the eval's arguments)."""
+        ran, started = (os.path.join(self.root, n) for n in ("ran", "started"))
+        for path in (ran, started):
+            if os.path.exists(path):
+                os.remove(path)
+        for name, text in (("server.py", THINKING_SERVER_PY),
+                           ("ev.py", ARGV_EVAL_PY), ("transformers.py",
+                                                     STUB_TRANSFORMERS),
+                           ("model/tokenizer_config.json", "{}")):
+            path = os.path.join(self.root, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        port = _free_port()
+        work = self._make_workdir(
+            "work", f"touch {started}; exec python3 {self.root}/server.py"
+            f" {port} {server}", f"python3 {self.root}/ev.py base_url {flags}")
+        env = self._base_env({"SWITCH": switch, "RAN": ran})
+        env["PYTHONPATH"] = f"{self.root}:{env['PYTHONPATH']}"
+        proc = subprocess.run(
+            ["bash", SCRIPT, "SERVED_MODEL_NAME=m", f"SERVER_PORT={port}"],
+            cwd=work,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False)
+        argv = None
+        if os.path.exists(ran):
+            with open(ran, encoding="utf-8") as fh:
+                argv = json.load(fh)
+        return proc, os.path.exists(started), argv
+
+    def test_a_command_that_leaves_thinking_on_stops_with_the_flag(self):
+        model = f"--model {self.root}/model"
+        for flags, switch, server, started in (
+                # The checkpoint's own template is read before the server starts.
+            ("", "enable_thinking", model, False),
+                # The server's flag may change it: then the server is asked.
+            ("", "enable_thinking", f"{model} --chat-template x", True),
+            ("", "enable_thinking", f"{model} --chat_template x", True),
+            ("", "enable_thinking", f"{model} --tokenizer {self.root}", True),
+            ("", "enable_thinking",
+             f"{model} --default_chat_template_kwargs x", True),
+                # Only --gen_kwargs reaches the template.
+            ("--gen_kwargs max_new_tokens=4096 --model_args "
+             "enable_thinking=false", "enable_thinking", "", True),
+                # A name in a path sets nothing; this template refuses the other.
+            ("--output_path /x/thinking=1", "thinking", "", True),
+        ):
+            with self.subTest(flags=flags, server=server):
+                proc, did_start, argv = self._eval(flags, switch, server)
+                self.assertEqual((proc.returncode, did_start, argv),
+                                 (1, started, None), proc.stdout)
+                self.assertIn(
+                    "--gen_kwargs '{\"chat_template_kwargs\": "
+                    f"{{\"{switch}\": false}}}}'", proc.stderr)
+
+    def test_a_command_that_says_runs_as_it_is_written(self):
+        off = '{"chat_template_kwargs": {"enable_thinking": false}}'
+        until = 'max_new_tokens=4096,until=["<|im_end|>"]'
+        for flags, switch, argv in (
+            (f"--gen_kwargs '{until}' --gen_kwargs '{off}'", "enable_thinking",
+             ["--gen_kwargs", until, "--gen_kwargs", off]),
+                # Thinking kept on, in escaped JSON.
+            ("--gen_kwargs " +
+             off.replace("false", "true").replace('"', '\\"').replace(" ", ""),
+             "enable_thinking",
+             ["--gen_kwargs",
+              off.replace("false", "true").replace(" ", "")]),
+                # No switch in the template: nothing to say.
+            (f"--gen_kwargs '{until}'", "", ["--gen_kwargs", until]),
+        ):
+            with self.subTest(flags=flags, switch=switch):
+                proc, _, ran = self._eval(flags, switch)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(ran, ["base_url", *argv])
 
 
 if __name__ == "__main__":

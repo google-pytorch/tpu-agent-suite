@@ -19,7 +19,9 @@
 # from vllm_server_cmd.txt, waits for /health, prints the harness and
 # serving-stack versions, sends one smoke request, runs the lm_eval command in
 # eval_cmd.txt verbatim through `eval`, prints the eval-summary lines, and
-# exits with lm_eval's exit code.
+# exits with lm_eval's exit code. It stops, before the server starts where it
+# can, when the chat template thinks unless told not to and the command does not
+# set that switch (see check_thinking).
 #
 # On a multi-host Indexed Job (TPU_NUM_HOSTS > 1, TPU_WORKER_ID and
 # TPU_HEAD_HOST set by compute), every host runs vllm_server_cmd.txt (which
@@ -300,6 +302,67 @@ trap '[[ -z "${STAGED_TMP_DIR:-}" ]] || rm -rf "${STAGED_TMP_DIR}"; [[ -z "${LM_
 trap 'finish 143 1' TERM
 trap 'finish 130 1' INT
 
+# A chat template that thinks unless told not to runs answers into the token
+# limit, where they score as wrong: the eval command has to say which it wants.
+# $1 is the server's address. Without it the template is read from the
+# checkpoint that the server command names, before a model load is spent.
+# Returns 1 when there was no template to look at.
+check_thinking() {
+  local switch sets
+  switch="$(TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 - "${1:-}" "${SERVED_MODEL_NAME}" "${VLLM_SERVER_CMD}" 2>/dev/null <<'PY'
+import json
+import os
+import re
+import sys
+import urllib.request
+
+url, model, server = sys.argv[1:]
+chat = [{"role": "user", "content": "Hello"}]
+
+
+def of_server(**switches):
+    body = {"model": model, "messages": chat, "add_generation_prompt": True, "chat_template_kwargs": switches}
+    req = urllib.request.Request(url + "/tokenize", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.load(resp)["tokens"]
+
+
+def of_checkpoint():
+    if re.search(r"chat[-_]template|--tokenizer[ =]", server):
+        sys.exit("a flag of the server changes the template")
+    words = re.split(r"[\s'\"=;&|]+", server)
+    path = ([w for w in words if os.path.isfile(w + "/tokenizer_config.json")] + [w for w in words if w == model])[0]
+    from transformers import AutoTokenizer
+    tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True, trust_remote_code=False)
+    return lambda **switches: tokenizer.apply_chat_template(chat, add_generation_prompt=True, tokenize=False, **switches)
+
+
+prompt = of_server if url else of_checkpoint()
+as_is, found = prompt(), "none"
+for key in ("enable_thinking", "thinking"):
+    try:
+        if prompt(**{key: False}) != as_is:
+            found = key
+            break
+    except Exception:  # this one is refused; the next may not be
+        continue
+print(found)
+PY
+)" || return 1
+  switch="${switch##*$'\n'}"  # a library may print above it
+  if [[ "${switch}" == none ]]; then
+    echo "eval-thinking: the chat template has no switch that is on by default"
+    return
+  fi
+  # Inside chat_template_kwargs, which alone reaches the template; plain or
+  # escaped JSON.
+  sets="chat_template_kwargs[^}]*[^A-Za-z0-9_]${switch}[\\\"']*[[:space:]]*[:=]"
+  [[ "${EVAL_CMD}" =~ ${sets} ]] || fail "the chat template thinks unless told not to, and the eval command does not say:" \
+    "answers cut off in their thoughts score as wrong. Add to the eval command, beside any --gen_kwargs it has (lm_eval 0.4.10 and later merges them):" \
+    "--gen_kwargs '{\"chat_template_kwargs\": {\"${switch}\": false}}'  (true keeps the thinking on)"
+  echo "eval-thinking: the eval command sets ${switch}"
+}
+
 # accuracy_offline.py check runs the proof of the staged tasks alone.
 PROVE_ONLY=0
 if [[ "${1:-}" == --prove ]]; then
@@ -407,6 +470,8 @@ echo "effective EVAL_LIMIT: ${EVAL_LIMIT}"
 echo "effective SERVER_PORT: ${SERVER_PORT}"
 echo "effective VLLM_SERVER_CMD: ${VLLM_SERVER_CMD}"
 echo "effective EVAL_CMD: ${EVAL_CMD}"
+THINKING_CHECKED=0
+if (( ! PROVE_ONLY )) && check_thinking; then THINKING_CHECKED=1; fi
 
 # A staged folder, checked before the server spends a model load.
 if [[ -n "${ACCURACY_OFFLINE_DIR}" ]]; then
@@ -533,6 +598,8 @@ while true; do
 done
 echo "vllm-server is up after $(( $(date +%s) - start ))s"
 echo "Eval endpoint: ${EVAL_BASE_URL}"
+(( THINKING_CHECKED )) || check_thinking "http://localhost:${SERVER_PORT}" \
+  || echo "eval-thinking: not checked: the server shows no chat prompt at /tokenize"
 
 # One real answer before running the full eval.
 python3 - "${EVAL_BASE_URL}" "${SERVED_MODEL_NAME}" <<'PY'

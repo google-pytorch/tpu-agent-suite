@@ -537,6 +537,7 @@ class TestTargetRunner(unittest.TestCase):
                 ("--model_args=tokenizer=${SERVED_MODEL_NAME},max_gen_toks=4096,"
                  "max_length=32768,num_concurrent=32,timeout=7200 "
                  '--seed 42 --gen_kwargs \'max_new_tokens=4096,until=["<|im_end|>"]\''
+                 ' --gen_kwargs \'{"chat_template_kwargs": {"enable_thinking": true}}\''
                  ),
             }),
             encoding="utf-8",
@@ -563,6 +564,8 @@ class TestTargetRunner(unittest.TestCase):
         )
         self.assertEqual(glm_argv[glm_argv.index("--gen_kwargs") + 1],
                          'max_new_tokens=4096,until=["<|im_end|>"]')
+        self.assertIn('{"chat_template_kwargs": {"enable_thinking": true}}',
+                      glm_argv)
         self.assertEqual(glm_argv.count("--seed"), 1)
         self.assertEqual(glm_argv[glm_argv.index("--seed") + 1], "42")
 

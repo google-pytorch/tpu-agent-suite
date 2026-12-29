@@ -165,7 +165,7 @@ Only `${EVAL_TASKS}` and `${EVAL_LIMIT_ARG}` vary. Every other part is load-bear
 ### GLM-5.2-FP8, 2 nodes
 
 ```
-lm_eval --model local-chat-completions --model_args base_url=${EVAL_BASE_URL},model=${SERVED_MODEL_NAME},tokenizer=${SERVED_MODEL_NAME},max_gen_toks=4096,max_length=32768,num_concurrent=32,timeout=7200 --apply_chat_template --tasks ${EVAL_TASKS} --seed 42 ${EVAL_LIMIT_ARG} --gen_kwargs "max_new_tokens=4096,until=[\"<|im_end|>\"]" --output_path ${EVAL_OUTPUT_DIR}
+lm_eval --model local-chat-completions --model_args base_url=${EVAL_BASE_URL},model=${SERVED_MODEL_NAME},tokenizer=${SERVED_MODEL_NAME},max_gen_toks=4096,max_length=32768,num_concurrent=32,timeout=7200 --apply_chat_template --tasks ${EVAL_TASKS} --seed 42 ${EVAL_LIMIT_ARG} --gen_kwargs "max_new_tokens=4096,until=[\"<|im_end|>\"]" --gen_kwargs "{\"chat_template_kwargs\": {\"enable_thinking\": true}}" --output_path ${EVAL_OUTPUT_DIR}
 ```
 
 **The baseline is sound.** From the eval log of `j-012c51a9-a247-4d76-914b`:
@@ -186,8 +186,10 @@ Two properties travel with the command, neither impugning the score:
 2. **No `--log_samples`.** Add it to a candidate: it changes what is written, never what is
    generated. Without it the recipe reports the null-content count as `unknown`.
 
-Thinking is not disabled here, against `--reasoning-parser=glm45`. With zero nulls there is no
-evidence it cost anything, and none that thinking was off. Say which you know.
+Thinking is on here, against `--reasoning-parser=glm45`. The recorded command did not say so;
+`true` gives the same prompt, and says it. It holds for a comparison with this baseline. For a fresh
+pair of arms set `false` in both: with thinking on, answers can be cut off in their thoughts without
+any of them being null.
 
 When running a fresh paired live baseline and stack eval (Step 0, no recorded baseline for this
 config) on a target whose pod time limit is shorter than ~4 h, `num_concurrent=32` with the
@@ -275,6 +277,12 @@ non-zero on any other key.
   (matching `serve_vllm.sh`); any value exported in the
   server command overrides them. That is how `VLLM_ENGINE_READY_TIMEOUT_S=9600` is set; raise
   `SERVER_WAIT_TIMEOUT_S` (default 3600) to match, or the recipe stops waiting first.
+- **The thinking switch has to be set.** When the chat template thinks unless told not to and
+  `EVAL_CMD` does not set the switch in `--gen_kwargs`, the recipe stops with the flag to add, before
+  the server starts if the server command names a local checkpoint, else once the server is up:
+  `--gen_kwargs '{"chat_template_kwargs": {"enable_thinking": false}}'`. It goes beside a
+  `--gen_kwargs` that is there already (lm_eval merges them). `true` keeps thinking on. Scores with
+  thinking on and off are not comparable.
 - **`EVAL_CMD` is run verbatim**, nothing appended. It must mention `base_url`, or the recipe
   exits before starting the server. Use `${EVAL_BASE_URL}` (the full `/v1/chat/completions` URL),
   `${EVAL_OUTPUT_DIR}`, `${EVAL_TASKS}`, `${EVAL_LIMIT_ARG}` and `${SERVED_MODEL_NAME}`.
