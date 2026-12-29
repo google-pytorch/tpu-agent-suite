@@ -274,6 +274,59 @@ class PluginSourceTest(unittest.TestCase):
                       pythonpath=root)
         self.assertEqual(r.returncode, 2, r.stderr)
 
+    def test_diff_preserves_trailing_blank_context_line(self):
+        # A unified diff encodes an unchanged blank line as " \n". When it is
+        # the final context line of the patch, stripping stdout corrupts the
+        # hunk so `git apply --check` rejects it.
+        root = self._plugin()
+        kernel = os.path.join(root, "vllm_torchtpu", "ops", "kernel.py")
+        original = "BLOCK = 96\nA = 1\nB = 2\n\n\nTAIL = 0\n"
+        updated = "BLOCK = 128\nA = 1\nB = 2\n\n\nTAIL = 0\n"
+        _write(kernel, original)
+        _git("-C", self.image, "commit", "-qam", "add blank context lines")
+        self.assertEqual(self._probe(root).returncode, 0)
+        self._base(root)
+
+        _git("-C", self.repo, "switch", "-qc", "hyp/blank-ctx", "base")
+        self._commit("vllm_torchtpu/ops/kernel.py", updated, "bump block")
+        r, patch = self._diff("hyp/blank-ctx", root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        patch_text = _read(patch)
+        self.assertTrue(patch_text.endswith("\n \n"), repr(patch_text[-40:]))
+
+        check = subprocess.run(
+            [*GIT, "-C", self.image, "apply", "--check", "-p1", patch],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(check.returncode, 0, check.stderr)
+        applied = self._apply(patch, root)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(_read(kernel), updated)
+
+    def test_diff_empty_and_no_trailing_newline(self):
+        root = self._plugin()
+        kernel = os.path.join(root, "vllm_torchtpu", "ops", "kernel.py")
+        _write(kernel, "BLOCK = 96")
+        _git("-C", self.image, "commit", "-qam", "no trailing newline")
+        self.assertEqual(self._probe(root).returncode, 0)
+        self._base(root)
+
+        r_empty, empty_patch = self._diff("base", root)
+        self.assertEqual(r_empty.returncode, 0, r_empty.stderr)
+        self.assertEqual(_read(empty_patch), "")
+
+        _git("-C", self.repo, "switch", "-qc", "hyp/no-eol", "base")
+        self._commit("vllm_torchtpu/ops/kernel.py", "BLOCK = 128", "bump")
+        r, patch = self._diff("hyp/no-eol", root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        check = subprocess.run(
+            [*GIT, "-C", self.image, "apply", "--check", "-p1", patch],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(check.returncode, 0, check.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

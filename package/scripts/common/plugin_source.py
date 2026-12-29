@@ -57,14 +57,16 @@ GIT = ("git", "-c", "safe.directory=*", "-c", "user.name=plugin_source", "-c",
        "user.email=plugin_source@localhost", "-c", "commit.gpgsign=false")
 
 
-def _git(cwd, *args):
+def _git(cwd, *args, strip=True):
     try:
         r = subprocess.run([*GIT, "-C", cwd, *args],
                            capture_output=True,
                            text=True)
     except OSError:
         return None
-    return r.stdout.strip() if r.returncode == 0 else None
+    if r.returncode != 0:
+        return None
+    return r.stdout.strip() if strip else r.stdout
 
 
 def _record_path(repo):
@@ -315,9 +317,14 @@ def diff(repo, ref, output, start):
               file=sys.stderr)
         return 6
     relative = ["--relative=" + prefix] if prefix else []
-    patch = _git(repo, "diff", *relative, start, sha)
+    # Preserve raw `git diff` output: stripping whitespace deletes a trailing
+    # " \n" blank context line and produces a corrupt patch for `git apply`.
+    patch = _git(repo, "diff", *relative, start, sha, strip=False)
+    if patch is None:
+        print(f"git diff failed for {start}..{sha} in {repo}", file=sys.stderr)
+        return 6
     with open(output, "w", encoding="utf-8") as f:
-        f.write(patch + "\n" if patch else "")
+        f.write(patch)
     out = {
         "image": record["image"],
         "repo": record["repo"],
