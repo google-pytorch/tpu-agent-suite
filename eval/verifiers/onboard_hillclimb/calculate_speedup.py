@@ -455,6 +455,31 @@ def _extract_json_sources(raw: dict[str, Any]) -> tuple[dict[str, Any], ...]:
     return (summary, metrics_flat, rep0, raw)
 
 
+def _num_prompts(sources: tuple[dict[str, Any], ...]) -> int:
+    """The requests one run was to complete, 0 when the record does not say.
+
+    A cell may state the total over its replicates instead. That is no target
+    for one of them, and nothing was dropped when every replicate states no
+    failure and completed an equal share of it. A count from a replicate is
+    its own target, never a total.
+    """
+    total = _to_int(_first(sources, TOTAL_REQUESTS_KEYS), 0) or 0
+    summary, *_, cell = sources
+    if total != _to_int(_first((summary, cell), TOTAL_REQUESTS_KEYS), 0):
+        return total
+    replicates = cell.get("replicates")
+    reps = ([r for r in replicates
+             if isinstance(r, dict)] if isinstance(replicates, list) else [])
+    for rep in reps:
+        failed = _first((rep, ), FAILED_REQUESTS_KEYS)
+        done = _parse_completed_count(_first((rep, ), COMPLETED_REQUESTS_KEYS))
+        own = _to_int(_first((rep, ), TOTAL_REQUESTS_KEYS), done)
+        if (failed is None or _parse_failed_count(failed) or not done
+                or own != done or done * len(reps) != total):
+            return total
+    return 0 if len(reps) > 1 else total
+
+
 def _infer_regime_from_sources(
     sources: tuple[dict[str, Any], ...],
     completed: int = 0,
@@ -533,10 +558,7 @@ class BenchmarkRunMetrics:
         completed_raw = _first(sources, COMPLETED_REQUESTS_KEYS)
         completed = _parse_completed_count(completed_raw) or 0
         failed = _parse_failed_count(_first(sources, FAILED_REQUESTS_KEYS))
-        num_prompts = (_to_int(
-            _first(sources, TOTAL_REQUESTS_KEYS),
-            0,
-        ) or 0)
+        num_prompts = _num_prompts(sources)
         if failed == 0:
             failed = _completed_shortfall(completed_raw, completed,
                                           num_prompts)
@@ -1480,7 +1502,7 @@ def _aggregate_cell_request_counts(
     cell: dict[str, Any], ) -> tuple[int | None, bool, int]:
     """Returns (completed_sum_or_none, has_zero_completed, total_failed) across replicates."""
     sources = _extract_json_sources(cell)
-    cell_num_prompts = _to_int(_first(sources, TOTAL_REQUESTS_KEYS), 0) or 0
+    cell_num_prompts = _num_prompts(sources)
     replicates = cell.get("replicates")
     if isinstance(replicates, list) and replicates:
         rep_dicts = [r for r in replicates if isinstance(r, dict)]

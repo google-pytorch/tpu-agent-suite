@@ -2607,6 +2607,47 @@ class CalculateSpeedupTest(unittest.TestCase):
                     needle,
                     speedup_mod._parse_raw_json(path, "8k/1k", 1).error or "")
 
+    def test_a_request_total_over_the_replicates_is_no_shortfall(self) -> None:
+        # (num_prompts of the cell, completed and failed per replicate, ok)
+        for total, reps, ok in (
+            (128, ((64, 0), (64, 0)), True),
+            (64, ((64, 0), (64, 0)), True),
+            (128, ((64, 0), (60, 0)), False),
+            (124, ((64, 0), (60, 0)), False),
+            (64, ((64, 0), (60, 0)), False),
+            (64, ((32, 32), (32, 32)), False),
+            (64, ((32, None), (32, None)), False),
+        ):
+            cell = {
+                "num_prompts":
+                total,
+                "output_tps":
+                1000.0,
+                "replicates": [{
+                    "completed": done
+                } | ({} if failed is None else {
+                    "failed": failed
+                }) for done, failed in reps],
+            }
+            with self.subTest(total=total, reps=reps):
+                _, _, failed = speedup_mod._aggregate_cell_request_counts(cell)
+                self.assertEqual(failed == 0, ok)
+                if ok:
+                    # Read without a `completed` of the cell's own, too.
+                    run = speedup_mod.BenchmarkRunMetrics.from_dict(cell)
+                    self.assertEqual(run.failed, 0)
+
+        # A count stated per replicate is each one's own target.
+        for own, total, ok in ((128, {}, False), (128, {
+                "num_prompts": 128
+        }, False), (64, {
+                "num_prompts": 128
+        }, True)):
+            rep = {"num_prompts": own, "completed": 64, "failed": 0}
+            cell = {"output_tps": 1000.0, "replicates": [rep, rep], **total}
+            run = speedup_mod.BenchmarkRunMetrics.from_dict(cell)
+            self.assertEqual(run.failed == 0, ok, cell)
+
     def test_failed_count_points_summaries_and_parenthetical_paths(
             self) -> None:
         # Failure-count & float-unwrapping guards (lists, stat/error dicts, non-finite).
