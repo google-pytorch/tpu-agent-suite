@@ -342,6 +342,15 @@ else
     "/start_profile, this server cannot be profiled." >&2
 fi
 
+# Whether this vLLM has an engine option: an unknown flag fails `vllm serve`.
+# Its import takes seconds, so the options are read once, when first asked for.
+ENGINE_FIELDS=""
+engine_has_field() {
+  [ -n "$ENGINE_FIELDS" ] || ENGINE_FIELDS=" $("$PY" -c 'from vllm.engine.arg_utils import EngineArgs
+print(*EngineArgs.__dataclass_fields__)' 2>/dev/null) "
+  [[ "$ENGINE_FIELDS" == *" $1 "* ]]
+}
+
 # Collectives wait at most this long. The first one waits for the slowest rank's
 # weight load, so it gets the start's own limit: at 1800 s, ranks done early gave
 # up on one that loaded for 2326 s. Steps have their own limit above. Only
@@ -352,12 +361,24 @@ for arg in "$@"; do
     --distributed-timeout-seconds | --distributed-timeout-seconds=*) OWN_DIST_TIMEOUT=1 ;;
   esac
 done
-if [ -z "$OWN_DIST_TIMEOUT" ] && "$PY" -c 'import sys
-from vllm.engine.arg_utils import EngineArgs
-sys.exit("distributed_timeout_seconds" not in EngineArgs.__dataclass_fields__)' \
-  >/dev/null 2>&1; then
+if [ -z "$OWN_DIST_TIMEOUT" ] && engine_has_field distributed_timeout_seconds; then
   ARGS+=(--distributed-timeout-seconds "${VLLM_DISTRIBUTED_TIMEOUT_S:-$VLLM_ENGINE_READY_TIMEOUT_S}")
 fi
+
+# With expert parallelism each rank keeps its own experts, yet the engine reads
+# every expert on every rank unless told not to. fetch_weights.py counts on it:
+# it reads only this host's experts into memory. Not where the experts are not
+# one block a rank: fetch_weights.py then reads all of them (OTHER_EXPERTS), and
+# not every vLLM's filter knows such a layout.
+case " $* ${TPU_EXPERT_PLACEMENT:+round_robin} " in
+  *ep-weight-filter* | *--enable-eplb* | *round_robin*) ;;
+  *" --enable-expert-parallel "*)
+    if engine_has_field enable_ep_weight_filter; then
+      ARGS+=(--enable-ep-weight-filter)
+      echo "serve_vllm: each rank reads its own experts: --enable-ep-weight-filter" >&2
+    fi
+    ;;
+esac
 
 # Multi-host: one vLLM server across the hosts of a slice. Every host ran
 # everything above, so env, patches, compile-cache folders and the weights

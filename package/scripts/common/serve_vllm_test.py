@@ -57,7 +57,11 @@ STUB_PYTHON = """#!/bin/bash
 case "$*" in
   *profile_files_server*) [ -n "$STUB_REAL_FILES_PY" ] && exec "$STUB_REAL_FILES_PY" "$@"; exec sleep 30 ;;
   *server_env.json*) [ -n "$STUB_REAL_PY" ] && exec "$STUB_REAL_PY" "$@"; exit 0 ;;
-  *distributed_timeout_seconds*) [ "$STUB_HAS_DIST_FLAG" = 1 ] ;;
+  *EngineArgs*)
+    echo x >> "$STUB_OUT.imports"; fields=model
+    [ "$STUB_HAS_DIST_FLAG" = 1 ] && fields+=" distributed_timeout_seconds"
+    [ -z "$STUB_OLD_ENGINE" ] && fields+=" enable_ep_weight_filter"
+    echo "$fields" ;;
   *vllm_torchtpu*) [ -n "$STUB_PATCH_PKG" ] && echo "VLLM_TORCHTPU_PKG=$STUB_PATCH_PKG"; exit 0 ;;
   *"- host_barrier"*) [ -n "$STUB_REAL_PY" ] && exec "$STUB_REAL_PY" "$@"; exit 0 ;;
   *"- worker-0.svc"*) echo "2002:db8::1" ;;
@@ -173,6 +177,27 @@ class ServeVllmTimeoutsTest(unittest.TestCase):
         if rc:
             return None, None, stderr
         return argv, envs, stderr
+
+    def test_each_rank_reads_its_own_experts_only(self):
+        ep, own = "--enable-expert-parallel", "--enable-ep-weight-filter"
+        for args, want in (
+            ((ep, "--port", "8000"), 1), ((ep, own), 1),
+            ((ep, "--no-enable-ep-weight-filter"), 0),
+            ((ep, "--enable-eplb"), 0),
+            ((ep, "--expert-placement-strategy", "round_robin"), 0),
+            (("--port", "8000"), 0),
+        ):  # yapf: disable
+            with self.subTest(args=args):
+                argv, _, _ = self._serve(*args)
+                self.assertEqual(argv.count(own), want)
+        self.assertNotIn(own, self._serve(ep, TPU_EXPERT_PLACEMENT="p")[0])
+        self.assertNotIn(own, self._serve(ep, STUB_OLD_ENGINE="1")[0])
+        # Both optional flags are looked up in one import of vLLM.
+        os.remove(f"{self.out}.imports")
+        self.assertIn("--distributed-timeout-seconds", self._serve(ep)[0])
+        self.assertEqual(
+            pathlib.Path(f"{self.out}.imports").read_text(encoding="utf-8"),
+            "x\n")
 
     def test_defaults_are_tpu_sized(self):
         argv, envs, stderr = self._serve("--port",

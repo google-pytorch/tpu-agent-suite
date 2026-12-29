@@ -65,7 +65,8 @@ is not copied again.
 The copy uses a local bucket mount under `GCS_MOUNT_ROOT` (`<root>/<bucket>/...`,
 symlinking selected files in place without occupying `/dev/shm`, then reading
 the weights once so the page cache holds them, unless they exceed available
-memory), else `gcloud
+memory; on a host of a multi-host server with expert parallelism only the
+experts its own ranks load, see `_host_share`), else `gcloud
 storage`, else `gsutil`, else the google-cloud-storage library (run as a
 script, a large object as many byte ranges at once; see
 `FETCH_WEIGHTS_STREAMS`), with the job's
@@ -96,6 +97,7 @@ import os
 import posixpath
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -179,9 +181,14 @@ LIBRARY_STREAMS = 64
 LIBRARY_RANGE_BYTES = 64 * 1024 * 1024
 LIBRARY_PARALLEL_MIN_BYTES = 2 * LIBRARY_RANGE_BYTES
 # Weights linked from that mount are read once into the page cache, this
-# many files at a time in reads of this size (see `_warm_page_cache`).
+# many pieces at a time in reads of this size (see `_warm_page_cache`). In
+# pieces, a slow stream holds up one of them, not the rest of a file: the last
+# 1% of 755 GB, read file by file, once took five of eleven minutes.
 WARM_THREADS = 16
 WARM_BLOCK_BYTES = 16 * 1024 * 1024
+WARM_PIECE_BYTES = 256 * 1024 * 1024
+# The share of available memory the weights may take, as vLLM's own prefetch.
+WARM_MEMORY_SHARE = 0.9
 # Where gs:// checkpoints are copied when set; otherwise beside the hub cache.
 CHECKPOINT_DIR_ENV = "CHECKPOINT_DIR"
 # A file holding an access token, for a pod with no identity of its own for
@@ -855,42 +862,189 @@ def _mem_available() -> int | None:
     return avail
 
 
-def _warm_page_cache(paths: list[str], total: int) -> None:
-    """Read linked weight files once so the page cache holds all of them.
+# One expert's tensor, as vLLM's expert weight filter tells it.
+EXPERT_ID = re.compile(r"\.experts\.(\d+)\.")
+# A server that spreads the experts otherwise than in one block per rank, or
+# loads all of them.
+OTHER_EXPERTS = re.compile(
+    r"--enable-eplb|round_robin|TPU_EXPERT_PLACEMENT|"
+    r"--no-enable-ep-weight-filter|--load-format|--no-enable-expert-parallel|"
+    r"TPU_MULTIHOST_BACKEND\s*=\s*['\"]?ray\b|"
+    # Only literal digits are matched (e.g. -pp "$PP" or -pp '2' reads as PP=1).
+    r"(?:^|\s)(?:--pipeline-parallel-size|-pp)(?:=|\s+)(?!1(?:\s|$))\d+")
+
+_SHELL_NAMES = frozenset(("bash", "sh", "dash", "zsh", "ksh"))
+_EP_FILTER_PROBE = (
+    "import importlib.util, os, sys; "
+    "s = importlib.util.find_spec('vllm'); "
+    "ls = (s.submodule_search_locations if s else None) or (); "
+    "sys.exit(0 if any('enable_ep_weight_filter' in "
+    "open(os.path.join(l, 'engine', 'arg_utils.py'), "
+    "encoding='utf-8', errors='replace').read() "
+    "for l in ls if os.path.isfile(os.path.join(l, 'engine', 'arg_utils.py'))) "
+    "else 1)")
+
+
+def _engine_has_ep_weight_filter() -> bool:
+    """True when the serving Python's vLLM defines enable_ep_weight_filter."""
+    raw = (os.environ.get("TPU_AGENT_SUITE_PYTHON") or "").strip() or "python3"
+    if os.path.basename(raw) in _SHELL_NAMES:
+        raw = "python3"
+    py = shutil.which(os.path.expanduser(raw))
+    try:
+        return py is not None and subprocess.run([py, "-c", _EP_FILTER_PROBE],
+                                                 capture_output=True,
+                                                 check=False,
+                                                 timeout=15).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _expert_hosts() -> tuple[int, int] | None:
+    """(this host, hosts) when each host's server loads its own block of the
+    experts: every launch script beside this one serves with serve_vllm.sh,
+    which turns the engine's expert weight filter on, on several hosts that
+    hold the ranks in order (Ray may place them otherwise)."""
+    # The fetch runs before the server and is not told its flags, so they are
+    # read from the launch scripts. This relies on the job's staging putting
+    # those beside this file; where none is, every expert is read, as before.
+    hosts = int(os.environ.get("TPU_NUM_HOSTS") or 1)
+    here = os.path.dirname(os.path.abspath(__file__))
+    scripts = [
+        re.sub(r"(^|\s)#.*", "", _read_text(p))
+        for p in glob.glob(os.path.join(here, "*.sh"))
+    ]
+    serves = [s for s in scripts if re.search(r"bash\s+\S*serve_vllm\.sh", s)]
+    if (hosts < 2 or os.environ.get("TPU_MULTIHOST_BACKEND") != "mp"
+            or os.environ.get("TPU_EXPERT_PLACEMENT") or not serves or not all(
+                "--enable-expert-parallel" in s and not OTHER_EXPERTS.search(s)
+                for s in serves) or not _engine_has_ep_weight_filter()):
+        return None
+    return int(os.environ.get("TPU_WORKER_ID") or 0), hosts
+
+
+def _host_share(paths: list[str]) -> list[tuple[str, int, int]]:
+    """The (file, start, end) of what this host's server loads, in the order
+    of `paths`: all of each file, or without the experts of other hosts."""
+    whole = [(p, 0, os.path.getsize(p)) for p in paths]
+    mine = _expert_hosts()
+    if mine is None or not all(p.endswith(".safetensors") for p in paths):
+        return whole
+
+    def tensors(path: str) -> list[tuple[int, int, int]]:
+        """(expert or -1, start, end) of each tensor, by place in the file."""
+        with open(path, "rb") as f:
+            size, = struct.unpack("<Q", f.read(8))
+            head = json.loads(f.read(size))
+        found = ((EXPERT_ID.search(n), t["data_offsets"])
+                 for n, t in head.items() if n != "__metadata__")
+        return sorted(((int(m[1]) if m else -1, 8 + size + lo, 8 + size + hi)
+                       for m, (lo, hi) in found),
+                      key=lambda t: t[1])
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(WARM_THREADS) as pool:
+            files = list(pool.map(tensors, paths))
+    except (OSError, ValueError, KeyError, struct.error) as exc:
+        _say(f"WEIGHTS NOTE reading all experts: {exc}")
+        return whole
+    experts = 1 + max((t[0] for ts in files for t in ts), default=-1)
+    first, last = (experts * h // mine[1] for h in (mine[0], mine[0] + 1))
+    out: list[tuple[str, int, int]] = []
+    for path, ts in zip(paths, files):
+        for expert, start, end in ts:
+            if expert >= 0 and not first <= expert < last:
+                continue
+            if out and out[-1][0] == path and out[-1][2] == start:
+                out[-1] = (path, out[-1][1], end)
+            else:
+                out.append((path, start, end))
+    if experts:
+        _say(f"WEIGHTS NOTE this host loads experts {first} to {last - 1} of"
+             f" {experts}")
+    return out
+
+
+def _read_text(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _warm_page_cache(paths: list[str],
+                     interval: float = DEFAULT_INTERVAL_SEC) -> bool:
+    """Read linked weight files once; whether the page cache now has them.
+
+    Prints the rate and time left every `interval`.
 
     A linked file lives on a FUSE mount. An engine that memory-maps it reads
     what is not cached in small page faults, each a round trip to the
     bucket, and a multi-host engine whose prefetch is split across hosts
     leaves each host about half the shards uncached that way. Large
     sequential reads in parallel here fill the cache in minutes instead.
+    Only what this host loads: a cache too full drops its oldest pages, the
+    first shards, which the engine asks for first.
     Skipped when the files would not fit in available memory, where they
     would only evict each other, and a read error is left for the engine to
     report.
     """
+    try:
+        share = _host_share(paths)
+    except OSError as exc:
+        _say(f"WEIGHTS NOTE page cache warm-up stopped: {exc}")
+        return False
+    total = sum(end - start for _, start, end in share)
     avail = _mem_available()
-    if avail is not None and total > avail:
+    if avail is not None and total > WARM_MEMORY_SHARE * avail:
         _say(f"WEIGHTS NOTE not reading {total / GB:.1f} GB into the page "
              f"cache: only {avail / GB:.1f} GB of memory is available")
-        return
+        return False
     started = time.monotonic()
+    stop, read_bytes = threading.Event(), [0]
 
-    def read(path: str) -> None:
-        buf = bytearray(WARM_BLOCK_BYTES)
+    def read(path: str, start: int, end: int) -> int:
+        at = start
+        buf = memoryview(bytearray(WARM_BLOCK_BYTES))
         with open(path, "rb", buffering=0) as f:
-            while f.readinto(buf):
-                pass
+            f.seek(at)
+            while not stop.is_set() and (n := f.readinto(buf[:end - at])):
+                at += n
+                read_bytes[0] += n  # one int add: atomic enough to report
+        return at - start
 
     pool = concurrent.futures.ThreadPoolExecutor(WARM_THREADS)
+    futures = [
+        pool.submit(read, path, at, min(at + WARM_PIECE_BYTES, end))
+        for path, start, end in share
+        for at in range(start, end, WARM_PIECE_BYTES)
+    ]
+    last, last_t = 0, started
     try:
-        list(pool.map(read, paths))
+        while True:
+            finished, pending = concurrent.futures.wait(futures,
+                                                        timeout=interval)
+            for future in finished:
+                future.result()  # a read error, raised here
+            if not pending:
+                break
+            now, now_t = read_bytes[0], time.monotonic()
+            _say(
+                format_progress(now, total,
+                                (now - last) / max(now_t - last_t, 1e-6)))
+            last, last_t = now, now_t
     except OSError as exc:
         # Drop the queued reads rather than finish them after a failure.
+        stop.set()
         pool.shutdown(wait=True, cancel_futures=True)
         _say(f"WEIGHTS NOTE page cache warm-up stopped: {exc}")
-        return
+        return False
     pool.shutdown(wait=True)
-    _say(f"WEIGHTS CACHED {len(paths)} files, {total / GB:.1f} GB in the "
+    got = sum(f.result() for f in futures)
+    _say(f"WEIGHTS CACHED {len(paths)} files, {got / GB:.1f} GB in the "
          f"page cache in {int(time.monotonic() - started)}s")
+    return got == total
 
 
 def fetch_gcs(url: str,
@@ -1011,11 +1165,10 @@ def fetch_gcs(url: str,
             _say(f"{FAILED}: {error}")
             raise error
 
+    verb = "linked" if zero_copy else f"copied {needed / GB:.1f} GB"
     if zero_copy and not small_only:
         weights = [f for f in files if _ext(f) in WEIGHT_EXTS]
-        _warm_page_cache([_local(dest, f) for f in weights],
-                         sum(sizes[f] for f in weights))
-    verb = "linked" if zero_copy else f"copied {needed / GB:.1f} GB"
+        _warm_page_cache([_local(dest, f) for f in weights], interval)
     _say(f"{READY} {dest} ({total / GB:.1f} GB; {verb} "
          f"from {url} in {int(time.monotonic() - started)}s)")
     return dest

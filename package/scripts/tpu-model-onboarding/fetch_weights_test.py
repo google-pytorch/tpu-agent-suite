@@ -18,6 +18,7 @@ gpt-oss-20b downloaded its 13.8 GB twice because `*.safetensors` also matched
 repos' file listings.
 """
 
+import collections
 import contextlib
 import errno
 import inspect
@@ -25,6 +26,8 @@ import io
 import json
 import os
 import posixpath
+import random
+import struct
 import sys
 import tempfile
 import threading
@@ -1076,10 +1079,12 @@ class GcsStorageChoiceTest(unittest.TestCase):
             with open(limit, "w", encoding="utf-8") as f:
                 f.write("1024\n")
             out = io.StringIO()
+            big = os.path.join(d, "big.bin")
+            write(big, 1000)  # within the limit, but not with room to spare
             with mock.patch.object(fw, "CGROUP_MEMORY_LIMITS", (limit, )), \
                     contextlib.redirect_stdout(out):
                 self.assertEqual(fw._mem_available(), 1024)
-                fw._warm_page_cache([os.path.join(d, "gone")], 2048)
+                self.assertFalse(fw._warm_page_cache([big]))
             self.assertIn("WEIGHTS NOTE not reading", out.getvalue())
             with open(limit, "w", encoding="utf-8") as f:
                 f.write("max\n")  # no limit: MemAvailable alone
@@ -1088,8 +1093,204 @@ class GcsStorageChoiceTest(unittest.TestCase):
             out = io.StringIO()
             with mock.patch.object(fw, "_mem_available", return_value=None), \
                     contextlib.redirect_stdout(out):
-                fw._warm_page_cache([os.path.join(d, "gone")], 1)
-            self.assertIn("warm-up stopped", out.getvalue())
+                self.assertFalse(fw._warm_page_cache([os.path.join(d,
+                                                                   "gone")]))
+                # Listed, but a read of it fails.
+                with mock.patch.object(fw.os.path, "getsize", return_value=9):
+                    self.assertFalse(
+                        fw._warm_page_cache([os.path.join(d, "gone")]))
+            self.assertEqual(out.getvalue().count("warm-up stopped"), 2)
+            self.assertNotIn("CACHED", out.getvalue())
+
+    def _checkpoint(self, folder, experts, files, seed):
+        """Safetensors files with shared and per-expert tensors in random
+        order; ({path: {name: (start, end)}}, paths)."""
+        rng = random.Random(seed)
+        names = [f"model.layers.{i}.input_layernorm.weight" for i in range(5)]
+        names += [
+            f"model.layers.{i}.mlp.experts.{e}.up_proj.{part}"
+            for i in range(3) for e in range(experts)
+            for part in ("weight", "weight_scale")
+        ]
+        rng.shuffle(names)
+        where, paths = {}, []
+        for k in range(files):
+            head, at = {"__metadata__": {"format": "pt"}}, 0
+            for n in names[k::files]:
+                size = rng.randint(1, 900)
+                head[n] = {
+                    "dtype": "U8",
+                    "shape": [size],
+                    "data_offsets": [at, at + size]
+                }
+                at += size
+            text = json.dumps(head).encode()
+            path = os.path.join(folder, f"model-{k}.safetensors")
+            with open(path, "wb") as f:
+                f.write(struct.pack("<Q", len(text)) + text + bytes(at))
+            base = 8 + len(text)
+            where[path] = {
+                n: (base + t["data_offsets"][0], base + t["data_offsets"][1])
+                for n, t in head.items() if n != "__metadata__"
+            }
+            paths.append(path)
+        return where, paths
+
+    def test_each_host_reads_what_its_own_ranks_load(self):
+        serve = ('exec bash serve_vllm.sh "$(cat weights_path.txt)" \\\n'
+                 "  --data-parallel-size 16 \\\n  --enable-expert-parallel\n")
+        for seed, (hosts, experts) in enumerate(((2, 16), (2, 7), (4, 32))):
+            with self.subTest(hosts=hosts, experts=experts), \
+                    tempfile.TemporaryDirectory() as d:
+                where, paths = self._checkpoint(d, experts, 4, seed)
+                with open(os.path.join(d, "_server_recipe.sh"),
+                          "w",
+                          encoding="utf-8") as f:
+                    f.write("# not --enable-eplb\n" + serve)
+                owners = collections.Counter()
+                for host in range(hosts):
+                    with mock.patch.object(
+                            fw, "__file__", os.path.join(d, "fetch.py")), \
+                            mock.patch.object(
+                                fw, "_engine_has_ep_weight_filter",
+                                return_value=True), \
+                            mock.patch.object(fw, "GB", 1.0), \
+                            mock.patch.dict(os.environ, {
+                                "TPU_NUM_HOSTS": str(hosts),
+                                "TPU_MULTIHOST_BACKEND": "mp",
+                                "TPU_WORKER_ID": str(host)}), \
+                            contextlib.redirect_stdout(io.StringIO()) as out:
+                        share = fw._host_share(paths)
+                        fw._warm_page_cache(paths, interval=0.01)
+                    want = sum(end - start for _, start, end in share)
+                    full = sum(os.path.getsize(p) for p in paths)
+                    self.assertLess(want, full)
+                    self.assertIn(
+                        f"WEIGHTS CACHED {len(paths)} files, {want:.1f} GB",
+                        out.getvalue())
+                    self.assertEqual([p for p in paths],
+                                     list(dict.fromkeys(s[0] for s in share)))
+                    held = set()
+                    for path, tensors in where.items():
+                        mine = [s[1:] for s in share if s[0] == path]
+                        for n, (start, end) in tensors.items():
+                            inside = [a <= start and end <= b for a, b in mine]
+                            apart = [end <= a or b <= start for a, b in mine]
+                            self.assertTrue(any(inside) or all(apart), n)
+                            expert = fw.EXPERT_ID.search(n)
+                            if expert is None:
+                                self.assertTrue(any(inside), n)
+                            elif any(inside):
+                                held.add(int(expert[1]))
+                                owners[n] += 1
+                    # One block a host, as the engine places them.
+                    self.assertEqual(held, set(range(min(held),
+                                                     max(held) + 1)))
+                    self.assertEqual(min(held), experts * host // hosts)
+                self.assertEqual(set(owners.values()), {1})
+                self.assertEqual(len(owners), 6 * experts)
+
+    def test_all_experts_are_read_when_the_server_loads_them(self):
+        ep = "bash serve_vllm.sh /m --enable-expert-parallel"
+        with tempfile.TemporaryDirectory() as d:
+            _, paths = self._checkpoint(d, 8, 2, 0)
+            whole = [(p, 0, os.path.getsize(p)) for p in paths]
+            script = os.path.join(d, "launch_vllm.sh")
+            plain = "bash serve_vllm.sh /m"
+            for text, env in (
+                (ep, {"TPU_NUM_HOSTS": "1"}),
+                (ep, {"TPU_MULTIHOST_BACKEND": "ray"}),
+                (ep, {"TPU_EXPERT_PLACEMENT": "p"}),
+                (plain, {}),
+                (f"# was --enable-expert-parallel\n{plain}", {}),
+                (f"{ep} --enable-eplb", {}),
+                (f"export TPU_EXPERT_PLACEMENT=p\n{ep}", {}),
+                (f"{ep} --no-enable-ep-weight-filter", {}),
+                (f"{ep} --no-enable-expert-parallel", {}),
+                (f"export TPU_MULTIHOST_BACKEND=ray\n{ep}", {}),
+                (f"{ep} --pipeline-parallel-size 16", {}),
+                (f"{ep} -pp=2", {}),
+                (f"# {ep}", {}),
+            ):  # yapf: disable
+                env = {
+                    "TPU_NUM_HOSTS": "2",
+                    "TPU_MULTIHOST_BACKEND": "mp",
+                    **env
+                }
+                with self.subTest(text=text, env=env):
+                    with open(script, "w", encoding="utf-8") as f:
+                        f.write(text)
+                    with mock.patch.object(
+                            fw, "__file__", os.path.join(d, "fetch.py")), \
+                            mock.patch.object(
+                                fw, "_engine_has_ep_weight_filter",
+                                return_value=True), \
+                            mock.patch.dict(os.environ, env):
+                        self.assertEqual(fw._host_share(paths), whole)
+            # Older engine without enable_ep_weight_filter warms everything.
+            with open(script, "w", encoding="utf-8") as f:
+                f.write(f"{ep} --pipeline-parallel-size 1")
+            mp_env = {"TPU_NUM_HOSTS": "2", "TPU_MULTIHOST_BACKEND": "mp"}
+            with mock.patch.object(
+                    fw, "__file__", os.path.join(d, "fetch.py")), \
+                    mock.patch.dict(os.environ, mp_env):
+                with mock.patch.object(fw,
+                                       "_engine_has_ep_weight_filter",
+                                       return_value=False):
+                    self.assertEqual(fw._host_share(paths), whole)
+                with mock.patch.object(fw,
+                                       "_engine_has_ep_weight_filter",
+                                       return_value=True):
+                    self.assertNotEqual(fw._host_share(paths), whole)
+
+    def test_engine_ep_weight_filter_probe_reads_serving_python(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name, body in (("new",
+                                "enable_ep_weight_filter: bool = False"),
+                               ("old", "max_model_len: int = 0")):
+                os.makedirs(f"{root}/{name}/vllm/engine")
+                for path, text in (("__init__.py", ""), ("engine/arg_utils.py",
+                                                         body)):
+                    with open(f"{root}/{name}/vllm/{path}",
+                              "w",
+                              encoding="utf-8") as f:
+                        f.write(text)
+            os.symlink(sys.executable, f"{root}/python3")
+            # A serving Python with its own vLLM, unlike this process's.
+            for name in ("new", "old"):
+                with open(f"{root}/wrap-{name}", "w", encoding="utf-8") as f:
+                    f.write(f"#!/bin/sh\nPYTHONPATH={root}/{name} exec"
+                            f" {sys.executable} \"$@\"\n")
+                os.chmod(f"{root}/wrap-{name}", 0o755)
+            for python, vllm, want in (
+                (sys.executable, "new", True),
+                (sys.executable, "old", False),
+                (sys.executable, "none", False),
+                (f"{root}/wrap-new", "old", True),
+                (f"{root}/wrap-old", "new", False),
+                    # No other Python is asked in its place.
+                (f"{root}/missing-python", "new", False),
+                    # A shell is no Python: the default one serves.
+                ("/bin/bash", "new", True),
+            ):
+                with self.subTest(python=python, vllm=vllm), \
+                        mock.patch.dict(os.environ, {
+                            "TPU_AGENT_SUITE_PYTHON": python,
+                            "PATH": f"{root}:{os.environ['PATH']}",
+                            "PYTHONPATH": f"{root}/{vllm}"}):
+                    self.assertIs(fw._engine_has_ep_weight_filter(), want)
+
+    def test_every_byte_is_read_once_in_pieces(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "a.bin")
+            write(path, 100_003)
+            with mock.patch.object(fw, "WARM_PIECE_BYTES", 1000), \
+                    mock.patch.object(fw, "WARM_BLOCK_BYTES", 300), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, \
+                    mock.patch.object(fw, "GB", 1.0):
+                self.assertTrue(fw._warm_page_cache([path]))
+        # The bytes the reads returned, not the size of the file.
+        self.assertIn("WEIGHTS CACHED 1 files, 100003.0 GB", out.getvalue())
 
 
 class CliStorageTest(unittest.TestCase):
