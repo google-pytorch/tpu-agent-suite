@@ -147,6 +147,36 @@ jobs:
       - name: Build all harness distributions
         run: make build
 
+  # The public build: the translate without the internal overlays, as the
+  # release archives are built, then the denylist on its output.
+  public-build:
+    name: public-build
+    needs: detect-changes
+    if: needs.detect-changes.outputs.ci_modified == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: pip install -r cicd-requirements.txt
+      - name: Build public harness distributions
+        run: |
+          set -euo pipefail
+          for h in claude-code codex antigravity; do
+            python3 framework/compiler.py translate package --no-overlays \
+              --harness "$h" --output "dist/$h/tpu-agent-suite"
+          done
+      - name: Scan compiled dist/ against denylist when present
+        env:
+          INTERNAL_DENYLIST_B64: ${{ secrets.INTERNAL_DENYLIST_B64 }}
+        run: |
+          if [ -f google/denylist.yaml ] || [ -n "${INTERNAL_DENYLIST_B64:-}" ]; then
+            python3 .ci/check_denylist.py --paths dist/ --output-format github
+          fi
+
   coverage:
     name: coverage
     needs: detect-changes
@@ -243,11 +273,12 @@ jobs:
           fi
           python3 .ci/check_denylist.py --diff "$DIFF_RANGE" --output-format github
 
-  # Gating job: single status check enforcing verify, test, build, coverage, lint, and denylist.
+  # Gating job: single status check enforcing verify, test, build, public-build, coverage, lint,
+  # and denylist.
   ci-gate:
     name: ci-gate
     runs-on: ubuntu-latest
-    needs: [detect-changes, verify, test, build, coverage, lint, denylist]
+    needs: [detect-changes, verify, test, build, public-build, coverage, lint, denylist]
     if: always()
     defaults:
       run:
@@ -261,6 +292,7 @@ jobs:
           VERIFY_RESULT: ${{ needs.verify.result }}
           TEST_RESULT: ${{ needs.test.result }}
           BUILD_RESULT: ${{ needs.build.result }}
+          PUBLIC_BUILD_RESULT: ${{ needs.public-build.result }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
           LINT_RESULT: ${{ needs.lint.result }}
         run: |
@@ -285,12 +317,13 @@ jobs:
 
           # 3. Ensure all remaining required checks succeeded
           FAILED=()
-          for job in verify test build coverage lint; do
+          for job in verify test build public-build coverage lint; do
             result=""
             case $job in
               verify) result="$VERIFY_RESULT" ;;
               test) result="$TEST_RESULT" ;;
               build) result="$BUILD_RESULT" ;;
+              public-build) result="$PUBLIC_BUILD_RESULT" ;;
               coverage) result="$COVERAGE_RESULT" ;;
               lint) result="$LINT_RESULT" ;;
             esac
