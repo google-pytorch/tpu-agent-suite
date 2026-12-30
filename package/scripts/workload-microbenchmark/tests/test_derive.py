@@ -1393,5 +1393,87 @@ class EnvAudit(unittest.TestCase):
             }), {"X": "1"})
 
 
+class InstallCheck(unittest.TestCase):
+    """cli.py refuses to start, with a clear message, when a core module is missing."""
+
+    def _copy_core(self, dest: str, drop: str | None = None) -> str:
+        import shutil
+        core = os.path.join(dest, "core")
+        shutil.copytree(os.path.join(SCRIPTS, "core"),
+                        core,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        if drop:
+            os.remove(os.path.join(core, drop))
+        return os.path.join(core, "cli.py")
+
+    def _run(self, cli: str):
+        import subprocess
+        return subprocess.run([sys.executable, cli, "--help"],
+                              capture_output=True,
+                              text=True,
+                              cwd=os.path.dirname(cli))
+
+    def test_missing_module_names_it_and_asks_for_a_reinstall(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._run(self._copy_core(tmp, drop="jobdata_agentx.py"))
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("core/jobdata_agentx.py", out.stderr)
+        self.assertIn("reinstall", out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
+
+    def test_missing_third_party_package_is_named_as_a_dependency(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = self._copy_core(tmp)
+            path = os.path.join(os.path.dirname(cli), "jobdata_agentx.py")
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(
+                    "\nimport wmb_absent_dependency_pkg  # noqa: E402,F401\n")
+            out = self._run(cli)
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("missing dependency wmb_absent_dependency_pkg",
+                      out.stderr)
+        self.assertNotIn("stale", out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
+
+    def test_broken_module_is_named_with_its_error(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = self._copy_core(tmp)
+            path = os.path.join(os.path.dirname(cli), "evidence.py")
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write("\ndef broken(:\n")
+            out = self._run(cli)
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("core/evidence.py does not import: SyntaxError",
+                      out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
+
+    def test_complete_install_starts(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._run(self._copy_core(tmp))
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_checked_modules_are_every_core_module(self):
+        import ast
+        with open(os.path.join(SCRIPTS, "core", "cli.py"),
+                  encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        checked = None
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "CORE_MODULES"
+                    for t in node.targets)):
+                checked = set(ast.literal_eval(node.value))
+        self.assertIsNotNone(checked, "cli.py has no CORE_MODULES")
+        on_disk = {
+            os.path.splitext(os.path.basename(p))[0]
+            for p in glob.glob(os.path.join(SCRIPTS, "core", "*.py"))
+        } - {"cli"}
+        self.assertEqual(checked, on_disk)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -422,7 +422,8 @@ def _page_plan(rows: list,
                groups: list[dict],
                num_blocks: int,
                dcp: int = 1,
-               alloc_block: int | None = None) -> dict:
+               alloc_block: int | None = None,
+               ckpt_rows=()) -> dict:
     """Distinct, non-overlapping, non-null KV pages for every request of a batch, per KV-cache
     group, as the scheduler's block pool hands them out. Pure: no torch, unit-tested.
 
@@ -441,6 +442,8 @@ def _page_plan(rows: list,
     is block_size x dcp tokens). A mamba row holds only its state entry at (seq_len - 1) //
     block_size and the ckpt_window - 1 checkpoint entries after it (align mode: earlier entries
     are null), which is what the unified-pool builder gathers; the compact pool ignores the table.
+    A row in `ckpt_rows` (a nonzero GDN prefill checkpoint offset) also gets its own state block
+    at column state - 1 of each mamba group with `prefill_ckpt`, as the engine core reserves it.
     Returns {"tables": {gid: [row, ...]} (each row `width` long, 0 = null), "used": blocks}."""
     nxt, top, tables = 1, num_blocks - 1, {}
     for g in groups:
@@ -473,6 +476,13 @@ def _page_plan(rows: list,
                     b, nxt = nxt, nxt + 1
                 for t, j in enumerate(idx[j0:j0 + ratio]):
                     row[j] = b * ratio + t
+            if (g.get("is_mamba") and g.get("prefill_ckpt")
+                    and len(out) in ckpt_rows and so >= 1):
+                # a GDN prefill checkpoint: its own state block one column before the
+                # positional state block, where the engine core reserves it and the metadata
+                # builder reads it (attention_metadata._gather_prefill_ckpt_ids)
+                b, top = top, top - 1
+                row[so - 1] = b * ratio
             out.append(row)
         tables[g["gid"]] = out
     if nxt > top + 1:
@@ -700,6 +710,54 @@ def _last_sampling(worker):
     return getattr(worker.model_runner, "_wmb_sample_ms", None)
 
 
+def _accepts_field(ctx_type, name: str) -> bool:
+    """Whether the image's context type takes `name` (a dataclass field or an init parameter)."""
+    fields = getattr(ctx_type, "__dataclass_fields__", None)
+    if fields is not None:
+        return name in fields
+    import inspect
+    try:
+        return name in inspect.signature(ctx_type).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _prefill_ckpt_offsets(ctx_type, r, rows: list,
+                          num_reqs: int) -> list[int] | None:
+    """The batch's GDN prefill checkpoint offsets, as serving computes them, or None when this
+    image takes none.
+
+    Newer vllm-torchtpu builds checkpoint GDN (mamba) prefill state: when the runner has
+    `_prefill_ckpt_units`, the GDN op is compiled with per-request checkpoint offsets as extra
+    arguments, and a batch built without them hands the compiled program fewer arguments than
+    it expects. Serving fills them in `_prepare_inputs` with
+    `_prefill_ckpt_units.fill_offsets(out, seq_lens, num_scheduled_tokens)`: a request whose
+    chunk is longer than one hash block gets its checkpoint offset, every other request 0 (no
+    checkpoint). The twin makes the same call on its own rows (`[query_len, seq_len]`), so a
+    prefill or mixed batch writes the checkpoints a served step writes and a decode batch
+    writes none. `_run_batch` puts these in place of the dummy run's offsets from
+    `_ctx_kwargs`, which are all zeros. Older builds have neither the context field nor the
+    units: None."""
+    if not _accepts_field(ctx_type, "mamba_prefill_ckpt_offsets"):
+        return None
+    units = getattr(r, "_prefill_ckpt_units", None)
+    if units is None:
+        return None
+    fill = getattr(units, "fill_offsets", None)
+    if not callable(fill):
+        raise RuntimeError(
+            "forward_run: this vllm-torchtpu runner checkpoints GDN prefill state"
+            " (_prefill_ckpt_units is set) but its units have no fill_offsets, so the"
+            " twin cannot compute mamba_prefill_ckpt_offsets the way serving does"
+        )
+    import numpy as np
+    out = np.zeros((num_reqs, ), dtype=np.int32)
+    seq_lens = np.asarray([int(s) for _, s in rows], dtype=np.int32)
+    query_lens = np.asarray([int(q) for q, _ in rows], dtype=np.int32)
+    fill(out, seq_lens, query_lens)
+    return [int(x) for x in out]
+
+
 def _reorders_windows(runner) -> bool:
     """Whether ragged paged attention counts MTP verify windows as decode: the runner's
     `reorder_batch_threshold` > 1. Newer runners set it to None, which means no reorder, the same
@@ -851,14 +909,23 @@ def _run_batch(worker,
                 "width":
                 int(bt.max_num_blocks_per_req),
                 "ckpt_window":
-                int(getattr(r, "_mamba_ckpt_window", 1) or 1)
+                int(getattr(r, "_mamba_ckpt_window", 1) or 1),
+                "prefill_ckpt":
+                bool(getattr(bld, "has_prefill_ckpt_blocks", False))
             })
     dcp = int(
         getattr(r.parallel_config, "decode_context_parallel_size", 1) or 1)
     alloc = int(getattr(r.cache_config, "block_size", 0)
                 or 0) or None  # the pool's block
-    pp = _page_plan(rows, groups, int(r.kv_cache_config.num_blocks), dcp,
-                    alloc)
+    ckpt_offsets = _prefill_ckpt_offsets(tr.AttentionMetadataBuilderContext, r,
+                                         rows, num_reqs)
+    ckpt_rows = {i for i, o in enumerate((ckpt_offsets or [])[:len(q)]) if o}
+    pp = _page_plan(rows,
+                    groups,
+                    int(r.kv_cache_config.num_blocks),
+                    dcp,
+                    alloc,
+                    ckpt_rows=ckpt_rows)
     for g in groups:
         cpu = r.input_batch.block_table[g["gid"]].get_cpu_tensor()
         cpu[:len(q)] = 0
@@ -909,6 +976,10 @@ def _run_batch(worker,
                                                 num_reqs=num_reqs,
                                                 kv_cache_initialized=True)
     ctx_kw = _ctx_kwargs(tr, r, num_reqs)
+    if ckpt_offsets is not None:
+        # serving's offsets (`_prefill_ckpt_offsets`) replace the dummy run's zeros
+        ctx_kw["mamba_prefill_ckpt_offsets"] = torch.tensor(
+            ckpt_offsets, dtype=torch.int32).to(r.device)
     r._attn_metadata_builder_ctx = tr.AttentionMetadataBuilderContext(
         num_reqs=len(q),
         start_index=0,
@@ -1006,11 +1077,10 @@ def _run_batch(worker,
         "mamba_path": ("compact slots"
                        if slots is not None else "unified: from the mamba rows"
                        if getattr(r, "_unified_kv_layout", False) else "none"),
-        # GDN prefill checkpoints (`_ctx_kwargs`): the runner's dummy offsets, none (the image
+        # GDN prefill checkpoints (`_prefill_ckpt_offsets`): serving's offsets, none (the image
         # set no checkpoint units), or a context without the field
         "prefill_ckpt_offsets":
-        ("runner dummy offsets"
-         if ctx_kw.get("mamba_prefill_ckpt_offsets") is not None else
+        ("serving offsets (fill_offsets)" if ckpt_offsets is not None else
          "none" if "mamba_prefill_ckpt_offsets" in ctx_kw else "not a field"),
         "out_finite":
         finite,
@@ -2091,6 +2161,8 @@ IMAGE_SOURCE_FUNCS = [
     ("runner/speculative_decoding_manager.py",
      "SpeculativeDecodingManager.get_spec_decode_metadata"),
     ("layers/adapter/sample/rejection_sampler.py", "RejectionSampler.forward"),
+    # the GDN prefill checkpoint offsets (`_prefill_ckpt_offsets`)
+    ("gdn_pool_layout.py", "PrefillCheckpointUnits.fill_offsets"),
 ]
 
 

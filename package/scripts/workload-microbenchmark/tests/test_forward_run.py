@@ -1556,5 +1556,261 @@ class ImageSourceGitGuard(unittest.TestCase):
         self.assertTrue(rec["git"].startswith("git unavailable ("))
 
 
+try:
+    import numpy  # noqa: F401
+    _HAVE_NUMPY = True
+except ImportError:
+    _HAVE_NUMPY = False
+
+_NEEDS_NUMPY = unittest.skipUnless(
+    _HAVE_NUMPY, "needs numpy (the runner's fill_offsets takes numpy arrays)")
+
+
+class PrefillCkptOffsets(unittest.TestCase):
+    """GDN prefill checkpoint offsets and their state blocks, the way serving builds them."""
+
+    HASH, MAMBA = 64, 256
+
+    class Units:
+        """CPU stand-in for vllm-torchtpu `PrefillCheckpointUnits.fill_offsets`: zero `out`,
+        then give each request whose query is longer than one hash block an offset (the real
+        rule calls vLLM's `compute_mamba_prefill_checkpoints`; any nonzero value tests the
+        plumbing)."""
+
+        def __init__(self, hash_block, mamba_block):
+            self.hash_block_size, self.mamba_block = hash_block, mamba_block
+            self.calls = 0
+
+        def fill_offsets(self, out, seq_lens, query_lens):
+            import numpy as np
+            self.calls += 1
+            out[:] = 0
+            for i in np.flatnonzero(query_lens > self.hash_block_size):
+                s, q = int(seq_lens[i]), int(query_lens[i])
+                end = (s // self.mamba_block) * self.mamba_block
+                out[i] = max(end - (s - q), 1)
+
+    @staticmethod
+    def _ctx(with_field: bool):
+        import dataclasses
+        fields = [("num_reqs", int)]
+        if with_field:
+            fields.append(("mamba_prefill_ckpt_offsets", object, None))
+        return dataclasses.make_dataclass("Ctx", fields)
+
+    def _runner(self):
+        return types.SimpleNamespace(
+            _prefill_ckpt_units=self.Units(self.HASH, self.MAMBA))
+
+    def _serving(self, units, rows, max_num_reqs):
+        """What serving's `_prepare_inputs` computes for the same rows: fill_offsets on the
+        full persistent buffer, with seq_lens and the scheduled tokens of the active rows."""
+        import numpy as np
+        out = np.zeros((max_num_reqs, ), dtype=np.int32)
+        units.fill_offsets(out, np.asarray([s for _, s in rows],
+                                           dtype=np.int32),
+                           np.asarray([q for q, _ in rows], dtype=np.int32))
+        return [int(x) for x in out]
+
+    @_NEEDS_NUMPY
+    def test_mixed_batch_matches_serving_and_is_nonzero(self):
+        from core import forward_run as fr
+        rows = [[1, 900], [1, 1200], [700,
+                                      1500]]  # two decodes, one long chunk
+        r = self._runner()
+        got = fr._prefill_ckpt_offsets(self._ctx(True), r, rows, 8)
+        want = self._serving(self.Units(self.HASH, self.MAMBA), rows, 8)
+        self.assertEqual(got, want)
+        self.assertEqual(got[:2], [0, 0])
+        self.assertGreater(got[2], 0)
+        self.assertEqual(got[3:], [0] * 5)
+        self.assertEqual(r._prefill_ckpt_units.calls, 1)
+
+    @_NEEDS_NUMPY
+    def test_decode_only_batch_is_all_zero(self):
+        from core import forward_run as fr
+        got = fr._prefill_ckpt_offsets(self._ctx(True), self._runner(),
+                                       [[1, 900], [1, 1200], [2, 400]], 8)
+        self.assertEqual(got, [0] * 8)
+
+    def test_older_context_or_no_units_takes_none(self):
+        from core import forward_run as fr
+        self.assertIsNone(
+            fr._prefill_ckpt_offsets(self._ctx(False), self._runner(),
+                                     [[700, 1500]], 8))
+        r = types.SimpleNamespace(_prefill_ckpt_units=None)
+        self.assertIsNone(
+            fr._prefill_ckpt_offsets(self._ctx(True), r, [[700, 1500]], 8))
+
+    def test_units_without_fill_offsets_is_refused_by_name(self):
+        from core import forward_run as fr
+        r = types.SimpleNamespace(_prefill_ckpt_units=object())
+        with self.assertRaisesRegex(RuntimeError, "fill_offsets"):
+            fr._prefill_ckpt_offsets(self._ctx(True), r, [[700, 1500]], 8)
+
+    @staticmethod
+    def _gather_ckpt_id(row, seq_len, block, offset, spec_blocks=0):
+        """Pure mirror of vllm-torchtpu `attention_metadata._gather_prefill_ckpt_ids` for one
+        row: the block at column state_col - 1, or -1 when offset is 0, the column is null or
+        before the row, or the id reappears in the state / speculative tail."""
+        col = min(max(seq_len - 1, 0) // block, len(row) - 1)
+        if offset <= 0 or col - 1 < 0 or row[col - 1] == 0:
+            return -1
+        if row[col - 1] in row[col:col + spec_blocks + 1]:
+            return -1
+        return row[col - 1]
+
+    def test_page_plan_reserves_the_checkpoint_block_serving_reads(self):
+        from core import forward_run as fr
+        rows = [[1, 900], [700, 1500]]
+        groups = [{
+            "gid": 0,
+            "block_size": 16,
+            "is_mamba": False,
+            "width": 128
+        }, {
+            "gid": 1,
+            "block_size": self.MAMBA,
+            "is_mamba": True,
+            "width": 8,
+            "ckpt_window": 1,
+            "prefill_ckpt": True
+        }]
+        # row 1 (a 700-token chunk) has a checkpoint, row 0 (a decode) has none; pure
+        # Python, so this runs without numpy
+        offsets = [0, 1]
+        ckpt_rows = {1}
+        pp = fr._page_plan(rows, groups, 4096, ckpt_rows=ckpt_rows)
+        mamba = pp["tables"][1]
+        ids = [
+            self._gather_ckpt_id(mamba[i], s, self.MAMBA, offsets[i])
+            for i, (_, s) in enumerate(rows)
+        ]
+        self.assertEqual(ids[0], -1)  # decode row: no checkpoint
+        self.assertGreater(ids[1], 0)  # chunk row: a reserved block
+        attn = {x for row in pp["tables"][0] for x in row if x}
+        state = {
+            row[min((s - 1) // self.MAMBA, 7)]
+            for row, (_, s) in zip(mamba, rows)
+        }
+        self.assertNotIn(ids[1], attn | state)
+        # without checkpoint rows the plan is unchanged from before
+        plain = fr._page_plan(rows, groups, 4096)
+        self.assertEqual(plain["tables"][1][0], mamba[0])
+        self.assertEqual(sum(1 for x in plain["tables"][1][1] if x), 1)
+
+    def test_page_plan_adds_no_checkpoint_block_without_prefill_ckpt_or_a_prior_column(
+            self):
+        from core import forward_run as fr
+        mamba = {
+            "gid": 1,
+            "block_size": self.MAMBA,
+            "is_mamba": True,
+            "width": 8,
+            "ckpt_window": 1
+        }
+        rows = [[1, 900], [700, 1500]]
+        # a group without `prefill_ckpt`: a checkpoint row gets no extra block
+        no_ckpt = fr._page_plan(rows, [dict(mamba)], 4096, ckpt_rows={1})
+        self.assertEqual(sum(1 for x in no_ckpt["tables"][1][1] if x), 1)
+        self.assertEqual(no_ckpt, fr._page_plan(rows, [dict(mamba)], 4096))
+        # seq_len <= block_size puts the state block at column 0: no column before it
+        short = [[1, 900], [self.MAMBA, self.MAMBA]]
+        g = dict(mamba, prefill_ckpt=True)
+        pp = fr._page_plan(short, [g], 4096, ckpt_rows={1})
+        self.assertEqual(sum(1 for x in pp["tables"][1][1] if x), 1)
+        self.assertEqual(pp, fr._page_plan(short, [g], 4096))
+
+    def test_run_batch_passes_the_offsets_and_the_checkpoint_rows(self):
+        import ast
+        with open(os.path.join(SCRIPTS, "core", "forward_run.py"),
+                  encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        fn = next(n for n in tree.body
+                  if isinstance(n, ast.FunctionDef) and n.name == "_run_batch")
+        calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
+        names = {
+            getattr(c.func, "id", getattr(c.func, "attr", ""))
+            for c in calls
+        }
+        self.assertIn("_prefill_ckpt_offsets", names)
+        self.assertNotIn("_dummy_prefill_ckpt_offsets", names)
+        plan = next(c for c in calls
+                    if getattr(c.func, "id", "") == "_page_plan")
+        self.assertIn("ckpt_rows", {k.arg for k in plan.keywords})
+        ctx = next(c for c in calls if getattr(c.func, "attr", "") ==
+                   "AttentionMetadataBuilderContext")
+        self.assertTrue(any(k.arg is None for k in ctx.keywords))
+
+    def test_run_batch_context_carries_the_serving_offsets_once(self):
+        """Runs `_run_batch`'s own context construction (from `ctx_kw = _ctx_kwargs(...)` to
+        the `AttentionMetadataBuilderContext(...)` call) on CPU, with checkpoint units set.
+        The context gets the serving offsets, not the dummy run's zeros, and the offsets key
+        reaches the call once: unpacking a second dict with the same key raises TypeError."""
+        import ast
+
+        from core import forward_run as fr
+        with open(os.path.join(SCRIPTS, "core", "forward_run.py"),
+                  encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        fn = next(n for n in tree.body
+                  if isinstance(n, ast.FunctionDef) and n.name == "_run_batch")
+
+        def assigns(stmt, name):
+            return isinstance(stmt, ast.Assign) and any(
+                ast.unparse(t) == name for t in stmt.targets)
+
+        start = next(i for i, s in enumerate(fn.body) if assigns(s, "ctx_kw"))
+        end = next(i for i, s in enumerate(fn.body)
+                   if assigns(s, "r._attn_metadata_builder_ctx"))
+        segment = compile(
+            ast.Module(body=fn.body[start:end + 1], type_ignores=[]),
+            "_run_batch", "exec")
+
+        class Ctx:
+
+            def __init__(self, *, mamba_prefill_ckpt_offsets=None, **fields):
+                self.mamba_prefill_ckpt_offsets = mamba_prefill_ckpt_offsets
+
+        class Tensor(list):
+
+            def to(self, device):
+                return list(self)
+
+        torch = types.SimpleNamespace(int32="int32",
+                                      tensor=lambda x, dtype=None: Tensor(x))
+        serving = [0, 640, 0, 0]  # a decode row and a 700-token prefill chunk
+        for units, offsets, want in ((object(), serving, serving), (None, None,
+                                                                    None)):
+            with self.subTest(units=units is not None):
+                r = types.SimpleNamespace(
+                    _prefill_ckpt_units=units,
+                    _dummy_prefill_ckpt_offsets=lambda n: [0] * n,
+                    device="cpu",
+                    mamba_slot_read_offsets=None,
+                    _mamba_ckpt_window=1)
+                env = dict(_ctx_kwargs=fr._ctx_kwargs,
+                           tr=types.SimpleNamespace(
+                               AttentionMetadataBuilderContext=Ctx),
+                           r=r,
+                           torch=torch,
+                           num_reqs=len(serving),
+                           ckpt_offsets=offsets,
+                           q=[1, 700],
+                           seq_lens=None,
+                           query_start_loc=None,
+                           request_distribution=None,
+                           mamba_idx=None,
+                           mamba_dist=None,
+                           plan=types.SimpleNamespace(descriptor=None))
+                try:
+                    exec(segment, env)  # pylint: disable=exec-used
+                except TypeError as e:
+                    self.fail(f"the context call takes the offsets twice: {e}")
+                self.assertEqual(
+                    r._attn_metadata_builder_ctx.mamba_prefill_ckpt_offsets,
+                    want)
+
+
 if __name__ == "__main__":
     unittest.main()

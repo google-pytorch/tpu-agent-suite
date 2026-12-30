@@ -548,5 +548,62 @@ class SummaryCellsMix(unittest.TestCase):
         self.assertEqual(pl["compile_buckets"][-1], d.mnbt)
 
 
+class DataParallelConcurrency(unittest.TestCase):
+    """A client concurrency above one engine's max-num-seqs is fine when DP splits it."""
+
+    def setUp(self):
+        from core.deploy import Deploy
+        self.D = Deploy(tp=4, dp=2, block_size=128, mnbt=2048, mns=16)
+
+    def test_summary_cell_above_max_num_seqs_plans_per_engine(self):
+        # the shape of a DP2 serving_benchmark.py source: c32 against mns 16
+        from core import mix, steps
+        cells = [{
+            "cell": "isl1024_osl1024_c32",
+            "isl": 1024,
+            "osl": 1024,
+            "concurrency": 32,
+            "requests": 320,
+            "duration_s": 60.0
+        }]
+        m = mix.from_summary_cells(cells, self.D, None)
+        self.assertEqual(m["cells"][1]["batch"], 16)
+        pl = steps.plan([], self.D, 1.0, "test", mix=m)
+        self.assertTrue(pl["points"])
+
+    def test_typed_point_above_max_num_seqs_says_it_is_per_engine(self):
+        from core.steps import Point, point_steps
+        with self.assertRaises(ValueError) as cm:
+            point_steps(Point("p", 0, 1024, 1024, 32), self.D, acc=1.0)
+        msg = str(cm.exception)
+        self.assertIn("per engine", msg)
+        self.assertIn("data-parallel 2", msg)
+        self.assertIn("@16", msg)
+
+    def test_uneven_client_concurrency_splits_per_engine(self):
+        # c24 over DP2 is 12 per engine, below the mns cap of 16
+        from core import mix
+        from core.steps import Point, point_steps
+        cells = [{
+            "cell": "isl1024_osl1024_c24",
+            "isl": 1024,
+            "osl": 1024,
+            "concurrency": 24,
+            "requests": 240,
+            "duration_s": 60.0
+        }]
+        m = mix.from_summary_cells(cells, self.D, None)
+        self.assertEqual(m["cells"][1]["batch"], 12)
+        with self.assertRaises(ValueError) as cm:
+            point_steps(Point("p", 0, 1024, 1024, 24), self.D, acc=1.0)
+        self.assertIn("@12", str(cm.exception))
+
+    def test_concurrency_below_one_gets_no_per_engine_hint(self):
+        from core.steps import Point, point_steps
+        with self.assertRaises(ValueError) as cm:
+            point_steps(Point("p", 0, 1024, 1024, 0), self.D, acc=1.0)
+        self.assertNotIn("per engine", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -171,8 +171,15 @@ def point_steps(pt: Point,
     rows = 1 + (d.spec_tokens if d.spec_method else 0)
     C = pt.concurrency
     if C < 1 or C > d.mns:
+        # a typed point is one engine's batch; a client concurrency spreads over the DP engines
+        hint = ""
+        if d.dp > 1 and C > d.mns:
+            hint = (
+                f" (concurrency is per engine: with data-parallel {d.dp}, a client "
+                f"concurrency of {C} gives @{math.ceil(C / d.dp)} per engine)")
         raise ValueError(
-            f"{pt.name}: concurrency {C} outside 1..max-num-seqs {d.mns}")
+            f"{pt.name}: concurrency {C} outside 1..max-num-seqs {d.mns}{hint}"
+        )
     isl = pt.cached + pt.input
     hit = with_hit({"reusable": pt.cached, "isl": isl}, d, cache_hit)["hit"]
     computed = isl - hit

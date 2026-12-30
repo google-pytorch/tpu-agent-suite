@@ -65,6 +65,53 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
 sys.path.insert(0, SCRIPTS)
 
+#: every module in core/ that the commands import. The package ships only the
+#: scripts the agent declares, so an install built before a module was declared
+#: misses it while its version string looks the same as a fixed one.
+CORE_MODULES = ("cachelocal", "cells", "costmodel", "deploy", "derive",
+                "evidence", "forward_run", "jobdata", "jobdata_agentx", "mix",
+                "project", "report", "steps", "xprof_steps")
+
+
+def _check_install() -> None:
+    """Exit 2 with the missing or broken core modules instead of an ImportError traceback."""
+    import importlib
+    problems = []
+    deps = set()
+    for name in CORE_MODULES:
+        path = os.path.join(HERE, name + ".py")
+        if not os.path.isfile(path):
+            problems.append(f"core/{name}.py is missing")
+            continue
+        try:
+            importlib.import_module(f"core.{name}")
+        except ModuleNotFoundError as e:
+            # a third-party package (not one of ours) is a missing dependency, not a stale install
+            if e.name and e.name.split(".")[0] != "core":
+                deps.add(e.name.split(".")[0])
+            else:
+                problems.append(f"core/{name}.py does not import: {e}")
+        except Exception as e:  # a broken module of any kind (SyntaxError, ...), named
+            problems.append(
+                f"core/{name}.py does not import: {type(e).__name__}: {e}")
+    if deps:
+        print(
+            "workload-microbenchmark: missing dependency "
+            f"{', '.join(sorted(deps))}. Install it into this Python"
+            f" ({sys.executable}), then run again.",
+            file=sys.stderr)
+    if problems:
+        print("workload-microbenchmark: the installed scripts are incomplete"
+              f" ({HERE}):\n  " + "\n  ".join(problems) +
+              "\nThe install is stale or partial. Uninstall and reinstall"
+              " tpu-agent-suite from a current build, then run again.",
+              file=sys.stderr)
+    if deps or problems:
+        raise SystemExit(2)
+
+
+_check_install()
+
 from core import cachelocal  # noqa: E402
 from core import jobdata  # noqa: E402
 from core import jobdata_agentx  # noqa: E402
