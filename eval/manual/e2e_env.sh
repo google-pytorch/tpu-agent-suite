@@ -22,7 +22,12 @@ export HARNESS="antigravity"
 export GOLDEN_TASK="tpu-inference-gemma-4-31b-it-vllm"
 export WORKSPACE_DIR="$WORK_ROOT/$HARNESS/$GOLDEN_TASK"
 
-export GCS_ARCHIVE_DIR="gs://gh_zips/releases/nightly/latest"
+# GCS_ARCHIVE_DIR is the GCS folder with the nightly release archives, for
+# example gs://<release-bucket>/releases/nightly/latest. It has no default:
+# export GCS_ARCHIVE_DIR before you source this file or run the numbered
+# scripts. Internal users find the release bucket in the internal release docs.
+: "${GCS_ARCHIVE_DIR:?set GCS_ARCHIVE_DIR to the GCS folder with the nightly release archives, for example gs://<release-bucket>/releases/nightly/latest}"
+export GCS_ARCHIVE_DIR
 # shellcheck disable=SC2155
 export DIST_NAME=$(basename "$(gcloud storage ls "$GCS_ARCHIVE_DIR/*-$HARNESS-*.tar.gz")" .tar.gz)
 

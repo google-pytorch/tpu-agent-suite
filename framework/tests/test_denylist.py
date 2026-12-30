@@ -99,8 +99,38 @@ class TestDenylistScanner(unittest.TestCase):
             with self.subTest(rule_id=rule.id):
                 self.assertTrue(rule.must_match)
                 self.assertTrue(rule.must_not_match)
-                self.assertIsNotNone(rule.regex.search(rule.must_match))
-                self.assertIsNone(rule.regex.search(rule.must_not_match))
+                # Each sample is checked on its own, so every alternative
+                # with a sample of its own must match by itself.
+                for sample in rule.must_match:
+                    self.assertIsNotNone(rule.regex.search(sample), sample)
+                for sample in rule.must_not_match:
+                    self.assertIsNone(rule.regex.search(sample), sample)
+
+    def test_samples_may_be_a_string_or_a_list(self) -> None:
+        config = {
+            "rules": [
+                {
+                    "id": "one",
+                    "pattern": r"\bfoo\b",
+                    "description": "d",
+                    "must_match": "a foo",
+                    "must_not_match": "food",
+                },
+                {
+                    "id": "many",
+                    "pattern": r"\b(?:foo|bar)\b",
+                    "description": "d",
+                    "must_match": ["a foo", "a bar"],
+                    "must_not_match": ["food", "barn"],
+                },
+            ]
+        }
+        b64 = base64.b64encode(yaml.safe_dump(config).encode()).decode()
+        _, rules = check_denylist.load_config(env_b64=b64)
+        self.assertEqual([r.must_match for r in rules], [("a foo", ),
+                                                         ("a foo", "a bar")])
+        self.assertEqual([r.must_not_match for r in rules], [("food", ),
+                                                             ("food", "barn")])
 
     def test_missing_config_fails_closed(self) -> None:
         with mock.patch.dict(

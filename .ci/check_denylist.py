@@ -47,8 +47,10 @@ class Rule:
     id: str
     regex: re.Pattern[str]
     description: str
-    must_match: str = ""
-    must_not_match: str = ""
+    # Self-test samples. Each sample is checked on its own, so a rule with
+    # several alternatives can give one sample per alternative.
+    must_match: tuple[str, ...] = ()
+    must_not_match: tuple[str, ...] = ()
 
 
 def _esc(s: str) -> str:
@@ -72,6 +74,15 @@ class Finding:
         if not github:
             return f"{self.file}:{self.line}: {detail}"
         return f"::error file={_esc(self.file)},line={self.line}::{_esc(detail)}"
+
+
+def _samples(value: str | Sequence[str] | None) -> tuple[str, ...]:
+    """A `must_match` or `must_not_match` value as a tuple of samples."""
+    if not value:
+        return ()
+    if isinstance(value, str):
+        return (value, )
+    return tuple(str(v) for v in value)
 
 
 def load_config(
@@ -98,8 +109,8 @@ def load_config(
             regex=re.compile(r["pattern"],
                              0 if r.get("case_sensitive") else re.IGNORECASE),
             description=r["description"].strip(),
-            must_match=r.get("must_match", ""),
-            must_not_match=r.get("must_not_match", ""),
+            must_match=_samples(r.get("must_match")),
+            must_not_match=_samples(r.get("must_not_match")),
         ) for r in data.get("rules", [])
     ]
     return excludes, rules
