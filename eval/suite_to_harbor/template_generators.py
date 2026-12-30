@@ -279,6 +279,9 @@ def generate_task_toml(
         **(eval_cfg.verifier_env if eval_cfg is not None else {}),
         **case.verifier_env,
     }
+    agent_network_mode = (
+        case.agent_network_mode if case.agent_network_mode is not None else
+        (eval_cfg.agent_network_mode if eval_cfg is not None else None))
     min_score = (case.min_score if case.min_score is not None else
                  (eval_cfg.min_score if eval_cfg is not None else None))
     doc: dict[str, Any] = {
@@ -312,6 +315,7 @@ def generate_task_toml(
         ),
         "agent": {
             "timeout_sec": float(agent_timeout),
+            "network_mode": agent_network_mode,
         },
         "verifier": {
             "timeout_sec": float(verifier_timeout),

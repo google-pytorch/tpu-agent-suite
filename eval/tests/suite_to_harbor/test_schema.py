@@ -1177,5 +1177,40 @@ evaluation:
         self.assertNotIn("min_score", doc_default["metadata"])
 
 
+class AgentNetworkModeSchemaTest(unittest.TestCase):
+
+    def test_agent_network_mode_defaults_to_none_and_accepts_valid_values(
+            self) -> None:
+        eval_cfg = schema.EvaluationConfig(
+            cases=[schema.TestCase(name="c", prompt="p")])
+        self.assertIsNone(eval_cfg.agent_network_mode)
+        self.assertIsNone(eval_cfg.cases[0].agent_network_mode)
+
+        suite = schema.EvalSuite.from_yaml("""
+name: sample_suite
+evaluation:
+  agent_network_mode: no-network
+  cases:
+    - name: case_inherit
+      prompt: "Run task."
+    - name: case_override
+      prompt: "Run online task."
+      agent_network_mode: public
+""")
+        self.assertEqual(suite.evaluation.agent_network_mode, "no-network")
+        self.assertIsNone(suite.evaluation.cases[0].agent_network_mode)
+        self.assertEqual(suite.evaluation.cases[1].agent_network_mode,
+                         "public")
+
+    def test_agent_network_mode_rejects_invalid_values(self) -> None:
+        with self.assertRaises(pydantic.ValidationError):
+            schema.EvaluationConfig(
+                agent_network_mode="offline",
+                cases=[schema.TestCase(name="c", prompt="p")],
+            )
+        with self.assertRaises(pydantic.ValidationError):
+            schema.TestCase(name="c", prompt="p", agent_network_mode="offline")
+
+
 if __name__ == "__main__":
     unittest.main()

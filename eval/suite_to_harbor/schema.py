@@ -36,6 +36,11 @@ from . import gcs_utils
 DEFAULT_BASE_IMAGE = (
     "us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-host:latest")
 
+NetworkMode = Literal[
+    "public",
+    "no-network",
+]
+
 RewardAggregation = Literal[
     "weighted_mean",
     "weighted-mean",
@@ -643,6 +648,14 @@ class TestCase(StrictModel):
         description=("Execution timeout for the agent in seconds (inherits "
                      "evaluation.timeout_sec when None)."),
     )
+    agent_network_mode: NetworkMode | None = pydantic.Field(
+        default=None,
+        description=(
+            "Case-level Harbor [agent] network policy ('public' or "
+            "'no-network'), inheriting evaluation.agent_network_mode when "
+            "None. Applies only during the agent phase so container setup and "
+            "verification retain baseline network access."),
+    )
     verifier_timeout_sec: float | None = pydantic.Field(
         default=None,
         gt=0.0,
@@ -950,6 +963,13 @@ class EvaluationConfig(StrictModel):
         default=300.0,
         gt=0.0,
         description="Default agent execution timeout in seconds.",
+    )
+    agent_network_mode: NetworkMode | None = pydantic.Field(
+        default=None,
+        description=(
+            "Optional default Harbor [agent] network policy ('public' or "
+            "'no-network') applied during the agent phase, written to "
+            "task.toml's [agent]."),
     )
     verifier_timeout_sec: float = pydantic.Field(
         default=300.0,

@@ -2030,5 +2030,52 @@ class TestComputeRuntimeStaging(unittest.TestCase):
                     schema.EnvironmentConfig(compute_runtime_dir=bad)
 
 
+class TestAgentNetworkModeTaskToml(unittest.TestCase):
+    """agent_network_mode emits under [agent] in task.toml only when set."""
+
+    def test_agent_network_mode_inherits_overrides_and_omits_when_unset(
+            self) -> None:
+        case_default = schema.TestCase(name="case_default",
+                                       prompt="Run default task.")
+        case_inherit = schema.TestCase(name="case_inherit",
+                                       prompt="Run offline task.")
+        case_override = schema.TestCase(name="case_override",
+                                        prompt="Run online task.",
+                                        agent_network_mode="public")
+
+        default_doc = tomllib.loads(
+            template_generators.generate_task_toml(
+                case_default,
+                "sample_suite",
+                schema.EnvironmentConfig(),
+                eval_cfg=schema.EvaluationConfig(cases=[case_default]),
+            ))
+        self.assertNotIn("network_mode", default_doc["agent"])
+        self.assertNotIn("network_mode", default_doc["environment"])
+
+        offline_eval = schema.EvaluationConfig(
+            agent_network_mode="no-network",
+            cases=[case_inherit, case_override],
+        )
+        inherit_doc = tomllib.loads(
+            template_generators.generate_task_toml(
+                case_inherit,
+                "sample_suite",
+                schema.EnvironmentConfig(),
+                eval_cfg=offline_eval,
+            ))
+        override_doc = tomllib.loads(
+            template_generators.generate_task_toml(
+                case_override,
+                "sample_suite",
+                schema.EnvironmentConfig(),
+                eval_cfg=offline_eval,
+            ))
+        self.assertEqual(inherit_doc["agent"]["network_mode"], "no-network")
+        self.assertNotIn("network_mode", inherit_doc["environment"])
+        self.assertEqual(override_doc["agent"]["network_mode"], "public")
+        self.assertNotIn("network_mode", override_doc["environment"])
+
+
 if __name__ == "__main__":
     unittest.main()
