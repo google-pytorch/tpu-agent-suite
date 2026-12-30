@@ -78,26 +78,20 @@ def _check_field(path: str, spec: dict[str, Any], expected: Any,
     kind = spec.get("type")
 
     if kind in ("enum", "string"):
+        # A string or enum field takes one value. A list answer would let an
+        # agent list every name it saw and still score, so it fails. A list
+        # key is the set of names the key accepts.
+        if isinstance(got, (list, tuple, set)):
+            return False, {**base, "ok": False, "why": "not a single value"}
         if isinstance(expected, (list, tuple, set)):
             acceptable = [str(x).strip() for x in expected]
-            if isinstance(got, (list, tuple, set)):
-                ok = any(str(x).strip() in acceptable for x in got)
-            else:
-                ok = str(got).strip() in acceptable
+            ok = str(got).strip() in acceptable
         else:
-            if isinstance(got, (list, tuple, set)):
-                ok = str(expected).strip() in [str(x).strip() for x in got]
-            else:
-                ok = str(got).strip() == str(expected).strip()
+            ok = str(got).strip() == str(expected).strip()
 
         why = None if ok else "mismatch"
-        if kind == "enum":
-            values = spec.get("values", [])
-            if isinstance(got, (list, tuple, set)):
-                if not all(str(x).strip() in values for x in got):
-                    why = "not in vocabulary"
-            elif str(got).strip() not in values:
-                why = "not in vocabulary"
+        if kind == "enum" and str(got).strip() not in spec.get("values", []):
+            why = "not in vocabulary"
         return ok, {**base, "ok": ok, **({"why": why} if why else {})}
 
     if kind == "bool":
