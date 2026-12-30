@@ -24,7 +24,7 @@ suite_name: xprof_cli_tier_a_evals
 environment:
   base_image: python:3.12-slim
   pip_packages:
-    - "xprof>=2.24.0"
+    - "xprof>=2.24.4"
 
 # ==============================================================================
 # 2. EVALUATION (Benchmark Scenarios & Grading)

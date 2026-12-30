@@ -62,11 +62,13 @@ COPY requirements-client.txt /tmp/requirements-client.txt
 # Exception: the base image ships python-dateutil 3.0.0, but every usable
 # google-cloud-bigquery release (requirements-client.txt) needs
 # python-dateutil<3. We drop the dateutil pin from base-constraints.txt and
-# override it to <3, which downgrades it in this image.
+# override it to <3, which downgrades it in this image. An xprof pin is also
+# left out: requirements-client.txt needs xprof>=2.24.4, so an older base
+# xprof is upgraded.
 #
 # /etc/vllm-on-host/constraints.txt pins each requirements-client.txt
 # package to the version installed here, like /etc/nexus-host/constraints.txt.
-RUN python3 -m pip list --format=freeze | grep -iv '^python-dateutil==' > /tmp/base-constraints.txt \
+RUN python3 -m pip list --format=freeze | grep -viE '^(python-dateutil|xprof)==' > /tmp/base-constraints.txt \
  && grep -i '^setuptools==' /tmp/base-constraints.txt > /tmp/overrides.txt \
  && echo 'python-dateutil<3' >> /tmp/overrides.txt \
  && (command -v uv || python3 -m pip install --no-cache-dir uv) \

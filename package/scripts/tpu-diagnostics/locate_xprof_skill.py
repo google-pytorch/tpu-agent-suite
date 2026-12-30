@@ -84,7 +84,7 @@ OTHER_DISTRIBUTION = "xprof-nightly"
 # The package's floor. It must equal the `xprof>=` line in
 # requirements-client.txt, which a test holds it to: this script runs under the
 # XProf interpreter, from the installed package, where that file is not.
-MINIMUM_VERSION = "2.24.0"
+MINIMUM_VERSION = "2.24.4"
 UPGRADE = (f"{sys.executable} -m pip install -U "
            f"'{DISTRIBUTION}>={MINIMUM_VERSION}'")
 

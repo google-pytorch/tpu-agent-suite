@@ -57,14 +57,16 @@ COPY requirements-client.txt /tmp/requirements-client.txt
 # protobuf 7.36.2 and google-cloud-storage 3.17.1, the only
 # google-cloud-aiplatform releases (requirements-client.txt) that resolve
 # need google-genai>=1.66.0, which needs tenacity<9.2.0. The base image has
-# tenacity 9.2.1, so it is downgraded to 9.1.x.
+# tenacity 9.2.1, so it is downgraded to 9.1.x. An xprof pin is also left
+# out: requirements-client.txt needs xprof>=2.24.4, so an older base xprof is
+# upgraded.
 #
 # The base image has jax 0.10.2, so the constraints select the newest tokamax
 # and flax releases that accept it: tokamax 0.0.15 and flax 0.12.8.
 #
 # /etc/sglang-on-host/constraints.txt pins each requirements-client.txt
 # package to the version installed here, like /etc/nexus-host/constraints.txt.
-RUN python3 -m pip list --format=freeze | grep -iv '^tenacity==' \
+RUN python3 -m pip list --format=freeze | grep -viE '^(tenacity|xprof)==' \
       > /tmp/base-constraints.txt \
  && python3 -m pip install --no-cache-dir uv \
  && uv pip install --system --no-cache \

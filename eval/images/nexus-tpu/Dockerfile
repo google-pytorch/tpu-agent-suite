@@ -63,7 +63,12 @@ ARG LM_EVAL_VERSION=0.5.0.dev1
 # image. If requirements-tpu.txt or lm-eval needs an incompatible version of
 # something already installed (torch, jax, libtpu, ...), pip fails the build
 # instead of replacing it.
-RUN python3 -m pip list --format=freeze > /tmp/tpu-agent-suite/base-constraints.txt \
+#
+# Exception: an xprof pin in the base image is left out of the constraints.
+# requirements-tpu.txt needs xprof>=2.24.4 (the first release with the XLoop
+# engine), so an older base xprof is upgraded instead of failing the build.
+RUN python3 -m pip list --format=freeze | grep -viE '^xprof==' \
+      > /tmp/tpu-agent-suite/base-constraints.txt \
  && grep -i '^setuptools==' /tmp/tpu-agent-suite/base-constraints.txt > /tmp/tpu-agent-suite/overrides.txt \
  && (command -v uv || python3 -m pip install --no-cache-dir uv) \
  && uv pip install --system --no-cache \

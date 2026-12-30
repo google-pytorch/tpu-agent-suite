@@ -27,8 +27,11 @@ FROM ${BASE_IMAGE}
 COPY requirements-tpu.txt /tmp/tpu-agent-suite/requirements-tpu.txt
 
 # Packages already in the base image are passed as constraints, so pip only
-# installs missing packages and fails instead of replacing one.
-RUN python3 -m pip list --format=freeze > /tmp/tpu-agent-suite/base-constraints.txt \
+# installs missing packages and fails instead of replacing one. An xprof pin
+# is left out: requirements-tpu.txt needs xprof>=2.24.4, so an older base
+# xprof is upgraded.
+RUN python3 -m pip list --format=freeze | grep -viE '^xprof==' \
+      > /tmp/tpu-agent-suite/base-constraints.txt \
  && python3 -m pip install --no-cache-dir uv \
  && uv pip install --system --no-cache \
       -c /tmp/tpu-agent-suite/base-constraints.txt \

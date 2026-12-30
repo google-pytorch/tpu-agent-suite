@@ -80,7 +80,7 @@ environment; it keeps the `xprof` that tpu-diagnostics uses at the package's
 floor:
 
 ```bash
-pip install tokamax==0.0.15 'xprof>=2.24.0'
+pip install tokamax==0.0.15 'xprof>=2.24.4'
 ```
 
 Leave the install to the user.

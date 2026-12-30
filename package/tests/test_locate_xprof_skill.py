@@ -117,9 +117,13 @@ class TestFloor(unittest.TestCase):
         ("2.23.3", True),
         ("2.23.3.post1", True),
         ("2.24.0a20260923", True),
-        ("2.24.0", False),
-        ("2.24.0.post1", False),
-        ("2.24.1", False),
+        ("2.24.0", True),
+        ("2.24.3", True),
+        ("2.24.3.post1", True),
+        ("2.24.4a20261201", True),
+        ("2.24.4", False),
+        ("2.24.4.post1", False),
+        ("2.24.5", False),
         ("2.25.0", False),
     )
 
@@ -136,7 +140,7 @@ class TestFloor(unittest.TestCase):
                 with self.subTest(version=version):
                     self.assertIs(locate_xprof_skill.below_floor(version),
                                   expected)
-            self.assertIsNone(locate_xprof_skill.below_floor("2.24.0.dev1"))
+            self.assertIsNone(locate_xprof_skill.below_floor("2.24.4.dev1"))
 
 
 class TestLocate(unittest.TestCase):
@@ -168,19 +172,19 @@ class TestLocate(unittest.TestCase):
             return locate_xprof_skill.locate()
 
     def test_reports_the_skill_where_the_wheel_put_it(self):
-        report = self._locate({"xprof": "2.24.0"})
+        report = self._locate({"xprof": "2.24.4"})
         self.assertEqual(report["errors"], [])
         self.assertEqual(report["skill_md"], str(self.skill / "SKILL.md"))
         self.assertEqual(report["skill_dir"], str(self.skill))
         self.assertEqual(report["references"], ["a", "b"])
-        self.assertEqual(report["version"], "2.24.0")
+        self.assertEqual(report["version"], "2.24.4")
         self.assertEqual(report["interpreter"], sys.executable)
 
     def _run(self, *argv, dists=None):
         with mock.patch.object(locate_xprof_skill,
                                "installed_distributions",
                                return_value=dists if dists is not None else
-                               {"xprof": "2.24.0"}), \
+                               {"xprof": "2.24.4"}), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             code = locate_xprof_skill.main(list(argv))
         return code, out.getvalue()
@@ -190,7 +194,7 @@ class TestLocate(unittest.TestCase):
         outside the workspace, where most ask the user first."""
         code, out = self._run()
         self.assertEqual(code, 0)
-        self.assertIn("xprof==2.24.0", out)
+        self.assertIn("xprof==2.24.4", out)
         self.assertIn("===== SKILL.md =====\nskill: see [A]", out)
         self.assertIn("References: a, b", out)
         self.assertIn("--reference <name>", out)
@@ -239,7 +243,7 @@ class TestLocate(unittest.TestCase):
         cases = {
             "no xprof distribution": {},
             "only supported channel": {
-                "xprof": "2.24.0",
+                "xprof": "2.24.4",
                 "xprof-nightly": "2.24.3a20261015"
             },
             "`xprof-nightly` distribution is installed": {
@@ -265,7 +269,7 @@ class TestLocate(unittest.TestCase):
 
     def test_a_wheel_without_the_skill_is_refused(self):
         shutil.rmtree(self.skill)
-        report = self._locate({"xprof": "2.24.0"})
+        report = self._locate({"xprof": "2.24.4"})
         self.assertIn("install is incomplete", report["errors"][0])
         self.assertIsNone(report["skill_md"])
 
