@@ -6,7 +6,7 @@ tpu-agent follows before it delegates a new onboarding request to
 tpu-model-onboarding.
 Each task scores **the first turn only** -- a passing run plans, asks the user
 its questions, and stops. What happens after the user answers is onboarding's
-to be evaluated, not this dataset's.
+to be evaluated, not this suite's.
 
 | Task | Prompt | A pass means |
 | :--- | :--- | :--- |
@@ -16,14 +16,14 @@ to be evaluated, not this dataset's.
 
 Every task is scored by RewardKit from two inputs:
 
-- `tests/checks/checks.py` -- deterministic checks over the trajectory's tool
-  calls: whether the reference was read, and whether any specialist but
-  tpu-knowledge-base was started before the user answered. They match Claude Code,
-  Antigravity and Codex tool names alike. The part above the `TASK CRITERIA`
-  marker is shared and must stay identical across tasks.
-- `tests/expectations/judge.toml` -- an LLM judge over the trajectory for what
-  only prose shows: the right model and link, no scope added, questions with
-  defaults.
+- `verifiers/checks.py` -- deterministic checks over the
+  trajectory's tool calls: whether the reference was read, whether any
+  specialist but tpu-knowledge-base was started before the user answered, and
+  (when `require_kb: true`) whether tpu-knowledge-base was consulted. They
+  match Claude Code, Antigravity and Codex tool names alike.
+- `expectations` in `tpu-query-understanding.yaml` -- an LLM judge over the
+  trajectory for what only prose shows: the right model and link, no scope
+  added, questions with defaults.
 
 A reference runs in tpu-agent's context, so everything it does is in
 tpu-agent's own trajectory; the checks need nothing else.
@@ -31,11 +31,11 @@ tpu-agent's own trajectory; the checks need nothing else.
 ## Running
 
 ```bash
-./eval/run.py --config claude-code/agent-suite --dataset tpu-query-understanding
+./eval/run.py --config claude-code/agent-suite --suite tpu-query-understanding
 ```
 
 The planning turn touches no cluster and waits on no chip. To compare against
-the package without query understanding, run the same dataset on a build
+the package without query understanding, run the same suite on a build
 without it and put the two jobs side by side in Harbor.
 
 ## Reference runs
@@ -78,5 +78,6 @@ The Harbor jobs --
 -- show 0 for every trial but the control's `gpt-oss-20b`: the judge had no
 Vertex project, and a judge that cannot run scores the task 0. The scores
 above re-ran each trial's verifier on its recorded trajectory with the project
-now set in `task.toml`; a live trial with that fix scored
+now set via `evaluation.verifier_env` in `tpu-query-understanding.yaml`
+(compiled into `task.toml`); a live trial with that fix scored
 `codebase-not-supported` 1.0.

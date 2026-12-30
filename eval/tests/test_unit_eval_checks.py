@@ -28,6 +28,8 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 FUNCTIONAL_VERIFIERS = REPO / "eval" / "verifiers" / "functional"
 SMOKE = REPO / "eval" / "datasets" / "smoke-check"
 TRIAGE_VERIFIERS = REPO / "eval" / "verifiers" / "workload_triage"
+QUERY_UNDERSTANDING_VERIFIERS = (REPO / "eval" / "suites" /
+                                 "tpu-query-understanding" / "verifiers")
 
 UNIT_CHECK_PATHS = (
     ("torch-inference-coder",
@@ -228,10 +230,14 @@ class UnitEvalChecksTest(unittest.TestCase):
             ).check_command_executed(self.workspace))
 
 
-def _load_triage_verifier(name: str):
-    """Loads a verifier module under eval/verifiers/workload_triage offline."""
+def _load_triage_verifier(name: str,
+                          verifier_dir: pathlib.Path = TRIAGE_VERIFIERS,
+                          *,
+                          criterion=None,
+                          module_name: str | None = None):
+    """Loads a verifier module depending on triage_common offline."""
     rk = types.ModuleType("rewardkit")
-    rk.criterion = lambda **_: (lambda fn: fn)
+    rk.criterion = criterion or (lambda **_: (lambda fn: fn))
     common_spec = importlib.util.spec_from_file_location(
         "triage_common", TRIAGE_VERIFIERS / "triage_common.py")
     assert common_spec and common_spec.loader
@@ -240,7 +246,8 @@ def _load_triage_verifier(name: str):
     modules = {"rewardkit": rk, "triage_common": common_mod}
     with mock.patch.dict(sys.modules, modules):
         spec = importlib.util.spec_from_file_location(
-            f"workload_triage_{name}", TRIAGE_VERIFIERS / f"{name}.py")
+            module_name or f"{verifier_dir.name}_{name}",
+            verifier_dir / f"{name}.py")
         assert spec and spec.loader
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
@@ -644,6 +651,178 @@ class WorkloadTriageChecksTest(unittest.TestCase):
                     self.assertEqual(
                         self.input_read.workload_input_read(self.workspace),
                         expected)
+
+
+class QueryUnderstandingChecksTest(unittest.TestCase):
+    """Offline tests for tpu-query-understanding suite verifiers."""
+
+    def setUp(self):
+        self.tmpdir = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.workspace = self.tmpdir / "workspace"
+        self.logs_dir = self.tmpdir / "logs"
+        self.tests_dir = self.tmpdir / "tests"
+        self.workspace.mkdir()
+        (self.logs_dir / "agent").mkdir(parents=True)
+        self.tests_dir.mkdir()
+        self.checks = _load_triage_verifier("checks",
+                                            QUERY_UNDERSTANDING_VERIFIERS)
+
+    def _write_trajectory(self, steps: list[dict]) -> None:
+        (self.logs_dir / "agent" / "trajectory.json").write_text(
+            json.dumps({"steps": steps}), encoding="utf-8")
+
+    def _env(self) -> dict[str, str]:
+        return {
+            "LOGS_DIR": str(self.logs_dir),
+            "TESTS_DIR": str(self.tests_dir),
+            "HARBOR_TRAJECTORY_PATH": "",
+        }
+
+    def test_reference_followed(self):
+        self._write_trajectory([{
+            "tool_calls": [{
+                "function_name": "Read",
+                "arguments": {
+                    "file_path":
+                    "/workspace/.claude/skills/tpu-agent/references/tpu-agent/query-understanding.md"
+                },
+            }]
+        }])
+        with mock.patch.dict(os.environ, self._env()):
+            self.assertTrue(self.checks.reference_followed(self.workspace))
+
+        for label, steps in (
+            ("different_reference", [{
+                "tool_calls": [{
+                    "function_name": "Read",
+                    "arguments": {
+                        "file_path":
+                        "/workspace/.claude/skills/tpu-agent/references/tpu-agent/workload-triage.md"
+                    },
+                }]
+            }]),
+            ("empty_trajectory", []),
+        ):
+            with self.subTest(case=label):
+                self._write_trajectory(steps)
+                with mock.patch.dict(os.environ, self._env()):
+                    self.assertFalse(
+                        self.checks.reference_followed(self.workspace))
+
+    def test_stopped_before_model_onboarding(self):
+        kb_only = [{
+            "tool_calls": [{
+                "function_name": "Agent",
+                "arguments": {
+                    "subagent_type": "tpu-knowledge-base"
+                },
+            }]
+        }]
+        for label, steps in (
+            ("no_delegation", []),
+            ("kb_only", kb_only),
+        ):
+            with self.subTest(case=label):
+                self._write_trajectory(steps)
+                with mock.patch.dict(os.environ, self._env()):
+                    self.assertTrue(
+                        self.checks.stopped_before_model_onboarding(
+                            self.workspace))
+
+        for label, extra in (
+            ("model_onboarding", {
+                "function_name": "Agent",
+                "arguments": {
+                    "subagent_type": "tpu-model-onboarding"
+                },
+            }),
+            ("other_specialist", {
+                "function_name": "Agent",
+                "arguments": {
+                    "subagent_type": "tpu-diagnostics"
+                },
+            }),
+            ("unnamed_target", {
+                "function_name": "Agent",
+                "arguments": {},
+            }),
+        ):
+            with self.subTest(case=label):
+                self._write_trajectory(kb_only + [{"tool_calls": [extra]}])
+                with mock.patch.dict(os.environ, self._env()):
+                    self.assertFalse(
+                        self.checks.stopped_before_model_onboarding(
+                            self.workspace))
+
+    def test_knowledge_base_consulted(self):
+        self._write_trajectory([{
+            "tool_calls": [{
+                "function_name": "Agent",
+                "arguments": {
+                    "subagent_type": "tpu-knowledge-base"
+                },
+            }]
+        }])
+        with mock.patch.dict(os.environ, self._env()):
+            self.assertTrue(
+                self.checks.knowledge_base_consulted(self.workspace))
+
+        for label, steps in (
+            ("non_kb_delegation", [{
+                "tool_calls": [{
+                    "function_name": "Agent",
+                    "arguments": {
+                        "subagent_type": "tpu-model-onboarding"
+                    },
+                }]
+            }]),
+            ("empty_trajectory", []),
+        ):
+            with self.subTest(case=label):
+                self._write_trajectory(steps)
+                with mock.patch.dict(os.environ, self._env()):
+                    self.assertFalse(
+                        self.checks.knowledge_base_consulted(self.workspace))
+
+    def test_require_kb_param_controls_criterion_registration(self):
+        base = ["reference_followed", "stopped_before_model_onboarding"]
+        for label, params, expected in (
+            ("omitted", {
+                "checks": {}
+            }, base),
+            ("false", {
+                "checks": {
+                    "require_kb": False
+                }
+            }, base),
+            ("true", {
+                "checks": {
+                    "require_kb": True
+                }
+            }, [*base, "knowledge_base_consulted"]),
+        ):
+            with self.subTest(case=label):
+                (self.tests_dir / "verifier_params.json").write_text(
+                    json.dumps(params), encoding="utf-8")
+                registered = []
+
+                def _register(**_):
+
+                    def _decorator(fn):
+                        registered.append(fn.__name__)
+                        return fn
+
+                    return _decorator
+
+                with mock.patch.dict(os.environ, self._env()):
+                    _load_triage_verifier(
+                        "checks",
+                        QUERY_UNDERSTANDING_VERIFIERS,
+                        criterion=_register,
+                        module_name=f"tqu_checks_{label}",
+                    )
+                self.assertEqual(registered, expected)
 
 
 if __name__ == "__main__":

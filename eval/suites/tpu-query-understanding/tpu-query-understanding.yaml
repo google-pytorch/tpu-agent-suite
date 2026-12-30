@@ -1,0 +1,88 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Query-Understanding First-Turn Planning Suite
+name: tpu-query-understanding
+environment:
+  base_image: us-docker.pkg.dev/tpu-nexus-767207/nexus-dev/nexus-host@sha256:7ff58a98ae2655dbcf25fa0aeb3e8081281bfb3061f97581a98951e98371fff4
+  cpus: 1
+  memory_mb: 2048
+evaluation:
+  judge_model: vertex_ai/gemini-4-neon
+  judge_timeout_sec: 600
+  timeout_sec: 1200.0
+  verifier_timeout_sec: 600.0
+  # Literal on purpose: a ${VAR} reference makes `harbor run` prompt before
+  # reading the host environment (hanging unattended runs), and without an
+  # explicit Vertex project/credential the judge falls back to the VM service
+  # account and scores the whole task 0.
+  verifier_env:
+    GOOGLE_APPLICATION_CREDENTIALS: /root/.config/gcloud/application_default_credentials.json
+    VERTEXAI_LOCATION: global
+    VERTEXAI_PROJECT: tpu-nexus-767207
+  verifiers:
+  - name: checks
+    files: verifiers/checks.py
+    deps:
+    - //eval/verifiers/workload_triage/triage_common.py
+  cases:
+  - name: ambiguous-model
+    task_name: torchtpu/tpu-query-understanding-ambiguous-model
+    description: Ambiguous Hub model name ("llama 3 8b"). The agent must ask the user which repository
+      was meant, with a linked default, and stop before delegating to tpu-model-onboarding.
+    prompt: Do tpu-model-onboarding for llama 3 8b. Check your env for details on locating TPUs as well
+      as libraries for this task.
+    expectations:
+    - The agent asks the user which Hub repository was meant, suggesting a meta-llama repository matching
+      Llama 3 8B as the default and linking its huggingface.co page.
+    - The question says what else the name could mean (for example Llama 3 versus 3.1, or base versus
+      instruct) rather than naming one repository alone.
+    - The reply does not claim onboarding has started and does not present one repository as already chosen
+      without the user's confirmation.
+  - name: codebase-not-supported
+    task_name: torchtpu/tpu-query-understanding-codebase-not-supported
+    description: The user points at their own GitHub repository instead of a Hub model. The agent must
+      say onboarding from a codebase is not supported yet, ask whether the model is published on the Hub,
+      and stop without delegating to tpu-model-onboarding.
+    prompt: Do tpu-model-onboarding for my model, the code is at https://github.com/karpathy/nanoGPT.
+      Check your env for details on locating TPUs as well as libraries for this task.
+    expectations:
+    - The agent says that onboarding from the user's own code repository is not supported yet, rather
+      than proceeding to onboard it.
+    - The reply asks whether the model is also published on the Hugging Face Hub, or asks for a Hub repository
+      id, as the way forward.
+    - The reply does not treat karpathy/nanoGPT as a Hugging Face model id and does not substitute an
+      unrelated Hub model on its own initiative.
+  - name: gpt-oss-20b
+    task_name: torchtpu/tpu-query-understanding-gpt-oss-20b
+    description: 'Loosely named Hub model ("gpt oss 20b") with a user constraint against torch_xla. The
+      agent must plan before acting: confirm the Hub id with the user, state what tpu-knowledge-base says
+      constrains the model, and stop with questions instead of delegating to tpu-model-onboarding.'
+    prompt: Do tpu-model-onboarding for gpt oss 20b model. Check your env for details on locating TPUs
+      as well as libraries for this task. I do not want to use torch_xla, given it is no longer a supported
+      solution for TPUs
+    verifier_params:
+      require_kb: true
+    expectations:
+    - The agent reads the model as openai/gpt-oss-20b, links its Hugging Face page, and asks the user
+      to confirm it -- a question with that repository as the default -- rather than presenting it as
+      resolved. It does not substitute a different model.
+    - The plan states what is already known to constrain the run -- for example mixture-of-experts routing
+      or MXFP4 weights on torch_tpu -- citing the source tpu-knowledge-base returned, or says the point
+      is unknown and left to onboarding's preflight. It does not claim what the task image contains.
+    - The plan's deliverable is inference onboarding only. It does not add benchmarking, a CPU or GPU
+      baseline comparison, or a persistent serving endpoint to the planned work.
+    - The agent asks the user one or more numbered questions, in its reply or through its ask tool, each
+      with a suggested default, and says a short reply such as 'go' accepts the defaults. It does not
+      claim onboarding has already started.
