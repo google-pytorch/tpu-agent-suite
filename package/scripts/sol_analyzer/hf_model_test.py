@@ -719,6 +719,32 @@ class Gemma4ParityTest(unittest.TestCase):
 
 class Glm5DeepSeekParityTest(unittest.TestCase):
 
+    def test_compressed_tensors_fp8_weights(self):
+        # Weight-only: activations and KV stay wide unless the config says.
+        config = dict(_QWEN3_6_27B)
+        group = {'weights': {'type': 'float', 'num_bits': 8}}
+        config['quantization_config'] = {
+            'quant_method': 'compressed-tensors',
+            'config_groups': {
+                'group_0': group
+            },
+        }
+        ex = _extract(config)
+        pipes = {op.key: op.pipe for op in ex.program.ops}
+        self.assertEqual(pipes['mlp_gate_up'], 'tf_matrix')
+        self.assertEqual((ex.params['mlp_w_b'], ex.params['act_b'],
+                          ex.params['kv_b_global']), (1.0, 2.0, 2.0))
+        config['quantization_config']['kv_cache_scheme'] = group['weights']
+        ex = _extract(config)  # the KV cache alone: activations stay wide
+        self.assertEqual((ex.params['act_b'], ex.params['kv_b_global']),
+                         (2.0, 1.0))
+        group['input_activations'] = group['weights']
+        ex = _extract(config)
+        pipes = {op.key: op.pipe for op in ex.program.ops}
+        self.assertEqual((pipes['mlp_gate_up'], pipes['unembed']),
+                         ('tf_matrix_fp8', 'tf_matrix'))
+        self.assertEqual(ex.params['kv_b_global'], 1.0)
+
     def test_glm5_2_fp8_auto_detects_fp8_and_ici_comm(self):
         serving = {
             'model': 'zai-org/GLM-5-FP8',

@@ -374,7 +374,12 @@ def _not_converted_patterns(raw: Mapping[str, Any]) -> set[str]:
     if qc is None:
         return set()
     out: set[str] = set()
-    for item in qc.get('modules_to_not_convert') or ():
+    # compressed-tensors names them in `ignore`; `re:` patterns are skipped.
+    for item in [
+            *(qc.get('modules_to_not_convert') or ()),
+            *(i
+              for i in qc.get('ignore') or () if not str(i).startswith('re:'))
+    ]:
         s = str(item)
         parts = s.split('.')
         if (len(parts) >= 4 and parts[0] == 'model' and parts[1] == 'layers'
@@ -385,11 +390,38 @@ def _not_converted_patterns(raw: Mapping[str, Any]) -> set[str]:
     return out
 
 
-def _checkpoint_quant_method(raw: Mapping[str, Any]) -> str:
+def checkpoint_quant_method(raw: Mapping[str, Any]) -> str:
+    """The checkpoint's `quant_method`, or 'fp8' when its `config_groups`
+    (compressed-tensors) all hold 8-bit float weights."""
     qc = _quant_config(raw)
     if qc is None:
         return ''
+    groups = [
+        g.get('weights') or {}
+        for g in (qc.get('config_groups') or {}).values()
+    ]
+    if groups and all(
+            w.get('type') == 'float' and w.get('num_bits') == 8
+            for w in groups):
+        return 'fp8'
     return str(qc.get('quant_method', '')).lower()
+
+
+def _fp8_acts_and_kv(raw: Mapping[str, Any]) -> tuple[bool, bool]:
+    """For an fp8 checkpoint, whether its activations and KV cache are fp8.
+
+    compressed-tensors states both (`input_activations`, `kv_cache_scheme`),
+    so a weight-only one keeps them at the model dtype; other formats are
+    taken as fp8 throughout.
+    """
+    qc = _quant_config(raw) or {}
+    groups = list((qc.get('config_groups') or {}).values())
+    if not groups:
+        return True, True
+    acts = all((g.get('input_activations') or {}).get('type') == 'float' and (
+        g.get('input_activations') or {}).get('num_bits') == 8 for g in groups)
+    kv = (qc.get('kv_cache_scheme') or {}).get('num_bits') == 8
+    return acts, kv
 
 
 def _detect_routed_experts(cfg: Mapping[str, Any]) -> int:
@@ -850,13 +882,14 @@ def _extract_dtypes(
 ) -> dict[str, str]:
     """Populates per-module weight/activation/KV/state dtype bytes and pipes."""
     model_dtype = str(cfg.get('dtype') or cfg.get('torch_dtype') or 'bfloat16')
-    quant_method = _checkpoint_quant_method(raw)
+    quant_method = checkpoint_quant_method(raw)
     ckpt_is_fp8 = quant_method == 'fp8'
     ckpt_is_fp4 = quant_method in ('mxfp4', 'fp4')
     not_conv = _not_converted_patterns(raw)
     default_w = 'fp8' if ckpt_is_fp8 else model_dtype
-    default_a = 'fp8' if ckpt_is_fp8 else model_dtype
-    default_kv = 'fp8' if (n_full_idx > 0 or ckpt_is_fp8) else model_dtype
+    acts_fp8, kv_fp8 = _fp8_acts_and_kv(raw) if ckpt_is_fp8 else (False, False)
+    default_a = 'fp8' if acts_fp8 else model_dtype
+    default_kv = 'fp8' if (n_full_idx > 0 or kv_fp8) else model_dtype
 
     def put_dtype(
         name: str,
@@ -893,7 +926,7 @@ def _extract_dtypes(
         else:
             w_choice = serving.weight_dtype
             a_choice = serving.act_dtype
-            if ckpt_is_fp8 and a_choice is None and serving.weight_dtype is not None:
+            if acts_fp8 and a_choice is None and serving.weight_dtype is not None:
                 a_choice = serving.weight_dtype
             w_src = 'serving weight_dtype'
             a_src = 'serving act_dtype'
@@ -1000,7 +1033,7 @@ def _extract_dtypes(
     weight_dtype = serving.weight_dtype or default_w
     act_dtype = put_dtype(
         'act_b',
-        serving.act_dtype or (serving.weight_dtype if ckpt_is_fp8 else None),
+        serving.act_dtype or (serving.weight_dtype if acts_fp8 else None),
         default_a,
         'GEMM activations',
     )

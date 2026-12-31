@@ -367,6 +367,29 @@ class E2ESweepGapsTest(unittest.TestCase):
             e2e_sweep.default_allowed_precisions(fx.QWEN36_JSON),
             e2e_sweep.DEFAULT_ALLOWED_PRECISIONS,
         )
+        # compressed-tensors: fp8 when all its groups hold 8-bit floats.
+        default = e2e_sweep.DEFAULT_ALLOWED_PRECISIONS
+        for groups, want in (
+            ((('float', 8), ), ('current', 'fp8_full')),
+            ((('int', 8), ), default),
+            ((('float', 4), ), default),
+            ((('float', 8), ('int', 8)), default),
+        ):
+            packed = json.loads(fx.QWEN36_JSON)
+            packed['quantization_config'] = {
+                'quant_method': 'compressed-tensors',
+                'config_groups': {
+                    f'group_{i}': {
+                        'weights': {
+                            'type': kind,
+                            'num_bits': bits
+                        }
+                    }
+                    for i, (kind, bits) in enumerate(groups)
+                },
+            }
+            self.assertEqual(
+                e2e_sweep.default_allowed_precisions(json.dumps(packed)), want)
         serving = json.dumps({
             'model': 'zai-org/GLM-5-FP8',
             'hardware': 'tpu7x=2x2x4',
@@ -610,6 +633,22 @@ class E2ESweepGapsTest(unittest.TestCase):
         self.assertAlmostEqual(by_key['moe_down'].dec_gap_ms,
                                dec_sol['moe_down'] * 0.10,
                                places=4)
+
+    def test_online_fp8_with_a_bf16_cache_is_priced_apart(self):
+        rep = e2e_sweep.run_e2e_sweep(
+            fx.QWEN36_JSON,
+            fx.BASE_SERVING_JSON,
+            allowed_precisions=('fp8_online_unfused', 'fp8_online_bf16kv',
+                                'fp8_full'),
+            concurrency=256,
+            min_tp=2,
+        )
+        by_p = {
+            pt.precision: pt.result.output_tok_s
+            for pt in rep.grid if pt.result.label == 'TP2xDP4'
+        }
+        self.assertLess(by_p['fp8_online_bf16kv'], by_p['fp8_online_unfused'])
+        self.assertLess(by_p['fp8_online_unfused'], by_p['fp8_full'])
 
     def test_fp8_presets_decouple_ssm_state_and_routed_moe_act_quant(self):
         self.assertNotIn('fp8_fused', e2e_sweep.PRECISION_PRESETS)

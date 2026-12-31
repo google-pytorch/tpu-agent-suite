@@ -32,6 +32,7 @@ DEFAULT_ALLOWED_PRECISIONS: tuple[str, ...] = (
     'bf16',
     'bf16_fp8kv',
     'fp8_online_unfused',
+    'fp8_online_bf16kv',
     'fp8_selective',
     'fp8_full',
 )
@@ -158,6 +159,15 @@ PRECISION_PRESETS: Mapping[str, PrecisionPreset] = types.MappingProxyType({
          ' overhead), FP8 KV, FP32 SSM'),
         l2_step_overhead_frac=0.12,
         **_FP8_SELECTIVE_OVERRIDES,
+    ),
+    'fp8_online_bf16kv':
+    _preset(
+        'fp8_online_bf16kv',
+        ('fp8_online_unfused with a BF16 KV cache: what online FP8 weights'
+         ' serve with when the KV cache dtype stays auto'),
+        l2_step_overhead_frac=0.12,
+        **_FP8_SELECTIVE_OVERRIDES,
+        kv_cache_dtype='bf16',
     ),
     'fp8_selective':
     _preset(
@@ -406,15 +416,11 @@ class E2ESweepReport:
 
 def default_allowed_precisions(hf_text: str) -> tuple[str, ...]:
     """Returns default `--e2e_sweep` presets, auto-detecting quantized weights."""
-    raw = json.loads(hf_text)
-    qc = raw.get('quantization_config') or (raw.get('text_config')
-                                            or {}).get('quantization_config')
-    if isinstance(qc, Mapping):
-        qm = str(qc.get('quant_method', '')).lower()
-        if qm == 'fp8':
-            return ('current', 'fp8_full')
-        if qm in ('mxfp4', 'fp4'):
-            return ('current', )
+    qm = hf_model.checkpoint_quant_method(json.loads(hf_text))
+    if qm == 'fp8':
+        return ('current', 'fp8_full')
+    if qm in ('mxfp4', 'fp4'):
+        return ('current', )
     return DEFAULT_ALLOWED_PRECISIONS
 
 

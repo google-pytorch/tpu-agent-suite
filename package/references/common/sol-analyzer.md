@@ -48,8 +48,10 @@ python3 {{script:sol_analyzer/cli.py}} --e2e_sweep \
 
 Key flags & outputs:
 - Omit `--allowed_precisions` on analytic sweeps so the default ladder runs
-  (`bf16,bf16_fp8kv,fp8_online_unfused,fp8_selective,fp8_full` on BF16
-  checkpoints; `current,fp8_full` on native FP8; `current` on MXFP4/FP4).
+  (`bf16,bf16_fp8kv,fp8_online_unfused,fp8_online_bf16kv,fp8_selective,fp8_full`
+  on BF16 checkpoints; `current,fp8_full` on shipped FP8, compressed-tensors
+  included; `current` on MXFP4/FP4). `fp8_online_bf16kv` is online FP8 weights
+  with the BF16 KV cache that `auto` keeps.
   Pass `--allowed_precisions current` only when sizing a fixed-precision baseline
   deployment.
 - `--concurrency` is **slice-wide across all DP replicas** (e.g. `256` on

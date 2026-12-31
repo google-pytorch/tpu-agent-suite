@@ -105,7 +105,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--allowed_precisions",
         default="",
         help=("Comma-separated precision presets for --e2e_sweep "
-              "(bf16,bf16_fp8kv,fp8_online_unfused,fp8_moe,fp8_w8a16,"
+              "(bf16,bf16_fp8kv,fp8_online_unfused,fp8_online_bf16kv,"
+              "fp8_moe,fp8_w8a16,"
               "fp8_mlp_attn,fp8_selective,fp8_full,current)."),
     )
     p.add_argument(
