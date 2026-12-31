@@ -1,0 +1,298 @@
+{
+   "agent_tools" : {
+      "analyze-cuda-reference" : [
+         "read",
+         "write",
+         "shell"
+      ],
+      "kernel-worker" : [
+         "read",
+         "write",
+         "edit",
+         "shell"
+      ],
+      "tpu-agent" : [
+         "read",
+         "write",
+         "edit",
+         "shell",
+         "ask"
+      ],
+      "tpu-code-arm" : [
+         "read",
+         "write",
+         "edit",
+         "shell"
+      ],
+      "tpu-code-stack" : [
+         "read",
+         "write",
+         "shell"
+      ],
+      "tpu-critical-review" : [
+         "read",
+         "write",
+         "shell"
+      ],
+      "tpu-diagnostics" : [
+         "read",
+         "shell",
+         "write"
+      ],
+      "tpu-forward-bench" : [
+         "read",
+         "write",
+         "shell"
+      ],
+      "tpu-kernel-development" : [
+         "read",
+         "write",
+         "edit"
+      ],
+      "tpu-knowledge-base" : [
+         "read",
+         "shell",
+         "web_fetch"
+      ],
+      "tpu-model-onboarding" : [
+         "read",
+         "write",
+         "edit",
+         "shell"
+      ],
+      "tpu-pallas" : [
+         "read",
+         "write",
+         "edit",
+         "shell"
+      ],
+      "tpu-performance-optimization" : [
+         "read",
+         "write",
+         "shell"
+      ],
+      "tpu-roofline" : [
+         "read",
+         "write",
+         "shell"
+      ],
+      "tpu-serving-bench" : [
+         "read",
+         "write",
+         "shell"
+      ],
+      "tpu-sharding" : [
+         "read",
+         "shell",
+         "write"
+      ],
+      "tpu-unwiring" : [
+         "read",
+         "write",
+         "edit",
+         "shell"
+      ]
+   },
+   "compatibility_target" : "claude-code-2.1",
+   "contracts" : {
+      "analyze-cuda-reference" : {
+         "accepts" : "schemas/summary-request.json",
+         "produces" : "schemas/summary-result.json"
+      },
+      "kernel-worker" : {
+         "accepts" : "schemas/kernel-worker-request.json",
+         "produces" : "schemas/kernel-worker-result.json"
+      },
+      "tpu-agent" : {
+         "accepts" : "",
+         "produces" : ""
+      },
+      "tpu-code-arm" : {
+         "accepts" : "schemas/code-arm-request.json",
+         "produces" : "schemas/code-arm-result.json"
+      },
+      "tpu-code-stack" : {
+         "accepts" : "schemas/code-stack-request.json",
+         "produces" : "schemas/code-stack-result.json"
+      },
+      "tpu-critical-review" : {
+         "accepts" : "schemas/review-request.json",
+         "produces" : "schemas/review-result.json"
+      },
+      "tpu-diagnostics" : {
+         "accepts" : "schemas/profiling-request.json",
+         "produces" : "schemas/profiling-result.json"
+      },
+      "tpu-forward-bench" : {
+         "accepts" : "schemas/forward-bench-request.json",
+         "produces" : "schemas/forward-bench-result.json"
+      },
+      "tpu-kernel-development" : {
+         "accepts" : "schemas/kernel-request.json",
+         "produces" : "schemas/kernel-result.json"
+      },
+      "tpu-knowledge-base" : {
+         "accepts" : "schemas/kb-request.json",
+         "produces" : "schemas/kb-result.json"
+      },
+      "tpu-model-onboarding" : {
+         "accepts" : "schemas/onboarding-request.json",
+         "produces" : "schemas/onboarding-result.json"
+      },
+      "tpu-pallas" : {
+         "accepts" : "schemas/pallas-request.json",
+         "produces" : "schemas/pallas-result.json"
+      },
+      "tpu-performance-optimization" : {
+         "accepts" : "schemas/perf-triage-request.json",
+         "produces" : "schemas/perf-triage-result.json"
+      },
+      "tpu-roofline" : {
+         "accepts" : "schemas/roofline-request.json",
+         "produces" : "schemas/roofline-result.json"
+      },
+      "tpu-serving-bench" : {
+         "accepts" : "schemas/serving-bench-request.json",
+         "produces" : "schemas/serving-bench-result.json"
+      },
+      "tpu-sharding" : {
+         "accepts" : "schemas/sharding-request.json",
+         "produces" : "schemas/sharding-result.json"
+      },
+      "tpu-unwiring" : {
+         "accepts" : "schemas/unwiring-request.json",
+         "produces" : "schemas/unwiring-result.json"
+      }
+   },
+   "delegation" : {
+      "graph" : {
+         "analyze-cuda-reference" : [],
+         "kernel-worker" : [
+            "analyze-cuda-reference"
+         ],
+         "tpu-agent" : [
+            "tpu-model-onboarding",
+            "tpu-kernel-development",
+            "tpu-diagnostics",
+            "tpu-sharding",
+            "tpu-knowledge-base",
+            "tpu-serving-bench",
+            "tpu-performance-optimization",
+            "tpu-forward-bench",
+            "tpu-roofline",
+            "tpu-pallas",
+            "tpu-code-arm",
+            "tpu-critical-review",
+            "tpu-code-stack"
+         ],
+         "tpu-agent-export-trajectory" : [],
+         "tpu-code-arm" : [
+            "tpu-critical-review",
+            "tpu-code-stack",
+            "tpu-diagnostics"
+         ],
+         "tpu-code-stack" : [],
+         "tpu-critical-review" : [
+            "tpu-diagnostics",
+            "tpu-code-stack"
+         ],
+         "tpu-diagnostics" : [],
+         "tpu-forward-bench" : [
+            "tpu-diagnostics"
+         ],
+         "tpu-kernel-development" : [
+            "kernel-worker",
+            "tpu-diagnostics",
+            "tpu-knowledge-base"
+         ],
+         "tpu-knowledge-base" : [],
+         "tpu-model-onboarding" : [
+            "tpu-unwiring",
+            "tpu-knowledge-base"
+         ],
+         "tpu-pallas" : [
+            "tpu-roofline",
+            "tpu-critical-review",
+            "tpu-diagnostics",
+            "tpu-code-stack"
+         ],
+         "tpu-performance-optimization" : [
+            "tpu-diagnostics",
+            "tpu-roofline",
+            "tpu-knowledge-base"
+         ],
+         "tpu-roofline" : [
+            "tpu-knowledge-base"
+         ],
+         "tpu-serving-bench" : [
+            "tpu-diagnostics"
+         ],
+         "tpu-sharding" : [
+            "tpu-diagnostics"
+         ],
+         "tpu-unwiring" : []
+      },
+      "max_depth" : 3,
+      "roots" : [
+         "tpu-code-arm",
+         "tpu-code-stack",
+         "tpu-critical-review",
+         "tpu-diagnostics",
+         "tpu-forward-bench",
+         "tpu-kernel-development",
+         "tpu-knowledge-base",
+         "tpu-model-onboarding",
+         "tpu-pallas",
+         "tpu-performance-optimization",
+         "tpu-roofline",
+         "tpu-serving-bench",
+         "tpu-sharding"
+      ]
+   },
+   "generated" : true,
+   "harness" : "claude-code",
+   "hillclimber" : {
+      "accuracy_scripts" : {
+         "vllm" : "scripts/accuracy-check/eval_recipe.sh"
+      },
+      "e2e_sweep_companions" : [
+         "scripts/common/oom_signatures.py",
+         "scripts/common/serving_benchmark.py",
+         "scripts/common/tpu_slots.py",
+         "scripts/common/serving_sweep_client.sh",
+         "scripts/common/serving_sweep_injob.sh",
+         "scripts/common/benchmark_fastapi_server.py",
+         "scripts/tpu-model-onboarding/fetch_weights.py"
+      ],
+      "e2e_sweep_script" : "scripts/common/serving_sweep.py",
+      "microbenchmark_runner" : "scripts/workload-microbenchmark/core/forward_run.py",
+      "serving_scripts" : {
+         "sglang" : "scripts/common/serve_sglang.sh",
+         "vllm" : "scripts/common/serve_vllm.sh"
+      },
+      "vllm_patch_applier" : "scripts/common/vllm_patches/apply_vllm_patch.sh"
+   },
+   "include_internal" : false,
+   "skill_allowed_tools" : {
+      "tpu-agent" : [
+         "Skill",
+         "TaskCreate",
+         "TaskGet",
+         "TaskList",
+         "TaskOutput",
+         "TaskUpdate",
+         "TodoWrite",
+         "ToolSearch",
+         "ask",
+         "delegate",
+         "edit",
+         "read",
+         "shell",
+         "write"
+      ],
+      "tpu-agent-export-trajectory" : null
+   },
+   "source" : "tpu-agent-suite",
+   "version" : "0.8.0",
+   "version_range" : ">=2.1.219,<3.0.0"
+}

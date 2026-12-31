@@ -1,0 +1,17 @@
+{
+   "metadata" : {
+      "description" : "TPU agent suite package for onboarding, optimizing, profiling, and benchmarking PyTorch models on Cloud TPUs."
+   },
+   "name" : "tpu-agent-suite-marketplace",
+   "owner" : {
+      "name" : "Accelerator Agents Team"
+   },
+   "plugins" : [
+      {
+         "description" : "TPU agent suite package for onboarding, optimizing, profiling, and benchmarking PyTorch models on Cloud TPUs.",
+         "name" : "tpu-agent-suite",
+         "source" : "./",
+         "version" : "0.8.0"
+      }
+   ]
+}

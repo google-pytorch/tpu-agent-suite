@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "summary-result.json",
+  "title": "Summary result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status"
+  ],
+  "status_requires": {
+    "summarized": [
+      "succeeded",
+      "summary"
+    ]
+  },
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "summarized",
+        "invalid_input",
+        "failed"
+      ],
+      "description": "What this agent did, not what it read about. 'summarized' means the report was produced -- a clear account of a failed compilation is a summarized result, and whether the underlying work succeeded is `succeeded`. Reserve the other two for not being able to summarize at all: the record was missing, unreadable, or never written. The fields 'summarized' owes are declared in `status_requires`."
+    },
+    "succeeded": {
+      "type": "boolean",
+      "description": "Did the work being summarized succeed? Owed by a 'summarized' result. Deliberately separate from `status`, which is about this agent: compilation failing, a check failing and a sweep finding nothing are all `succeeded: false` inside a perfectly successful summary."
+    },
+    "summary": {
+      "type": "string",
+      "description": "The report itself, as the caller should read it -- markdown is fine, and it is one JSON string however many lines it runs to. Owed by a 'summarized' result: it is the deliverable, and these agents exist to produce prose for a human rather than fields for a program."
+    },
+    "summary_artifact": {
+      "type": "string",
+      "description": "Path to the report on disk. Owed only when the request carried an `output_path`, which is a condition this validator cannot express -- the instructions carry it instead."
+    },
+    "failure_reason": {
+      "type": "string",
+      "enum": [
+        "compilation_error",
+        "test_failure",
+        "timeout",
+        "no_device",
+        "cancelled"
+      ],
+      "description": "The cause, on the axis the status enum deliberately does not cover. Why this agent could not summarize -- not why the summarized work failed, which belongs in `summary`."
+    },
+    "error_message": {
+      "type": "string",
+      "description": "Why the stage did not reach 'summarized'."
+    }
+  },
+  "examples": [
+    {
+      "status": "summarized",
+      "succeeded": true,
+      "summary": "Entry point `flash_fwd_kernel`: FlashAttention-2 forward, one block per (batch, head, query tile). 4 ALGORITHMIC, 3 STRUCTURAL, 5 NON_PORTABLE items; the key ALGORITHMIC idea is the online softmax that never materializes the full score matrix. No base.py and nothing outside ref/ was written.",
+      "summary_artifact": "artifacts/tpu-kernel-development/k01/ref/ref_cuda_context.md"
+    }
+  ]
+}

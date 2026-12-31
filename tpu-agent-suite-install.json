@@ -1,0 +1,297 @@
+{
+   "copies" : [
+      {
+         "destination" : ".claude/skills/tpu-agent",
+         "source" : "project/skills/tpu-agent",
+         "store" : "workspace"
+      },
+      {
+         "destination" : ".claude/skills/tpu-agent-export-trajectory",
+         "source" : "project/skills/tpu-agent-export-trajectory",
+         "store" : "workspace"
+      },
+      {
+         "destination" : ".claude/agents",
+         "source" : "project/agents",
+         "store" : "workspace"
+      },
+      {
+         "destination" : "assets",
+         "source" : "assets",
+         "store" : "central"
+      },
+      {
+         "destination" : "data",
+         "source" : "data",
+         "store" : "central"
+      },
+      {
+         "destination" : "docs",
+         "source" : "docs",
+         "store" : "central"
+      },
+      {
+         "destination" : "environment",
+         "source" : "environment",
+         "store" : "central"
+      },
+      {
+         "destination" : "framework",
+         "source" : "framework",
+         "store" : "central"
+      },
+      {
+         "destination" : "references",
+         "source" : "references",
+         "store" : "central"
+      },
+      {
+         "destination" : "requirements-client.txt",
+         "source" : "requirements-client.txt",
+         "store" : "central"
+      },
+      {
+         "destination" : "requirements-tpu.txt",
+         "source" : "requirements-tpu.txt",
+         "store" : "central"
+      },
+      {
+         "destination" : "schemas",
+         "source" : "schemas",
+         "store" : "central"
+      },
+      {
+         "destination" : "scripts",
+         "source" : "scripts",
+         "store" : "central"
+      },
+      {
+         "destination" : "tpu-agent-suite-build.json",
+         "source" : "tpu-agent-suite-build.json",
+         "store" : "central"
+      },
+      {
+         "destination" : ".claude/hooks.json",
+         "source" : "project/hooks.json",
+         "store" : "workspace"
+      }
+   ],
+   "environment_path" : ".tpu-agent-suite/environment.json",
+   "harness" : "claude-code",
+   "json_merges" : [
+      {
+         "path" : ".claude/settings.local.json",
+         "value" : {
+            "approved_directories" : [
+               "~/.tpu-agent-suite"
+            ],
+            "env" : {
+               "BASH_DEFAULT_TIMEOUT_MS" : "3900000",
+               "BASH_MAX_TIMEOUT_MS" : "3900000",
+               "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" : "20",
+               "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH" : "3"
+            },
+            "hooks" : {
+               "PostToolUse" : [
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook track-background-work --event PostToolUse --timeout 10 --on-failure allow --builtin track-background || { echo 'tpu-agent-suite: hook track-background-work: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "Agent|Bash"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook record-active-skill --event PostToolUse --timeout 10 --on-failure allow --builtin skill-tools || { echo 'tpu-agent-suite: hook record-active-skill: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "Skill"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook record-guardrails-iteration --event PostToolUse --timeout 10 --on-failure allow --builtin enforce-guardrails || { echo 'tpu-agent-suite: hook record-guardrails-iteration: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "Agent"
+                  }
+               ],
+               "PreToolUse" : [
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook enforce-guardrails --event PreToolUse --timeout 10 --on-failure allow --builtin enforce-guardrails || { echo 'tpu-agent-suite: hook enforce-guardrails: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook validate-delegate-request --event PreToolUse --timeout 10 --on-failure allow --builtin validate-schema || { echo 'tpu-agent-suite: hook validate-delegate-request: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "Agent"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook validate-subagent-result --event SubagentStop --timeout 10 --on-failure allow --handback-event PreToolUse --builtin validate-schema || { echo 'tpu-agent-suite: hook validate-subagent-result: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SubagentStop' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "SubagentHandback"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook require-foreground-launch --event PreToolUse --timeout 10 --on-failure allow --builtin track-background || { echo 'tpu-agent-suite: hook require-foreground-launch: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "Agent"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook enforce-skill-tools --event PreToolUse --timeout 10 --on-failure allow --builtin skill-tools || { echo 'tpu-agent-suite: hook enforce-skill-tools: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook record-subagent-guardrails-transcript --event SubagentStop --timeout 10 --on-failure allow --handback-event PreToolUse --builtin enforce-guardrails || { echo 'tpu-agent-suite: hook record-subagent-guardrails-transcript: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SubagentStop' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "SubagentHandback"
+                  }
+               ],
+               "SessionEnd" : [
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook session-end-reap --event SessionEnd --timeout 60 --on-failure allow --builtin reap-jobs || { echo 'tpu-agent-suite: hook session-end-reap: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SessionEnd' >&2; exit 0; }",
+                           "timeout" : 65,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook background-ledger-cleanup --event SessionEnd --timeout 10 --on-failure allow --builtin track-background || { echo 'tpu-agent-suite: hook background-ledger-cleanup: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SessionEnd' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  }
+               ],
+               "SessionStart" : [
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook session-run-init --event SessionStart --timeout 30 --on-failure allow --builtin start-run || { echo 'tpu-agent-suite: hook session-run-init: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SessionStart' >&2; exit 0; }",
+                           "timeout" : 35,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook knowledge-base-cache-sweep --event SessionStart --timeout 30 --on-failure allow --script scripts/tpu-knowledge-base/cache_sweep.py || { echo 'tpu-agent-suite: hook knowledge-base-cache-sweep: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SessionStart' >&2; exit 0; }",
+                           "timeout" : 35,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  }
+               ],
+               "Stop" : [
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook resume-after-quota --event Stop --timeout 90 --on-failure allow --script scripts/tpu-agent/resume_after_quota.py || { echo 'tpu-agent-suite: hook resume-after-quota: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on Stop' >&2; exit 0; }",
+                           "timeout" : 95,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  }
+               ],
+               "SubagentStop" : [
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook validate-subagent-result --event SubagentStop --timeout 10 --on-failure allow --builtin validate-schema || { echo 'tpu-agent-suite: hook validate-subagent-result: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SubagentStop' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  },
+                  {
+                     "hooks" : [
+                        {
+                           "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness claude-code --package tpu-agent-suite@0.8.0 --hook record-subagent-guardrails-transcript --event SubagentStop --timeout 10 --on-failure allow --builtin enforce-guardrails || { echo 'tpu-agent-suite: hook record-subagent-guardrails-transcript: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SubagentStop' >&2; exit 0; }",
+                           "timeout" : 15,
+                           "type" : "command"
+                        }
+                     ],
+                     "matcher" : "*"
+                  }
+               ]
+            },
+            "permissions" : {
+               "deny" : [
+                  "Read(~/.tpu-agent-suite/campaigns/**)",
+                  "Edit(~/.tpu-agent-suite/campaigns/**)",
+                  "Edit(~/.tpu-agent-suite/packages/**)"
+               ]
+            }
+         }
+      }
+   ],
+   "markdown_merges" : [
+      {
+         "content" : "This applies only to work in the following skills and their agents, or on a task they cover, even before a skill is loaded: `tpu-agent`, `tpu-agent-export-trajectory`. For anything else, ignore this and just do the task.\n\nFor a public fact about TPU hardware, runtimes or software -- a spec, a\ndefault, a supported version, what a doc says -- do NOT answer from memory.\nRoute the question to the `tpu-knowledge-base` agent, general and multi-part\nquestions included, in one request rather than broken into separate\nrequests of your own. It splits the question itself, resolves each fact\nagainst the source index installed at `~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/data/tpu-knowledge-base/index`, and\nreturns the entry plus the public URL it came from. Send it a JSON object,\n`{\"query\": \"<the key terms, or a question naming them>\"}`; a\nplain-text request is rejected before the agent starts. Add `entry_id`\nonly with an id or keyword that `tpu-knowledge-base` returned to you; a\nguessed one sends it to the nearest match, which may be a page it has to\nbuild.\nIf it returns suggested keywords instead of sources, nothing was looked up:\nthose are not an answer.\nFootnote every such claim with the URL it returns. If `tpu-knowledge-base` reports\nthat a source does not state something, say so explicitly rather than filling the gap\nyourself. `tpu-knowledge-base` reads only the sources its index names; it does not search\nthe web.\nThe playbooks and the Pallas kernel pages are pages at\n`~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/data/tpu-knowledge-base/pages/`; `kernel-optimization-index.md` there\nroutes the kernel pages. Cite the pages each claim relies on; if none covers a\ntopic, say so explicitly. The installed pages are read-only: never edit them.",
+         "marker" : "tpu-agent-suite:tpu-agent-suite:tpu-knowledge-base",
+         "path" : "CLAUDE.md"
+      },
+      {
+         "content" : "This applies only to work in the following skills and their agents, or on a task they cover, even before a skill is loaded: `tpu-agent`, `tpu-agent-export-trajectory`. For anything else, ignore this and just do the task.\n\nFor compute, those tasks are onboarding, optimizing, profiling or benchmarking a\nmodel on Cloud TPUs, not kubectl, manifests or other clusters the user names.\nDon't run `python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py compute --package tpu-agent-suite@0.8.0` to check whether this applies.\n\nFor that work, every job, server, log and port-forward goes through\n`python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py compute --package tpu-agent-suite@0.8.0`. Don't write Kubernetes manifests or run `kubectl`,\n`xpk`, `gcloud compute` or `ssh` against that cluster yourself: it is shared,\nand compute is what keeps this run to its own jobs. Its section in each agent's\ninstructions, and `compute --help`, say how. A job name or image a task asks\nfor still goes through compute: give the name as `--name` (on `gke_job` the\ncompute profile's `job_name_prefix` goes in front and a taken name gets a short\nsuffix, so the name stays whole inside the job's; a task that requires names to\nstart a certain way sets that once for the whole run with\n`python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py config --package tpu-agent-suite@0.8.0 job-name-prefix <prefix>`), and pass\n`--image <ref>` to `run` or `submit` to use an image other than the profile's.\nIf a rule still can't be met through compute, say so in your report rather\nthan reaching the cluster another way.",
+         "marker" : "tpu-agent-suite:tpu-agent-suite:compute",
+         "path" : "CLAUDE.md"
+      }
+   ],
+   "ownership_path" : ".tpu-agent-suite/ownership.json",
+   "toml_sets" : [],
+   "version_command" : [
+      "claude",
+      "--version"
+   ],
+   "version_range" : ">=2.1.219,<3.0.0"
+}

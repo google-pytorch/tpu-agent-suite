@@ -1,0 +1,477 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "golden-config-selection.json",
+  "title": "Golden Config Selection",
+  "description": "What `golden_configs.py select` writes (preflight Step 2b's <inference_work>/golden_config.json), one shape per `match`.",
+  "type": "object",
+  "oneOf": [
+    {
+      "description": "A config on this slice's devices and hosts, on its own image.",
+      "additionalProperties": false,
+      "required": [
+        "match",
+        "model",
+        "skipped",
+        "config_id",
+        "page",
+        "picked_by",
+        "recommended_for",
+        "basis",
+        "basis_detail",
+        "candidates",
+        "caveats",
+        "runnable_as_written",
+        "env_carries_over",
+        "deployment"
+      ],
+      "properties": {
+        "match": {
+          "const": "exact"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Configs left out, each with why."
+        },
+        "config_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "page": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The golden-config-<model> page; `index.py get <page>`."
+        },
+        "picked_by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recommended_for": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "default",
+              "throughput",
+              "latency"
+            ]
+          }
+        },
+        "basis": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "source-designated",
+            "same-commit-ranking",
+            "only-option",
+            null
+          ]
+        },
+        "basis_detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "caveats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "runnable_as_written": {
+          "type": "string",
+          "enum": [
+            "yes",
+            "partial",
+            "no"
+          ]
+        },
+        "env_carries_over": {
+          "const": true,
+          "description": "The deployment's env is to be applied in full on either match; files without it predate that."
+        },
+        "deployment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "image",
+            "image_digest",
+            "image_ref",
+            "engine_args",
+            "env"
+          ],
+          "properties": {
+            "image": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The config's image."
+            },
+            "image_digest": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "image_ref": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The image pinned to its digest; null without one."
+            },
+            "engine_args": {
+              "type": "object",
+              "additionalProperties": {},
+              "description": "The config's engine arguments, keyed by vLLM's argument names."
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "description": "A config on this slice, run on another image: its env carries over in full, as on its own image.",
+      "additionalProperties": false,
+      "required": [
+        "match",
+        "model",
+        "skipped",
+        "config_id",
+        "page",
+        "picked_by",
+        "recommended_for",
+        "basis",
+        "basis_detail",
+        "candidates",
+        "caveats",
+        "runnable_as_written",
+        "env_carries_over",
+        "deployment"
+      ],
+      "properties": {
+        "match": {
+          "const": "different_image"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Configs left out, each with why."
+        },
+        "config_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "page": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The golden-config-<model> page; `index.py get <page>`."
+        },
+        "picked_by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recommended_for": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "default",
+              "throughput",
+              "latency"
+            ]
+          }
+        },
+        "basis": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "source-designated",
+            "same-commit-ranking",
+            "only-option",
+            null
+          ]
+        },
+        "basis_detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "caveats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "runnable_as_written": {
+          "type": "string",
+          "enum": [
+            "yes",
+            "partial",
+            "no"
+          ]
+        },
+        "env_carries_over": {
+          "const": true,
+          "description": "The deployment's env is to be applied in full on either match; files without it predate that."
+        },
+        "deployment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "image",
+            "image_digest",
+            "image_ref",
+            "engine_args",
+            "env"
+          ],
+          "properties": {
+            "image": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The image the deployment runs on."
+            },
+            "image_digest": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "image_ref": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The image pinned to its digest; null without one."
+            },
+            "engine_args": {
+              "type": "object",
+              "additionalProperties": {},
+              "description": "The config's engine arguments, keyed by vLLM's argument names."
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "description": "A config for another slice of the same chip: only its TP carries over.",
+      "additionalProperties": false,
+      "required": [
+        "match",
+        "model",
+        "skipped",
+        "config_id",
+        "page",
+        "picked_by",
+        "recommended_for",
+        "basis",
+        "basis_detail",
+        "candidates",
+        "reason",
+        "deployment"
+      ],
+      "properties": {
+        "match": {
+          "const": "compatible"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Configs left out, each with why."
+        },
+        "config_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "page": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The golden-config-<model> page; `index.py get <page>`."
+        },
+        "picked_by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recommended_for": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "default",
+              "throughput",
+              "latency"
+            ]
+          }
+        },
+        "basis": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "source-designated",
+            "same-commit-ranking",
+            "only-option",
+            null
+          ]
+        },
+        "basis_detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "deployment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "engine_args"
+          ],
+          "properties": {
+            "engine_args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "tensor_parallel_size"
+              ],
+              "properties": {
+                "tensor_parallel_size": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "description": "No golden config applies.",
+      "additionalProperties": false,
+      "required": [
+        "match",
+        "model",
+        "skipped",
+        "reason"
+      ],
+      "properties": {
+        "match": {
+          "const": "none"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Configs left out, each with why."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "match": "compatible",
+      "model": "org/Toy-8B",
+      "skipped": [],
+      "config_id": "toy-tpu7x4-vtt-tp2dp4",
+      "page": "golden-config-toy",
+      "picked_by": "recommended default",
+      "recommended_for": [
+        "default"
+      ],
+      "basis": "only-option",
+      "basis_detail": "The only config for this slice.",
+      "candidates": [
+        "toy-tpu7x4-vtt-tp2dp4"
+      ],
+      "reason": "toy-tpu7x4-vtt-tp2dp4 is for 2x2x1 (8 devices); only its TP carries over",
+      "deployment": {
+        "engine_args": {
+          "tensor_parallel_size": 2
+        }
+      }
+    },
+    {
+      "match": "none",
+      "model": "org/Toy-8B",
+      "skipped": [],
+      "reason": "no full vllm-torchtpu config for org/Toy-8B on v6e with 8 devices"
+    }
+  ]
+}
