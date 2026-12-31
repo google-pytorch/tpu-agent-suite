@@ -1,0 +1,259 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Canonical Event Mappings",
+  "description": "Explicit per-harness hook event mappings and identifiers.",
+  "events": {
+    "PreToolUse": {
+      "canonical_name": "PreToolUse",
+      "harnesses": {
+        "claude-code": {
+          "event_name": "PreToolUse",
+          "fields": {
+            "tool": ["tool_name"],
+            "args": ["tool_input"],
+            "session_id": ["session_id"],
+            "caller": ["agent_type"]
+          }
+        },
+        "antigravity": {
+          "event_name": "PreToolUse",
+          "fields": {
+            "tool": ["toolCall.name", "name"],
+            "args": ["toolCall.args", "args"],
+            "session_id": ["conversationId"],
+            "caller": ["agentName"]
+          }
+        },
+        "codex": {
+          "event_name": "PreToolUse",
+          "fields": {
+            "tool": ["tool_name"],
+            "args": ["tool_input"],
+            "session_id": ["session_id"],
+            "caller": ["agent_type"]
+          }
+        }
+      }
+    },
+    "PostToolUse": {
+      "canonical_name": "PostToolUse",
+      "harnesses": {
+        "claude-code": {
+          "event_name": "PostToolUse",
+          "fields": {
+            "tool": ["tool_name"],
+            "args": ["tool_input"],
+            "output": ["tool_response", "tool_output", "tool_result"],
+            "session_id": ["session_id"],
+            "error": []
+          }
+        },
+        "antigravity": {
+          "event_name": "PostToolUse",
+          "fields": {
+            "tool": ["toolCall.name", "name"],
+            "args": ["toolCall.args", "args"],
+            "output": ["result", "toolOutput"],
+            "session_id": ["conversationId"],
+            "error": ["error"]
+          }
+        },
+        "codex": {
+          "event_name": "PostToolUse",
+          "fields": {
+            "tool": ["tool_name"],
+            "args": ["tool_input"],
+            "output": ["tool_response"],
+            "session_id": ["session_id"],
+            "error": ["tool_response.isError"]
+          }
+        }
+      }
+    },
+    "SubagentStop": {
+      "canonical_name": "SubagentStop",
+      "harnesses": {
+        "claude-code": {
+          "event_name": "SubagentStop",
+          "fields": {
+            "subagent": ["agent_type"],
+            "output": ["last_assistant_message"],
+            "stop_reason": ["stop_reason"],
+            "session_id": ["session_id"],
+            "agent_id": ["agent_id"],
+            "transcript_path": ["agent_transcript_path"],
+            "prompt_id": ["prompt_id"],
+            "permission_mode": ["permission_mode"],
+            "container": ["tool_input"]
+          },
+          "handback": {
+            "event_name": "PreToolUse",
+            "matcher": "SubagentHandback",
+            "transcript_prompt_id": "promptId",
+            "transcript_offer": {
+              "flag": "isMeta",
+              "text": "delivered through SubagentHandback"
+            },
+            "requires_mode": "auto",
+            "fields": {
+              "subagent": ["agent_type"],
+              "output": ["tool_input.message"],
+              "session_id": ["session_id"]
+            }
+          },
+          "idle": {
+            "source": "ledger",
+            "agent_id": ["agent_id"],
+            "agent_type": ["agent_type"],
+            "live_tasks": "background_tasks",
+            "live_statuses": ["running"],
+            "launches": {
+              "delegate": {
+                "requested": "tool_input.run_in_background",
+                "requires": {"tool_response.status": "async_launched"},
+                "task_id": "tool_response.agentId",
+                "task_type": "subagent"
+              },
+              "shell": {
+                "task_id": "tool_response.backgroundTaskId",
+                "task_type": "shell"
+              }
+            }
+          }
+        },
+        "antigravity": {
+          "event_name": "Stop",
+          "fields": {
+            "subagent": ["typeName", "role"],
+            "output": ["finalModelOutput", "toolOutput"],
+            "stop_reason": ["terminationReason"],
+            "fully_idle": ["fullyIdle"],
+            "session_id": ["conversationId"],
+            "transcript_path": ["transcriptPath"],
+            "container": ["toolCall"]
+          }
+        },
+        "codex": {
+          "event_name": "SubagentStop",
+          "fields": {
+            "subagent": ["agent_type"],
+            "output": ["last_assistant_message"],
+            "session_id": ["session_id"],
+            "transcript_path": ["agent_transcript_path"],
+            "container": []
+          }
+        }
+      }
+    },
+    "SubagentStart": {
+      "canonical_name": "SubagentStart",
+      "harnesses": {
+        "codex": {
+          "event_name": "SubagentStart",
+          "fields": {
+            "subagent": ["agent_type"],
+            "agent_id": ["agent_id"],
+            "session_id": ["session_id"]
+          }
+        }
+      }
+    },
+    "SessionStart": {
+      "canonical_name": "SessionStart",
+      "harnesses": {
+        "claude-code": {
+          "event_name": "SessionStart",
+          "fields": {
+            "session_id": ["session_id"],
+            "source": ["source"],
+            "cwd": ["cwd"],
+            "transcript_path": ["transcript_path"]
+          }
+        },
+        "antigravity": {
+          "event_name": "PreInvocation",
+          "fields": {
+            "session_id": ["conversationId"],
+            "source": ["source"],
+            "cwd": ["workspacePaths"],
+            "transcript_path": ["transcriptPath"],
+            "invocation_num": ["invocationNum"],
+            "initial_num_steps": ["initialNumSteps"]
+          }
+        },
+        "codex": {
+          "event_name": "SessionStart",
+          "fields": {
+            "session_id": ["session_id"],
+            "source": ["source"],
+            "cwd": ["cwd"],
+            "transcript_path": ["transcript_path"]
+          }
+        }
+      }
+    },
+    "Stop": {
+      "canonical_name": "Stop",
+      "harnesses": {
+        "claude-code": {
+          "event_name": "Stop",
+          "fields": {
+            "stop_reason": ["stop_reason", "reason"],
+            "error": ["error"],
+            "session_id": ["session_id"],
+            "transcript_path": ["transcript_path"]
+          }
+        },
+        "antigravity": {
+          "event_name": "Stop",
+          "fields": {
+            "stop_reason": ["terminationReason"],
+            "error": ["error"],
+            "execution_num": ["executionNum"],
+            "fully_idle": ["fullyIdle"],
+            "conversation_id": ["conversationId"],
+            "session_id": ["conversationId"],
+            "transcript_path": ["transcriptPath"]
+          }
+        },
+        "codex": {
+          "event_name": "Stop",
+          "fields": {
+            "session_id": ["session_id"],
+            "transcript_path": ["transcript_path"]
+          }
+        }
+      }
+    },
+    "SessionEnd": {
+      "canonical_name": "SessionEnd",
+      "harnesses": {
+        "claude-code": {
+          "event_name": "SessionEnd",
+          "fields": {
+            "session_id": ["session_id"],
+            "stop_reason": ["reason", "stop_reason"],
+            "transcript_path": ["transcript_path"]
+          }
+        },
+        "antigravity": {
+          "event_name": "Stop",
+          "fields": {
+            "session_id": ["conversationId"],
+            "stop_reason": ["terminationReason"],
+            "fully_idle": ["fullyIdle"],
+            "conversation_id": ["conversationId"],
+            "transcript_path": ["transcriptPath"]
+          }
+        },
+        "codex": {
+          "event_name": "SessionEnd",
+          "fields": {
+            "session_id": ["session_id", "conversation_id"],
+            "stop_reason": ["stop_reason", "reason"]
+          }
+        }
+      }
+    }
+  }
+}

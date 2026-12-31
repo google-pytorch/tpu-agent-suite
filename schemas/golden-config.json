@@ -1,0 +1,366 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "golden-config.json",
+  "title": "Golden Config",
+  "description": "One config block on a golden-config-<model> knowledge-base page: the fenced yaml block with `id` and `slice`. golden_configs.py check validates every block against this schema, then checks the rules that span fields (topology vs chips, devices per chip, a full config's image/required/tunable and Run-it block, a partial config's `missing`, a non-runnable config's `reason`, a third-party source's url and retrieved date). golden_configs.py select reads `hf_id`, `slice`, `backend`, `completeness`, `image`, `image_digest`, `required`, `tunable`, `recommended_for`, `recommended_workloads`, `basis`, `basis_detail`, `verification_state`, `source.kind`, `measurement_caveats` and `runnable_as_written`. Dates are compared as ISO strings.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "slice",
+    "backend",
+    "completeness",
+    "source",
+    "runnable_as_written",
+    "verification_state"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.-]*$",
+      "description": "Unique on its page; select reports it as config_id."
+    },
+    "hf_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The checkpoint this config serves, when it differs from the page's model.hf_id."
+    },
+    "slice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chip_gen",
+        "topology",
+        "chips",
+        "devices",
+        "hosts"
+      ],
+      "properties": {
+        "chip_gen": {
+          "type": "string",
+          "enum": [
+            "tpu7x",
+            "v6e",
+            "v5e",
+            "v5p"
+          ]
+        },
+        "topology": {
+          "type": "string",
+          "pattern": "^[0-9]+(x[0-9]+)*$"
+        },
+        "chips": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "devices": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "JAX devices: chips times devices per chip."
+        },
+        "hosts": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "description": "The TPU slice the config was measured on."
+    },
+    "backend": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The serving stack, e.g. vllm-torchtpu, tpu-inference, sglang-jax. Only vllm-torchtpu and tpu-inference configs can be full."
+    },
+    "scope": {
+      "description": "Optional. What the config is about, so an evaluation can remove it: a tag in the shape of kb-scope.json, which check validates with catalog.scope_errors. Its model_family, when set, is the page's model.family. It never reaches the Run-it command or select's output."
+    },
+    "completeness": {
+      "type": "string",
+      "enum": [
+        "full",
+        "partial"
+      ],
+      "description": "full: image, every arg and env, and the workload are known, so the page renders a Run-it block. partial: only what the source gives, with the rest in `missing`."
+    },
+    "image": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Container image the config runs on (repo:tag)."
+    },
+    "image_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "The image's digest, when the source pins one."
+    },
+    "required": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "quantization": {
+          "type": "string",
+          "minLength": 1
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Other serve flags, one token or `--flag value` per item."
+        }
+      },
+      "description": "Settings the config cannot run without. Values are raw, not shell-quoted."
+    },
+    "tunable": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tp": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "dp": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ep": {
+          "type": "boolean"
+        },
+        "api_server_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kv_cache_dtype": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attention_backend": {
+          "type": "string",
+          "minLength": 1
+        },
+        "max_model_len": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_num_batched_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_num_seqs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "gpu_memory_utilization": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "async_scheduling": {
+          "type": "boolean"
+        },
+        "prefix_caching": {
+          "type": "boolean"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "description": "Settings a deployment may change; each maps to one `vllm serve` flag. Other flags go in `args`."
+    },
+    "runnable_as_written": {
+      "type": "string",
+      "enum": [
+        "yes",
+        "partial",
+        "no"
+      ],
+      "description": "Whether the config runs as written today; anything but yes needs `reason`."
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "verification_state": {
+      "type": "string",
+      "enum": [
+        "source-checked",
+        "reproduced"
+      ]
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      },
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "published-recipe",
+            "ci-baseline",
+            "third-party-benchmark",
+            "suite-measurement"
+          ]
+        }
+      },
+      "description": "Where the settings and numbers come from. kind, plus repo and sha (or url and retrieved for a third-party benchmark); the other keys name files and commits in that source. Every value is a string: quote a sha or date YAML would read as a number."
+    },
+    "measurement_caveats": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "What a partial config's source does not give."
+    },
+    "needs_validation": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "recommended_for": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "default",
+          "throughput",
+          "latency"
+        ]
+      },
+      "description": "A non-empty list needs basis and basis_detail. At most one default per checkpoint, slice and backend; throughput and latency may repeat when each config names its recommended_workloads."
+    },
+    "basis": {
+      "type": "string",
+      "enum": [
+        "source-designated",
+        "same-commit-ranking",
+        "only-option"
+      ]
+    },
+    "basis_detail": {
+      "type": "string",
+      "minLength": 1
+    },
+    "recommended_workloads": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "concurrency"
+        ],
+        "properties": {
+          "isl": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "osl": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "dataset": {
+            "type": "string",
+            "minLength": 1
+          },
+          "concurrency": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
+      "description": "The workloads a throughput or latency recommendation is for. An absent isl or osl matches any."
+    }
+  },
+  "examples": [
+    {
+      "id": "toy-tpu7x4-vtt-tp2dp4",
+      "slice": {
+        "chip_gen": "tpu7x",
+        "topology": "2x2x1",
+        "chips": 4,
+        "devices": 8,
+        "hosts": 1
+      },
+      "backend": "vllm-torchtpu",
+      "completeness": "full",
+      "image": "vllm/vllm-torchtpu:v0.33.0",
+      "required": {
+        "env": {
+          "A": "1"
+        },
+        "args": [
+          "--block-size 256"
+        ]
+      },
+      "tunable": {
+        "tp": 2,
+        "dp": 4,
+        "max_num_seqs": 64
+      },
+      "runnable_as_written": "yes",
+      "verification_state": "source-checked",
+      "source": {
+        "kind": "ci-baseline",
+        "repo": "org/repo",
+        "sha": "deadbee"
+      },
+      "recommended_for": [
+        "default"
+      ],
+      "basis": "only-option",
+      "basis_detail": "The only config for this slice."
+    },
+    {
+      "id": "toy-v6e8-sgljax-tp8",
+      "slice": {
+        "chip_gen": "v6e",
+        "topology": "2x4",
+        "chips": 8,
+        "devices": 8,
+        "hosts": 1
+      },
+      "backend": "sglang-jax",
+      "completeness": "partial",
+      "missing": [
+        "image",
+        "env"
+      ],
+      "runnable_as_written": "partial",
+      "reason": "The source names no image.",
+      "verification_state": "source-checked",
+      "source": {
+        "kind": "third-party-benchmark",
+        "url": "https://example.com/run/1",
+        "retrieved": "2026-11-24"
+      }
+    }
+  ]
+}

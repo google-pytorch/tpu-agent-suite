@@ -1,0 +1,24 @@
+{
+   "author" : {
+      "name" : "Accelerator Agents Team"
+   },
+   "description" : "TPU agent suite package for onboarding, optimizing, profiling, and benchmarking PyTorch models on Cloud TPUs.",
+   "hooks" : "./.codex-plugin/hooks.json",
+   "interface" : {
+      "capabilities" : [
+         "Interactive",
+         "Write"
+      ],
+      "category" : "Productivity",
+      "defaultPrompt" : [
+         "Benchmark Hugging Face models on Cloud TPU and report achieved utilisation."
+      ],
+      "developerName" : "Accelerator Agents Team",
+      "displayName" : "TPU agent suite",
+      "longDescription" : "TPU agent suite package for onboarding, optimizing, profiling, and benchmarking PyTorch models on Cloud TPUs.",
+      "shortDescription" : "TPU agent suite package for onboarding, optimizing, profiling, and benchmarking "
+   },
+   "name" : "tpu-agent-suite",
+   "skills" : "./skills/",
+   "version" : "0.8.0"
+}

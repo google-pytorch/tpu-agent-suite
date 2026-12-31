@@ -1,0 +1,13 @@
+torch>=2.11.0,<2.14
+libtpu>=0.0.44
+jax>=0.10.2
+transformers>=4.40.0
+diffusers>=0.28.0
+tpu-info>=0.7.1
+pandas>=2.0.0
+pytest>=8.0.0
+google-cloud-storage>=2.10.0
+fastapi>=0.100.0
+pydantic>=2.0.0
+uvicorn>=0.20.0
+ml_dtypes>=0.5.0

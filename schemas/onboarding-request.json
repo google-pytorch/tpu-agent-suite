@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TPU Onboarding Request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "prompt",
+    "accelerator_type"
+  ],
+  "properties": {
+    "prompt": {
+      "type": "string",
+      "description": "The user's onboarding request in natural language."
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "accelerator_type": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The TPU type the onboarding targets: the accelerator label from tpu-agent's one `compute inspect` (`accelerator`, else `details.accelerator_type` or `details.tpu_accelerator`), e.g. tpu7x or tpu-v6e-slice, not the slice shape, which `job_chips` and `job_hosts` give. Onboarding compares generations, so tpu7x and v7x match. Required: when the probe finds none, tpu-agent asks the user rather than guessing from a profile, VM or cluster name."
+    },
+    "job_chips": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Chips one deployment gets, the whole slice across every host, from the same `compute inspect`: `details.job_chips`, else the top-level `chips` (one host). Onboarding sizes devices from it instead of the profile, whose `tpu_chips` is one host's on a multi-host gke_job slice. Omit when inspect reported none."
+    },
+    "job_hosts": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Hosts that slice spans, from the same `compute inspect`: `details.job_hosts`, else 1. Onboarding passes it to the engine compatibility check as `--hosts`. Omit with `job_chips`."
+    },
+    "model": {
+      "type": "object",
+      "description": "Optional hint: target model specification (HF hub ID or local path).",
+      "additionalProperties": false,
+      "properties": {
+        "model_id": {
+          "type": "string",
+          "description": "Hugging Face model repository ID."
+        },
+        "local_path": {
+          "type": "string",
+          "description": "Local checkpoint path if onboarding private weights."
+        },
+        "task": {
+          "type": "string",
+          "description": "Target pipeline tag or model architecture task."
+        }
+      }
+    },
+    "mode": {
+      "enum": [
+        "benchmark",
+        "inference",
+        "both",
+        "candidate"
+      ],
+      "description": "Optional. Omit only when tpu-agent could not resolve the user's intent; tpu-model-onboarding cannot ask, so an unset mode is a question its caller still owes. `candidate` is set only by tpu-agent's sharding round: serve and benchmark a serving candidate tpu-diagnostics proposed, the way the baseline was, and compare the two (tpu-model-onboarding's Measuring a serving candidate)."
+    },
+    "compute_target": {
+      "type": "string",
+      "description": "Optional compute runtime target (e.g. local, tpu-vm, gke-job)."
+    },
+    "servers": {
+      "type": "array",
+      "description": "Optional: servers an earlier onboarding in this session left serving, each copied verbatim from that onboarding's result. A sweep of several shapes may measure on one whose deployments_json and launch_recipe files have the same contents as this deployment's, beside its own servers; it never cancels one.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "job_id",
+          "profile",
+          "deployments_json",
+          "launch_recipe"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "The serving job's id."
+          },
+          "profile": {
+            "type": "string",
+            "description": "compute_profile from that result: the compute profile the server runs under."
+          },
+          "deployments_json": {
+            "type": "string",
+            "description": "output_files.deployments_json from the result that launched it."
+          },
+          "launch_recipe": {
+            "type": "string",
+            "description": "output_files.launch_recipe from the result that launched it."
+          }
+        }
+      }
+    },
+    "handback": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "description": "Wakes an onboarding that returned serve_pending, sent with that onboarding's run_id so its prepared deployment is already under its work directory. It carries what the serving that ran elsewhere produced, as onboarding's own files: the verification report, the server left running, the benchmark. A failure is a launch onboarding fixes the recipe for and prepares again; run_here is for a deployment nothing else could serve, which onboarding then deploys itself.",
+      "properties": {
+        "run_here": {
+          "type": "boolean",
+          "description": "true: no specialist could serve it; deploy, verify and benchmark here (Steps 3 to 5c)."
+        },
+        "verification": {
+          "type": "string",
+          "description": "Path to the endpoint check's report (verify_inference.py) for the verified server."
+        },
+        "server": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "job_id",
+            "profile"
+          ],
+          "description": "The server left running, in serving mode.",
+          "properties": {
+            "job_id": {
+              "type": "string"
+            },
+            "profile": {
+              "type": "string",
+              "description": "The compute profile it runs under."
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "The port it serves on, for Step 6's endpoint."
+            }
+          }
+        },
+        "bench_request": {
+          "type": "string",
+          "description": "Path to the bench_request.json the benchmark ran from (schemas/bench-request.json)."
+        },
+        "results_json": {
+          "type": "string",
+          "description": "Path to the benchmark's summary.json (a sweep's merged one)."
+        },
+        "benchmark_report": {
+          "type": "string",
+          "description": "Path to the benchmark's report markdown, when it wrote one."
+        },
+        "failure": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reason"
+          ],
+          "description": "The launch failed: why, and its logs.",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "logs": {
+              "type": "string",
+              "description": "Path to the failed server's saved logs."
+            }
+          }
+        }
+      }
+    },
+    "checkpoint_bucket": {
+      "type": "string",
+      "pattern": "^gs://",
+      "description": "Optional gs:// bucket for shared checkpoints: onboarding stages a Hugging Face model or local checkpoint directory there once (stage_checkpoint.py) and every job reads it from GCS instead of the Hub. On gke_job the pods must be able to read it (a pod_service_account, or the profile's own staging_bucket); otherwise, and by default, onboarding stages into the profile's staging_bucket."
+    }
+  },
+  "examples": [
+    {
+      "prompt": "Benchmark meta-llama/Llama-3.1-8B-Instruct on TPU against CPU.",
+      "run_id": "20260923T120000Z-000000000000",
+      "accelerator_type": "tpu7x",
+      "model": {
+        "model_id": "meta-llama/Llama-3.1-8B-Instruct",
+        "task": "text-generation"
+      },
+      "mode": "benchmark",
+      "compute_target": "tpu-vm"
+    },
+    {
+      "prompt": "Measure serving candidate m-tp2xdp4 against the baseline: serve /workspace/tpu-sharding/changes/m-tp2xdp4/deployments.json, benchmark it with the baseline's bench_request at the baseline's points, and compare with the baseline summaries /workspace/bench/baseline_summary.json. Candidates: /workspace/tpu-sharding/candidates.json.",
+      "run_id": "20260923T120000Z-000000000000",
+      "model": {
+        "model_id": "google/gemma-4-31B-it"
+      },
+      "accelerator_type": "tpu7x",
+      "mode": "candidate"
+    },
+    {
+      "prompt": "Onboard Qwen/Qwen3.8-27B to vLLM on TPU and benchmark it.",
+      "run_id": "20260921T120000Z-abcdef012345",
+      "accelerator_type": "tpu7x",
+      "mode": "inference",
+      "handback": {
+        "verification": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-serving-bench/onboard/baseline/verification.json",
+        "bench_request": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-serving-bench/onboard/baseline/bench_request.json",
+        "results_json": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-serving-bench/onboard/baseline/sweep/serving_bench/summary.json",
+        "benchmark_report": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-serving-bench/onboard/REPORT.md"
+      }
+    }
+  ]
+}

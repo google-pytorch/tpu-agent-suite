@@ -1,0 +1,813 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "tpu-serving-bench Request",
+  "description": "Input payload for the tpu-serving-bench agent: start, measure or stop inference servers of one model across compute backends, each arm carrying an optional container image (required and digest-pinned for `plugin` or `candidate_id` arms and multi-arm comparisons; tag allowed for single-arm onboarding; omitted when `isolated_container_jobs` is `false`) and an optional vllm_torchtpu change: a campaign-repo ref (`plugin`), registry patches (`patches`), or a Hillclimber `candidate_id`. `bench` measures each arm (parallel serving sweep when `supports_parallel_sweep` is `true`, or single-server port-forward bench when `slot_mode` is `\"single\"`) and compares it with the baseline arm; `serve` starts one server per arm, verifies it and leaves it running; `eval` scores mmlu_pro on the stack arm, against a recorded baseline or the baseline arm, under the benchmark's server command, and applies the fixed 1.5pp gate; `stop` cancels servers it started. The agent writes a bench request back as serving_bench_request.json with `hardware` and `plan` filled on pool backends (or `compute_profile` on single-target backends), so a later stage can re-send that file to rerun the identical measurement.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "run_id",
+    "action",
+    "engine",
+    "label"
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "arms",
+        "bench_request"
+      ],
+      "description": "bench or serve from an earlier benchmark's record"
+    },
+    {
+      "required": [
+        "arms",
+        "deployment"
+      ],
+      "description": "bench with client_args, or serve"
+    },
+    {
+      "required": [
+        "arms",
+        "vllm_server_cmd",
+        "config",
+        "limit"
+      ],
+      "description": "eval"
+    },
+    {
+      "required": [
+        "servers"
+      ],
+      "description": "stop"
+    }
+  ],
+  "dependentRequired": {
+    "config": [
+      "vllm_server_cmd",
+      "limit"
+    ],
+    "limit": [
+      "vllm_server_cmd",
+      "config"
+    ],
+    "vllm_server_cmd": [
+      "config",
+      "limit"
+    ],
+    "baseline": [
+      "vllm_server_cmd",
+      "config",
+      "limit"
+    ]
+  },
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "description": "The caller's run; slots are booked in it."
+    },
+    "action": {
+      "enum": [
+        "bench",
+        "serve",
+        "eval",
+        "stop"
+      ],
+      "description": "'bench': one serving sweep per arm, compared with the baseline arm. 'serve': one server per arm, verified and left running. 'eval': mmlu_pro on the stack arm under `vllm_server_cmd`, gated at 1.5pp against the baseline. 'stop': cancel `servers` and free their slots."
+    },
+    "engine": {
+      "enum": [
+        "vllm"
+      ],
+      "description": "The inference engine the servers run. Values are added as engines gain support (e.g. sglang); a FastAPI recipe is not an engine here."
+    },
+    "label": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]+$",
+      "description": "Names this request in job names, slot holders and its output directory, e.g. `e2e`. Unique per run."
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The Hugging Face id (or gs:// checkpoint folder) the servers load; also the client's --model and --tokenizer. Required by bench, serve and eval; eval serves it as --served-model-name."
+    },
+    "tpu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accelerator_type"
+      ],
+      "description": "The TPU each server runs on. Required by bench, serve and eval.",
+      "properties": {
+        "accelerator_type": {
+          "type": "string",
+          "pattern": "^\\S+-\\d+$",
+          "description": "Generation and chip count, e.g. tpu7x-8."
+        },
+        "topology": {
+          "type": "string",
+          "pattern": "^\\d+(x\\d+)*$",
+          "description": "Slice topology (e.g. 2x2x2) when declared by the compute profile; omit when unknown."
+        }
+      }
+    },
+    "hardware": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The tpu_slots.py hardware key every server books on pool backends (`slot_mode == \"pool\"`; optional sanity check on single-target backends where `compute_profile` selects the slot). Absent on a pool backend: the first arm's sweep picks the session's one kind and later arms are pinned to it; with several keys already listed on that backend, invalid_input."
+    },
+    "compute_profile": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "description": "bench and serve (single-target / stateful backends only, `slot_mode == \"single\"`, e.g. `gce_tpu_vm`, `gke_pod`, `local`): the compute profile to pin slot claims to, since single-target machines are not interchangeable by hardware key. Omit on pool backends (`slot_mode == \"pool\"`, e.g. `gke_job`), where `hardware` selects the slot pool instead, and on `eval` and `stop`. Absent on a single-target backend: uses the run's active profile (`config show --json`). Filled in Route B's replay `serving_bench_request.json` so replays target the same machine."
+    },
+    "arms": {
+      "type": "array",
+      "minItems": 1,
+      "description": "bench, serve and eval: the servers to run, each with an optional container image (required and digest-pinned for `plugin` and `candidate_id` arms, and digest-pinned on every arm when there are two or more container arms; omitted when `isolated_container_jobs` is `false`) and optional plugin ref, registry patches, or Hillclimber `candidate_id`. A bench marks exactly one `baseline: true`; the others are compared with it. An eval has the baseline and the stack, the stack alone (with a recorded baseline or `baseline` object), or the baseline alone to record one.",
+      "oneOf": [
+        {
+          "items": {
+            "required": [
+              "image"
+            ],
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "string",
+                "pattern": "@sha256:[0-9a-f]+$"
+              }
+            }
+          },
+          "description": "Every arm carries a digest-pinned image. The `additionalProperties: {}` in these branches lets an arm's other keys through; without it the branch rejects them and never matches."
+        },
+        {
+          "items": {
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "null"
+              }
+            }
+          },
+          "description": "Every arm omits `image` (single-target backends with `isolated_container_jobs: false`). Outer `items.properties.image` requires `string`, so `type: \"null\"` matches if and only if `image` is absent on every arm."
+        },
+        {
+          "minItems": 1,
+          "items": {
+            "required": [
+              "image"
+            ],
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "string",
+                "pattern": "^(?!.*@sha256:[0-9a-f]+$)"
+              }
+            }
+          },
+          "description": "Every arm on an image named by tag: accepted for one arm alone, which is compared with nothing."
+        },
+        {
+          "minItems": 2,
+          "items": {
+            "required": [
+              "image"
+            ],
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "string",
+                "pattern": "^(?!.*@sha256:[0-9a-f]+$)"
+              }
+            }
+          },
+          "description": "Two or more arms on tags: matches here too, so it is rejected. A tag can move between arms, and then they no longer run one image. Arms that mix a tag with a digest or with no image match no branch."
+        }
+      ],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label"
+        ],
+        "dependentRequired": {
+          "plugin": [
+            "image"
+          ],
+          "candidate_id": [
+            "image"
+          ]
+        },
+        "oneOf": [
+          { "description": "Zero or one of `plugin`, `patches`, or `candidate_id` (and `candidate_id` without `server_args`), with digest-pinned `image` for `plugin` and `candidate_id`." },
+          { "required": ["plugin", "patches"] },
+          { "required": ["plugin", "candidate_id"] },
+          { "required": ["patches", "candidate_id"] },
+          { "required": ["candidate_id", "server_args"] },
+          {
+            "required": [
+              "plugin",
+              "image"
+            ],
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "string",
+                "pattern": "^(?!.*@sha256:[0-9a-f]+$)"
+              }
+            },
+            "description": "`plugin` with a non-digest image: matches here too, so it is rejected. `additionalProperties: {}` lets the arm's other keys through; without it this branch never matches."
+          },
+          {
+            "required": [
+              "candidate_id",
+              "image"
+            ],
+            "additionalProperties": {},
+            "properties": {
+              "image": {
+                "type": "string",
+                "pattern": "^(?!.*@sha256:[0-9a-f]+$)"
+              }
+            },
+            "description": "`candidate_id` with a non-digest image: matches here too, so it is rejected."
+          }
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9-]+$"
+          },
+          "baseline": {
+            "type": "boolean",
+            "default": false
+          },
+          "image": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Container image when `isolated_container_jobs` is `true` (pin by `@sha256:` digest for `plugin` / `candidate_id` arms and multi-arm A/B comparisons; tag allowed for single-arm onboarding). Omit when `isolated_container_jobs` is `false`. Nothing is built."
+          },
+          "plugin": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "repo",
+              "base_sha",
+              "ref",
+              "sha",
+              "patch"
+            ],
+            "description": "The hill-climb's vllm_torchtpu change as a ref in its campaign repo, `base_sha` this image's plugin commit. Absent for the image as it ships, or with `patches`.",
+            "properties": {
+              "repo": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The campaign repo (references/common/plugin-git.md)."
+              },
+              "base_sha": {
+                "type": "string",
+                "pattern": "^(?![0-9a-f]{33}0{7}$)[0-9a-f]{40}$",
+                "description": "`base`: the image's own vllm_torchtpu commit. Copied from tpu-code-stack's result, never typed: a short sha padded with zeros is refused."
+              },
+              "ref": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The branch or tag measured, e.g. `stack`, `hyp/2-moe-gate`."
+              },
+              "sha": {
+                "type": "string",
+                "pattern": "^(?![0-9a-f]{33}0{7}$)[0-9a-f]{40}$",
+                "description": "The commit `ref` named when it was measured. Copied from tpu-code-stack's result, never typed: a short sha padded with zeros is refused."
+              },
+              "patch": {
+                "type": "string",
+                "minLength": 1,
+                "description": "`git diff base..sha` as plugin_source.py diff wrote it: the one patch the job applies, kept so the arm replays without the repo."
+              }
+            }
+          },
+          "patches": {
+            "type": "array",
+            "description": "vllm_patches registry files (.patch or .py), in apply order, for a caller with no campaign repo, e.g. the patches a verified deployment's recipe applied. Never with `plugin` or `candidate_id`.",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "candidate_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Hillclimber campaign candidate ID (`runtime hc candidate search --run-id <run_id> --id <cid> --diff-base initial`). Mutually exclusive with `plugin`, `patches`, and `server_args`."
+          },
+          "server_args": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Extra `vllm serve` flags for this arm's servers only, appended to the launch recipe's serve line (e.g. `--speculative-config`, a parallelism or quantization change). Arms without it run the recipe unchanged. Never with `candidate_id`."
+          }
+        }
+      }
+    },
+    "bench_request": {
+      "description": "An earlier benchmark's record (schemas/bench-request.json), as a path or embedded: its client_args are the workload and its server block the deployment.",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "required": [
+            "route",
+            "client_args",
+            "server",
+            "results_json"
+          ]
+        }
+      ]
+    },
+    "client_args": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "bench with `deployment`: serving_benchmark.py's flags as one client run takes them, without --base-url and --output-dir."
+    },
+    "deployment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "launch_recipe",
+        "port"
+      ],
+      "description": "How a server is started: the launch recipe and the files its submit ships. For vllm the recipe starts the server with `exec bash serve_vllm.sh <vllm serve args>`.",
+      "properties": {
+        "launch_recipe": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "deployments_json": {
+          "type": "string",
+          "minLength": 1
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Every other --input of the recipe's submit, LOCAL[:REMOTE]."
+        },
+        "interpreter": {
+          "type": "string",
+          "minLength": 1
+        },
+        "submit_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Other submit flags, verbatim, e.g. --shm-size-gb=128."
+        },
+        "max_model_len": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "shapes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^\\d+:\\d+$"
+      },
+      "description": "bench: only these isl:osl shapes of the workload's --isl-osl. Absent: every shape."
+    },
+    "points": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^\\d+:\\d+:\\d+$"
+      },
+      "description": "bench: a screening read of only these isl:osl:concurrency cells, on one plan for every arm. The workload's --isl-osl stays unchanged and the cells go to the client's --only-cells (serving_benchmark.py), which keeps each cell's seed from the full grid. A point whose shape or concurrency the workload lacks is invalid_input. Absent: every cell."
+    },
+    "prompts_per_concurrency": {
+      "type": "integer",
+      "minimum": 4,
+      "description": "bench: serving_benchmark.py --prompts-per-concurrency for every cell, in place of the workload's (10 when it sets none). A screening read uses 4."
+    },
+    "lane": {
+      "enum": [
+        "serving",
+        "code"
+      ],
+      "description": "bench and serve: slot lane passed to serving_sweep.py --role / tpu_slots.py claim --role. 'serving' leaves one slot free for code and kernel jobs on hardware keys with two or more slots; 'code' takes any free slot. Absent: no role cap."
+    },
+    "profile": {
+      "type": "boolean",
+      "default": true,
+      "description": "bench: capture each arm's server through tpu-diagnostics after its sweep."
+    },
+    "server_budget_s": {
+      "type": "number",
+      "minimum": 1,
+      "description": "bench: serving_sweep.py --server-budget-s, on a cluster that stops jobs after a fixed time."
+    },
+    "plan": {
+      "type": "string",
+      "minLength": 1,
+      "description": "bench: the sweep_plan.json every arm ran. Filled in the replay record; a caller leaves it out."
+    },
+    "vllm_server_cmd": {
+      "type": "string",
+      "minLength": 1,
+      "description": "eval: VLLM_SERVER_CMD, the server under test, as read back from the benchmark job it gates. Both arms are served under it."
+    },
+    "config": {
+      "type": "string",
+      "minLength": 1,
+      "description": "eval: config name in <model>-<quant>-<sharding> form. It selects the protocol and the recorded baseline."
+    },
+    "limit": {
+      "description": "eval: mmlu_pro --limit, per subject: 100 is the gate (n~1400); 'full' runs all 12,032 samples; anything smaller is a plumbing test.",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "const": "full"
+        }
+      ]
+    },
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "score",
+        "stderr",
+        "n",
+        "eval_cmd",
+        "source"
+      ],
+      "description": "eval: an mmlu_pro baseline the caller already holds, with the protocol that produced it. With it, the baseline arm is not run.",
+      "properties": {
+        "score": {
+          "type": "number"
+        },
+        "stderr": {
+          "type": "number",
+          "minimum": 0
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "eval_cmd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Job id or record path that measured it."
+        }
+      }
+    },
+    "servers": {
+      "type": "array",
+      "description": "stop: the servers to cancel, as a `serve` or `bench` result returned them.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "job_id",
+          "profile",
+          "port"
+        ],
+        "oneOf": [
+          { "description": "Zero or one of `plugin`, `patches`, or `candidate_id`." },
+          { "required": ["plugin", "patches"] },
+          { "required": ["plugin", "candidate_id"] },
+          { "required": ["patches", "candidate_id"] }
+        ],
+        "description": "A server this agent started.",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "profile": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The compute profile it runs under."
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "files_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Where serve_vllm.sh serves the profile directory; 8790 when absent."
+          },
+          "engine": {
+            "enum": [
+              "vllm"
+            ]
+          },
+          "image": {
+            "type": "string",
+            "minLength": 1
+          },
+          "plugin": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "repo",
+              "base_sha",
+              "ref",
+              "sha",
+              "patch"
+            ],
+            "description": "The plugin ref it serves; absent for the image as it ships.",
+            "properties": {
+              "repo": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The campaign repo (references/common/plugin-git.md)."
+              },
+              "base_sha": {
+                "type": "string",
+                "pattern": "^(?![0-9a-f]{33}0{7}$)[0-9a-f]{40}$",
+                "description": "`base`: the image's own vllm_torchtpu commit. Copied from tpu-code-stack's result, never typed: a short sha padded with zeros is refused."
+              },
+              "ref": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The branch or tag measured, e.g. `stack`, `hyp/2-moe-gate`."
+              },
+              "sha": {
+                "type": "string",
+                "pattern": "^(?![0-9a-f]{33}0{7}$)[0-9a-f]{40}$",
+                "description": "The commit `ref` named when it was measured. Copied from tpu-code-stack's result, never typed: a short sha padded with zeros is refused."
+              },
+              "patch": {
+                "type": "string",
+                "minLength": 1,
+                "description": "`git diff base..sha` as plugin_source.py diff wrote it: the one patch the job applies, kept so the arm replays without the repo."
+              }
+            }
+          },
+          "patches": {
+            "type": "array",
+            "description": "The registry patches it applied, in apply order.",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "candidate_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Hillclimber campaign candidate ID it serves; mutually exclusive with `plugin` and `patches`."
+          },
+          "deployments_json": {
+            "type": "string",
+            "minLength": 1
+          },
+          "launch_recipe": {
+            "type": "string",
+            "minLength": 1
+          },
+          "hardware": {
+            "type": "string",
+            "minLength": 1
+          },
+          "resource": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The slot it holds."
+          },
+          "holder": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The holder that slot is claimed under."
+          },
+          "sweep_dir": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The serving_sweep.py out-dir that started it; `cleanup` there cancels it."
+          },
+          "verification": {
+            "type": "string",
+            "minLength": 1,
+            "description": "serve: the endpoint check's report (verify_inference.py), carried through from the `serve` result; `stop` ignores it."
+          },
+          "start_time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional ISO-8601 timestamp when the server started serving."
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "run_id": "20260921T120000Z-abcdef012345",
+      "action": "bench",
+      "engine": "vllm",
+      "label": "e2e",
+      "model": "zai-org/GLM-5.2-FP8",
+      "tpu": {
+        "accelerator_type": "tpu7x-8",
+        "topology": "2x2x2"
+      },
+      "hardware": "tpu7x|2x2x1|8|<registry>/vllm-torchtpu@sha256:3f2a",
+      "arms": [
+        {
+          "label": "baseline",
+          "baseline": true,
+          "image": "<registry>/vllm-torchtpu@sha256:3f2a"
+        },
+        {
+          "label": "stack",
+          "image": "<registry>/vllm-torchtpu@sha256:3f2a",
+          "plugin": {
+            "repo": "./.work/GLM-5.2-FP8/hill-climb/j-58d59d77/plugin",
+            "base_sha": "9b1c4e7a2d5f8036a1b4c7d0e3f6a9b2c5d8e1f4",
+            "ref": "stack",
+            "sha": "c2d5e8f1a4b7c0d3e6f9a2b5c8d1e4f7a0b3c6d9",
+            "patch": "./.work/GLM-5.2-FP8/hill-climb/j-58d59d77/bench/e2e-stack.patch"
+          }
+        }
+      ],
+      "bench_request": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-model-onboarding/inference/bench_request.json",
+      "profile": true
+    },
+    {
+      "run_id": "20260921T120000Z-abcdef012345",
+      "action": "bench",
+      "engine": "vllm",
+      "label": "e2e",
+      "model": "zai-org/GLM-5.2-FP8",
+      "tpu": {
+        "accelerator_type": "tpu7x-8",
+        "topology": "2x2x2"
+      },
+      "hardware": "tpu7x|2x2x1|8|<registry>/vllm-torchtpu@sha256:3f2a",
+      "arms": [
+        {
+          "label": "baseline",
+          "baseline": true,
+          "image": "<registry>/vllm-torchtpu@sha256:3f2a"
+        },
+        {
+          "label": "stack",
+          "image": "<registry>/vllm-torchtpu@sha256:3f2a",
+          "plugin": {
+            "repo": "./.work/GLM-5.2-FP8/hill-climb/j-58d59d77/plugin",
+            "base_sha": "9b1c4e7a2d5f8036a1b4c7d0e3f6a9b2c5d8e1f4",
+            "ref": "stack",
+            "sha": "c2d5e8f1a4b7c0d3e6f9a2b5c8d1e4f7a0b3c6d9",
+            "patch": "./.work/GLM-5.2-FP8/hill-climb/j-58d59d77/bench/e2e-stack.patch"
+          }
+        }
+      ],
+      "bench_request": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-model-onboarding/inference/bench_request.json",
+      "profile": true,
+      "plan": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-serving-bench/e2e/baseline/sweep/sweep_plan.json"
+    },
+    {
+      "run_id": "20260921T120000Z-abcdef012345",
+      "action": "serve",
+      "engine": "vllm",
+      "label": "accuracy",
+      "model": "zai-org/GLM-5.2-FP8",
+      "tpu": {
+        "accelerator_type": "tpu7x-8",
+        "topology": "2x2x2"
+      },
+      "hardware": "tpu7x|2x2x1|8|<registry>/vllm-torchtpu@sha256:3f2a",
+      "arms": [
+        {
+          "label": "stack",
+          "image": "<registry>/vllm-torchtpu@sha256:3f2a",
+          "plugin": {
+            "repo": "./.work/GLM-5.2-FP8/hill-climb/j-58d59d77/plugin",
+            "base_sha": "9b1c4e7a2d5f8036a1b4c7d0e3f6a9b2c5d8e1f4",
+            "ref": "stack",
+            "sha": "c2d5e8f1a4b7c0d3e6f9a2b5c8d1e4f7a0b3c6d9",
+            "patch": "./.work/GLM-5.2-FP8/hill-climb/j-58d59d77/bench/accuracy-stack.patch"
+          }
+        }
+      ],
+      "deployment": {
+        "launch_recipe": "./.work/GLM-5.2-FP8/hill-climb/j-58d59d77/e2e/launch.sh",
+        "port": 8000,
+        "deployments_json": "./.work/GLM-5.2-FP8/hill-climb/j-58d59d77/e2e/deployments.json",
+        "interpreter": "bash",
+        "submit_args": [
+          "--shm-size-gb=128"
+        ]
+      }
+    },
+    {
+      "run_id": "20260921T120000Z-abcdef012345",
+      "action": "eval",
+      "engine": "vllm",
+      "label": "accuracy",
+      "model": "Qwen/Qwen3.5-397B-A17B-FP8",
+      "tpu": {
+        "accelerator_type": "tpu7x-8",
+        "topology": "2x2x1"
+      },
+      "hardware": "tpu7x|2x2x1|8|<registry>/vllm-torchtpu@sha256:3f2a",
+      "arms": [
+        {
+          "label": "baseline",
+          "baseline": true,
+          "image": "<registry>/vllm-torchtpu@sha256:3f2a"
+        },
+        {
+          "label": "stack",
+          "image": "<registry>/vllm-torchtpu@sha256:3f2a",
+          "plugin": {
+            "repo": "./.work/Qwen3.5-397B-A17B-FP8/hill-climb/j-91c2/plugin",
+            "base_sha": "9b1c4e7a2d5f8036a1b4c7d0e3f6a9b2c5d8e1f4",
+            "ref": "stack",
+            "sha": "c2d5e8f1a4b7c0d3e6f9a2b5c8d1e4f7a0b3c6d9",
+            "patch": "./.work/Qwen3.5-397B-A17B-FP8/hill-climb/j-91c2/bench/accuracy-stack.patch"
+          }
+        }
+      ],
+      "vllm_server_cmd": "vllm serve Qwen/Qwen3.5-397B-A17B-FP8 --served-model-name=Qwen/Qwen3.5-397B-A17B-FP8 --data-parallel-size=8 --enable-expert-parallel --port 8000",
+      "config": "qwen3.5-397b-fp8-tp1-dp8-ep",
+      "limit": 100
+    },
+    {
+      "run_id": "20260921T120000Z-abcdef012345",
+      "action": "stop",
+      "engine": "vllm",
+      "label": "accuracy",
+      "servers": [
+        {
+          "job_id": "accuracy-stack-s1-4",
+          "profile": "gke-v7x",
+          "port": 8000,
+          "resource": "gke-v7x/0",
+          "holder": "serving-sweep:accuracy-stack:s1",
+          "sweep_dir": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-serving-bench/accuracy/stack/sweep"
+        }
+      ]
+    },
+    {
+      "run_id": "20260921T120000Z-abcdef012345",
+      "action": "bench",
+      "engine": "vllm",
+      "label": "serving-r1",
+      "model": "zai-org/GLM-5.2-FP8",
+      "tpu": {
+        "accelerator_type": "tpu7x-8",
+        "topology": "2x2x2"
+      },
+      "hardware": "tpu7x|2x2x1|8|<registry>/vllm-torchtpu@sha256:3f2a",
+      "arms": [
+        {
+          "label": "stack",
+          "baseline": true,
+          "image": "<registry>/vllm-torchtpu@sha256:3f2a"
+        },
+        {
+          "label": "s1-1-mns256",
+          "image": "<registry>/vllm-torchtpu@sha256:3f2a",
+          "server_args": [
+            "--max-num-seqs=256"
+          ]
+        }
+      ],
+      "bench_request": "~/.tpu-agent-suite/runs/20260921T120000Z-abcdef012345/artifacts/tpu-model-onboarding/inference/bench_request.json",
+      "points": [
+        "1024:1024:32",
+        "1024:1024:64"
+      ],
+      "prompts_per_concurrency": 4,
+      "lane": "serving",
+      "profile": false
+    }
+  ]
+}

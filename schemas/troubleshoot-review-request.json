@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "troubleshoot-review-request.json",
+  "title": "Troubleshoot Review Request",
+  "description": "Input payload for the read-only tpu-troubleshoot-reviewer agent. Points to raw evidence artifacts and the candidate failure table/report so the reviewer can adversarially audit every quote, timestamp, and culprit-host attribution.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "prompt",
+    "run_id",
+    "evidence_dir",
+    "candidate_report_path"
+  ],
+  "properties": {
+    "prompt": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Audit objective and claimed root cause to verify against raw evidence."
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifier of the active TPU agent suite run namespace."
+    },
+    "evidence_dir": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path to the directory containing raw downloaded logs, timelines, and extracted evidence."
+    },
+    "candidate_report_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path to the candidate Level A / Level B failure table and root-cause report to audit."
+    },
+    "claimed_culprit_hosts": {
+      "type": "array",
+      "description": "Culprit hosts claimed by the troubleshooting specialist.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "claimed_root_cause_category": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Root-cause category claimed by the troubleshooting specialist."
+    }
+  },
+  "examples": [
+    {
+      "prompt": "Verify that culprit host gke-tpu-pool-a1b2 and all quoted timestamps in failure_table.md appear verbatim in raw evidence.",
+      "run_id": "20261118T150000Z-abcdef012345",
+      "evidence_dir": "~/.tpu-agent-suite/runs/20261118T150000Z-abcdef012345/troubleshoot",
+      "candidate_report_path": "~/.tpu-agent-suite/runs/20261118T150000Z-abcdef012345/troubleshoot/failure_table.md",
+      "claimed_culprit_hosts": [
+        "gke-tpu-pool-a1b2"
+      ],
+      "claimed_root_cause_category": "network_ici_dcn"
+    }
+  ]
+}

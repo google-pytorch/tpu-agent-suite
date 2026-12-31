@@ -1,0 +1,140 @@
+{
+   "description" : "TPU agent suite package for onboarding, optimizing, profiling, and benchmarking PyTorch models on Cloud TPUs.",
+   "hooks" : {
+      "PostToolUse" : [
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook record-guardrails-iteration --event PostToolUse --timeout 10 --on-failure allow --builtin enforce-guardrails || { echo 'tpu-agent-suite: hook record-guardrails-iteration: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                  "timeout" : 15,
+                  "type" : "command"
+               }
+            ],
+            "matcher" : "spawn_agent|collaborationspawn_agent"
+         },
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook track-background-work --event PostToolUse --timeout 10 --on-failure allow --builtin track-background || { echo 'tpu-agent-suite: hook track-background-work: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                  "timeout" : 15,
+                  "type" : "command"
+               }
+            ],
+            "matcher" : "spawn_agent|collaborationspawn_agent|Bash"
+         }
+      ],
+      "PreToolUse" : [
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook enforce-guardrails --event PreToolUse --timeout 10 --on-failure allow --builtin enforce-guardrails || { echo 'tpu-agent-suite: hook enforce-guardrails: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                  "timeout" : 15,
+                  "type" : "command"
+               }
+            ]
+         },
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook require-foreground-launch --event PreToolUse --timeout 10 --on-failure allow --builtin track-background || { echo 'tpu-agent-suite: hook require-foreground-launch: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                  "timeout" : 15,
+                  "type" : "command"
+               }
+            ],
+            "matcher" : "spawn_agent|collaborationspawn_agent"
+         },
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook validate-delegate-request --event PreToolUse --timeout 10 --on-failure allow --builtin validate-schema || { echo 'tpu-agent-suite: hook validate-delegate-request: hook-dispatch exited' \"$?\" 'before a verdict; on_failure=allow' >&2; exit 0; }",
+                  "timeout" : 15,
+                  "type" : "command"
+               }
+            ],
+            "matcher" : "spawn_agent|collaborationspawn_agent"
+         }
+      ],
+      "SessionEnd" : [
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook background-ledger-cleanup --event SessionEnd --timeout 2 --on-failure allow --builtin track-background || { echo 'tpu-agent-suite: hook background-ledger-cleanup: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SessionEnd' >&2; exit 0; }",
+                  "timeout" : 3,
+                  "type" : "command"
+               }
+            ]
+         },
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook session-end-reap --event SessionEnd --timeout 2 --on-failure allow --builtin reap-jobs || { echo 'tpu-agent-suite: hook session-end-reap: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SessionEnd' >&2; exit 0; }",
+                  "timeout" : 3,
+                  "type" : "command"
+               }
+            ]
+         }
+      ],
+      "SessionStart" : [
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook knowledge-base-cache-sweep --event SessionStart --timeout 30 --on-failure allow --script scripts/tpu-knowledge-base/cache_sweep.py || { echo 'tpu-agent-suite: hook knowledge-base-cache-sweep: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SessionStart' >&2; exit 0; }",
+                  "timeout" : 35,
+                  "type" : "command"
+               }
+            ]
+         },
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook session-run-init --event SessionStart --timeout 30 --on-failure allow --builtin start-run || { echo 'tpu-agent-suite: hook session-run-init: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SessionStart' >&2; exit 0; }",
+                  "timeout" : 35,
+                  "type" : "command"
+               }
+            ]
+         }
+      ],
+      "Stop" : [
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook resume-after-quota --event Stop --timeout 90 --on-failure allow --script scripts/tpu-agent/resume_after_quota.py || { echo 'tpu-agent-suite: hook resume-after-quota: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on Stop' >&2; exit 0; }",
+                  "timeout" : 95,
+                  "type" : "command"
+               }
+            ]
+         }
+      ],
+      "SubagentStart" : [
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook share-run-with-subagent --event SubagentStart --timeout 10 --on-failure allow --builtin share-run || { echo 'tpu-agent-suite: hook share-run-with-subagent: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SubagentStart' >&2; exit 0; }",
+                  "timeout" : 15,
+                  "type" : "command"
+               }
+            ]
+         }
+      ],
+      "SubagentStop" : [
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook record-subagent-guardrails-transcript --event SubagentStop --timeout 10 --on-failure allow --builtin enforce-guardrails || { echo 'tpu-agent-suite: hook record-subagent-guardrails-transcript: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SubagentStop' >&2; exit 0; }",
+                  "timeout" : 15,
+                  "type" : "command"
+               }
+            ]
+         },
+         {
+            "hooks" : [
+               {
+                  "command" : "python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py hook-dispatch --harness codex --package tpu-agent-suite@0.8.0 --hook validate-subagent-result --event SubagentStop --timeout 10 --on-failure allow --builtin validate-schema || { echo 'tpu-agent-suite: hook validate-subagent-result: hook-dispatch exited' \"$?\" 'before a verdict; allowing: on_failure=allow would loop on SubagentStop' >&2; exit 0; }",
+                  "timeout" : 15,
+                  "type" : "command"
+               }
+            ]
+         }
+      ]
+   }
+}

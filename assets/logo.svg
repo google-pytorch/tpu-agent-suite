@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect x="16" y="16" width="96" height="96" rx="22" fill="#1976D2"/>
+  <rect x="34" y="34" width="60" height="60" rx="10" fill="none" stroke="#FFFFFF" stroke-width="5"/>
+  <rect x="48" y="48" width="32" height="32" rx="5" fill="#8AB4F8"/>
+  <line x1="48" y1="22" x2="48" y2="34" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="64" y1="22" x2="64" y2="34" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="80" y1="22" x2="80" y2="34" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="48" y1="94" x2="48" y2="106" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="64" y1="94" x2="64" y2="106" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="80" y1="94" x2="80" y2="106" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="22" y1="48" x2="34" y2="48" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="22" y1="64" x2="34" y2="64" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="22" y1="80" x2="34" y2="80" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="94" y1="48" x2="106" y2="48" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="94" y1="64" x2="106" y2="64" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="94" y1="80" x2="106" y2="80" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "troubleshoot-request.json",
+  "title": "Troubleshoot Request",
+  "description": "Input payload for the tpu-workload-troubleshooting agent. Carries the user's failure question, workload/cluster identifiers, time window, and any explicitly user-approved mutating action IDs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "prompt",
+    "run_id"
+  ],
+  "properties": {
+    "prompt": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The failure symptom, question, or triage goal from the user."
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifier of the active TPU agent suite run namespace."
+    },
+    "workload_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "JobSet, Pod, or workload identifier to investigate."
+    },
+    "project_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "GCP project ID hosting the cluster and Cloud Logging entries."
+    },
+    "cluster_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "GKE cluster name running the workload."
+    },
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "description": "GCP zone or region of the cluster."
+    },
+    "namespace": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Kubernetes namespace of the workload (defaults to default if omitted)."
+    },
+    "lookback_hours": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 720,
+      "description": "Lookback window in hours when explicit start_time/end_time are not supplied."
+    },
+    "start_time": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ISO-8601 UTC start timestamp for log and event queries."
+    },
+    "end_time": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ISO-8601 UTC end timestamp for log and event queries."
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "diagnose",
+        "mitigate"
+      ],
+      "description": "'diagnose': read-only forensics and root-cause attribution (default). 'mitigate': also propose or execute user-approved remediation actions."
+    },
+    "approved_actions": {
+      "type": "array",
+      "description": "Action IDs explicitly approved by the user in the skill conversation for execution with --approved.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "examples": [
+    {
+      "prompt": "Investigate why MaxText JobSet train-v6e-256 hung during step 1420.",
+      "run_id": "20261118T150000Z-abcdef012345",
+      "workload_id": "train-v6e-256",
+      "project_id": "my-tpu-project",
+      "cluster_name": "tpu-prod-cluster",
+      "location": "us-central2-b",
+      "namespace": "default",
+      "lookback_hours": 12,
+      "mode": "diagnose"
+    },
+    {
+      "prompt": "Apply the approved node cordon action for culprit host gke-tpu-pool-a1b2.",
+      "run_id": "20261118T150000Z-abcdef012345",
+      "workload_id": "train-v6e-256",
+      "project_id": "my-tpu-project",
+      "cluster_name": "tpu-prod-cluster",
+      "location": "us-central2-b",
+      "mode": "mitigate",
+      "approved_actions": [
+        "cordon-unhealthy-node"
+      ]
+    }
+  ]
+}

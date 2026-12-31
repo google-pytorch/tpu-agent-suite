@@ -1,0 +1,140 @@
+{
+   "copies" : [
+      {
+         "destination" : ".agents/skills/tpu-agent",
+         "source" : "skills/tpu-agent",
+         "store" : "workspace"
+      },
+      {
+         "destination" : ".agents/skills/tpu-agent-export-trajectory",
+         "source" : "skills/tpu-agent-export-trajectory",
+         "store" : "workspace"
+      },
+      {
+         "destination" : ".codex/agents",
+         "source" : "agents",
+         "store" : "workspace"
+      },
+      {
+         "destination" : "assets",
+         "source" : "assets",
+         "store" : "central"
+      },
+      {
+         "destination" : "data",
+         "source" : "data",
+         "store" : "central"
+      },
+      {
+         "destination" : "docs",
+         "source" : "docs",
+         "store" : "central"
+      },
+      {
+         "destination" : "environment",
+         "source" : "environment",
+         "store" : "central"
+      },
+      {
+         "destination" : "framework",
+         "source" : "framework",
+         "store" : "central"
+      },
+      {
+         "destination" : "references",
+         "source" : "references",
+         "store" : "central"
+      },
+      {
+         "destination" : "requirements-client.txt",
+         "source" : "requirements-client.txt",
+         "store" : "central"
+      },
+      {
+         "destination" : "requirements-tpu.txt",
+         "source" : "requirements-tpu.txt",
+         "store" : "central"
+      },
+      {
+         "destination" : "schemas",
+         "source" : "schemas",
+         "store" : "central"
+      },
+      {
+         "destination" : "scripts",
+         "source" : "scripts",
+         "store" : "central"
+      },
+      {
+         "destination" : "tpu-agent-suite-build.json",
+         "source" : "tpu-agent-suite-build.json",
+         "store" : "central"
+      },
+      {
+         "destination" : ".codex/hooks.json",
+         "source" : ".codex/hooks.json",
+         "store" : "workspace"
+      }
+   ],
+   "environment_path" : ".tpu-agent-suite/environment.json",
+   "harness" : "codex",
+   "json_merges" : [],
+   "markdown_merges" : [
+      {
+         "content" : "This applies only to work in the following skills and their agents, or on a task they cover, even before a skill is loaded: `tpu-agent`, `tpu-agent-export-trajectory`. For anything else, ignore this and just do the task.\n\nFor a public fact about TPU hardware, runtimes or software -- a spec, a\ndefault, a supported version, what a doc says -- do NOT answer from memory.\nRoute the question to the `tpu-knowledge-base` agent, general and multi-part\nquestions included, in one request rather than broken into separate\nrequests of your own. It splits the question itself, resolves each fact\nagainst the source index installed at `~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/data/tpu-knowledge-base/index`, and\nreturns the entry plus the public URL it came from. Send it a JSON object,\n`{\"query\": \"<the key terms, or a question naming them>\"}`; a\nplain-text request is rejected before the agent starts. Add `entry_id`\nonly with an id or keyword that `tpu-knowledge-base` returned to you; a\nguessed one sends it to the nearest match, which may be a page it has to\nbuild.\nIf it returns suggested keywords instead of sources, nothing was looked up:\nthose are not an answer.\nFootnote every such claim with the URL it returns. If `tpu-knowledge-base` reports\nthat a source does not state something, say so explicitly rather than filling the gap\nyourself. `tpu-knowledge-base` reads only the sources its index names; it does not search\nthe web.\nThe playbooks and the Pallas kernel pages are pages at\n`~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/data/tpu-knowledge-base/pages/`; `kernel-optimization-index.md` there\nroutes the kernel pages. Cite the pages each claim relies on; if none covers a\ntopic, say so explicitly. The installed pages are read-only: never edit them.",
+         "marker" : "tpu-agent-suite:tpu-agent-suite:tpu-knowledge-base",
+         "path" : "AGENTS.md"
+      },
+      {
+         "content" : "This applies only to work in the following skills and their agents, or on a task they cover, even before a skill is loaded: `tpu-agent`, `tpu-agent-export-trajectory`. For anything else, ignore this and just do the task.\n\nFor compute, those tasks are onboarding, optimizing, profiling or benchmarking a\nmodel on Cloud TPUs, not kubectl, manifests or other clusters the user names.\nDon't run `python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py compute --package tpu-agent-suite@0.8.0` to check whether this applies.\n\nFor that work, every job, server, log and port-forward goes through\n`python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py compute --package tpu-agent-suite@0.8.0`. Don't write Kubernetes manifests or run `kubectl`,\n`xpk`, `gcloud compute` or `ssh` against that cluster yourself: it is shared,\nand compute is what keeps this run to its own jobs. Its section in each agent's\ninstructions, and `compute --help`, say how. A job name or image a task asks\nfor still goes through compute: give the name as `--name` (on `gke_job` the\ncompute profile's `job_name_prefix` goes in front and a taken name gets a short\nsuffix, so the name stays whole inside the job's; a task that requires names to\nstart a certain way sets that once for the whole run with\n`python3 ~/.tpu-agent-suite/packages/tpu-agent-suite@0.8.0/framework/runtime.py config --package tpu-agent-suite@0.8.0 job-name-prefix <prefix>`), and pass\n`--image <ref>` to `run` or `submit` to use an image other than the profile's.\nIf a rule still can't be met through compute, say so in your report rather\nthan reaching the cluster another way.",
+         "marker" : "tpu-agent-suite:tpu-agent-suite:compute",
+         "path" : "AGENTS.md"
+      }
+   ],
+   "ownership_path" : ".tpu-agent-suite/ownership.json",
+   "toml_sets" : [
+      {
+         "key" : "enabled",
+         "path" : ".codex/config.toml",
+         "section" : "agents",
+         "value" : true
+      },
+      {
+         "key" : "max_concurrent_threads_per_session",
+         "path" : ".codex/config.toml",
+         "section" : "agents",
+         "value" : 20
+      },
+      {
+         "key" : "max_depth",
+         "path" : ".codex/config.toml",
+         "section" : "agents",
+         "value" : 3
+      },
+      {
+         "key" : "writable_roots",
+         "path" : ".codex/config.toml",
+         "section" : "sandbox_workspace_write",
+         "value" : [
+            "~/.tpu-agent-suite"
+         ]
+      },
+      {
+         "key" : "enabled",
+         "path" : ".codex/config.toml",
+         "section" : "features.multi_agent_v2",
+         "value" : false
+      },
+      {
+         "key" : "hooks",
+         "path" : ".codex/config.toml",
+         "section" : "features",
+         "value" : true
+      }
+   ],
+   "version_command" : [
+      "codex",
+      "--version"
+   ],
+   "version_range" : ">=0.145.0,<1.0.0"
+}
