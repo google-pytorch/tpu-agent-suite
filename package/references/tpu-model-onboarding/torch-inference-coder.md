@@ -167,6 +167,7 @@ writing the manifest):
 | DP (replicas) | `data_parallel_size` | `data_parallel_size` (`--data-parallel-size`) | `dp_size` (`--dp-size`) |
 | Requests per replica | `max_num_seqs` | `max_num_seqs` (`--max-num-seqs`) | `max_running_requests` (`--max-running-requests`) |
 | Context length | | `max_model_len` (`--max-model-len`) | `context_length` (`--context-length`) |
+| KV cache dtype, when its `source` is not `weights` (sparse MLA needs fp8; the plan's sizes assume it) | `kv_cache_dtype.value` | `kv_cache_dtype` (`--kv-cache-dtype`) | not set |
 
 Below, "the TP key", "the DP flag" and so on mean that engine's column. Steps
 that read the manifest later (the benchmark's concurrency limit, a sweep's

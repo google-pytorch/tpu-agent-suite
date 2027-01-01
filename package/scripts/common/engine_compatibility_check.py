@@ -732,6 +732,65 @@ def parse_points(text):
     return points
 
 
+# Bytes per KV-cache element for common `--kv-cache-dtype` values. `auto`
+# follows the weights (fp8 on sparse MLA, see `kv_cache_dtype`). Any other
+# `fp8*` or `int8*` value is 1 byte; an unknown one follows the weights.
+KV_CACHE_DTYPE_BYTES = {
+    "auto": None,
+    "bfloat16": 2,
+    "float16": 2,
+    "float32": 4,
+    "fp8": 1,
+    "fp8_e4m3": 1,
+    "fp8_e5m2": 1,
+}
+
+
+def kv_cache_dtype(flag, hf_config):
+    """The KV-cache dtype the server will run, and where that comes from.
+
+    The server's `--kv-cache-dtype` when it sets one. Without one, the
+    attention type decides when only one dtype is legal: sparse MLA (MLA
+    with an `index_topk` indexer) runs only with an fp8 KV cache, so sizing
+    its cache at the weights' dtype undercounts the sequences it holds. The
+    server does not set it by itself: `flag` goes into the launch.
+    Otherwise the cache follows the weights (`bytes` None), as does a flag
+    of unknown size, with a `warning`. A wider flag on sparse MLA is kept,
+    as the server is what decides, with a `warning`.
+    """
+    cfg = dict((hf_config or {}).get("text_config") or hf_config or {})
+    sparse_mla = bool(cfg.get("kv_lora_rank")) and bool(cfg.get("index_topk"))
+    if flag and flag != "auto":
+        size = KV_CACHE_DTYPE_BYTES.get(
+            flag, 1 if flag.startswith(("fp8", "int8")) else None)
+        out = {"value": flag, "bytes": size, "source": "flag"}
+        if size is None and flag not in KV_CACHE_DTYPE_BYTES:
+            out["warning"] = (f"--kv-cache-dtype {flag}: size unknown;"
+                              " the KV cache is sized at the weights' dtype")
+        if sparse_mla and not flag.startswith("fp8"):
+            out["warning"] = (f"--kv-cache-dtype {flag}: sparse MLA"
+                              " (index_topk) kernels expect an fp8 KV cache;"
+                              " confirm the server starts with it")
+        return out
+    if sparse_mla:
+        return {
+            "value":
+            "fp8",
+            "bytes":
+            1,
+            "source":
+            "attention",
+            "flag":
+            "--kv-cache-dtype fp8",
+            "reason":
+            "sparse MLA (index_topk) runs only with an fp8 KV cache",
+            "warning":
+            "launch with --kv-cache-dtype fp8: sparse MLA"
+            " (index_topk) stops at its first compile without it"
+        }
+    return {"value": "auto", "bytes": None, "source": "weights"}
+
+
 def kv_warnings(rules,
                 shape,
                 tp,
@@ -739,7 +798,8 @@ def kv_warnings(rules,
                 hbm_gib_per_device,
                 weights_gib,
                 points,
-                enable_expert_parallel=False):
+                enable_expert_parallel=False,
+                kv_dtype_bytes=None):
     """Target points whose KV cache does not fit the planned TP x DP.
 
     Sliding-window layers count only their window, as vLLM's hybrid KV-cache
@@ -755,7 +815,8 @@ def kv_warnings(rules,
                                  hbm_gib_per_device,
                                  weights_gib=weights_gib,
                                  max_len=isl + osl,
-                                 concurrency=conc)
+                                 concurrency=conc,
+                                 kv_dtype_bytes=kv_dtype_bytes)
         if est.kv_ok is False:
             out.append({
                 "isl": isl,
@@ -774,6 +835,49 @@ KV_FIT_MARGIN = 0.8
 # Fewest sequences per step to launch with, as the serving benchmark asks of a
 # baseline. A point the KV cache holds fewer of is left to `kv_warnings`.
 MIN_MAX_NUM_SEQS = 8
+# A sparse-attention (`index_topk`) gather splits its slots x top-k rows over
+# 32 SparseCore owners in atoms of 64 rows, at most 16 atoms an owner a batch.
+# A row count it cannot split into whole batches fails the kernel's shape
+# check at start (vllm_torchtpu kernels/mla/sparse/native_sc_gather.py,
+# "out_size must be divisible by num_owners * occurrences_per_batch").
+SPARSE_GATHER_ATOM_ROWS = 32 * 64
+SPARSE_GATHER_BATCH_ROWS = SPARSE_GATHER_ATOM_ROWS * 16
+
+
+def sparse_gather_accepts(slots, topk):
+    """Whether `slots` x `topk` rows split into whole gather batches (one
+    short batch of whole atoms when they fill less than one)."""
+    rows = slots * topk
+    whole = (SPARSE_GATHER_ATOM_ROWS
+             if rows <= SPARSE_GATHER_BATCH_ROWS else SPARSE_GATHER_BATCH_ROWS)
+    return rows > 0 and rows % whole == 0
+
+
+def sparse_gather_topk(topk, generation):
+    """`topk` where the sparse gather's row split applies, else 0.
+
+    The split is vllm_torchtpu's SparseCore gather, seen on tpu7x; a chip of
+    another named generation is not held to it, an unnamed one is.
+    """
+    return topk if generation in (None, "v7") else 0
+
+
+def sparse_attention_slots(slots, topk, fit=None):
+    """`slots` rounded to a count the sparse-attention gather accepts for
+    `topk` rows a slot (0: no sparse attention): up, or down when the KV
+    cache holds only `fit`; up past `fit` when no accepted count fits, since
+    the gather refuses any other count at start, while a cache that holds
+    fewer only queues the rest."""
+    if not topk or slots <= 0 or sparse_gather_accepts(slots, topk):
+        return slots
+    up = slots + 1
+    while not sparse_gather_accepts(up, topk):
+        up += 1
+    if fit is None or up <= fit:
+        return up
+    down = next((s for s in range(min(slots, fit), 0, -1)
+                 if sparse_gather_accepts(s, topk)), 0)
+    return down or up
 
 
 def max_num_seqs_plan(rules,
@@ -783,7 +887,9 @@ def max_num_seqs_plan(rules,
                       hbm_gib_per_device,
                       weights_gib,
                       points,
-                      enable_expert_parallel=False):
+                      enable_expert_parallel=False,
+                      kv_dtype_bytes=None,
+                      accelerator=None):
     """`--max-num-seqs` for each replica, sized for the target points.
 
     Each point asks for its concurrency split over the replicas, capped at
@@ -797,6 +903,10 @@ def max_num_seqs_plan(rules,
     `MIN_MAX_NUM_SEQS` (a server sized for one request would cap any later
     sweep against it), or when the KV cache holds fewer than that at every
     point, where a smaller value would only measure queueing.
+
+    `kv_dtype_bytes` is the KV cache's element size when the
+    server runs another dtype than the weights. `accelerator` scopes the
+    sparse-attention gather's slot rounding (`sparse_gather_topk`).
     """
     if not points:
         return None
@@ -806,26 +916,32 @@ def max_num_seqs_plan(rules,
                               mesh,
                               hbm_gib_per_device,
                               weights_gib=weights_gib).kv_gib_free
+    topk = sparse_gather_topk(
+        getattr(shape, "index_topk", 0)
+        if getattr(shape, "index_head_dim", 0) > 0 else 0,
+        rules.generation(accelerator))
     sized = []
     for isl, osl, conc in points:
-        per_seq_gib = rules.kv_bytes_per_sequence(shape, mesh,
-                                                  isl + osl) / 2**30
+        per_seq_gib = rules.kv_bytes_per_sequence(
+            shape, mesh, isl + osl, kv_dtype_bytes=kv_dtype_bytes) / 2**30
         fit = (math.floor(KV_FIT_MARGIN * free /
                           per_seq_gib) if per_seq_gib > 0 else None)
         want = math.ceil(conc / dp)
+        if fit is not None:
+            want = min(want, fit)
         sized.append({
             "isl": isl,
             "osl": osl,
             "concurrency": conc,
             "kv_fit_per_replica": fit,
-            "value": want if fit is None else min(want, fit),
+            "value": sparse_attention_slots(want, topk, fit),
         })
     target = max(math.ceil(p["concurrency"] / dp) for p in sized)
     if target <= MIN_MAX_NUM_SEQS or all(
             p["kv_fit_per_replica"] is not None
             and p["kv_fit_per_replica"] < MIN_MAX_NUM_SEQS for p in sized):
         return None
-    value = max(MIN_MAX_NUM_SEQS, max(p["value"] for p in sized))
+    value = max(MIN_MAX_NUM_SEQS, *(p["value"] for p in sized))
     return {
         "value": value,
         "target_per_replica": target,
@@ -1029,6 +1145,11 @@ def main():
     parser.add_argument("--accelerator",
                         help="TPU type (e.g. tpu7x): scopes chip-specific"
                         " recorded failures")
+    parser.add_argument("--kv-cache-dtype",
+                        default=None,
+                        help="The server's --kv-cache-dtype, when its flags"
+                        " set one; sizes the KV cache. Without it the"
+                        " attention type decides when it allows one dtype")
     parser.add_argument("--objective",
                         choices=OBJECTIVES,
                         default="throughput",
@@ -1326,6 +1447,9 @@ def main():
               "script, so the KV cache is not checked at the target points.")
     elif rules is not None and hf_config_dict:
         shape = rules.ModelShape.from_hf_config(hf_config_dict)
+    kv_dtype = kv_cache_dtype(args.kv_cache_dtype, hf_config_dict)
+    if kv_dtype.get("warning"):
+        print(f"  ⚠️ WARNING: {kv_dtype['warning']}")
 
     def make_plan(use_traffic):
         return plan_parallelism(
@@ -1356,7 +1480,8 @@ def main():
                 args.hbm_gb_per_device,
                 weights_gib,
                 points,
-                enable_expert_parallel=args.enable_expert_parallel)
+                enable_expert_parallel=args.enable_expert_parallel,
+                kv_dtype_bytes=kv_dtype["bytes"])
         return kv_cache[tp, dp]
 
     plan = validated_plan(
@@ -1368,6 +1493,7 @@ def main():
         if shape is not None else None,
         engine=args.engine,
     )
+    plan["kv_cache_dtype"] = kv_dtype
     plan["kv_warnings"] = []
     if shape is not None and plan["ok"]:
         plan["kv_warnings"] = warnings_at(plan["tensor_parallel_size"],
@@ -1384,7 +1510,9 @@ def main():
                 args.hbm_gb_per_device,
                 weights_gib,
                 points,
-                enable_expert_parallel=args.enable_expert_parallel)
+                enable_expert_parallel=args.enable_expert_parallel,
+                kv_dtype_bytes=kv_dtype["bytes"],
+                accelerator=args.accelerator)
 
         plan["max_num_seqs"] = size(plan["tensor_parallel_size"],
                                     plan["data_parallel_size"])
@@ -1398,6 +1526,7 @@ def main():
     print(f"  ℹ️  TP {plan['tensor_parallel_size']} x DP "
           f"{plan['data_parallel_size']} ({plan['source']})")
     print(f"  ℹ️  Reason: {plan['reason']}")
+    print(f"  ℹ️  KV cache dtype {kv_dtype['value']} ({kv_dtype['source']})")
     for entry in plan["kv_warnings"]:
         print(f"  ⚠️ KV cache short at {entry['isl']}/{entry['osl']} "
               f"c{entry['concurrency']}: needs {entry['kv_gib_needed']:g} GiB "

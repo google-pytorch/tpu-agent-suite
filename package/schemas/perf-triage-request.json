@@ -26,7 +26,7 @@
     "model": {
       "type": "string",
       "minLength": 1,
-      "description": "The served model id, e.g. zai-org/GLM-5.2-FP8."
+      "description": "The served model id, e.g. org/example-model."
     },
     "tpu": {
       "type": "object",
@@ -119,12 +119,12 @@
     {
       "run_id": "20260921T120000Z-abcdef012345",
       "engine": "vllm",
-      "model": "zai-org/GLM-5.2-FP8",
+      "model": "org/example-model",
       "tpu": {
         "accelerator_type": "tpu7x-8",
         "topology": "2x2x2"
       },
-      "baseline": "./.work/GLM-5.2-FP8/hill-climb/j-8f2c/bench/base.result.json",
+      "baseline": "./.work/example-model/hill-climb/j-8f2c/bench/base.result.json",
       "source_job": "j-8f2c",
       "checkout": "/workspace/vllm-torchtpu",
       "tried": [
@@ -132,7 +132,7 @@
           "op": "MoE: gate",
           "lever": "env.VLLM_TORCHTPU_MOE_FUSED=1",
           "outcome": "loss",
-          "evidence": "./.work/GLM-5.2-FP8/hill-climb/j-8f2c/bench/2-moe-gate-a1.result.json"
+          "evidence": "./.work/example-model/hill-climb/j-8f2c/bench/2-moe-gate-a1.result.json"
         }
       ],
       "top_n": 5
@@ -140,12 +140,12 @@
     {
       "run_id": "20260921T120000Z-abcdef012345",
       "engine": "vllm",
-      "model": "zai-org/GLM-5.2-FP8",
+      "model": "org/example-model",
       "tpu": {
         "accelerator_type": "tpu7x-8",
         "topology": "2x2x2"
       },
-      "baseline": "./.work/GLM-5.2-FP8/hill-climb/j-8f2c/bench/base.result.json",
+      "baseline": "./.work/example-model/hill-climb/j-8f2c/bench/base.result.json",
       "source_job": "j-8f2c",
       "checkout": "/workspace/vllm-torchtpu",
       "use_hc": true,

@@ -1132,6 +1132,99 @@ class TestKvCheck(unittest.TestCase):
             check.halving_kv_short(plan, lambda tp, dp: short[tp, dp]), [])
 
 
+class TestKvCacheDtype(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rules = check.load_mesh_rules()
+
+    def test_sparse_mla_needs_fp8_and_a_wider_flag_warns(self):
+        cfg = {"kv_lora_rank": 512, "index_topk": 2048}
+        own = check.kv_cache_dtype(None, cfg)
+        self.assertEqual((own["value"], own["bytes"]), ("fp8", 1))
+        wide = check.kv_cache_dtype("bfloat16", cfg)
+        self.assertEqual((wide["value"], wide["bytes"]), ("bfloat16", 2))
+        self.assertIn("fp8", wide["warning"])
+        self.assertEqual(check.kv_cache_dtype(None, {})["value"], "auto")
+        nested = check.kv_cache_dtype(None, {"text_config": cfg})
+        self.assertEqual(nested["source"], "attention")
+
+    def test_every_flag_value_has_a_size(self):
+        for flag, size in check.KV_CACHE_DTYPE_BYTES.items():
+            got = check.kv_cache_dtype(flag, {})
+            self.assertEqual(got["bytes"], size, flag)
+            self.assertNotIn("warning", got)
+
+    def test_any_server_value_is_taken(self):
+        # Values the server takes beyond the table: fp8/int8 ones are one
+        # byte; one of unknown size follows the weights, with a warning.
+        for flag in ("fp8_ds_mla", "fp8_inc", "int8_per_token_head"):
+            got = check.kv_cache_dtype(flag, {})
+            self.assertEqual(got["bytes"], 1, flag)
+            self.assertNotIn("warning", got)
+        odd = check.kv_cache_dtype("nvfp4", {})
+        self.assertIsNone(odd["bytes"])
+        self.assertIn("weights' dtype", odd["warning"])
+        # argparse checks the value before it prints the help.
+        argv = ["check", "--kv-cache-dtype", "fp8_ds_mla", "--help"]
+        with unittest.mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as cm:
+            check.main()
+        self.assertEqual(cm.exception.code, 0)
+
+    def test_a_narrower_cache_holds_proportionally_more(self):
+        # An unseen synthetic GQA shape: halving the element size doubles
+        # the sequences each replica holds, at every length.
+        shape = self.rules.ModelShape.from_hf_config({
+            "hidden_size": 3072,
+            "num_hidden_layers": 40,
+            "num_attention_heads": 24,
+            "num_key_value_heads": 6,
+            "head_dim": 128,
+            "intermediate_size": 9216,
+            "vocab_size": 50000,
+            "torch_dtype": "bfloat16",
+        })
+        points = [(2048, 512, 4096), (16384, 2048, 4096)]
+
+        def fits(kv_bytes):
+            sized = check.max_num_seqs_plan(self.rules,
+                                            shape,
+                                            2,
+                                            1,
+                                            _HBM,
+                                            10.0,
+                                            points,
+                                            kv_dtype_bytes=kv_bytes)
+            return [p["kv_fit_per_replica"] for p in sized["points"]]
+
+        wide, narrow = fits(None), fits(1)
+        self.assertEqual(fits(2), wide)
+        for w, n in zip(wide, narrow):
+            self.assertGreater(w, 0)
+            self.assertIn(n, (2 * w, 2 * w + 1))
+        self.assertGreater(wide[0], wide[1])
+        # kv_warnings sizes the same points as max_num_seqs: a load past
+        # what the weights' dtype holds but within a 1-byte cache.
+        isl, osl, _ = points[1]
+        load = [(isl, osl, int(1.5 * wide[1] / check.KV_FIT_MARGIN))]
+
+        def short(kv_bytes):
+            return check.kv_warnings(self.rules,
+                                     shape,
+                                     2,
+                                     1,
+                                     _HBM,
+                                     10.0,
+                                     load,
+                                     kv_dtype_bytes=kv_bytes)
+
+        self.assertEqual(len(short(None)), 1)
+        self.assertEqual(short(1), [])
+
+
 class TestTrafficLayout(unittest.TestCase):
     """One TP halving for long prompts at high concurrency, measured."""
 
@@ -1172,14 +1265,14 @@ class TestTrafficLayout(unittest.TestCase):
                                       400.0,
                                       points=[(8192, 1024, 128)])
         self.assertEqual(plan["tensor_parallel_size"], 8)
-        # Qwen3.8-27B: TP 8 ruled out, so TP 4 x DP 2 is planned; a plan
-        # that already runs replicas is not halved again.
+        # A recorded failure rules TP 8 out, so TP 4 x DP 2 is planned; a
+        # plan that already runs replicas is not halved again.
         plan = check.plan_parallelism(8,
                                       94.75,
                                       24,
                                       4,
                                       51.75,
-                                      rejected={8: "qwen38_tp8_engine_init"},
+                                      rejected={8: "a_recorded_failure"},
                                       linear_heads=(16, 48),
                                       points=[(8192, 1024, 128)])
         self.assertEqual(plan["tensor_parallel_size"], 4)
@@ -1400,6 +1493,74 @@ class TestExpertParallelTp1(unittest.TestCase):
                                          use_mla=True,
                                          enable_expert_parallel=True)
         self.assertFalse(too_big["ok"])
+
+    @staticmethod
+    def _plan(shape, points, **kw):
+        return check.max_num_seqs_plan(check.load_mesh_rules(),
+                                       shape,
+                                       1,
+                                       16,
+                                       94.0,
+                                       680.0,
+                                       points,
+                                       enable_expert_parallel=True,
+                                       kv_dtype_bytes=1,
+                                       **kw)
+
+    def test_sparse_attention_slots_fit_the_gather(self):
+        rules = check.load_mesh_rules()
+        sparse = dict(self.GLM_MOE_CFG, index_topk=2048, index_head_dim=128)
+        points = [(8192, 1024, 1024)]  # 64 a replica over DP 16
+        for cfg, want in ((sparse, 32), (self.GLM_MOE_CFG, None)):
+            shape = rules.ModelShape.from_hf_config(cfg)
+            sized = self._plan(shape, points)
+            self.assertTrue(sized["capped"])
+            if want:
+                # The KV cache holds 45 a replica, which the gather refuses.
+                self.assertEqual(sized["points"][0]["kv_fit_per_replica"], 45)
+                self.assertEqual(sized["value"], want)
+        # A load the cache holds is rounded up, not capped, also beside a long
+        # point that is rounded down.
+        shape = rules.ModelShape.from_hf_config(sparse)
+        short = (1024, 1024, 704)
+        for load in ([short], points + [short]):
+            sized = self._plan(shape, load)
+            self.assertEqual((sized["value"], sized["capped"]),
+                             (48, load != [short]))
+        for slots, fit, out in ((43, 45, 32), (44, None, 48), (44, 47, 32),
+                                (44, 48, 48), (8, 8, 8), (16, None,
+                                                          16), (64, 64, 64)):
+            with self.subTest(slots=slots, fit=fit):
+                self.assertEqual(
+                    check.sparse_attention_slots(slots, 2048, fit), out)
+                self.assertEqual(check.sparse_attention_slots(slots, 0, fit),
+                                 slots)
+        # The step follows top-k: 64 rows a slot fill whole atoms at 32 slots.
+        # Below 32 no count fits, so it rounds up past the cache.
+        for slots, fit, out in ((75, None, 96), (75, 80, 64), (8, None, 32),
+                                (512, None, 512), (513, None, 1024),
+                                (31, 31, 32), (8, 8, 32)):
+            with self.subTest(topk=64, slots=slots, fit=fit):
+                self.assertEqual(check.sparse_attention_slots(slots, 64, fit),
+                                 out)
+
+    def test_top_k_64_plans_a_count_the_gather_accepts(self):
+        rules = check.load_mesh_rules()
+        shape = rules.ModelShape.from_hf_config(
+            dict(self.GLM_MOE_CFG, index_topk=64, index_head_dim=128))
+        # The KV cache holds 12 to 31 a replica at these lengths, and the
+        # short point asks for 9: each plan is a whole number of atoms.
+        for points in ([(12288, 1024, 1024)], [(32768, 1024, 1024)],
+                       [(32768, 1024, 1024), (1024, 1024, 144)]):
+            with self.subTest(points=points):
+                sized = self._plan(shape, points)
+                self.assertEqual(sized["value"], 32)
+        # Only where the gather runs: tpu7x or an unnamed chip.
+        for accelerator, want in (("tpu7x", 32), (None, 32), ("v6e", 12)):
+            with self.subTest(accelerator=accelerator):
+                self.assertEqual(
+                    self._plan(shape, [(32768, 1024, 1024)],
+                               accelerator=accelerator)["value"], want)
 
     def test_ep_mesh_used_for_recorded_rejections_and_kv_sizing(self):
         rules = check.load_mesh_rules()

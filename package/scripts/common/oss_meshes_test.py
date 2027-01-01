@@ -407,6 +407,30 @@ class OssMeshesTest(unittest.TestCase):
             base['hbm']['kv_bytes_per_token_per_device'],
         )
 
+    def test_weight_bytes_count_mamba_projections(self):
+        cfg = {
+            "hidden_size": 1024,
+            "num_hidden_layers": 4,
+            "num_attention_heads": 8,
+            "num_key_value_heads": 8,
+            "intermediate_size": 4096,
+            "vocab_size": 1000,
+            "attn_layer_period": 4,
+            "torch_dtype": "bfloat16",
+        }
+
+        def dense(**kw):
+            return oss_meshes.weight_bytes(
+                oss_meshes.ModelShape.from_hf_config({
+                    **cfg,
+                    **kw
+                }))[0]
+
+        # Three of four layers hold x, gate and output projections, each
+        # hidden x (expand x hidden), at two bytes.
+        self.assertEqual(
+            dense(mamba_expand=4) - dense(), 3 * 3 * 2 * 1024 * 1024 * 2)
+
     def test_weight_bytes_follow_the_quantization_config(self):
         # mxfp4 experts (4 bits + a scale per 32), attention left in bf16:
         # gpt-oss-20b is ~12.8 GiB on disk, not the bf16 ~39 GiB.
@@ -1110,6 +1134,124 @@ class OssMeshesTest(unittest.TestCase):
         self.assertEqual(
             oss_meshes.mla_kv_bytes_per_token(m_nope, kv_dtype_bytes=2),
             (512 + 64) * 2)
+
+
+class LayerScheduleTest(unittest.TestCase):
+
+    def test_the_config_states_its_layers(self):
+        sched = oss_meshes.layer_schedule
+        self.assertEqual(
+            sched({'layer_types': ['attention', 'linear_attention']}, 2),
+            ('full_attention', 'linear_attention'))
+        self.assertEqual(
+            sched({
+                'full_attention_interval': 2,
+                'linear_num_value_heads': 8
+            }, 2), ('linear_attention', 'full_attention'))
+        self.assertEqual(sched({}, 4), ())
+
+    def test_state_layers_add_no_kv_per_token(self):
+        # Replacing attention layers by state layers only lowers the KV
+        # cache, in proportion to the attention layers left.
+        base = {
+            'hidden_size': 2048,
+            'num_hidden_layers': 12,
+            'num_attention_heads': 16,
+            'num_key_value_heads': 4,
+            'head_dim': 128,
+            'intermediate_size': 6144,
+            'vocab_size': 32000,
+        }
+        mesh = oss_meshes.Mesh(1, 1)
+        full = oss_meshes.kv_bytes_per_token_per_device(
+            oss_meshes.ModelShape.from_hf_config(base), mesh)
+        for state in ('linear_attention', 'mamba'):
+            for every in (1, 2, 3, 4, 6, 12):
+                types = [
+                    'full_attention' if (i + 1) % every == 0 else state
+                    for i in range(12)
+                ]
+                m = oss_meshes.ModelShape.from_hf_config(
+                    dict(base, layer_types=types))
+                self.assertEqual(
+                    oss_meshes.kv_bytes_per_token_per_device(m, mesh) * every,
+                    full, state)
+
+
+_MLA = {
+    'model_type': 'synthetic_mla_moe',
+    'hidden_size': 7168,
+    'num_hidden_layers': 78,
+    'first_k_dense_replace': 3,
+    'num_attention_heads': 128,
+    'num_key_value_heads': 128,
+    'q_lora_rank': 1536,
+    'kv_lora_rank': 512,
+    'qk_rope_head_dim': 64,
+    'qk_nope_head_dim': 128,
+    'v_head_dim': 128,
+    'intermediate_size': 18432,
+    'n_routed_experts': 256,
+    'num_experts_per_tok': 8,
+    'moe_intermediate_size': 1776,
+    'n_shared_experts': 1,
+    'vocab_size': 129280,
+    'tie_word_embeddings': False,
+    'torch_dtype': 'bfloat16',
+    'quantization_config': {
+        'quant_method': 'fp8'
+    },
+}
+
+
+class MlaWeightTest(unittest.TestCase):
+    """MLA attention is counted from its low-rank projections."""
+
+    @staticmethod
+    def _attn(cfg):
+        m = oss_meshes.ModelShape.from_hf_config(cfg)
+        return oss_meshes._attn_params_per_layer(m, m.num_kv_heads, m.head_dim)
+
+    def test_projection_count_on_unseen_shapes(self):
+        for h, n, q_rank, kv_rank in ((7168, 128, 1536, 512),
+                                      (4096, 32, 0, 256), (2048, 16, 768,
+                                                           128)):
+            with self.subTest(h=h, n=n, q_rank=q_rank):
+                cfg = dict(_MLA,
+                           hidden_size=h,
+                           num_attention_heads=n,
+                           num_key_value_heads=n,
+                           q_lora_rank=q_rank,
+                           kv_lora_rank=kv_rank)
+                q = (h * q_rank + q_rank * n * 192 if q_rank else h * n * 192)
+                want = q + h * (kv_rank + 64) + kv_rank * n * 256 + n * 128 * h
+                self.assertEqual(self._attn(cfg), want)
+                # No per-head K/V projection from the hidden state: the KV
+                # head count of the config does not move it.
+                self.assertEqual(self._attn(dict(cfg, num_key_value_heads=1)),
+                                 want)
+                self.assertLess(
+                    self._attn(dict(cfg, kv_lora_rank=kv_rank // 2)), want)
+
+    def test_a_measured_start_is_reproduced(self):
+        # An fp8 MLA MoE checkpoint of 703.74 GiB at TP1 x DP16 with EP16,
+        # 0.9 utilization and an fp8 cache loaded 62.5 GiB per rank and
+        # reported 545,792 KV tokens per rank.
+        m = oss_meshes.ModelShape.from_hf_config(_MLA)
+        dense, experts = oss_meshes.weight_bytes(m)
+        self.assertAlmostEqual((dense + experts) / 2**30, 703.74, delta=7)
+        est = oss_meshes.hbm_estimate(m,
+                                      oss_meshes.Mesh(tp=1, dp=16, ep=16),
+                                      94.75,
+                                      gpu_memory_utilization=0.9,
+                                      reserve_gib=0.0,
+                                      kv_dtype_bytes=1)
+        self.assertAlmostEqual(est.weights_gib_per_device,
+                               62.5,
+                               delta=62.5 * 0.05)
+        self.assertAlmostEqual(est.kv_tokens_per_replica,
+                               545792,
+                               delta=545792 * 0.1)
 
 
 if __name__ == '__main__':

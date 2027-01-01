@@ -160,12 +160,17 @@ class ModelShape:
     use_mla: bool = False
     kv_lora_rank: int = 0
     qk_rope_head_dim: int = 0
+    q_lora_rank: int = 0  # 0: queries are projected at full rank
+    qk_nope_head_dim: int = 0  # 0: head_dim
+    v_head_dim: int = 0  # 0: head_dim
     index_head_dim: int = 0
+    index_topk: int = 0
     # Multimodal wrapper (vision / audio towers): vLLM PCP does not support it.
     is_multimodal: bool = False
-    # Per-layer attention type: 'full_attention' | 'sliding_attention' |
-    # 'linear_attention'.
+    # Per-layer kind: 'full_attention' | 'sliding_attention' |
+    # 'linear_attention' | 'mamba' (`layer_schedule`).
     layer_types: tuple[str, ...] = ()
+    mamba_expand: int = 2
     # Tokens a 'sliding_attention' layer keeps per sequence.
     sliding_window: int | None = None
     dtype_bytes: int = 2
@@ -188,12 +193,7 @@ class ModelShape:
         heads = int(g('num_attention_heads') or 0)
         hidden = int(g('hidden_size') or 0)
         num_layers = int(g('num_hidden_layers') or 0)
-        layer_types = tuple(g('layer_types') or ())
-        interval = g('full_attention_interval')
-        if not layer_types and interval and g('linear_num_value_heads'):
-            layer_types = tuple('full_attention' if (i + 1) %
-                                int(interval) == 0 else 'linear_attention'
-                                for i in range(num_layers))
+        layer_types = layer_schedule(t, num_layers)
         # transformers 5.17 moved Gemma 4's full-attention heads into
         # per_layer_config ({"05": {"num_key_value_heads": 4, ...}, ...}).
         full = [
@@ -209,6 +209,13 @@ class ModelShape:
             first_k_dense = int(g('first_k_dense_replace') or 0)
             moe_freq = int(g('moe_layer_freq') or 1)
             mlp_only = set(g('mlp_only_layers') or ())
+            period = int(g('expert_layer_period') or 0)
+            if period > 1:  # experts on every period-th layer from offset
+                offset = int(g('expert_layer_offset') or 0)
+                mlp_only |= {
+                    i
+                    for i in range(num_layers) if i % period != offset % period
+                }
             if first_k_dense or moe_freq > 1 or mlp_only:
                 num_moe_layers = sum(
                     1 for i in range(num_layers)
@@ -247,11 +254,16 @@ class ModelShape:
             use_mla=bool(g('kv_lora_rank')),
             kv_lora_rank=int(g('kv_lora_rank') or 0),
             qk_rope_head_dim=int(g('qk_rope_head_dim') or 0),
+            q_lora_rank=int(g('q_lora_rank') or 0),
+            qk_nope_head_dim=int(g('qk_nope_head_dim') or 0),
+            v_head_dim=int(g('v_head_dim') or 0),
             index_head_dim=(int(g('index_head_dim') or 0)
                             if g('index_topk') else 0),
+            index_topk=int(g('index_topk') or 0),
             is_multimodal=any(
                 cfg.get(k) for k in ('vision_config', 'audio_config')),
             layer_types=layer_types,
+            mamba_expand=int(g('mamba_expand') or 2),
             sliding_window=int(g('sliding_window') or 0) or None,
             dtype_bytes=_BYTES.get(dtype, 2),
             linear_weight_bytes=linear_b,
@@ -539,7 +551,7 @@ KERNEL_CONSTRAINTS: tuple[KernelConstraint, ...] = (
         description=(
             'On tpu7x, torch_tpu has no 1-device layout: its v7 topology'
             ' table starts at 2 devices (one chip), so an engine of one device'
-            ' (TP1 x DP8) fails worker init (Qwen3.8-27B, Gemma-4-31B). TP1'
+            ' (TP1 x DP8) fails worker init. TP1'
             ' with PP or PCP gives each engine more devices, and so does'
             ' expert parallelism, whose engine mesh spans the DP ranks. v5e,'
             ' v5p and v6e have a 1-device topology.'),
@@ -751,7 +763,45 @@ def _dcp_errors(m: ModelShape, mesh: Mesh) -> list[str]:
     return errors
 
 
+# Layers that hold a fixed-size state instead of a per-token KV cache.
+STATE_LAYERS = ('linear_attention', 'mamba')
+
+
+def layer_schedule(t: Mapping[str, Any], num_layers: int) -> tuple[str, ...]:
+    """Each layer's kind from whichever key the config states it with.
+
+    `layer_types` (vLLM's `attention` read as full attention), the attention
+    period and offset of attention/state hybrids, or a full-attention interval
+    among linear-attention layers. () when it states none: all attention.
+    """
+    named = t.get('layer_types')
+    if named:
+        return tuple('full_attention' if str(x) == 'attention' else str(x)
+                     for x in named)
+    period = int(t.get('attn_layer_period') or 0)
+    if period > 0 and num_layers:
+        offset = int(t.get('attn_layer_offset') or 0) % period
+        return tuple('full_attention' if i % period == offset else 'mamba'
+                     for i in range(num_layers))
+    interval = t.get('full_attention_interval')
+    if interval and t.get('linear_num_value_heads') and num_layers:
+        return tuple('full_attention' if (i + 1) %
+                     int(interval) == 0 else 'linear_attention'
+                     for i in range(num_layers))
+    return ()
+
+
 def _attn_params_per_layer(m: ModelShape, kv_heads: int, head_dim: int) -> int:
+    if m.use_mla and m.kv_lora_rank:
+        # Low-rank projections: queries (through q_lora_rank when set), the
+        # shared latent and rope key, their per-head up-projection, the output.
+        h, n, rope = m.hidden_size, m.num_heads, m.qk_rope_head_dim
+        nope, v = m.qk_nope_head_dim or head_dim, m.v_head_dim or head_dim
+        q_rank = m.q_lora_rank
+        q = (h * q_rank + q_rank * n * (nope + rope) if q_rank else h * n *
+             (nope + rope))
+        return (q + h * (m.kv_lora_rank + rope) + m.kv_lora_rank * n *
+                (nope + v) + n * v * h)
     q = m.num_heads * head_dim
     return 2 * m.hidden_size * q + 2 * m.hidden_size * kv_heads * head_dim
 
@@ -761,7 +811,10 @@ def weight_bytes(m: ModelShape) -> tuple[float, float]:
     layer_types = m.layer_types or ('full_attention', ) * m.num_layers
     attn = 0
     for lt in layer_types:
-        if lt == 'full_attention' and m.num_global_kv_heads:
+        if lt == 'mamba':
+            # in_proj (x and gate) plus out_proj
+            attn += 3 * m.mamba_expand * m.hidden_size * m.hidden_size
+        elif lt == 'full_attention' and m.num_global_kv_heads:
             attn += _attn_params_per_layer(m, m.num_global_kv_heads,
                                            m.global_head_dim or m.head_dim)
         else:
@@ -805,7 +858,7 @@ def mla_kv_bytes_per_token(m: ModelShape,
 def _layer_kv_bytes_per_token(m: ModelShape, lt: str, mesh: Mesh,
                               kv_b: int) -> float:
     """KV-cache bytes per token for one layer before PP/DCP sharding."""
-    if lt == 'linear_attention':
+    if lt in STATE_LAYERS:
         return 0.0  # Fixed-size recurrent state, not per token.
     if m.use_mla and m.kv_lora_rank:
         return float(mla_kv_bytes_per_token(m, kv_dtype_bytes=kv_b))
