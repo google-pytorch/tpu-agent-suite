@@ -793,7 +793,11 @@ def cmd_collect(a) -> int:
               (f"; x {tm['steps']:,.0f} steps = {tm['weighted_s']} s"
                if "weighted_s" in tm else "") +
               ("  ! a step compiled on first use: its bucket is missing"
-               if flag else ""))
+               if flag else "") + "".join(
+                   f"  ! {x['reqs_run']} of {x['reqs']} rows run"
+                   for x in [*p["mixed_ms"],
+                             p.get("last_chunk_ms") or {}, d]
+                   if x.get("reqs_run", x.get("reqs")) != x.get("reqs")))
     if r.get("mix"):
         mx = r["mix"]
         print(

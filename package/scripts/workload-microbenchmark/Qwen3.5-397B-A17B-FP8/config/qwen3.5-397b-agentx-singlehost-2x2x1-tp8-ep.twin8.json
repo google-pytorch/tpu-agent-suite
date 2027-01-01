@@ -211,7 +211,7 @@
    "block-size": 1152,
    "max-model-len": 262144,
    "load-format": "dummy",
-   "num-gpu-blocks-override": 4007,
+   "num-gpu-blocks-override": 4280,
    "max-num-seqs": 8,
    "max-num-batched-tokens": 16384,
    "kv-cache-dtype": "fp8",
@@ -220,7 +220,7 @@
    "enable-prefix-caching": true,
    "speculative-config": "{\"method\": \"mtp\", \"num_speculative_tokens\": 3}",
    "skip-tokenizer-init": true,
-   "kv-cache-memory-bytes": 5915017216
+   "kv-cache-memory-bytes": 6316621824
   },
   "env": {
    "CLOUD_TPU_TASK_ID": "0",
@@ -352,7 +352,7 @@
   {
    "what": "KV pool blocks",
    "real": "num_blocks from the server log (vLLM's reported pool tokens exclude the hybrid padding layers)",
-   "twin": "4007 = reported pool tokens / page",
+   "twin": "the same count when the log has it (core/project.py), else reported pool tokens / page",
    "covered_by": "none: dummy pages; no whole-pool op on this model's step path"
   },
   {
@@ -372,8 +372,8 @@
   "weights_real_gib": 47.42,
   "weights_twin_gib": 2.81,
   "kv_real_gib": 33.21,
-  "kv_twin_gib": 4.41,
-  "ballast_to_match_gib": 73.4,
+  "kv_twin_gib": 4.71,
+  "ballast_to_match_gib": 73.1,
   "note": "estimates; per-layer footprint matches, totals do not (2 vs 60 layers + MTP). Ballast is reported, not applied (needs an in-worker hook)."
  },
  "mtp": {

@@ -189,6 +189,17 @@ class GlmReference(unittest.TestCase):
         self.assertEqual((sc["mode"], sc["twin"]["multihost"]),
                          ("scaled", False))
 
+    def test_twin_keeps_the_block_count_the_server_logged(self):
+        snap = {
+            **self.snap, "log": {
+                **self.snap["log"], "kv_num_blocks": 4559
+            }
+        }
+        cfg = derive.derive(snap, "GLM-5.2-FP8")
+        tw = project.project(cfg, snap, derive.load_model("GLM-5.2-FP8"), 8)
+        self.assertEqual(tw["twin"]["server_args"]["num-gpu-blocks-override"],
+                         4559)
+
     def test_twin_rule_preserves_per_rank_shapes(self):
         """global' / degree' == global / degree for every scaled tensor."""
         cfg, tw = self._twin()
@@ -708,6 +719,20 @@ class VllmServerLog(unittest.TestCase):
         self.assertEqual(rec["server_args"]["tensor-parallel-size"], 4)
         self.assertEqual(rec["launch_log"],
                          os.path.join("logs", "server.log.gz"))
+
+    def test_a_manifest_that_only_unpacks_a_launcher_falls_back_to_the_log(
+            self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as job:
+            with open(os.path.join(job, "recipe.yaml"), "w") as f:
+                f.write(
+                    json.dumps(RecipeSource.MANIFEST).replace(
+                        "vllm serve /ckpt", "bash serve_vllm.sh"))
+            os.mkdir(os.path.join(job, "logs"))
+            with open(os.path.join(job, "logs", "server.log"), "w") as f:
+                f.write("INFO non-default args: {'model': '/m'}\n")
+            self.assertEqual(
+                jobdata_agentx.read_recipe(job)["model_path"], "/m")
 
     def test_snapshot_from_vllm_log(self):
         import tempfile

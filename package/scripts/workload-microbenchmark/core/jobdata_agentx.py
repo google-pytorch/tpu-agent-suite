@@ -229,12 +229,19 @@ def _parse_serve_args(script: str) -> tuple[dict[str, Any], list[str]]:
 
 def read_recipe(job_dir: str) -> dict[str, Any]:
     """The served command and env: from an AgentX job's `recipe.yaml`, else from the vLLM log
-    of a server this package started (`jobdata.read_recipe`)."""
+    of a server this package started (`jobdata.read_recipe`), whose manifest may only unpack
+    a launch script."""
+    no_server = None
     if os.path.isfile(os.path.join(job_dir, "recipe.yaml")):
-        return _read_manifest(job_dir)
+        try:
+            return _read_manifest(job_dir)
+        except ValueError as e:
+            no_server = e
     try:
         return jobdata.read_recipe(job_dir)
     except FileNotFoundError as e:
+        if no_server:
+            raise no_server from e
         raise FileNotFoundError(
             f"{job_dir}: no recipe.yaml (AgentX) and no vLLM server log with a "
             "`non-default args` line") from e

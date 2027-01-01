@@ -466,6 +466,19 @@ class SummaryCellsMix(unittest.TestCase):
         self.assertGreater(pl["mix"]["share_kept"], 0)
         self.assertEqual(pl["mix"]["share_basis"], "step_count")
 
+    def test_no_mixed_step_runs_past_its_prompt(self):
+        from core import mix, steps
+
+        # 8192 tokens: two chunks and a rest, one and a rest, less than one
+        for mnbt, prefix in ((3000, 2969), (7940, 0), (16384, 0)):
+            d = Deploy(tp=2, dp=4, block_size=128, mnbt=mnbt, mns=256)
+            m = mix.from_summary_cells(self.cells, d, None)
+            self.assertEqual(m["cells"][0]["prefix"], prefix)
+            pl = steps.plan([], d, 1.0, "test", mix=m, top=4)
+            for e in pl["points"]:
+                for batch in e["mixed"].get("batches") or []:
+                    self.assertLessEqual(batch[-1]["seq"], 8192)
+
     def _sweep(self):
         """An 8k/1k concurrency sweep c1..c256 on TP2 x DP4, mns 128, mnbt 8192: by step
         count its mixed cells are a few percent of the mix (they are ~5x more by time)."""

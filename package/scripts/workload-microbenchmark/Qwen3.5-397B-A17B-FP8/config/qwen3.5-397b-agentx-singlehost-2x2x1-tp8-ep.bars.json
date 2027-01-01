@@ -246,7 +246,7 @@
      "block-size": 1152,
      "max-model-len": 262144,
      "load-format": "dummy",
-     "num-gpu-blocks-override": 4007,
+     "num-gpu-blocks-override": 4280,
      "max-num-seqs": 8,
      "max-num-batched-tokens": 16384,
      "kv-cache-dtype": "fp8",
@@ -255,7 +255,7 @@
      "enable-prefix-caching": true,
      "speculative-config": "{\"method\": \"mtp\", \"num_speculative_tokens\": 3}",
      "skip-tokenizer-init": true,
-     "kv-cache-memory-bytes": 5915017216
+     "kv-cache-memory-bytes": 6316621824
     }
    },
    "layers": {

@@ -397,7 +397,8 @@ def twin_overrides(f: Facts,
             "num_blocks from the server log (vLLM's reported pool tokens exclude the "
             "hybrid padding layers)",
             "twin":
-            f"{server['num-gpu-blocks-override']} = reported pool tokens / page",
+            "the same count when the log has it (core/project.py), else "
+            "reported pool tokens / page",
             "covered_by":
             "none: distinct pages per request, dummy KV values; no whole-pool op on this model's step path"
         })

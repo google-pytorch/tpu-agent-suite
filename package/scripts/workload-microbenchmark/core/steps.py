@@ -383,9 +383,12 @@ def mix_steps(mix: dict,
                 raise ValueError(
                     f"{c['name']}: {c['batch']} decodes x {rows} rows fill the "
                     f"budget {d.mnbt}")
+            # a prompt shorter than the chunk fills only its own length
+            chunk = min(chunk, c.get("prompt") or chunk)
+            tokens = c["batch"] * rows + chunk
             e["mixed"] = {
-                "tokens": d.mnbt,
-                "bucket": bucket(d.mnbt, paddings),
+                "tokens": tokens,
+                "bucket": bucket(tokens, paddings),
                 "profile_index": 0,
                 "batches":
                 [dec_rows + [{

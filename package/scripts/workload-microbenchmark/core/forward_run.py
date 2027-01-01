@@ -492,6 +492,18 @@ def _page_plan(rows: list,
     return {"tables": tables, "used": nxt - 1 + num_blocks - 1 - top}
 
 
+def _fit_rows(rows: list, groups: list, num_blocks: int, *plan) -> list:
+    """The rows the KV pool holds: the last (a mixed step's prefill) and as many before it as
+    fit (`plan`: `_page_plan`'s dcp, alloc_block). Fewer than half: the batch's error stands."""
+    for n in range(len(rows), len(rows) // 2, -1):
+        fit = rows[:n - 1] + rows[-1:]
+        try:
+            return _page_plan(fit, groups, num_blocks, *plan) and fit
+        except ValueError:
+            pass
+    return _page_plan(rows, groups, num_blocks, *plan) and rows
+
+
 def _positions(rows: list, num_tokens: int) -> list[int]:
     """True token positions of a padded batch: a row with query len q at seq len s holds tokens
     s-q .. s-1; padding rows past the last request are 0 (as `_prepare_inputs` pads)."""
@@ -862,31 +874,6 @@ def _run_batch(worker,
     r = worker.model_runner
     assert getattr(r, "_pp_is_first", True) and not getattr(r, "supports_mm_inputs", False) \
         and r.lora_config is None, "twin batch runner: PP / multimodal / LoRA not supported"
-    num_reqs = r.num_reqs_max_model_len
-    q = [int(a) for a, _ in rows]
-    assert len(q) <= num_reqs, f"{len(q)} requests > batch capacity {num_reqs}"
-    real = sum(q)
-    assert real <= num_tokens, f"{real} tokens > bucket {num_tokens}"
-    n_dec = 0
-    while n_dec < len(q) and q[n_dec] == 1:
-        n_dec += 1
-    n_win = n_dec
-    while verify > 1 and n_win < len(q) and 1 < q[n_win] <= verify:
-        n_win += 1
-    rpa_dec = n_win if _reorders_windows(r) else n_dec
-
-    gen = torch.Generator().manual_seed(1234 + 7919 * len(q) + real)
-    ids = torch.zeros((num_tokens, ), dtype=torch.int32)
-    ids[:real] = torch.randint(0,
-                               int(r.vocab_size), (real, ),
-                               generator=gen,
-                               dtype=torch.int32)
-    input_ids = ids.to(r.device)
-    pos = torch.tensor(_positions(rows, num_tokens), dtype=torch.int32)
-    uses_mrope = getattr(r, "uses_mrope", False)
-    position_ids = (pos.unsqueeze(0).expand(3, num_tokens).contiguous()
-                    if uses_mrope else pos).to(r.device)
-
     # KV pages: distinct blocks in the runner's persistent block table, one table per group
     groups, seen = [], set()
     for group_list in r.attn_groups:
@@ -917,6 +904,35 @@ def _run_batch(worker,
         getattr(r.parallel_config, "decode_context_parallel_size", 1) or 1)
     alloc = int(getattr(r.cache_config, "block_size", 0)
                 or 0) or None  # the pool's block
+    # a twin request can take more blocks than served (a group per layer kind and the draft's)
+    free = int(r.kv_cache_config.num_blocks) - sum(g["prefill_ckpt"]
+                                                   for g in groups)
+    rows = _fit_rows(rows, groups, free, dcp, alloc)
+    num_reqs = r.num_reqs_max_model_len
+    q = [int(a) for a, _ in rows]
+    assert len(q) <= num_reqs, f"{len(q)} requests > batch capacity {num_reqs}"
+    real = sum(q)
+    assert real <= num_tokens, f"{real} tokens > bucket {num_tokens}"
+    n_dec = 0
+    while n_dec < len(q) and q[n_dec] == 1:
+        n_dec += 1
+    n_win = n_dec
+    while verify > 1 and n_win < len(q) and 1 < q[n_win] <= verify:
+        n_win += 1
+    rpa_dec = n_win if _reorders_windows(r) else n_dec
+
+    gen = torch.Generator().manual_seed(1234 + 7919 * len(q) + real)
+    ids = torch.zeros((num_tokens, ), dtype=torch.int32)
+    ids[:real] = torch.randint(0,
+                               int(r.vocab_size), (real, ),
+                               generator=gen,
+                               dtype=torch.int32)
+    input_ids = ids.to(r.device)
+    pos = torch.tensor(_positions(rows, num_tokens), dtype=torch.int32)
+    uses_mrope = getattr(r, "uses_mrope", False)
+    position_ids = (pos.unsqueeze(0).expand(3, num_tokens).contiguous()
+                    if uses_mrope else pos).to(r.device)
+
     ckpt_offsets = _prefill_ckpt_offsets(tr.AttentionMetadataBuilderContext, r,
                                          rows, num_reqs)
     ckpt_rows = {i for i, o in enumerate((ckpt_offsets or [])[:len(q)]) if o}
@@ -1578,6 +1594,8 @@ def _time(engine, rows: list, bucket: int, iters: int) -> dict:
             flush=True)
     out = {
         "reqs": len(rows),
+        # fewer when the twin's KV pool holds fewer (`_fit_rows`)
+        "reqs_run": len((inputs or {}).get("positions") or rows),
         "tokens": sum(q for q, _ in rows),
         "bucket": bucket,
         "all": [round(v, 3) for v in step],

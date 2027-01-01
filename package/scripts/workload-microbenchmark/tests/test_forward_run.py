@@ -431,6 +431,19 @@ class TwinInputs(unittest.TestCase):
             _page_plan([[4, 300000]], self.GROUPS,
                        4007)  # > the row's 228 pages
 
+    def test_a_batch_too_large_for_the_pool_runs_the_decode_rows_that_fit(
+            self):
+        from core.forward_run import _fit_rows
+
+        # 209 rows planned, 24 blocks a row, 4,558 usable: 189 run, the prefill row kept
+        g = [{"gid": 0, "block_size": 16, "is_mamba": False, "width": 24}]
+        rows = [[4, 384]] * 208 + [[368, 384]]
+        fit = _fit_rows(rows, g, 4559)
+        self.assertEqual((len(fit), fit[-1]), (189, [368, 384]))
+        with self.assertRaises(
+                ValueError):  # fewer than half fit: the error stands
+            _fit_rows(rows, g, 24 * 100 + 1)
+
     def test_dcp_virtual_block(self):
         from core.forward_run import _page_plan
         g = [{"gid": 0, "block_size": 256, "is_mamba": False, "width": 1024}]

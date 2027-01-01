@@ -85,6 +85,13 @@ def project(cfg: dict, snap: dict, mod, twin_world: int = 8) -> dict[str, Any]:
     scale = t["context_scale"]
     pool_t = sv.get("num-gpu-blocks-override",
                     0) * dt.block_size * dt.dcp or None
+    # the block count the server logged: a model with state blocks reports tokens that
+    # are not blocks x page, and a twin with fewer blocks cannot hold the served batch
+    blocks = (snap.get("log") or {}).get("kv_num_blocks")
+    # (--override block_size or dcp: no longer the served pool)
+    if pool_t and blocks and not {"block_size", "dcp"} & set(
+            cfg.get("overrides") or {}):
+        sv["num-gpu-blocks-override"] = blocks
     rows_hook = getattr(mod, "per_rank_rows", None)
     kv_rank = getattr(mod, "kv_bytes_per_token_per_rank", None)
     pr, prt = per_rank(f, d, pool, rows_hook,
@@ -153,8 +160,8 @@ def project(cfg: dict, snap: dict, mod, twin_world: int = 8) -> dict[str, Any]:
     mtp_tok = (kv_tok(f, d) * f.mtp_kv_bytes_token / f.kv_bytes_per_token
                if f.kv_bytes_per_token else f.mtp_kv_bytes_token)
     kv_real = (pool // d.dcp if pool else 0) * kv_tok(f, d) + st_real
-    kv_twin = (pool_t // dt.dcp if pool_t else 0) * (kv_tok(ft, dt) +
-                                                     mtp_tok) + st_twin
+    kv_twin = sv.get("num-gpu-blocks-override",
+                     0) * dt.block_size * (kv_tok(ft, dt) + mtp_tok) + st_twin
     memory = {
         "weights_real_gib":
         round(wr["total"] / GiB, 2),
