@@ -318,7 +318,11 @@ When two or more same-mesh knob candidates compose (no layout move, no code
 patch, no setting two of them set differently), `propose.py` puts them in one
 candidate first, `s-fast-stack-bundle`, with `members`, `bisection_plan` and
 `quality_gate`; the members move to `reported_only` with `bundle_member_of`.
-When the bundle has precision or decoding members, `s-fast-stack-perf` (the
-bundle without them) comes second. Copy these fields as they are: the
+When the bundle has precision members, `s-fast-stack-perf` (the bundle without
+them) comes next. Speculative decoding never goes in the bundle:
+`s-fast-stack-speculative` is the bundle plus its `speculative_members`,
+proposed only when that leaves the mesh candidates a slot. A
+`--gpu-memory-utilization` that is not a number is measured alone. Copy these
+fields as they are: the
 hill-climb benches exactly `candidates` and measures members only through
 `bisection_plan`.

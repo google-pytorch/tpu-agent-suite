@@ -45,6 +45,7 @@ from framework import agent_contracts, jsonio, utils
 _SAVED_PATH = list(sys.path)
 _SAVED_MODULES = set(sys.modules)
 sys.path[:0] = _SCRIPT_DIRS
+import propose  # noqa: E402
 import start  # noqa: E402
 import trainer_optimize  # noqa: E402
 
@@ -194,6 +195,44 @@ class ShardingResultSchemaTest(unittest.TestCase):
                 "rank": 1,
                 "target_phase_match": True,
             }])
+        self.assertClean(result)
+
+    def test_every_arm_propose_builds_is_a_valid_candidate(self):
+        # The closed candidate schema must know each field of the bundle
+        # and its two twins.
+        bench = {"tp": 1, "dp": 8, "env": {}, "vllm_args": [], "patches": []}
+        knobs = [{
+            "cand_id": cid,
+            "kind": "knob",
+            "status": "unmeasured",
+            "serving_change": {
+                "tp": 1,
+                "dp": 8
+            },
+            "argv_set": argv,
+            "provenance": {},
+        } for cid, argv in (("s-mns", {
+            "--max-num-seqs": "64"
+        }), ("s-kv", {
+            "--kv-cache-dtype": "fp8"
+        }), ("s-mtp", {
+            "--speculative-config": '{"method": "mtp"}'
+        }))]
+        bundle = propose.fast_stack_bundle(knobs, bench)
+        arms = [
+            bundle,
+            propose.perf_only_twin(bundle, knobs[:2], bench),
+            propose.speculative_twin(bundle, knobs, bench)
+        ]
+        result = _base("optimize", "vllm", "proposed")
+        result.update(candidates_path="/runs/r/candidates.json",
+                      target={
+                          "points": ["8k/1k c128"],
+                          "phase": "decode",
+                          "phase_source": "request shape"
+                      },
+                      candidates=[dict(a, rank=1) for a in arms])
+        self.assertEqual(arms[2]["speculative_members"], ["s-mtp"])
         self.assertClean(result)
 
     def test_start_is_planned_not_proposed(self):

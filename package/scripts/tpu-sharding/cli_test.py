@@ -13,11 +13,14 @@
 # limitations under the License.
 """analyze.py -> propose.py through their command lines, judge.py, and knob_probe.py."""
 
+import contextlib
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _ROOT)
@@ -262,6 +265,45 @@ class KnobProbeTest(unittest.TestCase):
                     for t in knob_probe.tokens("TPU_PRESENT", "env")))
             self.assertFalse(
                 any(t in text for t in knob_probe.tokens("TPU_ABSENT", "env")))
+
+    def test_probe_reads_hypotheses_libtpu_and_the_image_env(self):
+        # No findings: each named switch gets an answer, an XLA flag's from
+        # libtpu, and the image's own LIBTPU_INIT_ARGS is written.
+        with tempfile.TemporaryDirectory() as d:
+            names, out = os.path.join(d, "h.json"), os.path.join(d, "o.json")
+            with open(names, "w", encoding="utf-8") as f:
+                json.dump([{
+                    "serving_change": {
+                        "env": {
+                            "TPU_ABSENT": "1",
+                            "USE_X": "1",
+                            "LIBTPU_INIT_ARGS": "--xla_tpu_dvfs_p_state=7"
+                        },
+                        "vllm_args": ["--kv-cache-dtype"]
+                    }
+                }, {
+                    "lever": "`LIBTPU_INIT_ARGS=--xla_tpu_y=1`"
+                }], f)
+            with open(os.path.join(d, "args.py"), "w", encoding="utf-8") as f:
+                f.write("'--kv-cache-dtype' 'USE_X'")
+            with open(os.path.join(d, "libtpu.so"), "wb") as f:
+                f.write(b"\0xla_tpu_dvfs_p_state\0xla_tpu_y\0")
+            with mock.patch.dict(os.environ,
+                                 {"LIBTPU_INIT_ARGS": "--image=1"}), \
+                    mock.patch.object(knob_probe,
+                                      "package_roots",
+                                      return_value=[d]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    knob_probe.main(["--hypotheses", names, "--out", out]), 0)
+            with open(out, encoding="utf-8") as f:
+                got = json.load(f)
+        self.assertEqual(got["tpu_env"], {"LIBTPU_INIT_ARGS": "--image=1"})
+        self.assertEqual({n
+                          for n, there in got["present"].items() if there}, {
+                              "--kv-cache-dtype", "USE_X",
+                              "--xla_tpu_dvfs_p_state", "--xla_tpu_y"
+                          })
 
 
 if __name__ == "__main__":

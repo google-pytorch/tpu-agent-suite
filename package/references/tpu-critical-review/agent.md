@@ -231,6 +231,12 @@ they actually catch something in this repo.
    strongly as you can.
 9. **Missing supporting numbers.** A claim that "the win also held at 128 and 192" without those
    numbers is not evidence, it is an assertion. Ask for them or discount the claim.
+10. **Data fitted to the benchmark.** Does the arm ship data fitted to traffic: a table, a map
+    or a constant (expert placement, routing, bucket or calibration data)? Ask for its source:
+    the text it was fitted on, and a result on held-out real text it was not fitted on. Fitted
+    on the benchmark's own prompts, random ones included, is `NOT SUPPORTED` whatever the delta.
+    Fitted on other real text with no held-out result, or with no source given, is at most
+    `PLAUSIBLE-UNCONFIRMED`. Record the refusal and its reason as a finding.
 
 ### General checklist, for a document
 

@@ -331,6 +331,37 @@ class VetTest(unittest.TestCase):
         self.assertEqual(_vetted(out, "g8.h1")["kind"], "no_change")
         self.assertEqual(_vetted(out, "g8.h2")["kind"], "no_change")
 
+    def test_libtpu_flags_that_already_run_are_no_change(self):
+        # Merged by flag, they would run the baseline a second time.
+        payload, bench = self.gemma4
+        own = {"LIBTPU_INIT_ARGS": "--xla_c=7  --xla_a=1"}
+        for ran in ({"env": own}, {"env": {}, "image_env": own}):
+            out = propose.propose(payload,
+                                  dict(bench, **ran),
+                                  self.gpt_oss,
+                                  fixtures._HBM,
+                                  devices=8,
+                                  hypotheses=[
+                                      _hyp("h1",
+                                           "`LIBTPU_INIT_ARGS=--xla_a=1`"),
+                                      _hyp("h2",
+                                           "`LIBTPU_INIT_ARGS=--xla_a=2`")
+                                  ])
+            self.assertEqual(_vetted(out, "h1")["kind"], "no_change")
+            self.assertNotEqual(_vetted(out, "h2")["outcome"], "rejected")
+        # The image must have each flag, not just the variable.
+        out = propose.propose(
+            payload,
+            bench,
+            self.gpt_oss,
+            fixtures._HBM,
+            devices=8,
+            knobs_present={"present": {
+                "--xla_a": False
+            }},
+            hypotheses=[_hyp("h3", "`LIBTPU_INIT_ARGS=--xla_a=1`")])
+        self.assertIn("--xla_a", _vetted(out, "h3")["reason"])
+
     def test_a_knob_the_probe_never_looked_at_is_not_assumed_present(self):
         out = self._gpt_oss([_hyp("g9.h1", "`VLLM_TEST_ONLY_ENV=1`")],
                             knobs_present={
@@ -417,6 +448,16 @@ class VetTest(unittest.TestCase):
                          entry["serving_change"]["vllm_args"])
         self.assertEqual(
             _vetted(out, "g11.h3")["kind"], "not_a_serving_change")
+
+    def test_a_lever_that_drops_a_flag_removes_it(self):
+        h = hypotheses.normalize(
+            _hyp("g11.h4", "drop `--enable-expert-parallel`"))
+        self.assertEqual(h.axes.get("ep"), 1)
+        self.assertFalse(h.vllm_args)
+        h = hypotheses.normalize(_hyp("g11.h5", "remove `--enforce-eager`"))
+        self.assertEqual((h.remove, h.vllm_args), (["--enforce-eager"], []))
+        self.assertIsInstance(
+            hypotheses.normalize(_hyp("g11.h6", "unset `VLLM_X=1`")), str)
 
     def test_an_argued_for_layout_keeps_its_score(self):
         captured = {}

@@ -279,6 +279,20 @@ class TestHcCandidateAdapter(unittest.TestCase):
                 adapter.serving_change_to_flags(bad,
                                                 base_server_args=base_args)
 
+    def test_more_slots_get_a_compiled_size_of_their_own(self):
+        sizes = '{"compile_sizes": [16, 32, 1024]}'
+        got = adapter.serving_change_to_flags({
+            "max_num_seqs":
+            64,
+            "vllm_args": [
+                "--max-num-batched-tokens", "1024", "--compilation-config",
+                sizes
+            ]
+        })["server_args"]
+        self.assertEqual(
+            json.loads(got[got.index("--compilation-config") + 1]),
+            {"compile_sizes": [16, 32, 64, 1024]})
+
     def test_apply_candidate_applies_shipped_patches_and_strips_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

@@ -25,6 +25,7 @@ serves.
 """
 
 import json
+import re
 import shlex
 from typing import Any
 
@@ -332,6 +333,88 @@ def baseline(
     out["vllm_args"] = args
     out.setdefault("tp", 1)
     out.setdefault("dp", 1)
+    return out
+
+
+LIBTPU = "LIBTPU_INIT_ARGS"
+# One of its tokens: a flag with its value, quotes kept whole.
+_LIBTPU_TOKEN = re.compile(r"""(?:[^\s'"]+|'[^']*'|"[^"]*")+""")
+
+
+def libtpu_flags(args: str | None) -> dict[str, str]:
+    """{flag name: its last token} of a LIBTPU_INIT_ARGS, in its order."""
+    return {
+        tok.split("=", 1)[0]: tok
+        for tok in _LIBTPU_TOKEN.findall(args or "")
+    }
+
+
+def merge_env(base: dict[str, Any],
+              change: dict[str, Any],
+              image_env: dict[str, Any] | None = None) -> dict[str, Any]:
+    """`base` updated with `change`, LIBTPU_INIT_ARGS merged by flag name.
+
+    Without its own LIBTPU_INIT_ARGS the baseline ran with the image's
+    (`image_env`), so a change setting it merges into that, not over it.
+    After a shell expansion (`${LIBTPU_INIT_ARGS:-} ...`) the change is
+    appended, so the launch recipe keeps it live; the last setting wins.
+    """
+    env = {**base, **change}
+    ran = {**(image_env or {}), **base}.get(LIBTPU)
+    if ran and LIBTPU in change:
+        env[LIBTPU] = (f"{ran} {change[LIBTPU]}" if "$" in ran else " ".join({
+            **libtpu_flags(ran),
+            **libtpu_flags(change[LIBTPU])
+        }.values()))
+    return env
+
+
+def cover_compile_sizes(args: list[str],
+                        max_num_seqs: int | None) -> list[str]:
+    """`args` with an explicit `compile_sizes` list covering the server's steps.
+
+    vLLM pads a step up to the next compiled size, so with the baseline's
+    list a larger decode batch would pad up to a whole prefill chunk. The list
+    gains the batch (times the tokens a speculative step emits), and
+    `--max-num-batched-tokens` with the powers of two below it past the old
+    top; it loses sizes above that budget. No list: `args` as given.
+    """
+    flags = dict(split_args(args))
+    raw = flags.get("--compilation-config")
+    dotted = flags.get("--compilation-config.compile_sizes")
+    try:
+        cfg = json.loads(raw) if raw else {}
+        sizes = json.loads(dotted) if dotted else cfg.get("compile_sizes")
+        spec = json.loads(flags.get("--speculative-config") or "{}") or {}
+        budget = int(flags.get("--max-num-batched-tokens") or 0)
+        sizes = {int(s) for s in sizes or []}
+        drafts = int(spec.get("num_speculative_tokens") or 0)
+    except (AttributeError, TypeError, ValueError):
+        return args
+    if not sizes:
+        return args
+    want = set(sizes)
+    if budget:
+        # Else a prompt's remainder pads from the old top to a whole chunk.
+        want = {s for s in sizes if s <= budget}
+        top = max(want, default=0).bit_length()
+        want |= {1 << k for k in range(top, budget.bit_length())} | {budget}
+    if max_num_seqs:
+        batch = {max_num_seqs, max_num_seqs * (1 + drafts)}
+        want |= {s for s in batch if not budget or s <= budget}
+    if want == sizes:
+        return args
+    name, value = (("--compilation-config.compile_sizes",
+                    sorted(want)) if dotted else
+                   ("--compilation-config", {
+                       **cfg, "compile_sizes": sorted(want)
+                   }))
+    out = list(args)
+    for i, a in enumerate(out):
+        if a.startswith(name + "="):
+            out[i] = f"{name}={json.dumps(value)}"
+        elif a == name and i + 1 < len(out):
+            out[i + 1] = json.dumps(value)
     return out
 
 

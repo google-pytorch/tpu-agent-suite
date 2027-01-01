@@ -45,6 +45,7 @@ import shlex
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import deployment
 import oss_meshes
 from serving_analysis import composer
 from serving_analysis import context as context_lib
@@ -63,6 +64,10 @@ _AXES = ('tp', 'dp', 'ep', 'pp', 'dcp', 'pcp')
 _ENV_RE = re.compile(r'^[A-Z][A-Z0-9_]*=.*$', re.S)
 _FLAG_RE = re.compile(r'^--[a-z0-9][a-z0-9-]*(=\S*)?$')
 _BACKTICKS_RE = re.compile(r'`([^`]+)`')
+# A setting the lever takes away: "drop `--flag`", "without `NAME=1`".
+_REMOVE_RE = re.compile(
+    r'\b(?:drop|remove|disable|unset|omit|without|turn(?:ing)? off)\s+'
+    r'(?:the\s+)?`((?:--)?[A-Za-z0-9_-]+)[^`]*`', re.I)
 # A comma before the next `NAME=` or `--flag` separates two settings.
 _NEXT_SETTING_RE = re.compile(r',(?=[A-Z][A-Z0-9_]*=|--[a-z0-9])')
 # `--flag ` / `--flag=` right before an unquoted JSON object or array.
@@ -89,6 +94,7 @@ class Hypothesis:
     vllm_args: list[str] = dataclasses.field(default_factory=list)
     axes: dict[str, int] = dataclasses.field(default_factory=dict)
     max_num_seqs: int | None = None
+    remove: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -261,12 +267,23 @@ def normalize(entry: Mapping[str, Any]) -> Hypothesis | str:
         if sc.get('max_num_seqs') is not None:
             h.max_num_seqs = int(sc['max_num_seqs'])
     else:
-        parsed = parse_lever(str(entry.get('lever') or ''))
+        lever = str(entry.get('lever') or '')
+        h.remove = _REMOVE_RE.findall(lever)
+        if any(not f.startswith('--') for f in h.remove):
+            return ('not_a_serving_change: it takes an env var away; write'
+                    ' the value it should have')
+        rest = _REMOVE_RE.sub('', lever)
+        parsed = (({},
+                   []) if h.remove and '`' not in rest else parse_lever(rest))
         if parsed is None:
             return ('not_a_serving_change: the lever is not written as env'
                     ' vars and vLLM flags')
         env, args = parsed
     values, bare = _split_args(args)
+    for flag, axis in {**_AXIS_FLAGS, oss_meshes.FLAG_EP: 'ep'}.items():
+        if flag in h.remove:
+            h.remove.remove(flag)
+            h.axes.setdefault(axis, 1)
     for flag, axis in _AXIS_FLAGS.items():
         if flag in values:
             try:
@@ -288,7 +305,7 @@ def normalize(entry: Mapping[str, Any]) -> Hypothesis | str:
             return 'not_a_serving_change: --max-num-seqs needs an integer'
     h.env = env
     h.vllm_args = [x for k, v in values.items() for x in (k, v)] + bare
-    if not (h.env or h.vllm_args or h.axes or h.max_num_seqs):
+    if not (h.env or h.vllm_args or h.axes or h.max_num_seqs or h.remove):
         return 'not_a_serving_change: it changes nothing'
     return h
 
@@ -338,9 +355,16 @@ def _knob_key(name: str) -> tuple[str, str]:
 def _drop_unchanged(h: Hypothesis, bench: Mapping[str, Any],
                     current: Mapping[str, str]) -> None:
     """Removes from `h` every env var, flag and max-num-seqs the baseline
-    already runs with the same value."""
-    base_env = {str(k): str(v) for k, v in (bench.get('env') or {}).items()}
-    h.env = {k: v for k, v in h.env.items() if base_env.get(k) != str(v)}
+    already runs with the same value; LIBTPU_INIT_ARGS by flag, in the
+    image's own when the baseline sets none."""
+    ran = {**(bench.get('image_env') or {}), **(bench.get('env') or {})}
+    flags = deployment.libtpu_flags
+    h.env = {
+        k: v
+        for k, v in h.env.items()
+        if str(ran.get(k)) != str(v) and (k != deployment.LIBTPU or not flags(
+            v).items() <= flags(ran.get(k)).items())
+    }
     values, bare = _split_args(h.vllm_args)
     keep: list[str] = []
     for flag, value in values.items():
@@ -353,9 +377,9 @@ def _drop_unchanged(h: Hypothesis, bench: Mapping[str, Any],
         h.max_num_seqs = None
 
 
-def _guardrail_drops(h: Hypothesis, current: Mapping[str, str],
-                     ttft_sensitive: bool) -> list[str]:
-    """Guardrail notes for each knob change of `h` they would drop."""
+def _guardrails(h: Hypothesis, current: Mapping[str, str],
+                ttft_sensitive: bool) -> tuple[bool, list[str]]:
+    """Whether the guardrails keep each knob change of `h`, and their notes."""
     values, bare = _split_args(h.vllm_args)
     changes = []
     for name, value in list(h.env.items()) + list(
@@ -368,7 +392,7 @@ def _guardrail_drops(h: Hypothesis, current: Mapping[str, str],
                                     suggested_value=str(value),
                                     current_value=current.get(name)))
     if not changes:
-        return []
+        return True, []
     mnbt = current.get('--max-num-batched-tokens')
     ctx = context_lib.ServingContext(
         framework='vllm_torchtpu',
@@ -385,8 +409,8 @@ def _guardrail_drops(h: Hypothesis, current: Mapping[str, str],
     kept, notes = guardrails.apply([f], ctx)
     left = {kc.name for kc in kept[0].knob_changes} if kept else set()
     if all(c.name in left for c in changes):
-        return []
-    return notes or [
+        return True, notes
+    return False, notes or [
         f'guardrail dropped {", ".join(c.name for c in changes if c.name not in left)}'
     ]
 
@@ -486,17 +510,18 @@ def vet(entries: Sequence[Mapping[str, Any]],
             refuse(h, 'no_change', 'baseline',
                    'the baseline already runs every setting it asks for')
             continue
-        dropped = _guardrail_drops(h, current, ttft_sensitive)
-        if dropped:
-            refuse(h, 'guardrail', 'guardrails.apply', ' '.join(dropped))
+        kept, notes = _guardrails(h, current, ttft_sensitive)
+        if not kept:
+            refuse(h, 'guardrail', 'guardrails.apply', ' '.join(notes))
             continue
+        warnings += notes
         # Only a hypothesis that passed every check takes the slot.
         if takes_slot:
             unverified.add(slot)
         values, bare = _split_args(h.vllm_args)
         argv_set = dict(values)
         add = list(bare)
-        remove: list[str] = []
+        remove = list(h.remove)
         if mesh is not None:
             argv_set.update(mesh.argv_set(base))
             if mesh.ep > 1 and oss_meshes.FLAG_EP not in add:

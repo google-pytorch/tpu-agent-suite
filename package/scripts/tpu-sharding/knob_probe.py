@@ -13,14 +13,16 @@
 # limitations under the License.
 """Which knobs a serving image has, read from its installed source.
 
-    python3 knob_probe.py --findings findings.json --out knobs_present.json \
+    python3 knob_probe.py [--findings findings.json] \
+        [--hypotheses hypotheses.json ...] --out knobs_present.json \
         [--patch rpa_decode_block_override.patch ...]
 
 Run it in the serving image (it needs nothing else from this package). For
 every knob a finding proposes, it looks for the knob in the source of the
 installed `vllm`, `vllm_torchtpu` and `tpu_inference` packages: an env var
-as a quoted literal, a CLI flag as the flag or its argparse dest. The
-packages are located, never imported, so no TPU runtime starts.
+as a quoted literal, a CLI flag as the flag or its argparse dest, an XLA
+flag also by name in the libtpu library. The packages are located, never
+imported, so no TPU runtime starts.
 
 With `--patch`, it also dry-runs each vllm_torchtpu patch against the
 installed plugin: "applies", "applied" (already in the image) or "fails". A
@@ -28,14 +30,16 @@ knob the image lacks but a patch that applies adds can still be measured,
 with the patch.
 
 Writes {"present": {"<name>": true|false}, "patches": {"<file>": status},
-"roots": [...]} for propose.py's --knobs-present. An image that lacks a knob
-would run the candidate as the baseline and spend a measurement on nothing.
+"roots": [...], "tpu_env": {the image's own LIBTPU_INIT_ARGS}} for
+propose.py's --knobs-present. An image that lacks a knob would run the
+candidate as the baseline and spend a measurement on nothing.
 """
 
 import argparse
 import importlib.util
 import json
 import os
+import pathlib
 import re
 import shutil
 import subprocess
@@ -68,6 +72,16 @@ def source_text(roots):
                     except OSError:
                         continue
     return "\n".join(parts)
+
+
+def in_libtpu(name):
+    """Whether the installed libtpu library names flag `name`."""
+    libs = [pathlib.Path(r, "libtpu.so") for r in package_roots(("libtpu", ))]
+    # Read per name (a probe asks for a few) and matched as a substring: a
+    # name that only prefixes a longer flag reads as present.
+    return any(
+        name.lstrip("-").encode() in lib.read_bytes() for lib in libs
+        if lib.is_file())
 
 
 def tokens(name, kind):
@@ -112,7 +126,7 @@ def knob_names(findings):
 
 
 _ENV_TOKEN = re.compile(r"\b([A-Z][A-Z0-9_]{2,})=")
-_FLAG_TOKEN = re.compile(r"(--[a-z][a-z0-9-]+)")
+_FLAG_TOKEN = re.compile(r"(--[a-z][a-z0-9_-]+)")
 
 
 def hypothesis_knob_names(hypotheses):
@@ -124,8 +138,12 @@ def hypothesis_knob_names(hypotheses):
     seen = {}
     for h in hypotheses or []:
         sc = h.get("serving_change") or {}
-        for name in (sc.get("env") or {}):
-            seen.setdefault(name, "env")
+        for name, value in (sc.get("env") or {}).items():
+            if name == "LIBTPU_INIT_ARGS":  # libtpu's own: probe each flag
+                for flag in str(value).split():
+                    seen.setdefault(flag.split("=", 1)[0], "cli")
+            else:
+                seen.setdefault(name, "env")
         for a in sc.get("vllm_args") or []:
             if str(a).startswith("--"):
                 seen.setdefault(str(a).split("=", 1)[0], "cli")
@@ -139,20 +157,24 @@ def hypothesis_knob_names(hypotheses):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--findings", required=True)
+    parser.add_argument("--findings")
     parser.add_argument("--out", required=True)
     parser.add_argument("--patch",
                         action="append",
                         default=[],
                         help="A vllm_torchtpu patch to dry-run; repeatable")
     parser.add_argument("--hypotheses",
+                        action="append",
+                        default=[],
                         help="JSON list: the request's hypotheses; their env"
-                        " vars and flags are probed too")
+                        " vars and flags are probed too; repeatable")
     args = parser.parse_args(argv)
-    with open(args.findings, encoding="utf-8") as f:
-        names = knob_names(json.load(f))
-    if args.hypotheses:
-        with open(args.hypotheses, encoding="utf-8") as f:
+    names = {}
+    if args.findings:
+        with open(args.findings, encoding="utf-8") as f:
+            names = knob_names(json.load(f))
+    for path in args.hypotheses:
+        with open(path, encoding="utf-8") as f:
             for n, k in hypothesis_knob_names(json.load(f)).items():
                 names.setdefault(n, k)
     roots = package_roots()
@@ -162,7 +184,9 @@ def main(argv=None):
         return 1
     text = source_text(roots)
     present = {
-        n: any(t in text for t in tokens(n, k))
+        n:
+        any(t in text
+            for t in tokens(n, k)) or (n.startswith("--xla_") and in_libtpu(n))
         for n, k in names.items()
     }
     patches = {}
@@ -174,14 +198,11 @@ def main(argv=None):
         src = os.path.dirname(
             os.path.abspath(list(plugin.submodule_search_locations)[0]))
         patches[os.path.basename(patch)] = patch_status(patch, src)
+    own = os.environ.get("LIBTPU_INIT_ARGS")
+    doc = dict(present=present, patches=patches, roots=roots)
+    doc["tpu_env"] = {"LIBTPU_INIT_ARGS": own} if own else {}
     with open(args.out, "w", encoding="utf-8") as f:
-        json.dump({
-            "present": present,
-            "patches": patches,
-            "roots": roots
-        },
-                  f,
-                  indent=1)
+        json.dump(doc, f, indent=1)
     for n, ok in sorted(present.items()):
         print(f"{'present' if ok else 'ABSENT '}  {n}")
     for name, status in sorted(patches.items()):

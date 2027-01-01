@@ -62,6 +62,7 @@ registry's trainer gates refuse what they must
 import argparse
 import json
 import os
+import re
 import sys
 from typing import Any
 
@@ -238,8 +239,8 @@ def _drop_flag(args: list[str], flag: str) -> list[str]:
 def serving_change(c: composer.Candidate, bench: dict[str,
                                                       Any]) -> dict[str, Any]:
     """The server fields that run candidate `c`, merged with the baseline."""
-    env = dict(bench.get("env") or {})
-    env.update(c.env_set)
+    env = deployment.merge_env(
+        bench.get("env") or {}, c.env_set, bench.get("image_env"))
     args = [str(a) for a in bench.get("vllm_args") or []]
     fields: dict[str, Any] = {}
     for flag, value in c.argv_set.items():
@@ -265,6 +266,11 @@ def serving_change(c: composer.Candidate, bench: dict[str,
     for key in ("tp", "dp", "max_num_seqs", "max_model_len"):
         if key in fields or bench.get(key) is not None:
             out[key] = fields.get(key, bench.get(key))
+    if {"--max-num-seqs", "--max-num-batched-tokens", "--speculative-config"
+        } & set(c.argv_set):
+        # The baseline's compile sizes fit its own batch and chunk.
+        out["vllm_args"] = deployment.cover_compile_sizes(
+            args, out.get("max_num_seqs"))
     return out
 
 
@@ -336,7 +342,10 @@ def _knobs_absent(c: composer.Candidate,
         return [], []
     present = probe.get("present") or {}
     status = probe.get("patches") or {}
-    names = list(c.env_set) + [
+    # LIBTPU_INIT_ARGS is libtpu's own: what the image must have is each flag.
+    names = [
+        n for n in c.env_set if n != deployment.LIBTPU
+    ] + list(deployment.libtpu_flags(c.env_set.get(deployment.LIBTPU))) + [
         f for f in list(c.argv_set) + c.argv_add_flags if f not in _FIELD_FLAGS
     ]
     absent, patches = [], []
@@ -372,6 +381,7 @@ def _kv_dtype_bytes(bench: dict[str, Any]) -> int | None:
 # fails, in the order its `bisection_plan` gives.
 FAST_STACK_BUNDLE_ID = "s-fast-stack-bundle"
 FAST_STACK_PERF_ID = "s-fast-stack-perf"
+FAST_STACK_SPECULATIVE_ID = "s-fast-stack-speculative"
 _MAX_BUNDLE_MEMBERS = 12
 _SPECULATIVE_KEYS = ("--speculative-config", "--num-speculative-tokens")
 _PRECISION_KEYS = ("--kv-cache-dtype", "--quantization", "--dtype",
@@ -394,7 +404,7 @@ _MEMORY_KEYS = ("--max-num-seqs", "--gpu-memory-utilization",
                 "--num-gpu-blocks-override", "--block-size")
 # Drop order when the bundle fails to start (OOM, crash): the riskiest
 # members first.
-_STARTUP_DROP_ORDER = ("speculative", "precision", "memory", "other")
+_STARTUP_DROP_ORDER = ("precision", "memory", "other")
 
 # Spellings vLLM treats as one value, so two members that write them
 # differently do not conflict.
@@ -486,14 +496,9 @@ def _bisection_plan(members: list[dict[str, Any]],
         cid for cls in _STARTUP_DROP_ORDER for cid in reversed(ids)
         if risk[cid] == cls
     ]
-    quality_order = [
-        cid for cls in ("precision", "speculative") for cid in ids
-        if risk[cid] == cls
-    ]
+    quality_order = [cid for cid in ids if risk[cid] == "precision"]
     half = (len(ids) + 1) // 2
-    perf_only = [
-        cid for cid in ids if risk[cid] not in ("precision", "speculative")
-    ]
+    perf_only = [cid for cid in ids if risk[cid] != "precision"]
     twin = perf_only if 0 < len(perf_only) < len(ids) else []
     # The twin also keeps the throughput part of a member that mixes it with
     # precision or decoding settings; with such a member no step equals it.
@@ -508,24 +513,6 @@ def _bisection_plan(members: list[dict[str, Any]],
         return [st for st in steps if set(st["keep_members"]) != set(twin)]
 
     startup = not_the_twin(cumulative(startup_order))
-    # A bundle with both MTP and a precision member that fails to start or
-    # fails the accuracy gate may have failed on MTP alone: this step keeps
-    # the precision members (FP8 weights or KV) without any speculative
-    # member, so the hill-climb can measure them before writing them off.
-    speculative = [cid for cid in ids if risk[cid] == "speculative"]
-    keep_precision = [cid for cid in ids if risk[cid] != "speculative"]
-    drop_speculative = ({
-        "drop_cand_ids": speculative,
-        "keep_members": keep_precision,
-    } if speculative and any(risk[cid] == "precision"
-                             for cid in keep_precision) else None)
-    if drop_speculative is not None:
-        # hill-climb.md runs drop_speculative before the startup steps: a
-        # startup step that is the same arm would only re-run it.
-        startup = [
-            st for st in startup
-            if st["keep_members"] != drop_speculative["keep_members"]
-        ]
     return {
         # Measured beside the bundle when the bundle has precision or
         # decoding members: keeps the round's throughput levers if those
@@ -536,8 +523,6 @@ def _bisection_plan(members: list[dict[str, Any]],
         startup,
         "on_accuracy_failure":
         not_the_twin(cumulative(quality_order)),
-        "drop_speculative":
-        drop_speculative,
         "on_throughput_loss": [{
             "measure_together": [ids[:half], ids[half:]],
         }] if len(ids) >= 3 else [],
@@ -549,13 +534,16 @@ def _bisection_plan(members: list[dict[str, Any]],
 def fast_stack_bundle(entries: list[dict[str, Any]],
                       bench: dict[str, Any],
                       *,
-                      min_members: int = 2) -> dict[str, Any] | None:
+                      min_members: int = 2,
+                      speculative: bool = False) -> dict[str, Any] | None:
     """One candidate applying every compatible same-mesh knob candidate.
 
     `entries` are the ranked, gated candidates. Members are taken in rank
     order; one that sets a setting another member already sets to a different
-    value, or adds a flag another removes, is left out. None when fewer than
-    two members remain.
+    value, or adds a flag another removes, is left out. So are speculative
+    members (unless `speculative`, for `speculative_twin`) and a memory share
+    that is not a number: they can take the whole arm down. None when fewer
+    than `min_members` remain.
     """
     members: list[dict[str, Any]] = []
     merged: dict[tuple[str, str], str] = {}
@@ -564,7 +552,12 @@ def fast_stack_bundle(entries: list[dict[str, Any]],
             break
         if not _bundle_eligible(e, bench):
             continue
+        if bundle_risk(e) == "speculative" and not speculative:
+            continue
         keys = _change_keys(e)
+        mem = keys.get(("arg", "--gpu-memory-utilization"), "0").lstrip("=")
+        if not re.fullmatch(r"\d*\.?\d+", mem):
+            continue
         # A flag added by one member and removed by another, or set to two
         # values, is the same key with two values.
         if any(k in merged and merged[k] != v for k, v in keys.items()):
@@ -725,6 +718,56 @@ def perf_only_twin(bundle: dict[str, Any], members: list[dict[str, Any]],
     twin["provenance"] = dict(twin.get("provenance") or {},
                               tool="propose.fast_stack_perf")
     return twin
+
+
+def speculative_twin(bundle: dict[str, Any], entries: list[dict[str, Any]],
+                     bench: dict[str, Any]) -> dict[str, Any] | None:
+    """The bundle plus the speculative members it left out, or None when none
+    is compatible with it. A drafter that fails at start then costs its own
+    arm, not the bundle's. No `bisection_plan`: the bundle is its fallback."""
+    twin = fast_stack_bundle(
+        [e for e in entries if e["cand_id"] in bundle["members"]] +
+        [e for e in entries if bundle_risk(e) == "speculative"],
+        bench,
+        min_members=len(bundle["members"]) + 1,
+        speculative=True)
+    if twin is None:
+        return None
+    del twin["bisection_plan"]
+    twin["cand_id"] = FAST_STACK_SPECULATIVE_ID
+    twin["speculative_members"] = [
+        m for m in twin["members"] if m not in bundle["members"]
+    ]
+    twin["rationale"] = (
+        f"{FAST_STACK_BUNDLE_ID} plus speculative decoding"
+        f" ({', '.join(twin['speculative_members'])}), in its own arm: a"
+        " drafter that fails at start does not take the bundle down")
+    twin["provenance"] = dict(twin["provenance"],
+                              tool="propose.fast_stack_speculative")
+    return twin
+
+
+def speculative_twin_fits(ranked: list[tuple[int, float, dict[str, Any]]],
+                          slots: int) -> bool:
+    """Whether the twin may take one of `slots`: not the one slot a mesh
+    candidate would hold without it."""
+
+    def meshes(n: int) -> int:
+        return sum(r[2]["kind"] == "mesh"
+                   for r in select_kinds(ranked, n)[:n]) if n else 0
+
+    return slots >= 1 and not (meshes(slots) and not meshes(slots - 1))
+
+
+def _covered(arm: dict[str, Any],
+             ranked: list[tuple[int, float, dict[str, Any]]]) -> set[str]:
+    """`arm`'s members and every knob candidate whose whole change it makes."""
+    made = _change_keys(arm)
+    return set(arm["members"]) | {
+        e["cand_id"]
+        for _, _, e in ranked if e["kind"] == "knob" and _change_keys(e)
+        and _change_keys(e).items() <= made.items()
+    }
 
 
 def propose(findings: dict[str, Any] | None,
@@ -940,31 +983,36 @@ def propose(findings: dict[str, Any] | None,
     # a superiority tier: a candidate that regresses at some concurrencies must
     # not outrank a higher-scoring candidate that is positive everywhere.
     ranked.sort(key=lambda x: (x[0], x[1]))
-    # The bundle takes the first slot, and its throughput-only twin the second
-    # when the bundle has precision or decoding members. The members go to
-    # `reported_only` with `bundle_member_of`: they are measured only if the
-    # bundle fails. `candidates` is exactly what the bench runs.
-    bundle = fast_stack_bundle([e for _, _, e in ranked], bench)
+    # The bundle takes the first slot, its throughput-only twin the second
+    # when the bundle has precision members, and its speculative twin the next
+    # one a mesh candidate does not need. What an arm covers goes to
+    # `reported_only` with `bundle_member_of`: the bundle's members are
+    # measured only if the bundle fails. `candidates` is exactly what the
+    # bench runs.
+    entries = [e for _, _, e in ranked]
+    bundle = fast_stack_bundle(entries, bench) if max_candidates >= 1 else None
     members: list[dict[str, Any]] = []
-    twin = None
+    twin = spec_twin = None
     slots = max_candidates
-    if bundle is not None and max_candidates >= 1:
-        member_ids = set(bundle["members"])
-        covered = _change_keys(bundle)
-        # A knob candidate whose whole change the bundle already makes is
-        # measured by it too.
-        for _, _, e in ranked:
-            keys = _change_keys(e)
-            if (e.get("kind") == "knob" and keys
-                    and all(covered.get(k) == v for k, v in keys.items())):
-                member_ids.add(e["cand_id"])
-        members = [e for _, _, e in ranked if e["cand_id"] in member_ids]
-        ranked = [r for r in ranked if r[2]["cand_id"] not in member_ids]
+    if bundle is not None:
+        member_ids = _covered(bundle, ranked)
+        members = [e for e in entries if e["cand_id"] in member_ids]
+        spec_twin = speculative_twin(bundle, entries, bench)
+        spec_ids = _covered(spec_twin, ranked) if spec_twin else set()
+        spec_members = [
+            e for e in entries if e["cand_id"] in spec_ids - member_ids
+        ]
+        ranked = [
+            r for r in ranked if r[2]["cand_id"] not in member_ids | spec_ids
+        ]
         slots = max_candidates - 1
         if slots >= 1:
             twin = perf_only_twin(bundle, members, bench)
             if twin is not None:
                 slots -= 1
+        if not speculative_twin_fits(ranked, slots):
+            spec_twin = None
+        slots -= spec_twin is not None
         if twin is None:
             # No twin is benched, so no step may be skipped as its re-run.
             bundle["bisection_plan"] = _bisection_plan(
@@ -974,11 +1022,19 @@ def propose(findings: dict[str, Any] | None,
             e["bundle_member_of"] = FAST_STACK_BUNDLE_ID
             e["reason"] = (f"member of {FAST_STACK_BUNDLE_ID}: measured only"
                            " if the bundle fails (bisection_plan)")
-    else:
-        bundle = None
+        for e in spec_members:
+            e["reason"] = f"speculative, and {FAST_STACK_SPECULATIVE_ID}" + (
+                " measures it" if spec_twin else " found no slot this time")
+            if spec_twin:
+                e["bundle_member_of"] = FAST_STACK_SPECULATIVE_ID
+        members += spec_members
     ranked = select_kinds(ranked, slots) if slots else ranked
-    chosen = [x for x in (bundle, twin) if x is not None
-              ] + [e for _, _, e in ranked[:slots]]
+    # The speculative twin last: it runs only after the bundle qualified.
+    chosen = [
+        x
+        for x in (bundle, twin, *[e for _, _, e in ranked[:slots]], spec_twin)
+        if x is not None
+    ]
     for rank, e in enumerate(chosen, 1):
         e["rank"] = rank
     reported.extend(members)
@@ -996,11 +1052,13 @@ def propose(findings: dict[str, Any] | None,
             if any(e is x for x in chosen):
                 log.setdefault("outcome", "candidate")
                 log["rank"] = e["rank"]
-            elif e.get("bundle_member_of") and bundle is not None:
-                # Measured inside the bundle, the first candidate.
-                log["outcome"] = "merged"
-                log["cand_id"] = bundle["cand_id"]
-                log["rank"] = bundle["rank"]
+            elif e.get("bundle_member_of"):
+                # Measured inside the arm that covers it.
+                arm = next(x for x in chosen
+                           if x["cand_id"] == e["bundle_member_of"])
+                log.update(outcome="merged",
+                           cand_id=arm["cand_id"],
+                           rank=arm["rank"])
             elif log.get("outcome") in (None, "merged"):
                 # Merged into an entry the cap or a gate left out: nothing
                 # measures it, so it is reported, not merged.
@@ -1180,6 +1238,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.knobs_present:
         with open(args.knobs_present, encoding="utf-8") as f:
             present = json.load(f)
+        # the image's own env: what an arm's LIBTPU_INIT_ARGS merges into
+        bench["image_env"] = present.get("tpu_env")
     hyps = None
     if args.hypotheses:
         with open(args.hypotheses, encoding="utf-8") as f:

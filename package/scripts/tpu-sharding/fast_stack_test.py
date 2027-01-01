@@ -137,68 +137,20 @@ class FastStackBundleTest(unittest.TestCase):
             _knob("s-env", env={"TPU_MOE_SKIP_PADDED_TOKENS": "1"}),
             _knob("s-mns", argv={"--max-num-seqs": "128"}),
             _knob("s-kv-fp8", argv={"--kv-cache-dtype": "fp8"}),
-            _knob("s-mtp", argv={"--speculative-config": '{"method": "mtp"}'}),
         ]
         plan = propose.fast_stack_bundle(entries, _BENCH)["bisection_plan"]
-        startup = plan["on_startup_failure"]
-        # MTP, then FP8 KV, then the batch size; every step keeps the rest.
-        # Dropping MTP alone is drop_speculative, which runs before these
-        # steps, so it is not repeated here.
-        self.assertEqual(
-            plan["drop_speculative"], {
-                "drop_cand_ids": ["s-mtp"],
-                "keep_members": ["s-env", "s-mns", "s-kv-fp8"]
-            })
-        # Dropping MTP and FP8 KV would leave exactly the throughput-only
-        # twin, which wave 1 already measured: that step is skipped.
-        self.assertEqual(startup, [{
-            "drop_cand_ids": ["s-mtp", "s-kv-fp8", "s-mns"],
+        # FP8 KV, then the batch size. Dropping FP8 KV alone would leave
+        # exactly the throughput-only twin, which wave 1 already measured:
+        # that step is skipped, here and after an accuracy failure.
+        self.assertEqual(plan["on_startup_failure"], [{
+            "drop_cand_ids": ["s-kv-fp8", "s-mns"],
             "keep_members": ["s-env"]
         }])
-        # An accuracy failure only suspects the precision and MTP levers.
-        # Dropping both would leave exactly the twin, so that step is
-        # skipped too.
-        acc = plan["on_accuracy_failure"]
-        self.assertEqual([s["drop_cand_ids"] for s in acc], [["s-kv-fp8"]])
-        self.assertEqual(acc[-1]["keep_members"], ["s-env", "s-mns", "s-mtp"])
+        self.assertEqual(plan["on_accuracy_failure"], [])
         self.assertEqual(plan["on_throughput_loss"][0]["measure_together"],
-                         [["s-env", "s-mns"], ["s-kv-fp8", "s-mtp"]])
+                         [["s-env", "s-mns"], ["s-kv-fp8"]])
         # The throughput levers alone, benched beside the bundle.
         self.assertEqual(plan["perf_only"], ["s-env", "s-mns"])
-
-    def test_a_failed_mtp_and_fp8_bundle_can_keep_fp8_without_mtp(self):
-        # MTP that crashes the bundle at startup, or fails its accuracy
-        # check, must not take FP8 down with it: the plan names the arm
-        # with every speculative member dropped and the precision kept.
-        entries = [
-            _knob("s-env", env={"TPU_MOE_SKIP_PADDED_TOKENS": "1"}),
-            _knob("s-mtp", argv={"--speculative-config": '{"method": "mtp"}'}),
-            _knob("s-q-fp8", argv={"--quantization": "fp8"}),
-            _knob("s-kv-fp8", argv={"--kv-cache-dtype": "fp8"}),
-            _knob("s-spec-n", argv={"--num-speculative-tokens": "2"}),
-        ]
-        plan = propose.fast_stack_bundle(entries, _BENCH)["bisection_plan"]
-        self.assertEqual(
-            plan["drop_speculative"], {
-                "drop_cand_ids": ["s-mtp", "s-spec-n"],
-                "keep_members": ["s-env", "s-q-fp8", "s-kv-fp8"]
-            })
-        # Startup drops one member a step, so with two speculative members
-        # its first step still keeps one; the step that drops both is
-        # drop_speculative and is not repeated there. An accuracy failure
-        # drops precision first and never reaches that arm.
-        keep = plan["drop_speculative"]["keep_members"]
-        self.assertTrue({"s-mtp", "s-spec-n"}
-                        & set(plan["on_startup_failure"][0]["keep_members"]))
-        for key in ("on_startup_failure", "on_accuracy_failure"):
-            self.assertNotIn(keep, [s["keep_members"] for s in plan[key]])
-        # Without both kinds there is nothing to separate.
-        no_mtp = propose.fast_stack_bundle([entries[0], entries[2]],
-                                           _BENCH)["bisection_plan"]
-        no_fp8 = propose.fast_stack_bundle([entries[0], entries[1]],
-                                           _BENCH)["bisection_plan"]
-        self.assertIsNone(no_mtp["drop_speculative"])
-        self.assertIsNone(no_fp8["drop_speculative"])
 
     def test_bisection_compares_steps_with_the_real_twin(self):
         # s-hbm mixes a batch size with FP8 KV: the twin keeps its batch size
@@ -210,7 +162,6 @@ class FastStackBundleTest(unittest.TestCase):
                       "--max-num-seqs": "128",
                       "--kv-cache-dtype": "fp8"
                   }),
-            _knob("s-mtp", argv={"--speculative-config": '{"method": "mtp"}'}),
         ]
         bundle = propose.fast_stack_bundle(entries, _BENCH)
         plan = bundle["bisection_plan"]
@@ -227,7 +178,7 @@ class FastStackBundleTest(unittest.TestCase):
                   argv={
                       "--kv-cache-dtype": "fp8",
                       "--max-num-seqs": "128",
-                      "--gpu-memory-utilization": "0.95"
+                      "--gpu-memory-utilization": "0.90"
                   }),
             _knob("s-env", env={"A": "1"}),
         ]
@@ -236,10 +187,34 @@ class FastStackBundleTest(unittest.TestCase):
         self.assertEqual(twin["members"], ["s-d36-throughput", "s-env"])
         self.assertEqual(twin["argv_set"], {
             "--max-num-seqs": "128",
-            "--gpu-memory-utilization": "0.95"
+            "--gpu-memory-utilization": "0.90"
         })
         self.assertNotIn("--kv-cache-dtype",
                          twin["serving_change"]["vllm_args"])
+
+    def test_a_utilization_that_is_no_number_is_its_own_arm(self):
+        entries = [
+            _knob("s-gmu", argv={"--gpu-memory-utilization": "0.94"}),
+            _knob("s-env-a", env={"A": "1"}),
+            _knob("s-env-b", env={"B": "1"}),
+        ]
+        # A number joins the bundle, at any value.
+        self.assertEqual(
+            propose.fast_stack_bundle(entries, _BENCH)["members"],
+            ["s-gmu", "s-env-a", "s-env-b"])
+        # A value that is no number is a server that may not start.
+        for high in ({
+                "argv": {
+                    "--gpu-memory-utilization": "auto"
+                }
+        }, {
+                "add": ["--gpu-memory-utilization"]
+        }, {
+                "remove": ["--gpu-memory-utilization"]
+        }):
+            entries[0] = _knob("s-gmu-high", **high)
+            bundle = propose.fast_stack_bundle(entries, _BENCH)
+            self.assertEqual(bundle["members"], ["s-env-a", "s-env-b"], high)
 
     def test_no_perf_only_twin_without_quality_members(self):
         plan = propose.fast_stack_bundle([
@@ -409,9 +384,8 @@ class ProposeWithBundleTest(unittest.TestCase):
         json.dumps(out)  # serializable
 
     def test_round_one_levers_are_all_vetted_into_the_bundle(self):
-        # The levers hill-climb.md step 1b sends from round 1, in the
-        # spelling it documents: none is refused, the precision and MTP
-        # ones carry the accuracy gate, and the twin has the rest.
+        # The levers hill-climb.md step 1b sends from round 1. MTP stays out
+        # of the bundle; its twin runs when a slot is left beside the mesh.
         levers = [
             "`--kv-cache-dtype fp8`",
             "`--speculative-config '{\"method\":\"mtp\",\"num_speculative_tokens\":1}'`",
@@ -427,16 +401,115 @@ class ProposeWithBundleTest(unittest.TestCase):
             "lever": lev
         } for i, lev in enumerate(levers, 1)]
         out = self._propose(hyps, max_candidates=3)
-        self.assertEqual([v["outcome"] for v in out["vetted_hypotheses"]],
-                         ["merged"] * len(levers))
+        by_id = {v["hypothesis"]: v for v in out["vetted_hypotheses"]}
+        # All 6 non-speculative levers merge into the safe main bundle.
+        for i in (1, 3, 4, 5, 6, 7):
+            self.assertEqual(by_id[f"w.{i}"]["outcome"], "merged")
+            self.assertEqual(by_id[f"w.{i}"]["cand_id"],
+                             propose.FAST_STACK_BUNDLE_ID)
         bundle, twin = out["candidates"][:2]
-        self.assertEqual(len(bundle["members"]), len(levers))
-        self.assertEqual(len(bundle["quality_gate"]["members"]), 2)
+        self.assertEqual(len(bundle["members"]), len(levers) - 1)
+        self.assertEqual(len(bundle["quality_gate"]["members"]), 1)
+        self.assertNotIn('{"method":"mtp","num_speculative_tokens":1}',
+                         bundle["serving_change"]["vllm_args"])
         self.assertEqual(twin["cand_id"], propose.FAST_STACK_PERF_ID)
         self.assertEqual(len(twin["members"]), len(levers) - 2)
-        self.assertIn('{"method":"mtp","num_speculative_tokens":1}',
-                      bundle["serving_change"]["vllm_args"])
         self.assertLessEqual(len(out["candidates"]), 3)
+        # One slot after the bundle and its perf twin: the mesh keeps it, the
+        # speculative twin is not proposed, and MTP is reported with why.
+        self.assertEqual(out["candidates"][2]["kind"], "mesh")
+        self.assertEqual(by_id["w.2"]["outcome"], "reported_only")
+        self.assertIn("found no slot", by_id["w.2"]["reason"])
+        self.assertNotIn(propose.FAST_STACK_SPECULATIVE_ID,
+                         [e["cand_id"] for e in out["reported_only"]])
+        # With a 4th slot the mesh still runs, and the twin comes last.
+        four = self._propose(hyps, max_candidates=4)
+        self.assertEqual(
+            [c["cand_id"] for c in four["candidates"][:2]],
+            [propose.FAST_STACK_BUNDLE_ID, propose.FAST_STACK_PERF_ID])
+        self.assertEqual(four["candidates"][2]["kind"], "mesh")
+        self.assertEqual(four["candidates"][3]["cand_id"],
+                         propose.FAST_STACK_SPECULATIVE_ID)
+
+    def test_speculative_twin_fits_checks_the_candidate_taking_the_slot(self):
+
+        def knob(i):
+            return (0, float(i), {"cand_id": f"k{i}", "kind": "knob"})
+
+        def mesh(i):
+            return (0, float(i), {"cand_id": f"m{i}", "kind": "mesh"})
+
+        fits = propose.speculative_twin_fits
+        # No slot at all.
+        self.assertFalse(fits([knob(1)], 0))
+        # Nothing waiting, or only knobs waiting: the twin takes the slot.
+        self.assertTrue(fits([], 1))
+        self.assertTrue(fits([knob(1), knob(2)], 1))
+        # A mesh next in line for the last slot keeps it.
+        self.assertFalse(fits([mesh(1), knob(2)], 1))
+        # A knob that would take the last slot anyway does not block the
+        # twin, even with a mesh waiting behind it.
+        self.assertTrue(fits([knob(1), mesh(2)], 1))
+        # Two slots, knob then mesh: the twin would push the only mesh out.
+        self.assertFalse(fits([knob(1), mesh(2)], 2))
+        # Three slots: select_kinds still keeps a mesh beside the twin.
+        self.assertTrue(fits([knob(1), knob(2), mesh(3)], 3))
+
+    def test_speculative_knob_subsumed_by_twin_is_merged_not_standalone(self):
+        spec = "'{\"method\":\"mtp\",\"num_speculative_tokens\":1}'"
+        levers = [
+            "`VLLM_TEST_ONLY_ENV_A=1`",
+            "`VLLM_TEST_ONLY_ENV_B=1`",
+            f"`--speculative-config {spec} MTP_EXTRA=1`",
+            f"`--speculative-config {spec}`",
+        ]
+        hyps = [{
+            "source": "hill-climb",
+            "id": f"w.{i}",
+            "lever": lev
+        } for i, lev in enumerate(levers, 1)]
+        out = self._propose(hyps, max_candidates=5)
+        cids = [c["cand_id"] for c in out["candidates"]]
+        self.assertIn(propose.FAST_STACK_SPECULATIVE_ID, cids)
+        by_id = {v["hypothesis"]: v for v in out["vetted_hypotheses"]}
+        for h in ("w.3", "w.4"):
+            self.assertEqual((by_id[h]["outcome"], by_id[h]["cand_id"]),
+                             ("merged", propose.FAST_STACK_SPECULATIVE_ID))
+        standalone = {
+            c["cand_id"]
+            for c in out["candidates"] if c["cand_id"] not in (
+                propose.FAST_STACK_BUNDLE_ID,
+                propose.FAST_STACK_SPECULATIVE_ID) and c["kind"] == "knob"
+        }
+        self.assertEqual(standalone, set())
+
+    def test_mtp_runs_in_its_own_twin_not_in_the_bundle(self):
+        spec = "--speculative-config"
+        mtp = '{"method":"mtp","num_speculative_tokens":1}'
+        hyps = [{
+            "source": "hill-climb",
+            "id": f"w.{i}",
+            "lever": lev
+        } for i, lev in enumerate(("`VLLM_TEST_ONLY_ENV_A=1`",
+                                   "`VLLM_TEST_ONLY_ENV_B=1`",
+                                   f"`{spec} '{mtp}'`"), 1)]
+        cands = self._propose(hyps, max_candidates=3)["candidates"]
+        bundle, twin = cands[0], cands[-1]
+        # Ranked last, after every candidate the bundle's wave may bench.
+        self.assertEqual(
+            (bundle["cand_id"], twin["cand_id"]),
+            (propose.FAST_STACK_BUNDLE_ID, propose.FAST_STACK_SPECULATIVE_ID))
+        self.assertNotIn(spec, bundle["serving_change"]["vllm_args"])
+        self.assertIn(spec, twin["serving_change"]["vllm_args"])
+        self.assertEqual(twin["members"],
+                         bundle["members"] + twin["speculative_members"])
+        self.assertNotIn("bisection_plan", twin)
+        # One lever beside MTP is no bundle: neither jumps the ranking.
+        out = self._propose(hyps[1:], max_candidates=5)
+        self.assertFalse([
+            c for c in out["candidates"] + out["reported_only"] if
+            c["cand_id"].startswith("s-fast-stack") or "bundle_member_of" in c
+        ])
 
     def test_with_one_slot_the_twin_step_stays_in_the_plan(self):
         # With `max_candidates: 1` there is no slot for s-fast-stack-perf,
@@ -448,7 +521,6 @@ class ProposeWithBundleTest(unittest.TestCase):
             "lever": lev
         } for i, lev in enumerate([
             "`--kv-cache-dtype fp8`",
-            "`--speculative-config '{\"method\":\"mtp\"}'`",
             "`TPU_MOE_SKIP_PADDED_TOKENS=1`",
         ], 1)]
 

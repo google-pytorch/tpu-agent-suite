@@ -491,8 +491,8 @@ rules.
 **The serving lane's budget (steps 1b and 4.6): 3 server starts per session**, plus at most one
 accuracy check for a kept arm that changes precision or decoding: the long-context needle probe
 and the `mmlu_pro` eval of {{reference:common/accuracy-protocol.md}}, run once, for that arm
-(including a baseline-recording eval when the config has no recorded score yet; a second only in
-step 4.6's one case, a bundle with MTP and precision members that failed its check). Every server
+(including a baseline-recording eval when the config has no recorded score yet; a second only when
+that arm fails it, 4.6). Every server
 the lane starts to explore counts against the 3 (a job the cluster never ran, as step 4.6 defines
 it, started no server, so it does not count, nor does a job whose image never pulled): a capture
 server, a stack arm, a candidate arm, a bisection step, an FP8 memory retry. Track
@@ -560,7 +560,9 @@ server, a stack arm, a candidate arm, a bisection step, an FP8 memory retry. Tra
    - Any other serving switch the session has evidence for (a knowledge-base page, `arm_preflight`'s
      unused-switch scan, a SOL finding), as `NAME=value` or `--flag value`.
    `tpu-sharding` vets them like triage's hypotheses and composes compatible same-mesh levers into
-   `s-fast-stack-bundle`. Step 4.6 judges precision and decoding changes on task accuracy + needle
+   `s-fast-stack-bundle`; speculative decoding goes in its twin `s-fast-stack-speculative`, and a
+   `--gpu-memory-utilization` that is not a number runs alone. Step 4.6 judges precision and decoding changes
+   on task accuracy + needle
    recall, not token parity.
 5. **Propose.** Send {{agent:tpu-sharding}} `mode: optimize`, `workload: vllm`, `traces` from the
    capture, `serving_config` from `<work>/serving/stack-r<round>`, `points`, `target_points`,
@@ -577,7 +579,7 @@ server, a stack arm, a candidate arm, a bisection step, an FP8 memory retry. Tra
    - A layout that lost by at most 5% on an earlier stack is measured once more after the stack's
      precision or decoding changes (FP8 weights, FP8 KV cache, or MTP kept since): its ranking at
      the old precision does not carry over.
-   - When the first candidate is `s-fast-stack-bundle`, its `members` appear in `reported_only`
+   - When a candidate is `s-fast-stack-bundle`, its `members` appear in `reported_only`
      with `bundle_member_of`: park them and measure only via the bundle's `bisection_plan` (4.6).
    - For `vetted_hypotheses`: `candidate`/`merged` are measured in 4.6; `reported_only` (passed and
      did not fit the round's `max_candidates`) stays `Open` for future lane runs; `rejected` with
@@ -629,9 +631,10 @@ CLI calls). Always check whether `stack_cid` moved before advancing it (4.4).
 
 Step 1b's candidates are measured together, one `candidate_id` arm each (no separate stack arm),
 and at most one is kept. The first candidate is usually `s-fast-stack-bundle`: every compatible
-same-mesh serving change in one arm (env switches, flags, batch sizing, FP8 KV, MTP), so one keep
-adopts several levers. When the bundle has precision or decoding members, the second is
-`s-fast-stack-perf`, the same bundle without them. Every server start counts against the lane's
+same-mesh serving change in one arm (env switches, flags, batch sizing, FP8 KV), so one keep
+adopts several levers. When the bundle has precision members, `s-fast-stack-perf`, the same bundle
+without them, comes next. `s-fast-stack-speculative`, the bundle plus MTP, is proposed only when a
+slot is left, and ranks last. Every server start counts against the lane's
 budget of 3 (Step 1b).
 
 1. **Gate every candidate** with `arm_preflight` (CPU-only; omit `--ledger` — check prior
@@ -672,12 +675,12 @@ budget of 3 (Step 1b).
      (omitting any lever that needs expert parallelism when that layout has none), gate it with
      item 1's `arm_preflight`, and apply via `hc_candidate_adapter.py apply-candidate --serving-change <merged.json>`
      + `hc candidate propose`.
-   - **`bisection_plan` step (including `drop_speculative`):** prepare from `<stack_cid>` (not the
+   - **`bisection_plan` step:** prepare from `<stack_cid>` (not the
      failed bundle, so dropped members do not remain), merge only the `keep_members`
      `serving_change` entries from `reported_only` (plus any retry `--gpu-memory-utilization`
      value), and apply via `hc_candidate_adapter.py apply-candidate` + `hc candidate propose`.
-   - **Online FP8 HBM OOM retry (`-gmu085` / `-gmu080`):** prepare from the failed arm's `<cid>`
-     (or `<stack_cid>` + `keep_members` for `drop_speculative`), set `--gpu-memory-utilization 0.85`
+   - **Online FP8 HBM OOM retry (`-gmu085` / `-gmu080`):** prepare from the failed arm's `<cid>`,
+     set `--gpu-memory-utilization 0.85`
      (or `0.80`) in `<worktree_path>/__flags.json`, and commit via `hc candidate propose`
      (`--supersedes <failed_cid>` when retrying the same arm) so keeping that candidate
      automatically carries the lower `--gpu-memory-utilization` into Step 6, Step 7, and every
@@ -686,13 +689,13 @@ budget of 3 (Step 1b).
    If `apply-candidate` rejects a candidate (locked protocol flag or patch failure), drop that
    candidate and reuse `<wt_id>` on your next `hc candidate prepare` per **Worktree lifecycle**
    (`## The loop`).
-3. **Two waves.** Wave 1 is one bench of the first two candidates (`s-fast-stack-bundle` and
-   `s-fast-stack-perf` when both are there, else the first two), `label: serving-r<round>`. Wave 2
-   (`label: serving-r<round>-w2`) is one more start chosen from wave 1's result: when a wave-1 arm
-   qualified (item 4), it is the next candidate — usually `tpu-sharding`'s top layout composed with
-   the qualifying arm's same-mesh levers (unless `drop_speculative` preempts it below); when no
-   wave-1 arm qualified, wave 2 is the first `bisection_plan` step (or FP8 memory retry below). A
-   lane run after round 1 benches its candidates in one wave.
+3. **Two waves.** Wave 1 is one bench of the first two candidates other than
+   `s-fast-stack-speculative`, `label: serving-r<round>`. Wave 2
+   (`label: serving-r<round>-w2`) is one more start. When a bundle was benched and
+   neither it nor `s-fast-stack-perf` qualified (item 4), it is the bundle's first `bisection_plan`
+   step (or the FP8 memory retry below). Otherwise it is the next
+   candidate; a layout is composed with the same-mesh levers of the bundle or twin that qualified.
+   A lane run after round 1 benches its candidates, all but `s-fast-stack-speculative`, in one wave.
 
    Within a wave, when Step 4.6's target points match the sealed protocol grid
    (`hc campaign get-protocol`), prefer sealed `hc e2e-benchmark submit` directly for each
@@ -776,22 +779,30 @@ budget of 3 (Step 1b).
    run `python3 {{script:accuracy-check/accuracy_gate.py}} verdict --change-kind quantization --stage candidate --needle-report <work>/serving/<cand_id>/needle_report.json`,
    and disqualify it (abandon via `hc candidate abandon`) if the verdict is not `PASS` (never
    rejecting quantization on teacher-forced token-level parity). Keep `needle_report.json` for
-   Step 7's final gate. The needle probe is part of the lane's one accuracy check: run it only for
-   the candidate about to be kept (for the bundle, only after it beats the comparison in **The
-   bundle** below), together with the accuracy eval below. Its brief `action: serve` is that
-   check's start, not one of the lane's 3. Once the check is spent, a further quantized candidate
+   Step 7's final gate. The needle probe and the accuracy eval below are one accuracy check. It goes
+   to the arm about to be kept (item 5), after the last wave; until then, qualifying is about
+   throughput alone. Only when that arm fails it is there a second check, for the arm then about to
+   be kept. Its brief `action: serve` is that check's start, not one of the lane's 3. Once the checks
+   are spent, a further quantized candidate
    is recorded `not measured: accuracy budget`.
 
+   **The speculative twin.** `s-fast-stack-speculative` is the bundle plus speculative decoding. It
+   is never in the bundle's wave: it runs as the next start, alone, only after `s-fast-stack-bundle`
+   itself started and qualified, and qualifies only
+   when it beats the bundle beyond the replicate noise and passes the accuracy check above, as a
+   decoding change, whatever `classify` calls it; a twin that fails is evidence against its
+   `speculative_members` alone. Otherwise, or with no start left, those stay `Open` for
+   the next lane run.
+
    **The bundle.** When `s-fast-stack-bundle` has `quality_gate.required` (a member changes
-   precision or decoding), it qualifies only when it also beats `s-fast-stack-perf` beyond the
+   precision), it qualifies only when it also beats `s-fast-stack-perf` beyond the
    replicate noise (when that twin was benched and qualified; otherwise beating the wave's
-   reference is enough, as with `max_candidates: 1`) and passes the accuracy gate above
-   ({{reference:common/accuracy-protocol.md}} and the gate's `rule`). Only when it beats that
-   comparison do you run the lane's one accuracy eval; otherwise `s-fast-stack-perf` stands in for
-   it, with no eval, and the precision and decoding members are recorded `not a win` (the engine
-   failed at startup, or no gain beyond the throughput levers), except as **MTP and precision in
-   one failed bundle** and **Online FP8 out of HBM at warmup** below say. For the `mmlu_pro`
-   accuracy eval (never via `tpu-serving-bench action: eval`, and with no separate baseline-only
+   reference is enough, as with `max_candidates: 1`). If not, `s-fast-stack-perf` stands in for
+   it, with no eval, and the precision members are recorded `not a win` (the engine
+   failed at startup, or no gain beyond the throughput levers), except as **Online FP8 out of HBM
+   at warmup** below says. For the `mmlu_pro` accuracy eval
+   ({{reference:common/accuracy-protocol.md}} and the gate's `rule`; `<bundle_cid>` is the arm being
+   checked; never via `tpu-serving-bench action: eval`, and with no separate baseline-only
    eval because `hc` already anchored baseline accuracy at `campaign set-baseline`), book a slot
    (`tpu_slots.py claim --holder hill-climb:accuracy-c<bundle_cid> --wait 600`), run sealed
    `{{runtime}} hc accuracy submit --run-id <run_id> --candidate <bundle_cid>`, bind with
@@ -805,43 +816,16 @@ budget of 3 (Step 1b).
    container `OOMKilled` or in `CrashLoopBackOff` without one) or `on_accuracy_failure` steps in
    order, each materialized as an `hc` candidate (item 2) with its `keep_members` applied together,
    or for `on_throughput_loss` both halves. An `on_accuracy_failure` step that still keeps a
-   precision or decoding member needs its own accuracy eval: with the lane's one eval spent on the
-   bundle, skip it. The first step that qualifies stands in for the bundle in item 5, and dropped
-   members are recorded `not a win` with the step's evidence. With no starts left, record the
-   members `not measured: lane budget`.
-
-   **MTP and precision in one failed bundle.** When the bundle failed at startup or failed the
-   accuracy check, and its `bisection_plan.drop_speculative` is set (it has both a `speculative`
-   and a `precision` member), the failure may be the speculative member's alone. While a lane start
-   remains, wave 2 is that step, even when `s-fast-stack-perf` qualified, and before the
-   `on_startup_failure` and `on_accuracy_failure` steps: one `hc` candidate arm with its
-   `keep_members` applied together, in place of the composed layout arm, which waits for the next
-   lane run. When the bundle ran out of HBM at warmup, **Online FP8 out of HBM at warmup** below
-   says whether a retry of the bundle comes first. A later lane run benches its candidates in one
-   wave, so there `drop_speculative` is the next start after that wave when one is left. It is
-   judged like the bundle: it qualifies only when it beats `s-fast-stack-perf` (when that twin was
-   benched and qualified; otherwise the wave's reference) beyond the replicate noise and passes the
-   accuracy check. After a failed accuracy check, this step gets its own needle probe and eval, the
-   one case where the lane runs a second accuracy check: the bundle's check could not tell which
-   member failed. Keep them apart from the bundle's, which are the evidence for its speculative
-   members: run sealed `hc accuracy submit --run-id <run_id> --candidate <drop_spec_cid>` under a
-   booked slot (instead of `tpu-serving-bench action: eval`), and save its needle report as
-   `<work>/serving/<rank>-drop-spec/needle_report.json`. When it qualifies it stands in for the
-   bundle in item 5. Record the precision members `not a win` only after this step, with its
-   evidence; the speculative members are recorded `not a win` with the bundle's. With no start
-   left, record the precision members `not measured: lane budget`.
+   precision member needs its own accuracy check: with none left, skip it. The first step that
+   qualifies stands in for the bundle in item 5, and dropped members are recorded `not a
+   win` with the step's evidence. With no starts left, record the members `not measured: lane budget`.
 
    **Online FP8 out of HBM at warmup.** When an arm that sets `--quantization fp8` (online
    quantization of BF16 weights) fails at startup or warmup with an HBM `RESOURCE_EXHAUSTED` (an
    HBM allocation failure, not a VMEM compile OOM) at a `--gpu-memory-utilization` above 0.80 (the
    default, or the arm's own), re-send that same arm with `--gpu-memory-utilization 0.85`, and when
    that fails the same way and a start remains, once more with `0.80`; skip a retry whose value is
-   not below the arm's own. When the arm is a bundle whose `bisection_plan.drop_speculative` is set
-   (MTP with online FP8), MTP's draft weights and KV may be what ran out. With one lane start left
-   (round 1 after wave 1 when the capture reused the onboarding server: 0 + 2 starts, 1 left), skip
-   the bundle's retry and spend that start on `drop_speculative` at `--gpu-memory-utilization 0.85`.
-   With two or more left, retry the bundle once at 0.85, and when that fails the same way, the next
-   start is `drop_speculative` at 0.85 instead of the 0.80 retry. The retries come before any other
+   not below the arm's own. The retries come before any other
    `bisection_plan` step and before FP8 is recorded `not a win`, even when `s-fast-stack-perf`
    qualified. Online quantization frees more HBM than the lower utilization gives up, so the arm
    still has more KV room than the BF16 baseline. Each retry is a new server start: count it before
@@ -851,7 +835,7 @@ budget of 3 (Step 1b).
    its committed `__flags.json` automatically carries the lower `--gpu-memory-utilization` into
    Step 6, Step 7, and every later round. It is not a re-send of a job the cluster never ran. With
    no start left, record the arm `not measured: lane budget`, not `not a win`.
-5. **Keep at most one winner.** Of qualifying candidates (the bundle, `s-fast-stack-perf`, or a
+5. **Keep at most one winner.** Of qualifying candidates (the bundle, its two twins, or a
    qualifying bisection/retry step counting as one), advance `stack_cid` to the one with the
    largest gain at the target point (or largest minimum gain across target points). Abandon every
    non-winning serving candidate with `{{runtime}} hc candidate abandon --run-id <run_id> <cid> "<verdict + reason>"`
@@ -864,7 +848,7 @@ budget of 3 (Step 1b).
 **Budget.** The serving lane is counted on its own, not against a gap's 12: at most 3 server starts
 per session (captures, candidate arms, bisection steps, and FP8 memory retries) and one accuracy
 check (the needle probe's brief `action: serve` and the `mmlu_pro` eval, both for the arm about to
-be kept; a second only for `drop_speculative` after the bundle failed its check, 4.6), as Step 1b
+be kept; a second only when that arm fails it, 4.6), as Step 1b
 sets out, plus the layout win's forward-bench jobs. Count them from the results' job IDs against
 the campaign's limit like every other launch. Count before every further lane start (wave 2, a
 bisection step, an FP8 memory retry), not only after: a server the serving bench relaunched on its
@@ -1187,3 +1171,7 @@ Read the `hc round close` JSON output (`outcome`, `campaign_state`, `stopping_ru
   (flags + shipped `vllm_patches/`) via `hc_candidate_adapter.py apply-candidate`, all committed
   through `hc candidate propose`.
 - Never call `hc hypothesis refute` on `budget`, `blocked`, `floor`, or `ceiling` stops.
+- An arm whose data (a table, a map, a constant) was fitted on the benchmark's own prompts,
+  random ones included, is `not a win`, whatever it measures. Data fitted on other real text
+  counts only when the arm also holds on held-out real text it was not fitted on: record both
+  with the candidate. {{agent:tpu-critical-review}} asks for that source and records a refusal.

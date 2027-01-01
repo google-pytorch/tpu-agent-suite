@@ -91,6 +91,10 @@ _TPU_SHARDING = Path(
 
 _fast_stack_test = _load_script_module("fast_stack_test",
                                        _TPU_SHARDING / "fast_stack_test.py")
+_deployment_test = _load_script_module("deployment_test",
+                                       _TPU_SHARDING / "deployment_test.py")
+_cli_test = _load_script_module("sharding_cli_test",
+                                _TPU_SHARDING / "cli_test.py")
 _hypotheses_test = _load_script_module("hypotheses_test",
                                        _TPU_SHARDING / "hypotheses_test.py")
 _stack_recipe_test = _load_script_module(
@@ -113,6 +117,18 @@ class TestServingLaneBundle(_fast_stack_test.FastStackBundleTest):
 @_NEEDS_PANDAS
 class TestServingLaneBundleInPropose(_fast_stack_test.ProposeWithBundleTest):
     """Wire ProposeWithBundleTest into package discovery."""
+
+
+class TestServingLaneMergeEnv(_deployment_test.MergeEnvTest):
+    """Wire MergeEnvTest into package discovery."""
+
+
+class TestServingLaneKnobProbe(_cli_test.KnobProbeTest):
+    """Wire KnobProbeTest into package discovery."""
+
+
+class TestServingLaneCompileSizes(_deployment_test.CompileSizesTest):
+    """Wire CompileSizesTest into package discovery."""
 
 
 class TestServingLaneLeverParser(_hypotheses_test.ParseLeverTest):
@@ -191,8 +207,7 @@ class TestServingLaneClusterFailures(unittest.TestCase):
 
     def test_review_nits_on_the_fp8_and_bundle_text(self):
         for phrase in (
-                "except as **MTP and precision in one failed bundle** and"
-                " **Online FP8 out of HBM at warmup** below say.",
+                "except as **Online FP8 out of HBM at warmup** below says.",
                 "commit it as an `hc` candidate overriding"
                 " `--gpu-memory-utilization` in `__flags.json`",
         ):
@@ -302,46 +317,28 @@ class TestServingLaneBf16Parity(unittest.TestCase):
     def setUp(self):
         self.text = " ".join(_HILL_CLIMB_MD.read_text().split())
 
-    def test_failed_mtp_and_precision_bundle_measures_precision_alone(self):
+    def test_the_accuracy_check_follows_one_rule(self):
+        # Checked after the last wave: a twin measured in wave 2 can still be
+        # kept, and an arm that fails does not leave the next one unchecked.
         for phrase in (
-                "When the bundle failed at startup or failed the accuracy"
-                " check, and its `bisection_plan.drop_speculative` is set",
-                "While a lane start remains, wave 2 is that step, even when"
-                " `s-fast-stack-perf` qualified, and before the"
-                " `on_startup_failure` and `on_accuracy_failure` steps",
-                "Record the precision members `not a win` only after this"
-                " step, with its evidence",
-                "With no start left, record the precision members `not"
-                " measured: lane budget`.",
+                "It goes to the arm about to be kept (item 5), after the last"
+                " wave; until then, qualifying is about throughput alone. Only"
+                " when that arm fails it is there a second check, for the arm"
+                " then about to be kept.",
+                "be kept; a second only when that arm fails it, 4.6)",
+                "a second only when that arm fails it, 4.6). Every server",
+                "is never in the bundle's wave: it runs as the next start,"
+                " alone, only after `s-fast-stack-bundle` itself started and"
+                " qualified",
+                "Wave 1 is one bench of the first two candidates other than"
+                " `s-fast-stack-speculative`",
+                "benches its candidates, all but `s-fast-stack-speculative`, in"
+                " one wave.",
+                "those stay `Open` for the next lane run",
         ):
             self.assertIn(phrase, self.text)
-
-    def test_drop_speculative_gets_the_only_second_accuracy_check(self):
-        self.assertIn(
-            "After a failed accuracy check, this step gets its own needle"
-            " probe and eval, the one case where the lane runs a second"
-            " accuracy check", self.text)
-        self.assertIn(
-            "a second only for `drop_speculative` after the bundle failed its"
-            " check, 4.6", self.text)
-        self.assertIn(
-            "a second only in step 4.6's one case, a bundle with MTP and"
-            " precision members that failed its check", self.text)
-        # With no twin benched (or a twin that did not qualify), the step is
-        # judged against the wave's reference, so it cannot stall.
-        self.assertIn(
-            "only when it beats `s-fast-stack-perf` (when that twin was"
-            " benched and qualified; otherwise the wave's reference) beyond"
-            " the replicate noise", self.text)
-
-    def test_bundle_needle_probe_waits_for_the_bundle_comparison(self):
-        # With no benched twin the needle probe must not wait for one.
-        self.assertIn(
-            "for the bundle, only after it beats the comparison in **The"
-            " bundle** below", self.text)
-        self.assertNotIn(
-            "for the bundle, only after it beats `s-fast-stack-perf`",
-            self.text)
+        for gone in ("drop_speculative", "the lane's one accuracy"):
+            self.assertNotIn(gone, self.text)
 
     def test_bundle_eval_uses_hc_accuracy_and_step6_skips_sealed_e2e_win(self):
         # Step 4.6 routes bundle accuracy through `hc accuracy submit` (never
@@ -364,30 +361,6 @@ class TestServingLaneBf16Parity(unittest.TestCase):
             " the replicate noise (when that twin was benched and qualified;"
             " otherwise beating the wave's reference is enough, as with"
             " `max_candidates: 1`)", self.text)
-
-    def test_drop_speculative_points_to_the_oom_rule_and_later_runs(self):
-        for phrase in (
-                "When the bundle ran out of HBM at warmup, **Online FP8 out of"
-                " HBM at warmup** below says whether a retry of the bundle"
-                " comes first.",
-                "A later lane run benches its candidates in one wave, so there"
-                " `drop_speculative` is the next start after that wave when"
-                " one is left.",
-        ):
-            self.assertIn(phrase, self.text)
-
-    def test_drop_speculative_accuracy_check_has_its_own_paths(self):
-        # The bundle's eval and needle report stay as the evidence for its
-        # speculative members; the second check must not overwrite them.
-        for phrase in (
-                "run sealed `hc accuracy submit --run-id <run_id>"
-                " --candidate <drop_spec_cid>` under a booked slot (instead"
-                " of `tpu-serving-bench action: eval`), and save its needle"
-                " report as `<work>/serving/<rank>-drop-spec/needle_report.json`.",
-                "`{{runtime}} hc accuracy submit --run-id <run_id>"
-                " --candidate <bundle_cid>`",
-        ):
-            self.assertIn(phrase, self.text)
 
     def test_online_fp8_hbm_oom_retries_lower_utilization_first(self):
         for phrase in (
@@ -413,21 +386,6 @@ class TestServingLaneBf16Parity(unittest.TestCase):
         self.assertIn(
             "captures, candidate arms, bisection steps, and FP8 memory retries",
             self.text)
-
-    def test_mixed_bundle_oom_goes_to_drop_speculative_after_one_retry(self):
-        # Round 1: wave 1 takes 2 of the 3 starts. Retrying the bundle with
-        # the last one would leave none for drop_speculative, so FP8 without
-        # MTP would never be measured.
-        for phrase in (
-                "With one lane start left (round 1 after wave 1 when the"
-                " capture reused the onboarding server: 0 + 2 starts, 1"
-                " left), skip the bundle's retry and spend that start on"
-                " `drop_speculative` at `--gpu-memory-utilization 0.85`.",
-                "With two or more left, retry the bundle once at 0.85, and"
-                " when that fails the same way, the next start is"
-                " `drop_speculative` at 0.85 instead of the 0.80 retry.",
-        ):
-            self.assertIn(phrase, self.text)
 
     def test_retried_memory_utilization_reaches_the_kept_recipe(self):
         for phrase in (

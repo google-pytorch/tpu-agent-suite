@@ -284,6 +284,12 @@ def serving_change_to_flags(
             raise AdapterError(f"cannot set reserved server flag {norm!r}")
         server_tokens.extend([norm] if val is None else [norm, val])
 
+    # More slots than the largest small size would pad to a whole chunk.
+    seqs = [v for f, v in pairs if _canon(f) == "max-num-seqs"]
+    if seqs and str(seqs[-1]).isdigit():
+        server_tokens = deployment.cover_compile_sizes(server_tokens,
+                                                       int(seqs[-1]))
+
     dropped = sorted(k for k in locked
                      if k not in seen_locked and k not in _PLACEMENT_KEYS)
     if dropped:
