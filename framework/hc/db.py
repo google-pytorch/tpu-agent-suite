@@ -30,6 +30,7 @@ from framework.hc import constants, paths
 Path = pathlib.Path
 
 BUSY_TIMEOUT_MS: int = 30_000
+READONLY_BUSY_TIMEOUT_S: float = 1.0
 SCHEMA_VERSION: int = 1
 _SQL_DIR = Path(__file__).resolve().parent
 _SAVEPOINT_SEQ = itertools.count(1)
@@ -151,6 +152,41 @@ def connect(db_path: Path | None = None,
                 conn.executescript(
                     f"BEGIN IMMEDIATE;\n{SCHEMA_SQL}\n"
                     f"PRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;\n")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def connect_readonly(
+    db_path: Path | None = None,
+    *,
+    timeout_s: float = READONLY_BUSY_TIMEOUT_S,
+) -> sqlite3.Connection | None:
+    """Open `campaign.db` strictly read-only, or return None if absent or uninitialized."""
+    target = Path(
+        db_path) if db_path is not None else paths.get_campaign_db_path()
+    try:
+        if not target.is_file() or target.stat().st_size == 0:
+            return None
+    except OSError:
+        return None
+    uri = f"{target.resolve().as_uri()}?mode=ro"
+    timeout_ms = max(0, int(timeout_s * 1000))
+    conn = sqlite3.connect(
+        uri,
+        uri=True,
+        timeout=timeout_s,
+        isolation_level=None,
+    )
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only = ON")
+        conn.execute(f"PRAGMA busy_timeout = {timeout_ms}")
+        ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if ver != SCHEMA_VERSION:
+            conn.close()
+            return None
     except BaseException:
         conn.close()
         raise

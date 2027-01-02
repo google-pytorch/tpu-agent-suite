@@ -22,7 +22,7 @@ from unittest import mock
 
 from framework import jsonio
 from framework.hc import (campaign_ops, constants, db, decisions, jobs_ops,
-                          telemetry)
+                          status_ops, telemetry)
 from framework.tests.hc import _helpers
 
 
@@ -445,6 +445,26 @@ class TestStatusAndSearchCommands(_helpers.HcCliTestCase):
         closed_cand2 = self._parse_jsonl(out_ccand)[0]
         self.assertEqual(closed_cand2["id"], 2)
         self.assertIn("+TILE_M = 256", str(closed_cand2["code_diff"]))
+
+    def test_get_status_readonly_matches_without_settling(self) -> None:
+        self._anchor_with_job_and_open_round()
+        rc_st, out_st = self._run_hc("status")
+        self.assertEqual(rc_st, 0)
+        expected = json.loads(out_st)
+
+        conn = db.connect_readonly()
+        self.assertIsNotNone(conn)
+        try:
+            with mock.patch.object(jobs_ops, "settle_campaign_jobs") as settle:
+                self.assertIsNone(
+                    status_ops.get_status_readonly(
+                        conn, run_id="20261110T170000Z-ffffffffffff"))
+                actual = status_ops.get_status_readonly(conn,
+                                                        run_id=self.run_id)
+                settle.assert_not_called()
+        finally:
+            conn.close()
+        self.assertEqual(actual, expected)
 
 
 if __name__ == "__main__":

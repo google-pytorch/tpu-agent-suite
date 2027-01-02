@@ -196,6 +196,42 @@ class TestCoordinationDatabase(unittest.TestCase):
             with self.assertRaises(constants.InvalidStateError):
                 db.connect(legacy_db)
 
+    def test_connect_readonly(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = pathlib.Path(home)
+
+            missing = root / "absent" / "campaign.db"
+            self.assertIsNone(db.connect_readonly(missing))
+            self.assertFalse(missing.parent.exists())
+
+            empty = root / "empty.db"
+            empty.write_bytes(b"")
+            self.assertIsNone(db.connect_readonly(empty))
+
+            uninit = root / "uninit.db"
+            with sqlite3.connect(str(uninit)) as raw:
+                raw.execute("CREATE TABLE dummy (id INTEGER)")
+            self.assertIsNone(db.connect_readonly(uninit))
+
+            wrong_ver = root / "wrong.db"
+            with sqlite3.connect(str(wrong_ver)) as raw:
+                raw.execute("PRAGMA user_version = 99")
+                raw.execute("CREATE TABLE dummy (id INTEGER)")
+            self.assertIsNone(db.connect_readonly(wrong_ver))
+
+            live = root / "live.db"
+            with db.open_db(live):
+                pass
+            conn = db.connect_readonly(live)
+            self.assertIsNotNone(conn)
+            try:
+                self.assertEqual(
+                    conn.execute("PRAGMA query_only").fetchone()[0], 1)
+                with self.assertRaises(sqlite3.OperationalError):
+                    conn.execute("DELETE FROM Campaigns")
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
